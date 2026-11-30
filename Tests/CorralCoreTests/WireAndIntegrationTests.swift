@@ -18,6 +18,29 @@ struct WireTests {
         #expect(msg.event.notificationType == "permission_prompt")
     }
 
+    /// Claude's StopFailure has no message: the rendered error, else the error kind, is the detail.
+    @Test func stopFailureCarriesTheReason() throws {
+        func message(_ payload: [String: Any]) throws -> String? {
+            let line = try #require(HookWire.encode(surface: UUID().uuidString, agent: "claude", event: "StopFailure", payload: payload))
+            return try #require(HookWire.decode(line: line)).event.message
+        }
+        #expect(try message(["error": "rate_limit", "error_details": "429", "last_assistant_message": "API Error: Rate limit reached"])
+                == "API Error: Rate limit reached")
+        #expect(try message(["error": "rate_limit", "error_details": "429 Too Many Requests"]) == "429 Too Many Requests")
+        #expect(try message(["error": "server_error"]) == "server_error")
+    }
+
+    @Test func reportedDirectoriesAreCleanAbsolutePaths() throws {
+        func cwd(_ value: String) throws -> String? {
+            let line = try #require(HookWire.encode(surface: UUID().uuidString, agent: "claude", event: "Stop", payload: ["cwd": value]))
+            return try #require(HookWire.decode(line: line)).event.cwd
+        }
+        #expect(try cwd("\"/Users/x/static/quill\"") == "/Users/x/static/quill")
+        #expect(try cwd("\"/Users/x/static") == "/Users/x/static")
+        #expect(try cwd("'/srv/app' ") == "/srv/app")
+        #expect(try cwd("relative/dir") == nil)
+    }
+
     @Test func permissionRequestUsesToolName() throws {
         let line = try #require(HookWire.encode(surface: UUID().uuidString, agent: "claude", event: "PermissionRequest",
                                                 payload: ["tool_name": "Bash"]))

@@ -305,7 +305,7 @@ struct SidebarTests {
         #expect(ids.firstIndex(of: a) == ids.firstIndex(of: b).map { $0 + 1 })
     }
 
-    @Test func contextMenusAndActions() {
+    @Test func contextMenusAndActions() throws {
         let (f, s) = make()
         defer { f.cleanup() }
         var prompts: [String] = []
@@ -332,7 +332,7 @@ struct SidebarTests {
         #expect(titles(s.node(.folder(folder))).contains("Clear Default Directory"))
         #expect(titles(s.node(.closed(b))).contains("Reopen"))
         #expect(titles(s.node(.closedHeader)).count == 1)
-        #expect(titles(s.node(.background("j1"))) == ["Attach in New Session"])
+        #expect(titles(s.node(.background("j1"))) == ["Attach in New Session", "", "End Job…"])
         #expect(titles(s.node(.backgroundHeader)) == ["Refresh"])
 
         func run(_ title: String, on node: SidebarNode?, sub: String? = nil) {
@@ -367,6 +367,10 @@ struct SidebarTests {
         run("Remove from List", on: s.node(.closed(b)))
         #expect(f.manager.workspace.sessions[b] == nil)
         run("Attach in New Session", on: s.node(.background("j1")))
+        let attached = try #require(f.selected)
+        #expect(titles(s.node(.session(attached))).contains("Close and End Background Job…"))
+        run("End Job…", on: s.node(.background("j1")))
+        #expect(prompts.last == "End the background job “Job”?" && f.manager.live[attached] == nil)
         run("Refresh", on: s.node(.backgroundHeader))
         run("Close Session", on: s.node(.session(a)))
         run("Delete Folder (keep sessions)", on: s.node(.folder(folder)))

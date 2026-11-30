@@ -106,21 +106,23 @@ case "$SIGNATURE" in ''|*[[:space:]]*|*\"*) echo "Unexpected sign_update output:
 plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$APP/Contents/Info.plist"; }
 python3 -I - "$VERSION" "$(plist CFBundleVersion)" "$(plist LSMinimumSystemVersion)" "$(stat -f %z "$ZIP")" \
     "$SIGNATURE" "$REPO" "$NOTES" >"$DIST/appcast.xml" <<'PY'
-import email.utils, html, sys
+import email.utils, glob, os, sys
 version, build, minimum, length, signature, repo, notes = sys.argv[1:]
-body, items = [], []
-for line in open(notes, encoding="utf-8").read().splitlines():
-    line = line.strip()
-    if line.startswith("- "):
-        items.append(f"<li>{html.escape(line[2:])}</li>")
-        continue
-    if items:
-        body.append("<ul>" + "".join(items) + "</ul>")
-        items = []
-    if line and not line.startswith("#"):
-        body.append(f"<p>{html.escape(line)}</p>")
-if items:
-    body.append("<ul>" + "".join(items) + "</ul>")
+# Every release's notes, newest first, each under "Corral X.Y.Z": the app shows those newer than the
+# installed copy (UpdateText.releaseNotes). Plain text, so Sparkle hands it to the app to filter.
+def parts(v):
+    return tuple(int(p) for p in v.split("."))
+names = (os.path.basename(f)[:-3] for f in glob.glob(os.path.join(os.path.dirname(notes), "*.md")))
+versions = sorted((v for v in names if all(p.isdigit() for p in v.split("."))), key=parts, reverse=True)
+sections = []
+for v in (v for v in versions if parts(v) <= parts(version)):
+    lines = [f"Corral {v}"]
+    for line in open(os.path.join(os.path.dirname(notes), f"{v}.md"), encoding="utf-8").read().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            lines.append("• " + line[2:] if line.startswith("- ") else line)
+    sections.append("\n".join(lines))
+body = "\n\n".join(sections).replace("]]>", "]] >")
 url = f"https://github.com/{repo}/releases/download/v{version}/Corral-{version}.zip"
 print(f"""<?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
@@ -134,7 +136,7 @@ print(f"""<?xml version="1.0" encoding="utf-8"?>
       <sparkle:minimumSystemVersion>{minimum}</sparkle:minimumSystemVersion>
       <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
       <sparkle:fullReleaseNotesLink>https://github.com/{repo}/releases/tag/v{version}</sparkle:fullReleaseNotesLink>
-      <description><![CDATA[{"".join(body)}]]></description>
+      <description sparkle:format="plain-text"><![CDATA[{body}]]></description>
       <enclosure url="{url}" length="{length}" type="application/octet-stream" sparkle:edSignature="{signature}"/>
     </item>
   </channel>

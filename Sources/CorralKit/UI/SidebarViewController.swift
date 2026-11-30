@@ -1358,6 +1358,9 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             }
             menu.addItem(.separator())
             menu.addItem(item("Close Session", #selector(closeClicked(_:)), represented: id))
+            if let job = manager.workspace.sessions[id]?.bgJobId {
+                menu.addItem(item("Close and End Background Job…", #selector(endJobClicked(_:)), represented: job))
+            }
         case .folder(let id):
             menu.addItem(item("New Shell Here", #selector(newShellInFolder(_:)), represented: id))
             if manager.installedAgents.contains(.claude) {
@@ -1383,6 +1386,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             menu.addItem(item("Remove All Closed from List…", #selector(forgetAllClosed), represented: nil))
         case .background(let job):
             menu.addItem(item("Attach in New Session", #selector(attachClicked(_:)), represented: job))
+            menu.addItem(.separator())
+            menu.addItem(item("End Job…", #selector(endJobClicked(_:)), represented: job))
         case .backgroundHeader:
             menu.addItem(item("Refresh", #selector(refreshBackground), represented: nil))
         }
@@ -1548,6 +1553,21 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         guard let job = sender.representedObject as? String,
               let a = manager.background.first(where: { $0.id == job }) else { return }
         manager.attach(a)
+    }
+
+    /// Closing an attached session or the app leaves a job running in Claude's background service; this ends it.
+    @objc func endJobClicked(_ sender: NSMenuItem) {
+        guard let job = sender.representedObject as? String else { return }
+        let name = manager.background.first { $0.id == job }?.name ?? job
+        let alert = NSAlert()
+        alert.messageText = "End the background job “\(name)”?"
+        alert.informativeText = "Claude stops it and removes it from the list. The conversation is kept: "
+            + "claude --resume lists it. A worktree with unsaved changes or unpushed commits stays."
+        alert.addButton(withTitle: "End Job")
+        alert.addButton(withTitle: "Cancel")
+        Presenter.alert(alert, view.window) { [weak self] r in
+            if r == .alertFirstButtonReturn { self?.manager.endBackgroundJob(job) }
+        }
     }
 
     @objc func refreshBackground() { manager.reloadBackground() }

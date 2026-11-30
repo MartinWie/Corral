@@ -159,6 +159,24 @@ struct ReducerEdgeTests {
     }
 }
 
+struct ChildProcessTests {
+    /// Waits for the command's exit, not for its pipes to close: a child it leaves behind (a daemon,
+    /// another test's process) can hold them open. Big output on both pipes doesn't block it.
+    @Test func returnsAtExitEvenWhenAChildKeepsThePipe() throws {
+        let t0 = Date()
+        let r = try ChildProcess.run("/bin/sh", ["-c", "echo hi; sleep 30 & exit 3"], timeout: 10)
+        #expect(r.status == 3 && String(decoding: r.out, as: UTF8.self) == "hi\n")
+        #expect(Date().timeIntervalSince(t0) < 5)
+        let big = try ChildProcess.run("/bin/sh", ["-c", "head -c 200000 /dev/zero; head -c 100000 /dev/zero >&2"],
+                                       errors: .separate, timeout: 10)
+        #expect(big.status == 0 && big.out.count == 200_000 && big.err.count == 100_000)
+        let merged = try ChildProcess.run("/bin/sh", ["-c", "echo out; echo err >&2"], errors: .merge, timeout: 10)
+        #expect(String(decoding: merged.out, as: UTF8.self).contains("err"))
+        let hung = try ChildProcess.run("/bin/sleep", ["30"], timeout: 0.3)
+        #expect(hung.status != 0)
+    }
+}
+
 struct BackgroundLoaderTests {
     @Test func loadRunsBinaryAndHandlesMissing() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bg-\(UUID().uuidString)")

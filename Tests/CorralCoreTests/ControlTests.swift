@@ -89,6 +89,7 @@ import Testing
         var requests: [[String: Any]] = []
         var launches = 0
         var running = false
+        var controlOn = false
         var slept: TimeInterval = 0
         var answers: [Result<[String: Any], ControlClient.Failure>] = []
         var skill: Result<String, AgentSkill.InstallError> = .success("/skills/corral/SKILL.md")
@@ -105,6 +106,7 @@ import Testing
             }
             io.launchApp = { self.launches += 1; return true }
             io.appRunning = { self.running }
+            io.controlOn = { self.controlOn }
             io.sleep = { self.slept += $0 }
             io.installSkill = { _ in try self.skill.get() }
             return io
@@ -162,6 +164,9 @@ import Testing
         #expect(CorralCLI.run(["list"], io: off.io) == 1)
         #expect(off.err == [CorralCLI.controlOff] && off.launches == 0 && off.slept == 0)
         #expect(CorralCLI.run(["events"], io: off.io) == 1 && off.err.last == CorralCLI.controlOff)
+        // Control is on but its socket is gone (another process took the path): not "off".
+        off.controlOn = true
+        #expect(CorralCLI.run(["list"], io: off.io) == 1 && off.err.last == CorralCLI.controlUnreachable)
     }
 
     @Test func spawnWaitWaitsForTheNewSession() {
@@ -192,6 +197,37 @@ import Testing
         await withCheckedContinuation { done in
             DispatchQueue.global().async { done.resume(returning: ControlClient.request(request, path: path, timeout: timeout)) }
         }
+    }
+
+    /// A socket path is never taken from a process that still listens on it, a stale one is replaced,
+    /// and stopping removes only the file this server bound (a bench run once cut the app off this way).
+    @Test func socketPathsAreOnlyTakenWhenAbandoned() throws {
+        let path = path()
+        defer { unlink(path) }
+        let a = ControlServer(path: path) { _, c in c.reply(["ok": true]) }
+        try a.start()
+        #expect(a.isReachable)
+        let b = ControlServer(path: path) { _, c in c.reply(["ok": true]) }
+        #expect(throws: POSIXError.self) { try b.start() }
+        #expect(a.isReachable && UnixSocket.answers(path))
+        // Another process removes the path and binds its own: a leaves it alone when it stops.
+        unlink(path)
+        #expect(!a.isReachable)
+        let hooks = EventServer(path: path) { _ in }
+        try hooks.start()
+        a.stop()
+        #expect(UnixSocket.answers(path) && hooks.isReachable)
+        hooks.stop()
+        #expect(!FileManager.default.fileExists(atPath: path))
+        // A socket file nobody listens on (left by a crash) is replaced.
+        let stale = socket(AF_UNIX, SOCK_STREAM, 0)
+        var addr = try #require(UnixSocket.address(path))
+        _ = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(stale, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+        close(stale)
+        #expect(FileManager.default.fileExists(atPath: path) && !UnixSocket.answers(path))
+        try b.start()
+        #expect(b.isReachable)
+        b.stop()
     }
 
     @Test func answersNowOrLater() async throws {

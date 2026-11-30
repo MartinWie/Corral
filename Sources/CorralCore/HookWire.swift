@@ -20,9 +20,9 @@ public enum HookWire {
 
         var e = HookEvent(agent: agent, event: name)
         e.sessionId = str(payload["session_id"])
-        e.cwd = str(payload["cwd"])
+        e.cwd = str(payload["cwd"]).flatMap(cleanPath)
         e.title = str(payload["title"])
-        e.message = str(payload["message"]).map { String($0.prefix(300)) }
+        e.message = str(payload["message"]).map { String($0.prefix(maxMessage)) }
         e.notificationType = str(payload["notification_type"])
         e.status = str(payload["status"])
         e.source = str(payload["source"])
@@ -38,6 +38,11 @@ public enum HookWire {
         if agent == .claude {
             e.transcriptPath = str(payload["transcript_path"])
             if name == "Stop" { e.lastMessage = str(payload["last_assistant_message"]).map { String($0.prefix(maxResult)) } }
+            // "API Error: Rate limit reached", else the error kind ("rate_limit").
+            if name == "StopFailure", e.message == nil {
+                e.message = (str(payload["last_assistant_message"]) ?? str(payload["error_details"]) ?? str(payload["error"]))
+                    .map { String($0.prefix(maxMessage)) }
+            }
         }
         e.isSubSession = (str(payload["parent_id"]) != nil)
         if name == AgentLaunch.exitEvent, let code = payload["exit"] as? NSNumber,
@@ -94,6 +99,15 @@ public enum HookWire {
         guard !words.isEmpty else { return nil }
         let joined = words.joined(separator: " ")
         return joined.count > 200 ? String(joined.prefix(199)) + "…" : joined
+    }
+
+    static let maxMessage = 300
+
+    /// A directory as an agent reported it: stray surrounding quotes dropped (a session once stored
+    /// `"/Users/…` with the quote), and only absolute paths taken.
+    public static func cleanPath(_ raw: String) -> String? {
+        let p = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        return p.hasPrefix("/") ? p : nil
     }
 
     private static func str(_ v: Any?) -> String? {

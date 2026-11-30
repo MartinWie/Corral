@@ -492,6 +492,7 @@ final class SessionManager: TerminalActionHandler {
         ) { [weak self] _ in
             self?.markSelectedViewed()
             self?.ensureWatchers()
+            self?.ensureSockets()
         }
         emit(.structure)
         emit(.selection)
@@ -526,6 +527,19 @@ final class SessionManager: TerminalActionHandler {
     }
 
     var watchedPaths: Set<String> { Set(watchers.keys) }
+
+    /// A socket path another process removed or took over (an old bench run did) is bound again when
+    /// Corral becomes active; until then hooks or `corral` can't reach it.
+    func ensureSockets() {
+        if let s = eventServer, !s.isReachable {
+            s.stop()
+            do { try s.start() } catch { NSLog("Corral: hook socket failed: \(error)") }
+        }
+        if let s = controlServer, !s.isReachable {
+            s.stop()
+            do { try s.start() } catch { NSLog("Corral: control socket failed: \(error)") }
+        }
+    }
 
     /// OpenCode wrote its database (the file or its WAL). Not `-shm`: Corral's own read-only open
     /// updates that, and reacting to it re-read the database every two seconds for good.
@@ -972,6 +986,26 @@ final class SessionManager: TerminalActionHandler {
                    input: hit.agent.resumeCommand(sessionId: hit.sessionId), agentSessionId: hit.sessionId)
     }
 
+    /// Background › End Job: sessions attached to it close, then Claude stops it and takes it off its
+    /// list (the conversation stays). Claude's refusal (unsaved work in its worktree) is shown as is.
+    func endBackgroundJob(_ job: String) {
+        // Also one still waiting to be restored: it would attach, fail and resume the job anew.
+        for (id, r) in workspace.sessions where r.bgJobId == job && r.closedAt == nil { close(id) }
+        endingJobs.insert(job)
+        emit(.background)
+        BackgroundAgents.end(id: job, binary: env.claudeBinary) { [weak self] complaint in
+            guard let self else { return }
+            if let complaint { self.env.alert("Couldn't remove the background job", complaint) }
+            self.reloadBackground { [weak self] in
+                self?.endingJobs.remove(job)
+                self?.emit(.background)
+            }
+        }
+    }
+
+    /// Jobs being ended: kept out of the list until Claude has removed them (or refused).
+    private(set) var endingJobs: Set<String> = []
+
     func attach(_ agent: BackgroundAgent) {
         if let existing = live.values.first(where: { workspace.sessions[$0.id]?.bgJobId == agent.id }) {
             select(existing.id)
@@ -1412,7 +1446,7 @@ final class SessionManager: TerminalActionHandler {
     /// Background agents not already shown as an attached session.
     var unattachedBackground: [BackgroundAgent] {
         let attached = Set(live.keys.compactMap { workspace.sessions[$0]?.bgJobId })
-        return background.filter { !attached.contains($0.id) && $0.activity != .exited }
+        return background.filter { !attached.contains($0.id) && !endingJobs.contains($0.id) && $0.activity != .exited }
     }
 
     // MARK: Taking over claude-sessions

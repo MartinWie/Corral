@@ -6,6 +6,8 @@ import Sparkle
 /// a build without them gets no updater. Updates are EdDSA-signed zips on GitHub Releases.
 final class SparkleUpdater: AppUpdater {
     private let controller: SPUStandardUpdaterController
+    /// Sparkle keeps its delegates weakly.
+    private let notes = ReleaseNotesSince()
 
     static func make(info: [String: Any] = Bundle.main.infoDictionary ?? [:]) -> SparkleUpdater? {
         let feed = info["SUFeedURL"] as? String ?? "", key = info["SUPublicEDKey"] as? String ?? ""
@@ -13,7 +15,7 @@ final class SparkleUpdater: AppUpdater {
     }
 
     private init() {
-        controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+        controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: notes)
     }
 
     var automaticallyChecks: Bool {
@@ -26,5 +28,14 @@ final class SparkleUpdater: AppUpdater {
     func checkForUpdates() {
         NSApp.activate()
         controller.checkForUpdates(nil)
+    }
+}
+
+/// The update window lists what changed in every release since the installed one, not just the newest.
+private final class ReleaseNotesSince: NSObject, SPUStandardUserDriverDelegate {
+    func standardUserDriverWillShowReleaseNotesText(_ text: NSAttributedString, forUpdate update: SUAppcastItem,
+                                                    withBundleDisplayVersion displayVersion: String,
+                                                    bundleVersion: String) -> NSAttributedString? {
+        UpdateText.releaseNotes(text, since: displayVersion)
     }
 }

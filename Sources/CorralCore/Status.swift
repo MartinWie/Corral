@@ -135,7 +135,7 @@ public enum StatusReducer {
                 s.titleFromAgent = s.agent != .shell || clean != t.trimmingCharacters(in: .whitespacesAndNewlines)
             }
         case .pwd(let p):
-            s.cwd = p
+            if let p = HookWire.cleanPath(p) { s.cwd = p }
         case .desktopNotification(_, let body):
             // Without hooks, an agent's terminal notification is the best "needs you" signal we get.
             // Claude's idle notice ("Claude is waiting for your input") only says the turn is over,

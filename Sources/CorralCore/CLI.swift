@@ -303,8 +303,14 @@ public enum CorralCLI {
             ControlClient.stream($0, each: $1)
         }
         public var launchApp: () -> Bool = CorralCLI.launchApp
-        /// Corral runs (its hook socket answers) even though the control socket doesn't: control is off.
+        /// Corral runs (its hook socket answers) even though the control socket doesn't.
         public var appRunning: () -> Bool = { UnixSocket.answers(CorralPaths.socket.path) }
+        /// Settings › Agents › command line control, as saved: tells "off" from "on but unreachable".
+        public var controlOn: () -> Bool = {
+            let state = (try? Data(contentsOf: WorkspaceStore().url))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            return (state?["settings"] as? [String: Any])?["control"] as? Bool == true
+        }
         public var sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
         public var installSkill: (String?) throws -> String = { try AgentSkill.install(named: $0).path }
 
@@ -314,6 +320,9 @@ public enum CorralCLI {
     /// How long a freshly started app gets to open its socket.
     static let launchWait: TimeInterval = 15
     static let controlOff = "corral: command line control is off. Turn it on in Corral › Settings › Agents."
+    static let controlUnreachable = "corral: command line control is on, but Corral's control socket doesn't answer. "
+        + "Switch to Corral once (it reconnects then) or restart it."
+    static func notReachable(_ io: IO) -> String { io.controlOn() ? controlUnreachable : controlOff }
 
     public static func run(_ args: [String], io: IO = IO()) -> Int32 {
         let call: Invocation
@@ -394,7 +403,7 @@ public enum CorralCLI {
         }
         var failure = run()
         if failure == .notRunning, io.appRunning() {
-            io.err(controlOff)
+            io.err(notReachable(io))
             return 1
         }
         if failure == .notRunning {
@@ -420,7 +429,7 @@ public enum CorralCLI {
     private static func ask(_ request: [String: Any], timeout: TimeInterval?, io: IO) -> [String: Any]? {
         var result = io.request(request, timeout)
         if result == .failure(.notRunning), io.appRunning() {
-            io.err(controlOff)
+            io.err(notReachable(io))
             return nil
         }
         if result == .failure(.notRunning) {

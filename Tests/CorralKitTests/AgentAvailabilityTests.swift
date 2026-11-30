@@ -149,8 +149,8 @@ struct AgentAvailabilityTests {
         let present = Present()
         let f = fixture(present)
         defer { f.cleanup() }
-        let suite = "corral-avail-\(UUID().uuidString)"
-        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        let suite = scratchSuite("corral-avail")
+        defer { removeSuite(suite) }
         let app = AppDelegate(makeTerminals: { FakeFactory() }, shortcutDefaults: UserDefaults(suiteName: suite)!)
         app.shortcuts.register(app.buildMenu())
         let w = SettingsWindowController(manager: f.manager, shortcuts: app.shortcuts)

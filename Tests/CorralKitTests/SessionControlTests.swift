@@ -360,6 +360,18 @@ import Testing
         #expect(f.manager.control.results.count == 1)
     }
 
+    /// The control socket's path taken away (an old bench run unlinked it): becoming active binds it again.
+    @Test func aLostControlSocketComesBackOnActivation() throws {
+        let path = NSTemporaryDirectory() + "ctl-\(UInt32.random(in: 0...UInt32.max)).sock"
+        let f = Fixture(start: true) { $0.controlPath = path }
+        defer { f.cleanup() }
+        #expect(UnixSocket.answers(path))
+        unlink(path)
+        #expect(!UnixSocket.answers(path))
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        #expect(UnixSocket.answers(path))
+    }
+
     @Test func theCommandReachesTheAppOverItsSocket() async throws {
         let path = NSTemporaryDirectory() + "ctl-\(UInt32.random(in: 0...UInt32.max)).sock"
         let f = Fixture(start: true) { $0.controlPath = path }

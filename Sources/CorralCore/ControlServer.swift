@@ -64,6 +64,7 @@ public final class ControlServer {
 
     public let path: String
     private var fd: Int32 = -1
+    private var bound: UnixSocket.Bound?
     private var source: DispatchSourceRead?
     private let queue = DispatchQueue(label: "corral.control")
     private let handler: ([String: Any], Connection) -> Void
@@ -77,24 +78,7 @@ public final class ControlServer {
     deinit { stop() }
 
     public func start() throws {
-        try FileManager.default.createDirectory(
-            atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        unlink(path)
-        fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-        guard var addr = UnixSocket.address(path) else {
-            close(fd); fd = -1
-            throw POSIXError(.ENAMETOOLONG)
-        }
-        let rc = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
-        }
-        guard rc == 0, chmod(path, 0o600) == 0, listen(fd, 64) == 0 else {
-            let err = errno
-            close(fd); fd = -1
-            throw POSIXError(.init(rawValue: err) ?? .EIO)
-        }
-        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+        (fd, bound) = try UnixSocket.listen(at: path)
         let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         let listenFD = fd
         src.setEventHandler { [weak self] in self?.acceptPending() }
@@ -107,8 +91,12 @@ public final class ControlServer {
         if let source { source.cancel() } else if fd >= 0 { close(fd) }
         source = nil
         fd = -1
-        unlink(path)
+        UnixSocket.remove(path, bound)
+        bound = nil
     }
+
+    /// Listening, and `path` still leads here (not removed or taken over by another process).
+    public var isReachable: Bool { fd >= 0 && UnixSocket.isBound(path, bound) }
 
     private func acceptPending() {
         while true {
@@ -170,6 +158,51 @@ enum UnixSocket {
             buf[bytes.count] = 0
         }
         return addr
+    }
+
+    /// The socket file a listener bound (device and inode), to tell it from one bound later by someone else.
+    struct Bound: Equatable {
+        let dev: dev_t
+        let ino: ino_t
+    }
+
+    /// A non-blocking listening socket at `path` (0600). A file there nobody answers on (left by a crash)
+    /// is replaced; one another process still listens on is not: unlinking it would cut that process
+    /// off for good (a bench run once took the running app's control socket this way).
+    static func listen(at path: String) throws -> (fd: Int32, bound: Bound) {
+        try FileManager.default.createDirectory(
+            atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        if answers(path) { throw POSIXError(.EADDRINUSE) }
+        unlink(path)
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        guard var addr = address(path) else {
+            close(fd)
+            throw POSIXError(.ENAMETOOLONG)
+        }
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        var st = stat()
+        guard rc == 0, chmod(path, 0o600) == 0, Darwin.listen(fd, 64) == 0, lstat(path, &st) == 0 else {
+            let err = errno
+            close(fd)
+            throw POSIXError(.init(rawValue: err) ?? .EIO)
+        }
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+        return (fd, Bound(dev: st.st_dev, ino: st.st_ino))
+    }
+
+    /// The file at `path` is still the socket `bound` names.
+    static func isBound(_ path: String, _ bound: Bound?) -> Bool {
+        var st = stat()
+        guard let bound, lstat(path, &st) == 0 else { return false }
+        return Bound(dev: st.st_dev, ino: st.st_ino) == bound
+    }
+
+    /// Removes the socket file only while it is still the one `bound` names.
+    static func remove(_ path: String, _ bound: Bound?) {
+        if isBound(path, bound) { unlink(path) }
     }
 
     /// Something listens at `path`.

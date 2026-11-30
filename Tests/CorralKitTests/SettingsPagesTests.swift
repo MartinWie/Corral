@@ -8,7 +8,7 @@ import Testing
 @Suite(.serialized)
 struct SettingsPagesTests {
     func store() -> (ShortcutStore, String) {
-        let suite = "corral-settings-\(UUID().uuidString)"
+        let suite = scratchSuite("corral-settings")
         let defaults = UserDefaults(suiteName: suite)!
         let s = ShortcutStore(defaults: defaults)
         _ = NSApplication.shared
@@ -22,7 +22,7 @@ struct SettingsPagesTests {
         let f = Fixture()
         defer { f.cleanup() }
         let (store, suite) = store()
-        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        defer { removeSuite(suite) }
         let w = SettingsWindowController(manager: f.manager, shortcuts: store)
         let window = try #require(w.window)
         #expect(window.styleMask == [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView])
@@ -55,7 +55,7 @@ struct SettingsPagesTests {
         let f = Fixture()
         defer { f.cleanup() }
         let (store, suite) = store()
-        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        defer { removeSuite(suite) }
         let w = SettingsWindowController(manager: f.manager, shortcuts: store)
         for item in w.nav.items {
             item.mouseDown(with: NSEvent())
@@ -400,7 +400,7 @@ struct SettingsPagesTests {
         let f = Fixture()
         defer { f.cleanup() }
         let (store, suite) = store()
-        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        defer { removeSuite(suite) }
         let saved = NSApplication.shared.mainMenu
         defer { NSApplication.shared.mainMenu = saved }
         let menu = AppDelegate(makeTerminals: { FakeFactory() }).buildMenu()

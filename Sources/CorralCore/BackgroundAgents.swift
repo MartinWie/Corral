@@ -87,29 +87,43 @@ public enum BackgroundAgents {
         guard let bin = binary else { DispatchQueue.main.async { completion([]) }; return }
         let environment = ShellEnvironment.childEnvironment(first: (bin as NSString).deletingLastPathComponent)
         DispatchQueue.global(qos: .utility).async {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: bin)
-            p.environment = environment
-            p.arguments = ["agents", "--json"]
-            p.standardInput = FileHandle.nullDevice
-            let out = Pipe()
-            p.standardOutput = out
-            p.standardError = FileHandle.nullDevice
             var agents: [BackgroundAgent] = []
             do {
-                try p.run()
-                // A hung CLI must not wedge the refresh forever.
-                let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
-                DispatchQueue.global().asyncAfter(deadline: .now() + 20, execute: killer)
-                let data = out.fileHandleForReading.readDataToEndOfFile()
-                p.waitUntilExit()
-                killer.cancel()
-                agents = parse(data, jobsDir: jobsDir)
+                agents = parse(try run(bin, ["agents", "--json"], environment).output, jobsDir: jobsDir)
             } catch {
                 NSLog("Corral: claude agents failed: \(error)")
             }
             DispatchQueue.main.async { completion(agents) }
         }
+    }
+
+    /// Ends a job for good: `claude stop` (one that already ended refuses, which is fine), then
+    /// `claude rm`, which takes it off Claude's list and keeps the conversation. `rm` leaves a job
+    /// whose worktree holds unsaved work alone; then its message comes back (on main), else nil.
+    public static func end(id: String, binary: String?, completion: @escaping (String?) -> Void) {
+        guard let bin = binary else { DispatchQueue.main.async { completion("Claude Code isn't installed.") }; return }
+        let environment = ShellEnvironment.childEnvironment(first: (bin as NSString).deletingLastPathComponent)
+        DispatchQueue.global(qos: .userInitiated).async {
+            var complaint: String?
+            do {
+                _ = try? run(bin, ["stop", id], environment)
+                let rm = try run(bin, ["rm", id], environment, errors: true)
+                if rm.status != 0 {
+                    let text = String(decoding: rm.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    complaint = text.isEmpty ? "claude rm \(id) failed." : text
+                }
+            } catch {
+                complaint = error.localizedDescription
+            }
+            DispatchQueue.main.async { completion(complaint) }
+        }
+    }
+
+    /// The CLI to its exit (killed after 20 s: a hung CLI must not wedge anything). `errors`: stderr too.
+    static func run(_ bin: String, _ args: [String], _ environment: [String: String],
+                    errors: Bool = false) throws -> (status: Int32, output: Data) {
+        let r = try ChildProcess.run(bin, args, environment: environment, errors: errors ? .merge : .discard, timeout: 20)
+        return (r.status, r.out)
     }
 
     public static func parse(_ data: Data, jobsDir: URL) -> [BackgroundAgent] {

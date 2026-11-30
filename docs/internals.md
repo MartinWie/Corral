@@ -43,7 +43,9 @@ Where status comes from:
 3. **Claude background jobs** (`claude --bg`): listed under *Background agents* from
    `claude agents --json`, refreshed on FSEvents in `~/.claude/jobs` (no polling): changes inside a
    known job's folder re-read only its `state.json`; only new or removed jobs run the CLI. Attach opens
-   `claude attach <id>` in a session.
+   `claude attach <id>` in a session. Closing that session leaves the job running; *End Job…* (right
+   click) closes attached sessions, then runs `claude stop` and `claude rm` (conversation kept; a
+   worktree with unsaved work stays, and Claude's reason is shown).
 
 ## Terminal
 

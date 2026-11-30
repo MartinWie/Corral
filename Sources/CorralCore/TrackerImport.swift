@@ -143,24 +143,12 @@ public enum TrackerCLI {
 
     static func run(_ binary: String, _ args: [String], completion: @escaping (Result<Data, Error>) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: binary)
-            p.arguments = args
-            p.standardInput = FileHandle.nullDevice
-            let out = Pipe(), err = Pipe()
-            p.standardOutput = out
-            p.standardError = err
             let result: Result<Data, Error>
             do {
-                try p.run()
-                let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
-                DispatchQueue.global().asyncAfter(deadline: .now() + 90, execute: killer)
-                let data = out.fileHandleForReading.readDataToEndOfFile()
-                let errText = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                p.waitUntilExit()
-                killer.cancel()
-                result = p.terminationStatus == 0 ? .success(data)
-                    : .failure(Failure(message: errText.isEmpty ? "claude-sessions exited \(p.terminationStatus)" : errText))
+                let r = try ChildProcess.run(binary, args, errors: .separate, timeout: 90)
+                let errText = String(decoding: r.err, as: UTF8.self)
+                result = r.status == 0 ? .success(r.out)
+                    : .failure(Failure(message: errText.isEmpty ? "claude-sessions exited \(r.status)" : errText))
             } catch {
                 result = .failure(error)
             }

@@ -290,9 +290,9 @@ struct SettingsTests {
             m.setKeepAwake(true)
             m.newSession(agent: .claude, cwd: f.dir.path)
             m.apply(.hook(HookEvent(agent: .claude, event: "UserPromptSubmit")), to: m.workspace.selected!)
-            let suite = "corral-gallery-\(UUID().uuidString)"
+            let suite = scratchSuite("corral-gallery")
             let defaults = UserDefaults(suiteName: suite)!
-            defer { defaults.removePersistentDomain(forName: suite) }
+            defer { removeSuite(suite) }
             let app = AppDelegate(makeTerminals: { FakeFactory() }, shortcutDefaults: defaults)
             app.trackerAvailable = { false }
             app.shortcuts.register(app.buildMenu())

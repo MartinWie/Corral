@@ -163,6 +163,37 @@ struct BackgroundCommandTests {
         #expect(f.manager.live[id]?.status.activity == .working && f.manager.live[id]?.status.detail == StatusReducer.backgroundDetail)
     }
 
+    /// End Job: attached sessions close, then `claude stop` and `claude rm`; rm's refusal reaches the user.
+    @Test func endingAJobStopsAndRemovesIt() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("end-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let log = dir.appendingPathComponent("log"), refuse = dir.appendingPathComponent("refuse")
+        let bin = dir.appendingPathComponent("claude")
+        try """
+        #!/bin/sh
+        echo "$*" >> '\(log.path)'
+        [ "$1" = agents ] && echo '[]'
+        [ "$1" = rm ] && [ -f '\(refuse.path)' ] && { echo "j1 has unpushed commits"; exit 1; }
+        exit 0
+        """.write(to: bin, atomically: true, encoding: .utf8)
+        chmod(bin.path, 0o755)
+        let f = Fixture { $0.claudeBinary = bin.path }
+        defer { f.cleanup() }
+        let job = BackgroundAgent(id: "j1", sessionId: "s", name: "Job", cwd: f.dir.path, state: "working")
+        f.manager.applyBackground([job])
+        f.manager.attach(job)
+        let id = try #require(f.selected)
+        f.manager.endBackgroundJob("j1")
+        #expect(f.manager.live[id] == nil)
+        await waitUntil { ((try? String(contentsOf: log, encoding: .utf8)) ?? "").contains("rm j1") }
+        #expect(try String(contentsOf: log, encoding: .utf8).contains("stop j1\nrm j1"))
+        try Data().write(to: refuse)
+        f.manager.endBackgroundJob("j1")
+        await waitUntil { !f.effects.alerts.isEmpty }
+        #expect(f.effects.alerts.last == "Couldn't remove the background job")
+    }
+
     @Test func aBackgroundJobsScriptsKeepItWorkingAfterItsTurn() throws {
         let f = fixture(Fake())
         defer { f.cleanup() }

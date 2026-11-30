@@ -240,3 +240,14 @@ final class FakeDrag: NSObject, NSDraggingInfo {
     func resetSpringLoading() {}
 }
 
+
+/// A UserDefaults suite kept in a temporary file: a named suite lands in ~/Library/Preferences and
+/// stays there as an empty plist even after `removePersistentDomain`.
+func scratchSuite(_ label: String) -> String {
+    FileManager.default.temporaryDirectory.appendingPathComponent("\(label)-\(UUID().uuidString)").path
+}
+
+func removeSuite(_ suite: String) {
+    UserDefaults().removePersistentDomain(forName: suite)
+    try? FileManager.default.removeItem(atPath: suite + ".plist")
+}

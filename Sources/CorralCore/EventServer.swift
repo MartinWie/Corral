@@ -5,6 +5,7 @@ import Foundation
 public final class EventServer {
     public let path: String
     private var fd: Int32 = -1
+    private var bound: UnixSocket.Bound?
     private var source: DispatchSourceRead?
     /// Serial: hook events must reach the reducer in the order they were sent (PostToolUse → Stop).
     private let queue = DispatchQueue(label: "corral.events")
@@ -19,33 +20,7 @@ public final class EventServer {
     deinit { stop() }
 
     public func start() throws {
-        try FileManager.default.createDirectory(
-            atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        unlink(path)
-
-        fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-        guard var addr = UnixSocket.address(path) else {
-            close(fd); fd = -1
-            throw POSIXError(.ENAMETOOLONG)
-        }
-        let len = socklen_t(MemoryLayout<sockaddr_un>.size)
-        let rc = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, len) }
-        }
-        guard rc == 0 else {
-            let err = errno
-            close(fd); fd = -1
-            throw POSIXError(.init(rawValue: err) ?? .EIO)
-        }
-        chmod(path, 0o600)
-        guard listen(fd, 64) == 0 else {
-            let err = errno
-            close(fd); fd = -1
-            throw POSIXError(.init(rawValue: err) ?? .EIO)
-        }
-        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
-
+        (fd, bound) = try UnixSocket.listen(at: path)
         let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         let listenFD = fd
         src.setEventHandler { [weak self] in self?.acceptPending() }
@@ -62,8 +37,12 @@ public final class EventServer {
         }
         source = nil
         fd = -1
-        unlink(path)
+        UnixSocket.remove(path, bound)
+        bound = nil
     }
+
+    /// Listening, and `path` still leads here (not removed or taken over by another process).
+    public var isReachable: Bool { fd >= 0 && UnixSocket.isBound(path, bound) }
 
     private func acceptPending() {
         while true {

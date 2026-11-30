@@ -53,7 +53,8 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   `bundle.sh --release` (notices check, `strip -S -x` since debug symbols hold absolute paths, dSYM
   kept as `dist/Corral-<version>.dSYM`, leak scan before signing) → notarize + staple the app → zip
   via `ditto --noextattr` → DMG (app + Applications link, signed, notarized, stapled) → `sign_update
-  --account corral` → `dist/appcast.xml` (one item) → `gh release create` with DMG, zip, appcast.
+  --account corral` → `dist/appcast.xml` (one item; its plain-text description holds every
+  `release-notes/*.md`, newest first, each under "Corral X.Y.Z") → `gh release create` with DMG, zip, appcast.
   Feed: `releases/latest/download/appcast.xml` (latest non-prerelease). Build number = commit count,
   so it only grows on main. Notary credentials: `APPLE_ID`/`TEAM_ID`/`NOTARY_PASSWORD` env, else a
   notarytool keychain profile (`CORRAL_NOTARY_PROFILE`). `CORRAL_DIST=<dir>` builds there instead of
@@ -77,6 +78,8 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   with one) backed by `SparkleUpdater` in the Corral target. Sparkle is a dependency of the app target
   only, so core/kit tests resolve no packages. Bench runs get no updater. Updates always prompt:
   `SUAllowsAutomaticUpdates` false (no silent installs, no checkbox offering them); daily checks on.
+  The update window shows every release since the installed one: Sparkle's plain-text notes hook
+  (`standardUserDriverWillShowReleaseNotesText`) → `UpdateText.releaseNotes`. HTML notes skip that hook.
 - Agents offered: `SessionManager.installedAgents` (`env.agentInstalled`: command on the login shell's
   PATH or fallback dirs, or config folder; refreshed on app activation and when Settings opens). Hooks
   are offered by the stricter `agentPresent` (config folder: the agent has run here). New-session items
@@ -107,6 +110,13 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   clears it.
 - One instance per support folder: a second Corral brings the first forward and quits
   (`AppDelegate.otherInstance`); `CORRAL_SUPPORT_DIR` exempts tests and benches.
+- Sockets (`UnixSocket.listen`): a path another process still answers on is never unlinked (start
+  throws), and stop removes only the file this server bound (dev/inode). `ensureSockets` rebinds a
+  lost hook or control socket when Corral becomes active. The bench runs with no control path or
+  skill home: it once took the running app's `control.sock`, and the CLI then claimed control was off.
+  The CLI tells "off" from "on but unreachable" by reading `settings.control` in state.json.
+- Test UserDefaults suites are temp-file paths (`scratchSuite`): a named suite leaves an empty plist
+  in ~/Library/Preferences even after `removePersistentDomain`.
 - corral-hook is C on purpose: Claude runs hooks synchronously (and `async: true` would let
   PostToolUse race past Stop). Keep it parse-free; event name comes from argv.
 - Index work drains autorelease pools per chunk/file (JSONSerialization); without them a first

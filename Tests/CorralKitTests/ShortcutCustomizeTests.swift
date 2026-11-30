@@ -10,7 +10,7 @@ import Testing
 struct ShortcutCustomizeTests {
     /// A store over the app's real menu, on throwaway defaults.
     final class Setup {
-        let name = "corral-shortcuts-\(UUID().uuidString)"
+        let name = scratchSuite("corral-shortcuts")
         let defaults: UserDefaults
         let app: AppDelegate
         let menu: NSMenu
@@ -44,7 +44,7 @@ struct ShortcutCustomizeTests {
         }
 
         func cleanup() {
-            defaults.removePersistentDomain(forName: name)
+            removeSuite(name)
             GhosttyDefaults.unbinds = savedUnbinds
         }
     }
