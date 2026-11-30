@@ -465,6 +465,9 @@ struct SessionManagerTests {
         try? FileManager.default.createDirectory(at: f.env.roots.opencodeDB.deletingLastPathComponent(), withIntermediateDirectories: true)
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
         #expect(f.manager.watchedPaths.count == 4)
+        // Corral's own read of OpenCode's database touches its -shm: no refresh for that.
+        #expect(SessionManager.openCodeWrote(["/oc/opencode.db-wal"]) && SessionManager.openCodeWrote(["/oc/x", "/oc/opencode.db"]))
+        #expect(!SessionManager.openCodeWrote(["/oc/opencode.db-shm", "/oc/opencode.db.bak"]))
     }
 
     @Test func backgroundAgentsLoadAttachAndTrackState() async throws {

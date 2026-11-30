@@ -235,7 +235,8 @@ output, no thinking), OpenCode (`~/.local/share/opencode/opencode.db`, read-only
 (`~/.pi/agent/sessions`), and the final scrollback of closed shell sessions. Incremental
 (byte offsets / watermark), triggered by FSEvents: only the Claude transcripts FSEvents named
 (a folder-level event walks all), and per OpenCode session only parts from the last indexed one on
-(it may still have been streaming). Enter on a result focuses the open session,
+(it may still have been streaming). OpenCode counts as changed only when `opencode.db` or its `-wal`
+changes: Corral's own read-only open updates `-shm`. Enter on a result focuses the open session,
 reopens a closed one, or resumes the transcript in a new session.
 
 Each result shows how many messages matched and its two best distinct passages, cleaned up to

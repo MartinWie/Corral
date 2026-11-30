@@ -509,7 +509,7 @@ final class SessionManager: TerminalActionHandler {
         let wanted: [(String, ([String]) -> Void)] = [
             (roots.claudeProjects.path, { [weak self] paths in self?.refreshIndex([.claude], claudeChanged: paths) }),
             (ocDir, { [weak self] paths in
-                if paths.contains(where: { $0.contains("opencode.db") }) { self?.refreshIndex([.opencode]) }
+                if Self.openCodeWrote(paths) { self?.refreshIndex([.opencode]) }
             }),
             (roots.piSessions.path, { [weak self] _ in self?.refreshIndex([.pi]) }),
             (env.jobsDir.path, { [weak self] paths in self?.backgroundChanged(paths) }),
@@ -526,6 +526,12 @@ final class SessionManager: TerminalActionHandler {
     }
 
     var watchedPaths: Set<String> { Set(watchers.keys) }
+
+    /// OpenCode wrote its database (the file or its WAL). Not `-shm`: Corral's own read-only open
+    /// updates that, and reacting to it re-read the database every two seconds for good.
+    static func openCodeWrote(_ paths: [String]) -> Bool {
+        paths.contains { ["opencode.db", "opencode.db-wal"].contains(($0 as NSString).lastPathComponent) }
+    }
 
     func refreshIndex(_ sources: Set<SearchIndex.Source>, claudeChanged: [String]? = nil) {
         index.refresh(sources, roots: env.roots, claudeChanged: claudeChanged)
