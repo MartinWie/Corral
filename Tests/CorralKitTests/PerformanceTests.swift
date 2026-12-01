@@ -78,13 +78,15 @@ struct PerformanceTests {
         bench.sessionCount = 12
         bench.commandRounds = 5
         bench.idleSeconds = Self.enforce ? 5 : 0.2
+        bench.settle = Self.enforce ? 1 : 0
         await withCheckedContinuation { c in bench.run { c.resume() } }
 
         let metrics = try JSONDecoder().decode([BenchRunner.Metric].self, from: Data(contentsOf: out))
         let byName = Dictionary(uniqueKeysWithValues: metrics.map { ($0.name, $0) })
         for name in ["launch_to_ready", "memory_baseline", "session_create_sync", "session_shell_ready",
                      "memory_with_sessions", "command_round_trip", "switch_session", "status_update",
-                     "idle_cpu", "session_close", "memory_after_close"] {
+                     "idle_cpu", "idle_watch_events", "hidden_frames_held", "memory_settled", "iosurface_settled",
+                     "session_close", "memory_after_close"] {
             #expect(byName[name] != nil, "\(name) missing")
         }
         #expect(byName["session_create_sync"]?.samples.count == 12)
@@ -99,6 +101,7 @@ struct PerformanceTests {
         #expect(byName["split_exit_closes"]?.p50 == 1)
         #expect(byName["typed_launch_clean"]?.p50 == 0)
         #expect(byName["command_round_trip"]?.samples.count == 5)
+        #expect(byName["idle_watch_events"]?.p50 == 0 && byName["hidden_frames_held"]?.p50 == 0)
         #expect(f.manager.live.isEmpty)
         // No polling: idle CPU is ~0. In-test this includes the test harness's own threads;
         // the real number comes from `scripts/perf.sh --app`.
@@ -107,7 +110,11 @@ struct PerformanceTests {
 
         // Benchmark environment never touches real state.
         let benchEnv = BenchRunner.environment()
+        defer { try? FileManager.default.removeItem(at: BenchRunner.benchDirectory) }
         #expect(benchEnv.claudeBinary == nil)
+        // Never the running app's control socket or skill link (a bench once took control.sock).
+        #expect(benchEnv.controlPath == nil && benchEnv.skillHome == nil)
+        #expect(benchEnv.roots.opencodeDB.path.contains("corral-bench-") && benchEnv.jobsDir.path.contains("corral-bench-"))
         #expect(!benchEnv.notifications)
         #expect(benchEnv.store.url.path.contains("corral-bench-"))
         benchEnv.openURL(URL(fileURLWithPath: "/"))

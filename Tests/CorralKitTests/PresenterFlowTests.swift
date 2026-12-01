@@ -91,6 +91,7 @@ struct PresenterFlowTests {
             b.sessionCount = 2
             b.commandRounds = 1
             b.idleSeconds = 0.05
+            b.settle = 0
             b.readyTimeout = 0.2
             b.tabCheck = false  // needs a real shell
         }

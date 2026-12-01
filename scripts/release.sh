@@ -3,6 +3,7 @@
 # update to (Sparkle, after asking), and appcast.xml.
 #   scripts/release.sh          notes from release-notes/<version>.md (Markdown: "- " lines and paragraphs)
 #   CORRAL_SKIP_TESTS=1 ...     when the suite just ran on this commit
+#   CORRAL_SKIP_PERF=1 ...      skips the performance gate (budgets + real-app bench vs the last release)
 #   CORRAL_DIST=dir ...         build into dir instead of dist/ (e.g. while dist/Corral.app runs)
 # Notarization: APPLE_ID + TEAM_ID + NOTARY_PASSWORD (app-specific password) in the environment, else the
 # notarytool keychain profile CORRAL_NOTARY_PROFILE (default corral-notary).
@@ -72,6 +73,15 @@ scripts/bundle.sh --release
 APP=$DIST/Corral.app
 IDENTITY=$(codesign -dvv "$APP" 2>&1 | sed -n 's/^Authority=\(Developer ID Application: .*\)$/\1/p')
 [[ -n "$IDENTITY" ]] || { echo "$APP isn't signed with a Developer ID." >&2; exit 1; }
+
+# Performance gate before notarizing: budget tests, then the release build itself headless against
+# scripts/perf-budgets.json and the last release's numbers (launch, memory, idle CPU, frames, loops).
+rm -f "$DIST/perf-candidate.json"
+if [[ "${CORRAL_SKIP_PERF:-}" != 1 ]]; then
+    scripts/perf.sh --app --check >"$DIST/release-perf.log" 2>&1 \
+        || { tail -40 "$DIST/release-perf.log" >&2; echo "Performance check failed: $DIST/release-perf.log" >&2; exit 1; }
+    sed -n '/^metric/,$p' "$DIST/release-perf.log"
+fi
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -147,4 +157,6 @@ scripts/leak-scan.py --skip-xattrs "$DIST/appcast.xml"
 gh release create "$TAG" "$DMG" "$ZIP" "$DIST/appcast.xml" -R "$REPO" --target "$(git rev-parse HEAD)" \
     --title "Corral $VERSION" --notes-file "$NOTES"
 git fetch -q origin --tags
+# This release's numbers are the next one's baseline.
+if [[ -f "$DIST/perf-candidate.json" ]]; then mv "$DIST/perf-candidate.json" "$DIST/perf-baseline.json"; fi
 echo "Released $TAG: https://github.com/$REPO/releases/tag/$TAG"

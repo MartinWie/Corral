@@ -97,6 +97,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
             AgentSkill.refreshInstalled(home: home, claudeDir: manager.env.integrationPaths.claudeSettings.deletingLastPathComponent())
         }
         if let benchOutput {
+            // A fixed size, whatever the displays and the real window's saved frame (shared defaults
+            // domain: never written by a bench), so numbers compare across runs and releases.
+            main.window?.setFrameAutosaveName("")
+            let origin = NSScreen.main?.visibleFrame.origin ?? .zero
+            main.window?.setFrame(NSRect(origin: origin, size: BenchRunner.windowSize), display: false)
             // Invisible but on screen, so terminals render like in normal use; never takes focus.
             main.window?.alphaValue = 0
             main.window?.ignoresMouseEvents = true

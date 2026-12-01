@@ -104,6 +104,15 @@ import Testing
                 self.requests.append(request)
                 return self.answers.isEmpty ? .failure(.notRunning) : self.answers.removeFirst()
             }
+            // Never the real control socket: a running Corral would answer and `events` would follow it.
+            io.stream = { request, each in
+                self.requests.append(request)
+                guard !self.answers.isEmpty else { return .notRunning }
+                switch self.answers.removeFirst() {
+                case .success(let line): _ = each(line); return nil
+                case .failure(let failure): return failure
+                }
+            }
             io.launchApp = { self.launches += 1; return true }
             io.appRunning = { self.running }
             io.controlOn = { self.controlOn }

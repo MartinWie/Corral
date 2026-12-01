@@ -254,6 +254,7 @@ role, time and context (selectable, so you can copy from it). ↑↓ browse the 
 scripts/test.sh        # all tests: core, session manager + UI with fake terminals, C hook
 scripts/coverage.sh    # line coverage gate ≥ 90% on CorralCore + CorralKit (currently 95%)
 scripts/perf.sh        # release perf budgets in isolation; --app also runs the real app headless
+                       # (--check: scripts/perf-budgets.json + last release, the release gate)
 scripts/snapshots.sh   # renders sidebar/window/panel galleries to PNG (offscreen) for visual review
 ```
 
@@ -273,8 +274,9 @@ full reload < 32 ms [1.0], sidebar diff plan < 1.5 ms [0.3], close incl. 10k-lin
 Real terminals (`scripts/perf.sh --app`, 20 zsh sessions with p10k/zinit, release): launch
 0.5–0.8 s, new session 12 ms p50 / 19 ms p95 on the main thread then shell prompt after
 ~300 ms (zsh startup; varies with machine load), command round trip 26–44 ms p50, switch
-0.1–0.3 ms p50 / 2 ms p95, close 14 ms, ~15 MB per live terminal, idle CPU 0.8% with 20
-terminals open (20 s window). Direct agent launch with a stub agent: first agent output after
+0.1–0.3 ms p50 / 2 ms p95, close 14 ms, ~13 MB per live terminal, idle CPU 0.06% with 20
+terminals open once switching has settled (2026-11-30: 10 s window after 6.5 s), no file-watch
+events while idle, no frames held by hidden terminals, 53 MB of IOSurfaces (the shown terminal's). Direct agent launch with a stub agent: first agent output after
 ~255 ms, cover gone ~310 ms (probe granularity), nothing on screen before the agent (the typed
 path shows prompt + echoed command first), exit status reported, follow-up shell has Ghostty
 integration (prompt ~270 ms after the agent exits). Real transcripts here: first index 750 MB

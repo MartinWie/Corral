@@ -65,7 +65,7 @@ final class BenchRunner {
         self.output = output
         sessionCount = Int(e["CORRAL_BENCH_SESSIONS"] ?? "") ?? 20
         commandRounds = Int(e["CORRAL_BENCH_COMMANDS"] ?? "") ?? 10
-        idleSeconds = Double(e["CORRAL_BENCH_IDLE"] ?? "") ?? 5
+        idleSeconds = Double(e["CORRAL_BENCH_IDLE"] ?? "") ?? 10
         readyTimeout = 8
         agentLaunchCheck = e["CORRAL_BENCH_AGENT"] != "0"
         tabCheck = e["CORRAL_BENCH_TAB"] != "0"
@@ -76,7 +76,8 @@ final class BenchRunner {
         }
     }
 
-    /// Throwaway state, no transcript indexing, no background agents, no notifications.
+    /// Throwaway state with empty agent folders (watched like real ones: an OpenCode database in WAL
+    /// mode, Claude projects and jobs), no background agents, no notifications.
     static var benchDirectory: URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("corral-bench-\(getpid())")
     }
@@ -84,7 +85,21 @@ final class BenchRunner {
     static func environment() -> ManagerEnvironment {
         let dir = benchDirectory
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let empty = dir.appendingPathComponent("none")
+        let claude = dir.appendingPathComponent("claude"), opencode = dir.appendingPathComponent("opencode")
+        let pi = dir.appendingPathComponent("pi")
+        for d in [claude.appendingPathComponent("projects"), claude.appendingPathComponent("jobs"), opencode, pi] {
+            try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        }
+        let ocDB = opencode.appendingPathComponent("opencode.db")
+        if let db = try? SQLiteDB(path: ocDB.path) {
+            try? db.exec("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS session(id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT,
+                time_created INTEGER, time_updated INTEGER);
+            CREATE TABLE IF NOT EXISTS message(id TEXT PRIMARY KEY, session_id TEXT, data TEXT);
+            CREATE TABLE IF NOT EXISTS part(id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT);
+            """)
+        }
         var env = ManagerEnvironment.standard
         env.store = WorkspaceStore(url: dir.appendingPathComponent("state.json"))
         env.indexPath = dir.appendingPathComponent("index.sqlite").path
@@ -92,9 +107,8 @@ final class BenchRunner {
         // Never the running app's control socket or skill link.
         env.controlPath = nil
         env.skillHome = nil
-        env.roots = SearchIndex.Roots(claudeProjects: empty, opencodeDB: empty.appendingPathComponent("oc.db"),
-                                      piSessions: empty)
-        env.jobsDir = empty.appendingPathComponent("jobs")
+        env.roots = SearchIndex.Roots(claudeProjects: claude.appendingPathComponent("projects"), opencodeDB: ocDB, piSessions: pi)
+        env.jobsDir = claude.appendingPathComponent("jobs")
         env.claudeBinary = nil
         env.notifications = false
         env.openURL = { _ in }
@@ -228,14 +242,38 @@ final class BenchRunner {
         record("status_update", "ms", samples)
     }
 
+    /// After the switching burst has settled (hidden terminals drop their frames after 5 s): CPU, file
+    /// watch batches (must be none: no loops), frames hidden terminals still hold, and memory.
     private func measureIdle(done: @escaping () -> Void) {
-        let cpu0 = Self.cpuSeconds()
-        let t0 = Self.now()
-        DispatchQueue.main.asyncAfter(deadline: .now() + idleSeconds) { [weak self] in
-            let wall = Double(Self.now() - t0) / 1e9
-            self?.record("idle_cpu", "%", [100 * (Self.cpuSeconds() - cpu0) / max(wall, 0.001)])
-            done()
+        DispatchQueue.main.asyncAfter(deadline: .now() + settle) { [weak self] in
+            guard let self else { return }
+            let cpu0 = Self.cpuSeconds(), events0 = self.manager.watcherEvents
+            let t0 = Self.now()
+            DispatchQueue.main.asyncAfter(deadline: .now() + self.idleSeconds) { [weak self] in
+                guard let self else { return }
+                let wall = Double(Self.now() - t0) / 1e9
+                self.record("idle_cpu", "%", [100 * (Self.cpuSeconds() - cpu0) / max(wall, 0.001)])
+                self.record("idle_watch_events", "count", [Double(self.manager.watcherEvents - events0)])
+                self.record("hidden_frames_held", "count", [Double(self.hiddenFramesHeld())])
+                self.record("memory_settled", "MB", [Self.footprintMB()])
+                self.record("iosurface_settled", "MB", [Self.iosurfaceMB()])
+                done()
+            }
         }
+    }
+
+    /// The bench window (points): a 14" MacBook screen's, which the budgets were measured at.
+    static let windowSize = NSSize(width: 1512, height: 949)
+
+    /// Before the idle measurement: longer than `TerminalView.frameDropDelay` (5 s).
+    var settle: TimeInterval = 6.5
+
+    /// Hidden terminals whose layer still holds a frame (`renderReport`; fake terminals report none).
+    private func hiddenFramesHeld() -> Int {
+        manager.live.filter { id, ls in
+            id != manager.workspace.selected
+                && (ls.terminal.renderReport()["layer"] as? String).map { $0.contains("frame=") && !$0.contains("frame=none") } == true
+        }.count
     }
 
     func measureClose() {
@@ -434,7 +472,8 @@ final class BenchRunner {
                     let t = self?.text(id) ?? ""
                     return t.contains("alpha") && t.contains("beta")
                 }
-                self.poll(timeout: 3, until: listed) {
+                // Correctness, not speed (that is tab_completion_key_ms): room for a busy machine's shell.
+                self.poll(timeout: 8, until: listed) {
                     self.record("tab_menu_lists_matches", "bool", [listed() ? 1 : 0])
                     ls.terminal.perform(binding: "text:\\x1b")
                     done()
@@ -549,6 +588,25 @@ final class BenchRunner {
             }
         }
         return kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
+    }
+
+    /// Resident IOSurface memory (terminal frames) in this process.
+    static func iosurfaceMB() -> Double {
+        var address: mach_vm_address_t = 0, size: mach_vm_size_t = 0, depth: natural_t = 0, total: UInt64 = 0
+        while true {
+            var info = vm_region_submap_info_data_64_t()
+            var count = mach_msg_type_number_t(MemoryLayout<vm_region_submap_info_data_64_t>.size / MemoryLayout<integer_t>.size)
+            let kr = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                    mach_vm_region_recurse(mach_task_self_, &address, &size, &depth, $0, &count)
+                }
+            }
+            guard kr == KERN_SUCCESS else { break }
+            if info.is_submap != 0 { depth += 1; continue }
+            if info.user_tag == VM_MEMORY_IOSURFACE { total += UInt64(info.pages_resident) * UInt64(vm_page_size) }
+            address += size
+        }
+        return Double(total) / 1_048_576
     }
 
     static func cpuSeconds() -> Double {

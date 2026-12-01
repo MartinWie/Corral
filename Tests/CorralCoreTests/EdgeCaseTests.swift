@@ -174,10 +174,40 @@ struct ChildProcessTests {
         #expect(String(decoding: merged.out, as: UTF8.self).contains("err"))
         let hung = try ChildProcess.run("/bin/sleep", ["30"], timeout: 0.3)
         #expect(hung.status != 0)
+        // A timeout takes the whole process group (an nvm shim's node child too).
+        let group = try ChildProcess.run("/bin/sh", ["-c", "sleep 31 & echo $!; wait"], timeout: 0.5)
+        let child = try #require(pid_t(String(decoding: group.out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)))
+        usleep(200_000)
+        #expect(kill(child, 0) == -1 && errno == ESRCH)
     }
 }
 
 struct BackgroundLoaderTests {
+    /// End Job: `claude stop`, then `claude rm`; rm's refusal (unsaved work in a worktree) comes back as is.
+    @Test func endStopsThenRemovesAndReportsARefusal() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("end-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let log = dir.appendingPathComponent("log"), refuse = dir.appendingPathComponent("refuse")
+        let bin = dir.appendingPathComponent("claude")
+        try """
+        #!/bin/sh
+        echo "$*" >> '\(log.path)'
+        [ "$1" = rm ] && [ -f '\(refuse.path)' ] && { echo "j1 has unpushed commits"; exit 1; }
+        exit 0
+        """.write(to: bin, atomically: true, encoding: .utf8)
+        chmod(bin.path, 0o755)
+        func end() async -> String? {
+            await withCheckedContinuation { c in BackgroundAgents.end(id: "j1", binary: bin.path) { c.resume(returning: $0) } }
+        }
+        #expect(await end() == nil)
+        #expect(try String(contentsOf: log, encoding: .utf8) == "stop j1\nrm j1\n")
+        try Data().write(to: refuse)
+        #expect(await end() == "j1 has unpushed commits")
+        let none = await withCheckedContinuation { c in BackgroundAgents.end(id: "j1", binary: nil) { c.resume(returning: $0) } }
+        #expect(none == "Claude Code isn't installed.")
+    }
+
     @Test func loadRunsBinaryAndHandlesMissing() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bg-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

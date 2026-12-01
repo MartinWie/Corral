@@ -418,7 +418,7 @@ extension SessionManager {
             }
             let folder: UUID
             if let path = request["folder"] as? String {
-                guard let id = resolveFolder(path, create: true) else { return fail("--folder needs a name, like Monitoring/Disk.") }
+                guard let id = resolveFolder(path, create: true, for: caller) else { return fail("--folder needs a name, like Monitoring/Disk.") }
                 folder = id
             } else {
                 folder = spawnFolder(for: caller)
@@ -542,15 +542,18 @@ extension SessionManager {
         guard let caller, workspace.contains(caller), let record = workspace.sessions[caller] else {
             return resolveFolder(Self.scriptFolder, create: true)!
         }
-        if let own = workspace.folders.values.first(where: { $0.owner == caller && workspace.contains($0.id) }) { return own.id }
+        if let own = workspace.folders.values.first(where: { $0.owner == caller && $0.named != true && workspace.contains($0.id) }) {
+            return own.id
+        }
         let parent = workspace.parent(of: caller) ?? nil
         let index = workspace.children(of: parent).firstIndex { $0.id == caller }.map { $0 + 1 }
         return newFolder(name: "\(record.displayTitle) · agents", in: parent, at: index, auto: true, owner: caller)
     }
 
     /// The folder at `path` (names separated by "/", matched without case), made on the way with
-    /// `create`. Nil when there is none, or for an empty path (the top level).
-    func resolveFolder(_ path: String, create: Bool) -> UUID? {
+    /// `create`. Nil when there is none, or for an empty path (the top level). A top-level folder made
+    /// for a session's request goes right below that session and is its own, like `spawnFolder`'s.
+    func resolveFolder(_ path: String, create: Bool, for caller: UUID? = nil) -> UUID? {
         var parent: UUID?
         for name in path.split(separator: "/").map({ $0.trimmingCharacters(in: .whitespaces) }) where !name.isEmpty {
             let existing = workspace.children(of: parent).first {
@@ -559,12 +562,26 @@ extension SessionManager {
             if let existing {
                 parent = existing.id
             } else if create {
-                parent = newFolder(name: name, in: parent, auto: true)
+                let below = parent == nil ? caller.flatMap(slotBelow) : nil
+                parent = newFolder(name: name, in: parent, at: below, auto: true, owner: below == nil ? nil : caller,
+                                   named: below != nil)
             } else {
                 return nil
             }
         }
         return parent
+    }
+
+    /// The top-level index right below `caller` (its outermost folder when it sits in one) and the
+    /// folders it already owns there.
+    private func slotBelow(_ caller: UUID) -> Int? {
+        guard workspace.contains(caller) else { return nil }
+        var item = caller
+        while let up = workspace.parent(of: item) ?? nil { item = up }
+        let top = workspace.children(of: nil)
+        guard var index = top.firstIndex(where: { $0.id == item }).map({ $0 + 1 }) else { return nil }
+        while index < top.count, top[index].isFolder, workspace.folders[top[index].id]?.owner == caller { index += 1 }
+        return index
     }
 
     private func folderRequest(_ request: [String: Any], reply: @escaping ([String: Any]) -> Void) -> (() -> Void)? {
@@ -574,6 +591,7 @@ extension SessionManager {
         }
         let path = request["path"] as? String ?? ""
         let action = request["action"] as? String ?? ""
+        let caller = (request["caller"] as? String).flatMap(UUID.init(uuidString:)).flatMap { live[$0] != nil ? $0 : nil }
         func listing() -> [[String: Any]] {
             var rows: [[String: Any]] = []
             func walk(_ items: [TreeItem]) {
@@ -592,7 +610,7 @@ extension SessionManager {
         }
         if action == "move" {
             // "/" (or nothing) is the top level; a folder that isn't there yet is made.
-            let folder = resolveFolder(path, create: true)
+            let folder = resolveFolder(path, create: true, for: caller)
             var ids: [UUID] = []
             for raw in request["ids"] as? [String] ?? [] {
                 switch resolveSession(raw) {
@@ -606,7 +624,7 @@ extension SessionManager {
             return nil
         }
         if action == "create" {
-            guard resolveFolder(path, create: true) != nil else { return fail("A folder needs a name.") }
+            guard resolveFolder(path, create: true, for: caller) != nil else { return fail("A folder needs a name.") }
             reply(["ok": true, "folders": listing()])
             return nil
         }

@@ -18,6 +18,9 @@ final class SearchPreviewView: NSView {
     private(set) var messageViews: [MessageView] = []
     private(set) var hitKey: String?
     private var tagWidth: NSLayoutConstraint!
+    /// "Continue in" buttons (⌘1, ⌘2, …): a new session of that agent, told about this one.
+    private(set) var continueButtons: [NSButton] = []
+    var onContinue: ((AgentKind) -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -61,7 +64,8 @@ final class SearchPreviewView: NSView {
 
     /// Fills the view for `hit`; `detail` nil shows the header and "Loading…" (the index answers
     /// right after). `searched`: a query is typed (matches), else the latest messages.
-    func show(_ hit: SearchHit, place: SearchPlace, detail: SearchDetail?, searched: Bool, now: Date = Date()) {
+    func show(_ hit: SearchHit, place: SearchPlace, detail: SearchDetail?, searched: Bool, continueIn: [AgentKind] = [],
+              now: Date = Date()) {
         let r = Theme.ramp(.elevated)
         let scrolledToTop = hitKey != hit.key
         hitKey = hit.key
@@ -86,6 +90,27 @@ final class SearchPreviewView: NSView {
         content.addArrangedSubview(contextLabel)
         contextLabel.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor, constant: -28).isActive = true
         content.setCustomSpacing(14, after: contextLabel)
+
+        continueButtons = continueIn.enumerated().map { i, agent in
+            let b = NSButton(title: "Continue in \(agent.displayName)", target: self, action: #selector(continueClicked(_:)))
+            b.bezelStyle = .push
+            b.controlSize = .small
+            b.font = Fonts.caption
+            b.tag = AgentKind.allCases.firstIndex(of: agent) ?? 0
+            if i < 9 {
+                b.keyEquivalent = "\(i + 1)"
+                b.keyEquivalentModifierMask = .command
+                b.toolTip = "⌘\(i + 1): a new \(agent.displayName) session in this directory, told what this one was about"
+            }
+            return b
+        }
+        if !continueButtons.isEmpty {
+            let row = NSStackView(views: continueButtons)
+            row.orientation = .horizontal
+            row.spacing = 8
+            content.addArrangedSubview(row)
+            content.setCustomSpacing(14, after: row)
+        }
 
         if let detail {
             let title = searched ? (detail.total > 0 ? "Matches · \(detail.total)" : "Matches") : "Latest messages"
@@ -114,6 +139,11 @@ final class SearchPreviewView: NSView {
         content.layoutSubtreeIfNeeded()
         if scrolledToTop { scroll.contentView.scroll(to: .zero) }
         setAccessibilityLabel("Details: \(titleLabel.stringValue)")
+    }
+
+    @objc private func continueClicked(_ sender: NSButton) {
+        guard AgentKind.allCases.indices.contains(sender.tag) else { return }
+        onContinue?(AgentKind.allCases[sender.tag])
     }
 
     private static let dateTime: DateFormatter = {

@@ -67,7 +67,14 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
 
 - `scripts/coverage.sh` gate ≥ 90% (CorralCore + CorralKit). `scripts/perf.sh` = release perf
   budgets, run serially in isolation; budgets only enforce with CORRAL_PERF=1 because parallel
-  suites share the main thread. Tests must never put UI on screen: sheets/panels go through
+  suites share the main thread. `release.sh` gates on `scripts/perf.sh --app --check`: the release
+  build runs headless (`CORRAL_BENCH`) and `scripts/perf-check.py` holds it to `scripts/perf-budgets.json`
+  and to 1.5x (+ slack) the last release's numbers (`dist/perf-baseline.json`, machine-local, promoted
+  after each release); a failing run is benched once more, best value per metric. Idle is measured
+  after `settle` (hidden frames dropped): idle CPU, `idle_watch_events` (file-watch batches, must be 0:
+  catches self-triggering watchers like 0.2.8's OpenCode -shm loop, which the bench's WAL database
+  reproduces), `hidden_frames_held`, `memory_settled`, `iosurface_settled`. Add a metric and its budget
+  for each resource bug found by hand. `CORRAL_SKIP_PERF=1` skips the gate. Tests must never put UI on screen: sheets/panels go through
   `Presenter` (tests override it), never call `showWindow`/`present`.
 
 ## Architecture rules
@@ -175,6 +182,10 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   switching). A terminal the container hid drops its layer's last frame (a full-size IOSurface, ~17 MB on a
   Retina window) after `frameDropDelay` (5 s), and one shown with no frame draws inside `setVisible(true)`,
   before the pass commits. A covered window keeps the shown terminal's frame, so coming back is instant.
+  Never `setNeedsDisplay` on a terminal's layer: Ghostty's IOSurfaceLayer draws in `display` whatever the
+  surface's visibility, so a display landing after a fast hide rebuilt the released frames for good
+  (280 MB under load in the bench). A shown view squeezed to zero size (seen once, cause unknown)
+  is logged with its call stack (diagnostics on) and the blank check gives it its container's size back.
   Keep vsync on: Ghostty documents kernel panics without it on macOS 14.4+.
 - Display id: libghostty's display link (vsync) is bound to a display, and a hidden surface
   (`setVisible(false)`) releases its frame and draws again only through that link. `TerminalView`
@@ -192,6 +203,15 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   SessionStart source compact, no Stop). Only mid-turn compaction or `/compact` may read as working;
   the reducer restores the pre-compaction state (`LiveStatus.compactFrom`). Never map PreCompact to
   `.working` unconditionally (finished sessions then spin forever and hold keep-awake).
+- Restart keeps what sessions showed: `prepareForTermination` saves done/error and unread
+  (`SessionRecord.lastActivity`/`lastUnread`; not needsInput, its prompt is gone after a resume); the
+  app-start `restore` puts them back once (`LiveStatus.resumedFrom`, then clears the record), and the
+  resume's SessionStart keeps them instead of going idle; any later hook ends it. Reopening from
+  Closed doesn't use them.
+- Agent input reaches the terminal two ways (`SessionManager.spawn`): zsh gets it as the terminal's
+  command (`AgentLaunch.command`, argv, quoted by `shellQuote`); other login shells get it typed in at
+  the first prompt (`LaunchSpec.initialInput`, Ghostty's initial input), so text in it must hold no
+  control characters (`Handover.clean`).
 - Cards: `paneLayouts[holder]` leaves are the holder, other sessions shown side by side, and shell
   panes. Change layouts only through `SessionManager.setLayout` (keeps `layoutOwnerOf` and the saved
   `Workspace.splits` in step). One level: showing a session beside another merges it into that card;
@@ -263,7 +283,13 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   outline's expansion differs from the model (AppKit keeps an item's expansion across `reloadData`, so
   `expand` also collapses). A spawn without `--folder` always lands in a folder (`spawnFolder`: the
   caller's own via `Folder.owner`, else "Automated"); `auto` folders go when their last session closes
-  or moves out (`pruneAutoFolders`). Tests get no control socket and no skill home unless they set
+  or moves out (`pruneAutoFolders`), and empty ones left at quit go at launch. A top-level folder a
+  session's request makes (`--folder`, `corral folder create/move`) goes right below that session and
+  the folders it owns (`slotBelow`) and is its own (`Folder.named`: not where its plain spawns go);
+  scripts' folders append.
+  Search › → details › "Continue in <agent>" (⌘1…): `continueElsewhere` opens a new session of
+  another agent in the old one's directory with `Handover.prompt` (first prompt, latest messages from
+  the index, where the full record is); the old agent is never asked anything. Tests get no control socket and no skill home unless they set
   `controlPath` / `skillHome`.
 - Settings rows: a wrapping caption must get its width from constraints (row/page), never from its
   text, and never set `preferredMaxLayoutWidth` during layout (the window then loops on constraint

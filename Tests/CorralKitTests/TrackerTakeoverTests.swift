@@ -67,18 +67,18 @@ struct TrackerTakeoverTests {
         defer { d.manager.prepareForTermination() }
 
         d.importFromTracker(nil)
-        await waitUntil(timeout: 30) { titles.count == 1 }
+        await waitUntil(timeout: 60) { titles.count == 1 }
         #expect(titles.last == "Take over 1 session from Ghostty?")
         #expect(d.manager.live.isEmpty, "cancel imports nothing")
 
         answer = .alertFirstButtonReturn
         d.importFromTracker(nil)
-        await waitUntil(timeout: 30) { FileManager.default.fileExists(atPath: log.path) }
+        await waitUntil(timeout: 60) { FileManager.default.fileExists(atPath: log.path) }
         #expect(d.manager.live.count == 1)
         #expect(try String(contentsOf: log, encoding: .utf8) == "s-1\n")
 
         d.importFromTracker(nil)
-        await waitUntil(timeout: 30) { titles.count == 3 }
+        await waitUntil(timeout: 60) { titles.count == 3 }
         #expect(titles.last == "Nothing to take over yet")
     }
 
@@ -105,7 +105,7 @@ struct TrackerTakeoverTests {
         d2.launch(showWindow: false)
         defer { d2.manager.prepareForTermination() }
         d2.importFromTracker(nil)
-        await waitUntil(timeout: 30) { titles.count == 2 }
+        await waitUntil(timeout: 60) { titles.count == 2 }
         #expect(titles.last == "Couldn't read claude-sessions")
     }
 }

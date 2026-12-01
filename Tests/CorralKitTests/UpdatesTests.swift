@@ -29,6 +29,7 @@ struct UpdatesTests {
     }
 
     @Test func menuOffersCheckForUpdatesOnlyWithAnUpdater() throws {
+        _ = NSApplication.shared  // buildMenu sets NSApp's menus
         let plain = AppDelegate(makeTerminals: { FakeFactory() }).buildMenu()
         #expect(plain.items[0].submenu?.items.contains { $0.title == "Check for Updates…" } == false)
 

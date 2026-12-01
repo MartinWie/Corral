@@ -387,8 +387,10 @@ import Testing
                     io.env = [:]
                     io.cwd = f.dir.path
                     io.request = { ControlClient.request($0, path: path, timeout: $1) }
+                    io.stream = { ControlClient.stream($0, path: path, each: $1) }
                     io.launchApp = { false }
                     io.appRunning = { false }
+                    io.controlOn = { false }
                     let status = CorralCLI.run(args, io: io)
                     done.resume(returning: (status, out))
                 }
@@ -630,6 +632,81 @@ import Testing
         #expect(m.workspace.folders[own] == nil && m.workspace.folders[mine] != nil)
     }
 
+    /// `--folder` naming a folder that isn't there yet: it is made right below the session asking (and
+    /// is its own), not at the bottom of the sidebar; one inside a folder goes below that folder.
+    @Test func namedSpawnFoldersSitBelowTheirSession() throws {
+        let (f, boss, child) = try setup()
+        defer { f.cleanup() }
+        let m = f.manager!
+        let tail = m.newFolder(name: "Tail")
+        func spawn(_ folder: String, caller: UUID? = boss) -> UUID? {
+            var request: [String: Any] = ["cmd": "spawn", "agent": "claude", "cwd": f.dir.path, "folder": folder]
+            if let caller { request["caller"] = caller.uuidString }
+            return UUID(uuidString: (ask(f, request)["session"] as? [String: Any])?["id"] as? String ?? "")
+        }
+        let q = try #require(spawn("Quillby/Engine"))
+        let engine = try #require(m.workspace.parent(of: q) ?? nil)
+        let quillby = try #require(m.workspace.parent(of: engine) ?? nil)
+        let top = m.workspace.tree.map(\.id)
+        // Below the session and the folder it already has (the setup's spawn made one).
+        let own = try #require(m.workspace.parent(of: child) ?? nil)
+        #expect(top.firstIndex(of: own) == top.firstIndex(of: boss).map { $0 + 1 })
+        #expect(top.firstIndex(of: quillby) == top.firstIndex(of: own).map { $0 + 1 } && top.last == tail)
+        #expect(m.workspace.folders[quillby]?.owner == boss && m.workspace.folders[engine]?.owner == nil)
+        // A plain spawn afterwards still goes to the boss's agents folder, not the named one.
+        let plain = try #require(UUID(uuidString: (ask(f, ["cmd": "spawn", "agent": "claude", "cwd": f.dir.path,
+                                                         "caller": boss.uuidString])["session"] as? [String: Any])?["id"] as? String ?? ""))
+        #expect((m.workspace.parent(of: plain) ?? nil) == own)
+        // A caller inside a folder: the new top-level folder follows that folder.
+        let inner = m.newSession(agent: .claude, cwd: f.dir.path, folder: .some(tail), select: false)
+        m.launchReady(inner)
+        let n = try #require(spawn("Nested", caller: inner))
+        let nested = try #require(m.workspace.parent(of: n) ?? nil)
+        let after = m.workspace.tree.map(\.id)
+        #expect(after.firstIndex(of: nested) == after.firstIndex(of: tail).map { $0 + 1 })
+        // Scripts (no caller) still append.
+        let s = try #require(spawn("Scripted", caller: nil))
+        #expect(m.workspace.tree.last?.id == (m.workspace.parent(of: s) ?? nil))
+    }
+
+    /// An agent folder left empty at quit is gone at the next start; the user's own empty folders stay.
+    @Test func emptyAgentFoldersGoAtLaunch() throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        _ = f.manager.newFolder(name: "x · agents", auto: true)
+        let mine = f.manager.newFolder(name: "Mine")
+        f.manager.saveNow(wait: true)
+        f.manager.prepareForTermination()
+        f.makeManager()
+        #expect(f.manager.workspace.folders.values.map(\.name) == ["Mine"] && f.manager.workspace.folders[mine] != nil)
+    }
+
+    /// Search › details › Continue in: a new session of the other agent in the old one's directory,
+    /// started with the handover prompt; the result's own agent isn't offered.
+    @Test func aSearchResultContinuesInAnotherAgent() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let hit = SearchHit(key: "opencode:ses_1", agent: .opencode, sessionId: "ses_1", cwd: f.dir.path, title: "Lag hunt",
+                            updated: nil, snippets: [])
+        #expect(f.manager.continuationAgents(for: hit) == [.claude, .pi])
+        var made: UUID?
+        f.manager.continueElsewhere(hit, in: .claude) { made = $0 }
+        await waitUntil(timeout: 30) { made != nil }
+        let id = try #require(made)
+        #expect(f.manager.workspace.sessions[id]?.agent == .claude && f.selected == id)
+        let input = try #require(f.terminal(id)?.launch.agentInput)
+        #expect(input.contains("This continues an earlier OpenCode session") && input.contains("OpenCode session ses_1 in"))
+        #expect(f.terminal(id)?.launch.cwd == f.dir.path)
+        let preview = SearchPreviewView(frame: .zero)
+        var chosen: AgentKind?
+        preview.onContinue = { chosen = $0 }
+        preview.show(hit, place: .outside, detail: nil, searched: false, continueIn: f.manager.continuationAgents(for: hit))
+        #expect(preview.continueButtons.map(\.title) == ["Continue in Claude Code", "Continue in PI"])
+        #expect(preview.continueButtons.map(\.keyEquivalent) == ["1", "2"])
+        preview.continueButtons[1].performClick(nil)
+        #expect(chosen == .pi)
+    }
+
     @Test func aSessionSteersOnlyWhatItStarted() throws {
         let (f, boss, child) = try setup()
         defer { f.cleanup() }
@@ -696,12 +773,15 @@ import Testing
         send(f, boss, "PermissionRequest", message: "Bash: ls", tool: "Bash")
         #expect(f.manager.workspace.sessions[boss]?.unreported == nil)
 
-        // Corral restarts: the child is resumed and sits idle.
+        // Corral restarts: the child is resumed and shows its end again (unread).
         f.manager.saveNow(wait: true)
         f.manager.prepareForTermination()
         f.makeManager()
         f.manager.start()
-        #expect(f.manager.controlState(child) != "done" && f.manager.workspace.sessions[child]?.unreported == "done")
+        #expect(f.manager.controlState(child) == "done" && f.manager.workspace.sessions[child]?.unreported == "done")
+        #expect(f.manager.status(child)?.unread == true)
+        // Used once: a crash later doesn't bring it back.
+        #expect(f.manager.workspace.sessions[child]?.lastActivity == nil)
         f.transcripts(try #require(f.manager.workspace.sessions[child]?.agentSessionId))
         var answers: [[String: Any]] = []
         f.manager.handleControl(["cmd": "wait", "ids": [child.uuidString]]) { answers.append($0) }

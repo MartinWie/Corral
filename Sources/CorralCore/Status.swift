@@ -28,6 +28,9 @@ public struct LiveStatus: Equatable, Sendable {
     /// Activity before a compaction that started between turns (Claude's idle compaction, `/compact`):
     /// the compaction's SessionStart returns to it, as no Stop follows.
     public var compactFrom: Activity?
+    /// A restored session's state from before the restart (`SessionRecord.lastActivity`): the resume's
+    /// SessionStart keeps it instead of going idle; anything else the agent does ends it.
+    public var resumedFrom: Activity?
 
     public init() {}
 }
@@ -271,6 +274,7 @@ public enum StatusReducer {
         if let t = e.title, !t.isEmpty { s.title = t }
         let compactFrom = s.compactFrom
         if e.event != "PreCompact" { s.compactFrom = nil }
+        if e.event != "SessionStart" { s.resumedFrom = nil }
 
         switch (e.agent, e.event) {
         // Claude Code
@@ -279,10 +283,14 @@ public enum StatusReducer {
                 // Inside a turn the agent keeps working; a compaction between turns goes back to
                 // what the session showed before (done, idle, waiting), unread kept.
                 if let compactFrom { s.activity = compactFrom }
+            } else if e.source == "resume", let resumed = s.resumedFrom {
+                s.activity = resumed
+                s.detail = nil
             } else {
                 s.activity = .idle
                 s.detail = nil
             }
+            s.resumedFrom = nil
         case (.claude, "PreCompact"):
             if e.trigger == "manual" {
                 // `/compact` runs between turns (typed during one, it waits for the turn to end), so

@@ -163,35 +163,19 @@ struct BackgroundCommandTests {
         #expect(f.manager.live[id]?.status.activity == .working && f.manager.live[id]?.status.detail == StatusReducer.backgroundDetail)
     }
 
-    /// End Job: attached sessions close, then `claude stop` and `claude rm`; rm's refusal reaches the user.
-    @Test func endingAJobStopsAndRemovesIt() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("end-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let log = dir.appendingPathComponent("log"), refuse = dir.appendingPathComponent("refuse")
-        let bin = dir.appendingPathComponent("claude")
-        try """
-        #!/bin/sh
-        echo "$*" >> '\(log.path)'
-        [ "$1" = agents ] && echo '[]'
-        [ "$1" = rm ] && [ -f '\(refuse.path)' ] && { echo "j1 has unpushed commits"; exit 1; }
-        exit 0
-        """.write(to: bin, atomically: true, encoding: .utf8)
-        chmod(bin.path, 0o755)
-        let f = Fixture { $0.claudeBinary = bin.path }
+    /// End Job: attached sessions (also ones still waiting to restore) close at once and the job leaves
+    /// the list while Claude removes it (`BackgroundAgents.end`, tested in CorralCore).
+    @Test func endingAJobClosesItsSessionsAndHidesIt() throws {
+        let f = fixture(Fake())
         defer { f.cleanup() }
         let job = BackgroundAgent(id: "j1", sessionId: "s", name: "Job", cwd: f.dir.path, state: "working")
-        f.manager.applyBackground([job])
+        let other = BackgroundAgent(id: "j2", sessionId: "s2", name: "Other", cwd: f.dir.path, state: "working")
+        f.manager.applyBackground([job, other])
         f.manager.attach(job)
         let id = try #require(f.selected)
         f.manager.endBackgroundJob("j1")
-        #expect(f.manager.live[id] == nil)
-        await waitUntil { ((try? String(contentsOf: log, encoding: .utf8)) ?? "").contains("rm j1") }
-        #expect(try String(contentsOf: log, encoding: .utf8).contains("stop j1\nrm j1"))
-        try Data().write(to: refuse)
-        f.manager.endBackgroundJob("j1")
-        await waitUntil { !f.effects.alerts.isEmpty }
-        #expect(f.effects.alerts.last == "Couldn't remove the background job")
+        #expect(f.manager.live[id] == nil && f.manager.workspace.sessions[id]?.closedAt != nil)
+        #expect(f.manager.unattachedBackground.map(\.id) == ["j2"] && f.manager.endingJobs == ["j1"])
     }
 
     @Test func aBackgroundJobsScriptsKeepItWorkingAfterItsTurn() throws {

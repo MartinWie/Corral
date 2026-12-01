@@ -249,6 +249,11 @@ final class SessionManager: TerminalActionHandler {
         // Closed sessions whose conversation doesn't exist ("No conversation found") can't be resumed.
         let transcripts = Self.claudeTranscripts(root: env.roots.claudeProjects)
         for r in workspace.closedSessions where missingTranscript(r, claude: transcripts) { workspace.forget(r.id) }
+        // Agent folders left empty (the app quit between a close and its prune).
+        while let empty = workspace.folders.values.first(where: { $0.auto == true && workspace.contains($0.id)
+            && workspace.children(of: $0.id).isEmpty }) {
+            workspace.deleteFolder(empty.id)
+        }
     }
 
     deinit {
@@ -518,7 +523,10 @@ final class SessionManager: TerminalActionHandler {
         var added: Set<SearchIndex.Source> = []
         for (path, handler) in wanted where watchers[path] == nil {
             guard FileManager.default.fileExists(atPath: path) else { continue }
-            watchers[path] = FSWatcher(paths: [path], latency: 2, handler: handler)
+            watchers[path] = FSWatcher(paths: [path], latency: 2) { [weak self] paths in
+                self?.watcherEvents += 1
+                handler(paths)
+            }
             if path == roots.claudeProjects.path { added.insert(.claude) }
             if path == ocDir { added.insert(.opencode) }
             if path == roots.piSessions.path { added.insert(.pi) }
@@ -527,6 +535,9 @@ final class SessionManager: TerminalActionHandler {
     }
 
     var watchedPaths: Set<String> { Set(watchers.keys) }
+    /// File-watch batches handled (the bench requires none while idle: a watcher set off by Corral's
+    /// own reads loops forever, as the OpenCode one did on its database's -shm).
+    private(set) var watcherEvents = 0
 
     /// A socket path another process removed or took over (an old bench run did) is bound again when
     /// Corral becomes active; until then hooks or `corral` can't reach it.
@@ -554,9 +565,20 @@ final class SessionManager: TerminalActionHandler {
     func prepareForTermination() {
         terminating = true
         updateKeepAwake()
-        for (id, ls) in live { syncRecord(id, from: ls.status) }
+        for (id, ls) in live {
+            syncRecord(id, from: ls.status)
+            rememberState(id, ls.status)
+        }
         saveNow(wait: true)
         eventServer?.stop()
+    }
+
+    /// Finished, failed or waiting (and whether looked at) survives a restart: shown again once restored.
+    private func rememberState(_ id: UUID, _ s: LiveStatus) {
+        // Not needsInput: the question or permission prompt is gone once the session resumes.
+        let kept: Set<Activity> = [.done, .error]
+        workspace.sessions[id]?.lastActivity = s.agent != .shell && kept.contains(s.activity) ? s.activity : nil
+        workspace.sessions[id]?.lastUnread = s.unread ? true : nil
     }
 
     // MARK: Session lifecycle
@@ -719,7 +741,19 @@ final class SessionManager: TerminalActionHandler {
         pendingRestore.removeAll { $0 == id }
         guard live[id] == nil, let record = workspace.sessions[id], record.closedAt == nil else { return }
         let (input, resuming) = relaunch(record, input: record.restoreInput)
-        spawn(record, input: input, resuming: resuming)
+        let ls = spawn(record, input: input, resuming: resuming)
+        // What it showed when Corral quit (finished, failed, waiting), until it does something new.
+        if resuming, let last = record.lastActivity {
+            ls.status.activity = last
+            ls.status.resumedFrom = last
+            ls.status.unread = record.lastUnread == true
+        }
+        // Used once: a crash later must not bring back this quit's state (a clean quit saves anew).
+        if record.lastActivity != nil || record.lastUnread != nil {
+            workspace.sessions[id]?.lastActivity = nil
+            workspace.sessions[id]?.lastUnread = nil
+            scheduleSave()
+        }
         // Into the window now (hidden, at its real size): replaying at a default size would redraw
         // the whole transcript again when it is first shown.
         emit(.structure)
@@ -986,6 +1020,23 @@ final class SessionManager: TerminalActionHandler {
                    input: hit.agent.resumeCommand(sessionId: hit.sessionId), agentSessionId: hit.sessionId)
     }
 
+    /// Search › details › Continue in: a new `agent` session in the old one's directory, opened with
+    /// what the index knows about it (how it began, its latest messages, where its record is).
+    func continueElsewhere(_ hit: SearchHit, in agent: AgentKind, done: ((UUID) -> Void)? = nil) {
+        index.handover(for: hit, roots: env.roots) { [weak self] handover in
+            guard let self else { return }
+            let cwd = hit.cwd.isEmpty || !FileManager.default.fileExists(atPath: hit.cwd) ? nil : hit.cwd
+            let title = hit.title.isEmpty ? "" : "\(hit.title) (from \(hit.agent.displayName))"
+            let id = self.newSession(agent: agent, cwd: cwd, title: title, prompt: handover.prompt(for: hit))
+            done?(id)
+        }
+    }
+
+    /// Agents a search result can be continued in: the installed ones other than its own.
+    func continuationAgents(for hit: SearchHit) -> [AgentKind] {
+        [AgentKind.claude, .opencode, .pi].filter { $0 != hit.agent && installedAgents.contains($0) }
+    }
+
     /// Background › End Job: sessions attached to it close, then Claude stops it and takes it off its
     /// list (the conversation stays). Claude's refusal (unsaved work in its worktree) is shown as is.
     func endBackgroundJob(_ job: String) {
@@ -1032,10 +1083,11 @@ final class SessionManager: TerminalActionHandler {
 
     @discardableResult
     func newFolder(name: String = "New Folder", in parent: UUID? = nil, at index: Int? = nil, directory: String? = nil,
-                   auto: Bool = false, owner: UUID? = nil) -> UUID {
+                   auto: Bool = false, owner: UUID? = nil, named: Bool = false) -> UUID {
         var folder = Folder(name: name, directory: directory)
         if auto { folder.auto = true }
         folder.owner = owner
+        if named { folder.named = true }
         workspace.addFolder(folder, in: parent, at: index)
         emit(.structure)
         scheduleSave()

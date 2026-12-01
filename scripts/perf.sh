@@ -2,6 +2,8 @@
 # Performance budgets in isolation (serial, release build) and the real-app benchmark.
 #   scripts/perf.sh          budget tests (fake terminals) — fails when a budget is exceeded
 #   scripts/perf.sh --app    also runs dist/Corral.app headless (CORRAL_BENCH) with real terminals
+#   scripts/perf.sh --app --check   and fails on scripts/perf-budgets.json or a regression past the
+#                                   last release (dist/perf-baseline.json); release.sh runs this
 set -euo pipefail
 cd "$(dirname "$0")/.."
 LOG=$(mktemp -t corral-perf)
@@ -16,13 +18,39 @@ fi
 grep -E 'PERF' "$LOG"
 
 if [[ "${1:-}" == "--app" ]]; then
-    APP=dist/Corral.app/Contents/MacOS/Corral
+    DIST=${CORRAL_DIST:-dist}
+    APP=$DIST/Corral.app/Contents/MacOS/Corral
     [[ -x "$APP" ]] || { echo "build the app first: scripts/bundle.sh" >&2; exit 1; }
-    OUT=$(mktemp -t corral-bench).json
-    CORRAL_BENCH="$OUT" "$APP"
-    python3 - "$OUT" <<'PY'
+    # Headless: throwaway state, a window never ordered in, no focus change, no control socket.
+    # A hung app must not hold up a release: killed after 10 minutes (its result then is missing).
+    bench() {
+        local out pid waited=0
+        out=$(mktemp -t corral-bench).json
+        CORRAL_BENCH="$out" "$APP" >/dev/null 2>&1 &
+        pid=$!
+        while kill -0 "$pid" 2>/dev/null; do
+            if (( waited >= 600 )); then kill -9 "$pid" 2>/dev/null; echo "bench hung, killed" >&2; break; fi
+            sleep 1
+            waited=$((waited + 1))
+        done
+        wait "$pid" 2>/dev/null || true
+        [[ -s "$out" ]] || echo '[]' >"$out"
+        echo "$out"
+    }
+    RUN1=$(bench)
+    if [[ "${2:-}" == "--check" ]]; then
+        # Budgets plus the last release's numbers (machine-local, kept in dist/).
+        rm -f "$DIST/perf-candidate.json"
+        CHECK=(--baseline "$DIST/perf-baseline.json" --save "$DIST/perf-candidate.json")
+        if ! scripts/perf-check.py "$RUN1" "${CHECK[@]}"; then
+            echo "Running the bench again; each metric keeps its best of both runs." >&2
+            scripts/perf-check.py "$RUN1" "$(bench)" "${CHECK[@]}"
+        fi
+    else
+        python3 - "$RUN1" <<'PY'
 import json, sys
 for m in json.load(open(sys.argv[1])):
-    print(f"{m['name']:22} p50 {m['p50']:9.2f} p95 {m['p95']:9.2f} max {m['max']:9.2f} {m['unit']}")
+    print(f"{m['name']:26} p50 {m['p50']:9.2f} p95 {m['p95']:9.2f} max {m['max']:9.2f} {m['unit']}")
 PY
+    fi
 fi

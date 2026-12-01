@@ -162,6 +162,10 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     /// How the session ended a turn ("done", "error", "exited") while nobody waited for it with
     /// `corral wait`: reported by the next wait, also after a restart.
     public var unreported: String?
+    /// What the session showed when Corral quit (finished, failed or waiting, and not yet looked at):
+    /// shown again after the restart until the session does something new.
+    public var lastActivity: Activity?
+    public var lastUnread: Bool?
     /// True while the agent process was running; decides whether restore resumes it.
     public var agentRunning: Bool
     public var createdAt: Date
@@ -247,6 +251,9 @@ public struct Folder: Codable, Identifiable, Equatable, Sendable {
     public var auto: Bool?
     /// The session whose `corral spawn`s go here when they name no folder.
     public var owner: UUID?
+    /// A folder `--folder` named for its owner: theirs (placed below them), but not where their
+    /// spawns without a folder go (`spawnFolder`).
+    public var named: Bool?
 
     public init(id: UUID = UUID(), name: String, expanded: Bool = true, directory: String? = nil) {
         self.id = id

@@ -212,8 +212,7 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
     /// program prints nothing (an idle agent, a background command), and the hidden surface gave up
     /// its old frame: a blank pane. So draw synchronously (presented on the spot) once layout settled,
     /// again once the render thread caught up with output from while hidden, and twice more for a
-    /// screen that is still coming back; each also asks Core Animation to draw the layer (Ghostty's
-    /// IOSurfaceLayer draws in `display`).
+    /// screen that is still coming back.
     private func scheduleShowDraws(check: Bool = true) {
         let gen = showGen
         for delay in [0.0, 0.25, 1, 3] {
@@ -241,8 +240,10 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
             skipped = reason
             return false
         }
+        // Presents on the spot. No `setNeedsDisplay`: Core Animation would draw the layer again at the
+        // end of this pass, and Ghostty's layer draws whatever its terminal's visibility; hidden by
+        // then (switching fast), it rebuilt the frames hiding had released and kept them.
         ghostty_surface_draw(surface)
-        layer?.setNeedsDisplay()
         draws += 1
         lastDraw = Date()
         return true
@@ -271,6 +272,7 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
         guard shown, window != nil else { return [] }
         var problems: [String] = []
         if isHiddenOrHasHiddenAncestor { problems.append("view hidden") }
+        if bounds.width <= 0 || bounds.height <= 0 { problems.append("zero size view") }
         guard let layer else { return problems + ["no layer"] }
         if String(describing: type(of: layer)) != "IOSurfaceLayer" { problems.append("layer \(type(of: layer))") }
         if layer.isHidden { problems.append("layer hidden") }
@@ -308,6 +310,13 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
         let problems = renderProblems()
         guard !problems.isEmpty else { return }
         healed = true
+        // Zero size inside a plain container (not a split, which sizes its panes): take its size back.
+        if bounds.width <= 0 || bounds.height <= 0, let host = superview, !(host is NSSplitView),
+           host.bounds.width > 0, host.bounds.height > 0 {
+            translatesAutoresizingMaskIntoConstraints = true
+            autoresizingMask = [.width, .height]
+            frame = host.bounds
+        }
         if runtime?.actionHandler?.diagnostics == true {
             NSLog("Corral render: %@ blank (%@), redrawing", sessionId.uuidString, problems.joined(separator: ", "))
         }
@@ -328,6 +337,10 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
         if let lastDraw { r["last_draw_seconds_ago"] = Int(-lastDraw.timeIntervalSinceNow) }
         if let skipped { r["last_skip"] = skipped }
         r["view"] = "\(Int(bounds.width))x\(Int(bounds.height)) hidden=\(isHidden) hidden_ancestor=\(isHiddenOrHasHiddenAncestor)"
+            + " autoresizing=\(autoresizingMask.rawValue) translates=\(translatesAutoresizingMaskIntoConstraints) constraints=\(constraints.count)"
+        if let host = superview {
+            r["superview"] = "\(type(of: host)) \(Int(host.bounds.width))x\(Int(host.bounds.height)) hidden=\(host.isHidden)"
+        }
         if let window {
             r["window"] = "visible=\(window.isVisible) occluded=\(!window.occlusionState.contains(.visible)) key=\(window.isKeyWindow) scale=\(window.backingScaleFactor)"
         }
@@ -364,6 +377,14 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
     override var isFlipped: Bool { false }
 
     override func setFrameSize(_ newSize: NSSize) {
+        // A shown terminal squeezed to nothing shows a blank pane (seen once: shrunk right after every
+        // show, cause unknown). With diagnostics on, Console gets who did it.
+        if shown, newSize.width <= 0 || newSize.height <= 0, frame.width > 0,
+           runtime?.actionHandler?.diagnostics == true {
+            NSLog("Corral render: %@ view set to %@ while shown (superview %@), from:\n%@", sessionId.uuidString,
+                  NSStringFromSize(newSize), superview.map { "\(type(of: $0)) \(NSStringFromSize($0.bounds.size))" } ?? "none",
+                  Thread.callStackSymbols.prefix(14).joined(separator: "\n"))
+        }
         super.setFrameSize(newSize)
         contentSize = newSize
         updateSurfaceSize()

@@ -17,6 +17,28 @@ struct CompactionAndNeedTests {
         return s
     }
 
+    /// After a restart a restored session shows what it showed at quit: the resume's SessionStart
+    /// keeps it, anything the agent does next ends it; a plain start still goes idle.
+    @Test func aRestoredStateOutlivesTheResume() {
+        var s = LiveStatus()
+        s.agent = .claude
+        s.activity = .done
+        s.unread = true
+        s.resumedFrom = .done
+        StatusReducer.reduce(&s, claude("SessionStart", source: "resume"), focused: false)
+        #expect(s.activity == .done && s.unread && s.resumedFrom == nil)
+        StatusReducer.reduce(&s, claude("UserPromptSubmit"), focused: true)
+        #expect(s.activity == .working && s.resumedFrom == nil)
+        StatusReducer.reduce(&s, claude("SessionStart", source: "resume"), focused: false)
+        #expect(s.activity == .idle)
+        var failed = LiveStatus()
+        failed.agent = .claude
+        failed.activity = .error
+        failed.resumedFrom = .error
+        StatusReducer.reduce(&failed, claude("SessionStart", source: "startup"), focused: false)
+        #expect(failed.activity == .idle)
+    }
+
     @Test func idleCompactionLeavesAFinishedSessionFinished() {
         // Claude compacts an idle session ~55 min after its turn; no Stop follows.
         for trigger in ["auto", "idle", nil] as [String?] {

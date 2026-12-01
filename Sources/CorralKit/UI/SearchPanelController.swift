@@ -660,17 +660,28 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
         let query = trimmedQuery
         previewGeneration += 1
         let gen = previewGeneration
-        preview.show(hit, place: place, detail: nil, searched: searched)
+        let others = manager.continuationAgents(for: hit)
+        preview.onContinue = { [weak self] agent in self?.continueSelected(hit, in: agent) }
+        preview.show(hit, place: place, detail: nil, searched: searched, continueIn: others)
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.previewDelay) { [weak self] in
             guard let self, gen == self.previewGeneration, self.previewShown else { return }
             self.manager.index.detail(key: hit.key, query: query) { [weak self] detail in
                 guard let self, gen == self.previewGeneration, self.previewShown else { return }
-                self.preview.show(hit, place: place, detail: detail, searched: searched)
+                self.preview.show(hit, place: place, detail: detail, searched: searched, continueIn: others)
             }
         }
     }
 
     private func updateClearButton() { clearButton.isHidden = field.stringValue.isEmpty }
+
+    /// Details › Continue in: the panel closes and the new session opens with the handover.
+    func continueSelected(_ hit: SearchHit, in agent: AgentKind) {
+        invalidatePendingDismiss()
+        staggerPending = false
+        window?.orderOut(nil)
+        window?.alphaValue = 1
+        manager.continueElsewhere(hit, in: agent)
+    }
 
     @objc func openSelected() {
         let row = table.selectedRow
