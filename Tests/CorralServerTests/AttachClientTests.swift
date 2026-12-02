@@ -6,10 +6,13 @@ import Testing
 
 /// The built `corral-server`, as the app's terminal pane will run it.
 enum ServerBinary {
-    static var path: URL? {
+    static var path: URL? { named("corral-server") }
+
+    /// The newest build of a product (scripts/test.sh builds corral-server and corral-hook first).
+    static func named(_ name: String) -> URL? {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         return ["out/Products/Debug", "out/Products/Release", "debug", "release"]
-            .map { root.appendingPathComponent(".build/\($0)/corral-server") }
+            .map { root.appendingPathComponent(".build/\($0)/\(name)") }
             .filter { FileManager.default.isExecutableFile(atPath: $0.path) }
             .max { (mtime($0) ?? .distantPast) < (mtime($1) ?? .distantPast) }
     }

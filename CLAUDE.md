@@ -143,7 +143,15 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   keep them (until closed, also across quits) or `endServerSessions` (close there, resume in the app).
   Settings › Background sessions › Server shows its state (`hello`: sessions, memory) and restarts it (`quit`:
   sockets go first, then sessions; panes resume through `recoverServerPane`). Agent detection asks the server for the foreground pid (the pane's is
-  the attach client). The app starts the server detached (`ServerLauncher`, setsid, reaped by an exit
+  the attach client). For clients on another machine (remote servers, iOS): `corral-server stdio`
+  bridges stdin/stdout to the socket (starting a server if none answers); `spawn` with `terminal` has
+  the server build the session's environment (`TerminalEnvironment`, a port of Ghostty's: TERM and
+  TERMINFO next to `resources`, zsh/bash/fish integration with argv0 `-shell` logins, its hook socket
+  and corral-hook, CORRAL_SURFACE_ID = the session or its hooks are dropped; a command runs as given
+  through `/bin/sh -c` with the server's PATH, so clients wrap it in a login shell); `foreground`
+  adds the agent and Claude's background shells, `watch` pushes `gone {pid}`, `ls` lists directories;
+  `hello` reports os, home, shell and `features`. New abilities go in `features`: bumping
+  `ServerWire.version` makes the app close a running server's sessions. The app starts the server detached (`ServerLauncher`, setsid, reaped by an exit
   source), once per run if it fails (`serverStartFailed`); it quits 60 s after its last session and
   client. Same-uid is the socket's trust boundary (as tmux). Panes (⌘D) stay in the app.
   Private spec: ~/Documents/Dev/corral-private/server-spec.md (phases: SSH servers, iOS).

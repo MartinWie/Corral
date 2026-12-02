@@ -6,14 +6,20 @@ import Foundation
 /// app, and serves them over `ServerWire` to any number of clients. Everything runs on one serial queue.
 ///
 /// Control messages (`{"t": ..., "id": n}`, replies echo `id`):
-///   hello → hello {version, server, pid, instance, sessions}
+///   hello → hello {version, server, pid, instance, sessions, memory, os, home, shell, features}
 ///   list → list {version, instance, sessions: [{session, pid, cwd, command, cols, rows, alive}]}
 ///   spawn {path, args, env, cwd, cols, rows, session?} → spawned {session, pid}
+///   spawn {terminal: {features?, version?}, command?, env?, cwd, cols, rows, session?}: the server sets up
+///   the terminal environment itself (`TerminalEnvironment`; `env` adds to it; CORRAL_SURFACE_ID is the
+///   session, so its hooks arrive), for clients on another machine; no command runs the login shell
 ///   attach {session} → attached, then output frames: a snapshot (reset + scrollback + screen), then live
 ///   detach {session} · resize {session, cols, rows} · text {session} → text {text}
 ///   close {session | sessions} → closing: the sessions leave at once (their ids can start again), their
 ///   processes end
-///   foreground {session} → foreground {pid} (the terminal's foreground process group)
+///   foreground {session, background?} → foreground {pid, agent?, background?}: the terminal's foreground
+///   process group, the agent it is, Claude's background shells under it (asked for)
+///   watch {pids} → watching, then gone {pid} once each has ended
+///   ls {path, hidden?} → ls {path, home, dirs, truncated?}: the directories in path (relative to home)
 ///   subscribe → subscribed, then the hooks held so far (hook {line, held}) and every new one (hook {line})
 ///   unsubscribe → unsubscribed: hooks are held again (the app quitting); every hook sent before comes first
 ///   quit → quitting: ends every session and the server (Settings › Restart)
@@ -58,6 +64,29 @@ public final class SessionServer {
     private var idleWork: DispatchWorkItem?
     /// Runs when the server goes (idle, or `quit`).
     public var onExit: () -> Void = { exit(0) }
+    /// Ghostty's resources folder (shell integration; its terminfo next to it), for `spawn` with
+    /// `terminal`; nil: TERM falls back to xterm-256color.
+    public var resources: String?
+    /// corral-hook next to the server: CORRAL_HOOK for sessions it sets up.
+    public var hookBinary: String?
+    public var loginShell = SessionServer.userShell()
+    /// What sessions it sets up start from (the server's own).
+    public var environment = ProcessInfo.processInfo.environment
+    public var home = NSHomeDirectory()
+    /// LANG for sessions it sets up when its own environment has none (an SSH login often doesn't).
+    public lazy var locale: String? = SessionServer.systemLocale()
+    /// What this server does beyond the first protocol (`hello`), for clients that need it.
+    static let features = ["terminal", "watch", "ls"]
+    static let maxListing = 5000
+    /// One listing at a time: a hung mount holds this queue, not a thread per request.
+    private let listing = DispatchQueue(label: "corral.server.ls")
+#if os(macOS)
+    static let os = "darwin"
+    static let isDarwin = true
+#else
+    static let os = "linux"
+    static let isDarwin = false
+#endif
 
     public init(path: String, hookPath: String? = nil) {
         self.path = path
@@ -166,7 +195,8 @@ public final class SessionServer {
         switch m["t"] as? String {
         case "hello":
             reply(["t": "hello", "version": ServerWire.version, "server": "corral-server", "pid": Int(getpid()),
-                   "instance": instance, "sessions": sessions.count, "memory": Self.footprintMB()])
+                   "instance": instance, "sessions": sessions.count, "memory": Self.footprintMB(), "os": Self.os,
+                   "home": home, "shell": loginShell, "features": Self.features])
         case "subscribe":
             client.subscribed = true
             reply(["t": "subscribed"])
@@ -194,17 +224,22 @@ public final class SessionServer {
             reply(["t": "list", "version": ServerWire.version, "instance": instance,
                    "sessions": sessions.values.sorted { $0.started < $1.started }.map(\.info)])
         case "spawn":
-            guard let path = m["path"] as? String, !path.isEmpty else { return fail("spawn needs a path") }
-            let args = m["args"] as? [String] ?? []
-            let env = m["env"] as? [String: String] ?? [:]
-            let cwd = m["cwd"] as? String ?? NSHomeDirectory()
-            let cols = UInt16(clamping: m["cols"] as? Int ?? 80), rows = UInt16(clamping: m["rows"] as? Int ?? 24)
             let sid = session ?? UUID()
             guard sessions[sid] == nil else {
                 return reply(["t": "error", "code": "exists", "error": "session \(sid.uuidString) exists"])
             }
+            var cwd = TerminalEnvironment.resolve(m["cwd"] as? String ?? home, home: home)
+            let launch: TerminalEnvironment.Launch
+            if let terminal = m["terminal"] as? [String: Any] {
+                (launch, cwd) = terminalLaunch(m, terminal: terminal, session: sid, cwd: cwd)
+            } else {
+                guard let path = m["path"] as? String, !path.isEmpty else { return fail("spawn needs a path") }
+                launch = .init(path: path, args: m["args"] as? [String] ?? [], env: m["env"] as? [String: String] ?? [:])
+            }
+            let cols = UInt16(clamping: m["cols"] as? Int ?? 80), rows = UInt16(clamping: m["rows"] as? Int ?? 24)
             do {
-                let s = try Session(id: sid, path: path, args: args, env: env, cwd: cwd, cols: cols, rows: rows, queue: queue)
+                let s = try Session(id: sid, path: launch.path, argv0: launch.argv0, args: launch.args, env: launch.env,
+                                    cwd: cwd, cols: cols, rows: rows, queue: queue)
                 s.onOutput = { [weak self, weak s] data, seq in
                     guard let self, let s else { return }
                     let frame = ServerWire.output(session: s.id, seq: seq, bytes: data)
@@ -258,10 +293,61 @@ public final class SessionServer {
             // The app's agent detection reads the terminal's foreground process: its own pane's is the
             // attach client.
             guard let session, let s = sessions[session] else { return fail("no session") }
-            reply(["t": "foreground", "pid": Int(s.foregroundPid)])
+            let pid = s.foregroundPid
+            var answer: [String: Any] = ["t": "foreground", "pid": Int(pid)]
+            // A client on another machine can't look at this one's processes.
+            if pid > 0, let agent = ProcessInspector.agent(pid: pid) { answer["agent"] = agent.rawValue }
+            if pid > 0, m["background"] as? Bool == true {
+                answer["background"] = ProcessInspector.claudeBackgroundShells(agent: pid).map { Int($0) }
+            }
+            reply(answer)
+        case "watch":
+            reply(["t": "watching"])
+            for pid in (m["pids"] as? [Int] ?? []).compactMap(pid_t.init(exactly:)) where pid > 0 { client.watch(pid) }
+        case "ls":
+            let path = TerminalEnvironment.resolve(m["path"] as? String ?? "~", home: self.home)
+            let hidden = m["hidden"] as? Bool == true, home = self.home
+            // Off the queue that pumps the terminals: a slow mount mustn't stall them.
+            listing.async { [weak self, weak client] in
+                let fm = FileManager.default
+                let names = try? fm.contentsOfDirectory(atPath: path)
+                let dirs = (names ?? []).filter { name in
+                    var isDir: ObjCBool = false
+                    return (hidden || !name.hasPrefix(".")) && fm.fileExists(atPath: path + "/" + name, isDirectory: &isDir) && isDir.boolValue
+                }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+                self?.queue.async {
+                    guard let client else { return }
+                    var o: [String: Any] = names == nil
+                        ? ["t": "error", "error": "can't read \(path)"]
+                        : ["t": "ls", "path": path, "home": home, "dirs": Array(dirs.prefix(Self.maxListing)),
+                           "truncated": dirs.count > Self.maxListing]
+                    o["id"] = id
+                    client.send(ServerWire.json(o))
+                }
+            }
         default:
             fail("unknown message")
         }
+    }
+
+    /// A session set up here (`spawn` with `terminal`), and the directory it starts in (home when the
+    /// one asked for isn't there, as the app does).
+    private func terminalLaunch(_ m: [String: Any], terminal: [String: Any], session: UUID,
+                                cwd: String) -> (TerminalEnvironment.Launch, String) {
+        var isDir: ObjCBool = false
+        let dir = FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir) && isDir.boolValue ? cwd : home
+        var l = TerminalEnvironment.launch(
+            command: (m["command"] as? String).flatMap { $0.isEmpty ? nil : $0 }, shell: loginShell, base: environment,
+            resources: resources, features: terminal["features"] as? String, version: terminal["version"] as? String,
+            home: home, darwin: Self.isDarwin, locale: locale)
+        l.env[CorralCLI.sessionVariable] = session.uuidString
+        l.env.merge(m["env"] as? [String: String] ?? [:]) { $1 }
+        // Who the hooks are for: the server takes only its own sessions' (`hooked`).
+        l.env["CORRAL_SURFACE_ID"] = session.uuidString
+        l.env["CORRAL_SOCKET"] = hookPath
+        l.env["CORRAL_HOOK"] = hookBinary
+        l.env["PWD"] = dir
+        return (l, dir)
     }
 
     /// Gone at once, so the same id can start again (undo close) while its process still ends.
@@ -346,6 +432,19 @@ public final class SessionServer {
         return ServerWire.json(m)
     }
 
+    /// The system's language as a LANG this Mac has (Ghostty's `ensureLocale`); elsewhere none.
+    static func systemLocale() -> String? {
+        guard isDarwin else { return nil }
+        let id = Locale.current.identifier.split(separator: "@").first.map(String.init) ?? ""
+        let candidate = id + ".UTF-8"
+        return !id.isEmpty && FileManager.default.fileExists(atPath: "/usr/share/locale/" + candidate) ? candidate : "en_US.UTF-8"
+    }
+
+    static func userShell() -> String {
+        if let pw = getpwuid(getuid()), let shell = pw.pointee.pw_shell, shell.pointee != 0 { return String(cString: shell) }
+        return ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/sh"
+    }
+
     static func footprintMB() -> Double {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
@@ -407,15 +506,15 @@ final class Session {
         var description: String { String(cString: strerror(code)) }
     }
 
-    init(id: UUID, path: String, args: [String], env: [String: String], cwd: String, cols: UInt16, rows: UInt16,
-         queue: DispatchQueue) throws {
+    init(id: UUID, path: String, argv0: String? = nil, args: [String], env: [String: String], cwd: String,
+         cols: UInt16, rows: UInt16, queue: DispatchQueue) throws {
         guard let screen = VTScreen(cols: cols, rows: rows) else { throw SpawnError(code: ENOMEM) }
         self.id = id
         self.screen = screen
         self.cwd = cwd
         self.command = [path] + args
         self.queue = queue
-        let argv = ([path] + args).map { strdup($0) } + [nil]
+        let argv = ([argv0 ?? path] + args).map { strdup($0) } + [nil]
         let envp = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer { (argv + envp).forEach { free($0) } }
         var master: Int32 = -1, pid: pid_t = 0
@@ -575,6 +674,8 @@ final class Client {
     var onClose: () -> Void = {}
     private var open = true
     private let maxReplies: Int
+    /// Processes it asked about (`watch`), until they end or it goes.
+    private var watches: [pid_t: DispatchSourceProcess] = [:]
 
     init(fd: Int32, queue: DispatchQueue, maxBacklog: Int, maxReplies: Int) {
         self.fd = fd
@@ -716,9 +817,28 @@ final class Client {
         writeSource = nil
     }
 
+    /// Pushes gone {pid} once `pid` has ended, at once if it already has.
+    func watch(_ pid: pid_t) {
+        guard open, watches[pid] == nil else { return }
+        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
+        source.setEventHandler { [weak self] in self?.gone(pid) }
+        watches[pid] = source
+        source.resume()
+        // Gone before the source was armed: it never fires.
+        if kill(pid, 0) != 0, errno == ESRCH { gone(pid) }
+    }
+
+    private func gone(_ pid: pid_t) {
+        guard let source = watches.removeValue(forKey: pid) else { return }
+        source.cancel()
+        send(ServerWire.json(["t": "gone", "pid": Int(pid)]))
+    }
+
     func close() {
         guard open else { return }
         open = false
+        watches.values.forEach { $0.cancel() }
+        watches = [:]
         writeSource?.cancel()
         writeSource = nil
         readSource?.cancel()
