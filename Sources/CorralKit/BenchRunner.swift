@@ -151,7 +151,7 @@ final class BenchRunner {
                     self.measureAgentLaunch {
                         self.measureTabCompletion {
                             self.measureSplit {
-                                self.measureResumeReveal { self.measureServerMode { self.finish(completion) } }
+                                self.measureResumeReveal { self.finish(completion) }
                             }
                         }
                     }
@@ -163,14 +163,17 @@ final class BenchRunner {
     private func finish(_ completion: @escaping () -> Void) {
         measureClose()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            // Before the server pass: its sessions' churn adds ~25 MB here, which the last release lacks.
             self.record("memory_after_close", "MB", [Self.footprintMB()])
-            self.write()
-            // Throwaway state only: never touch a real state directory.
-            if self.manager.env.store.url.path.hasPrefix(Self.benchDirectory.path) {
-                self.manager.prepareForTermination()
-                try? FileManager.default.removeItem(at: Self.benchDirectory)
+            self.measureServerMode {
+                self.write()
+                // Throwaway state only: never touch a real state directory.
+                if self.manager.env.store.url.path.hasPrefix(Self.benchDirectory.path) {
+                    self.manager.prepareForTermination()
+                    try? FileManager.default.removeItem(at: Self.benchDirectory)
+                }
+                completion()
             }
-            completion()
         }
     }
 
