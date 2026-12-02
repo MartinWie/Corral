@@ -444,7 +444,7 @@ struct LaunchTests {
         #expect(w.container.launchCover.isHidden)
     }
 
-    @Test func coverEntranceIsTheSharedPageEntrance() throws {
+    @Test(.ownsGlobals) func coverEntranceIsTheSharedPageEntrance() throws {
         #expect(Motion.pageEntrance(full: true) == (rise: -8, duration: 0.22))
         // Reduce Motion: opacity only, 0.15 s (M2).
         #expect(Motion.pageEntrance(full: false) == (rise: 0, duration: 0.15))

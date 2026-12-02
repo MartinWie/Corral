@@ -373,7 +373,7 @@ struct ViewTests {
         #expect(card.button.attributedTitle.string == "Install Integrations…")
     }
 
-    @Test func animatedBranches() {
+    @Test(.ownsGlobals) func animatedBranches() {
         SidebarFX.forceAnimations = true
         defer { SidebarFX.forceAnimations = false }
         let f = FolderRowView(frame: NSRect(x: 0, y: 0, width: 240, height: 28))

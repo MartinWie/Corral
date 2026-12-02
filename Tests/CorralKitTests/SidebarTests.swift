@@ -305,7 +305,7 @@ struct SidebarTests {
         #expect(ids.firstIndex(of: a) == ids.firstIndex(of: b).map { $0 + 1 })
     }
 
-    @Test(.answersSheets) func contextMenusAndActions() throws {
+    @Test(.ownsGlobals) func contextMenusAndActions() throws {
         let (f, s) = make()
         defer { f.cleanup() }
         var prompts: [String] = []
@@ -481,7 +481,7 @@ struct SidebarTests {
         #expect(s.outline.reloadCount == reloads)
     }
 
-    @Test func plannedOpsAnimateWithoutReload() {
+    @Test(.ownsGlobals) func plannedOpsAnimateWithoutReload() {
         let (f, s, w) = makeWindowed()
         defer { f.cleanup() }
         // Planned ops run only where they can animate.
@@ -537,7 +537,7 @@ struct SidebarTests {
         #expect(s.outline.reloadCount == reloads)
     }
 
-    @Test func singleMoveUsesMoveItem() {
+    @Test(.ownsGlobals) func singleMoveUsesMoveItem() {
         let (f, s, w) = makeWindowed()
         defer { f.cleanup() }
         // Planned ops run only where they can animate.
@@ -591,7 +591,7 @@ struct SidebarTests {
         #expect(shownItems(s) == expectedItems(s))
     }
 
-    @Test func wrongPlansFallBackToReload() {
+    @Test(.ownsGlobals) func wrongPlansFallBackToReload() {
         let (f, s, w) = makeWindowed()
         defer { f.cleanup() }
         // Planned ops run only where they can animate.
@@ -813,7 +813,7 @@ struct SidebarTests {
         #expect(cell(s, .closedHeader, as: SectionHeaderView.self)?.title.stringValue == "CLOSED")
     }
 
-    @Test func unchangedTreeUpdatesInPlace() {
+    @Test(.ownsGlobals) func unchangedTreeUpdatesInPlace() {
         let (f, s, w) = makeWindowed()
         defer { f.cleanup() }
         // Planned ops run only where they can animate.
@@ -845,7 +845,7 @@ struct SidebarTests {
         #expect(s.outline.reloadCount == reloads + 1)
     }
 
-    @Test func plannedOpsDropStaleHover() {
+    @Test(.ownsGlobals) func plannedOpsDropStaleHover() {
         let (f, s, w) = makeWindowed()
         defer { f.cleanup() }
         // Planned ops run only where they can animate.
@@ -1159,7 +1159,7 @@ struct SidebarTests {
 
     // MARK: Animated paths (forced: offscreen windows always report occluded)
 
-    @Test func animatedPathsRunHeadless() throws {
+    @Test(.ownsGlobals) func animatedPathsRunHeadless() throws {
         SidebarFX.forceAnimations = true
         defer { SidebarFX.forceAnimations = false }
         let defaults = UserDefaults.standard
@@ -1284,7 +1284,7 @@ struct SidebarTests {
 
     // MARK: Gallery (opt-in, offscreen)
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["CORRAL_SNAPSHOTS"] != nil))
+    @Test(.ownsGlobals, .enabled(if: ProcessInfo.processInfo.environment["CORRAL_SNAPSHOTS"] != nil))
     func gallery() throws {
         let out = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CORRAL_SNAPSHOTS"]!)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)

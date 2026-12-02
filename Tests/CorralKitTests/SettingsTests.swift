@@ -260,7 +260,7 @@ struct SettingsTests {
 
     /// Opt-in (CORRAL_SNAPSHOTS=<dir>): renders every Settings page offscreen as settings-<page>-{dark,light}.png.
     /// Synchronous on purpose: no other test can change the global theme between update and render.
-    @Test(.enabled(if: snapshotDir != nil)) func gallery() throws {
+    @Test(.ownsGlobals, .enabled(if: snapshotDir != nil)) func gallery() throws {
         let out = URL(fileURLWithPath: Self.snapshotDir!)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         let wasEnabled = Motion.enabled

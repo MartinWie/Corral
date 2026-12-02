@@ -109,7 +109,7 @@ struct AgentAvailabilityTests {
         #expect(tilesInGrid() == ["New Shell", "Claude Code", "OpenCode"])
     }
 
-    @Test(.answersSheets) func directoryDialogOffersOnlyInstalledAgents() {
+    @Test(.ownsGlobals) func directoryDialogOffersOnlyInstalledAgents() {
         let present = Present()
         let f = fixture(present)
         defer { f.cleanup() }
@@ -166,7 +166,7 @@ struct AgentAvailabilityTests {
     }
 
     /// Settings › Agents › Remove: asks, takes the hooks out, and the sidebar stops offering them.
-    @Test(.answersSheets) func removingHooksAsksAndStopsTheBanner() throws {
+    @Test(.ownsGlobals) func removingHooksAsksAndStopsTheBanner() throws {
         let present = Present()
         present.agents = [.claude, .opencode]
         let f = fixture(present)

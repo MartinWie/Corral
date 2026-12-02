@@ -248,7 +248,7 @@ struct ServerModeTests {
 
     /// Off with sessions still in the server: the user keeps them (they outlive quitting) or ends them,
     /// and they continue in the app.
-    @Test(.answersSheets) func turningOffAsksAboutRunningSessions() throws {
+    @Test(.ownsGlobals) func turningOffAsksAboutRunningSessions() throws {
         let server = FakeServer()
         let f = fixture(server)
         defer { f.cleanup() }
@@ -286,7 +286,7 @@ struct ServerModeTests {
     }
 
     /// On with sessions open in the app: they move to the server with a restart, offered right away.
-    @Test(.answersSheets) func turningOnOffersARestart() throws {
+    @Test(.ownsGlobals) func turningOnOffersARestart() throws {
         let server = FakeServer()
         let f = fixture(server)
         defer { f.cleanup() }
@@ -312,7 +312,7 @@ struct ServerModeTests {
     }
 
     /// Settings shows the server and restarts it (asking first while it has sessions).
-    @Test(.answersSheets) func settingsShowAndRestartTheServer() throws {
+    @Test(.ownsGlobals) func settingsShowAndRestartTheServer() throws {
         let server = FakeServer()
         let f = fixture(server)
         defer { f.cleanup() }

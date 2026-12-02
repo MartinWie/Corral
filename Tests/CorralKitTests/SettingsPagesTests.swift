@@ -51,7 +51,7 @@ struct SettingsPagesTests {
         #expect(plain.pane == .general)
     }
 
-    @Test func navSwitchesPagesAndEndsShortcutRecording() throws {
+    @Test(.ownsGlobals) func navSwitchesPagesAndEndsShortcutRecording() throws {
         let f = Fixture()
         defer { f.cleanup() }
         let (store, suite) = store()

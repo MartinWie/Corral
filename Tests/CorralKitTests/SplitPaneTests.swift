@@ -56,7 +56,7 @@ struct SplitPaneTests {
         #expect(m.focusedTerminal(id) === a.terminal)
     }
 
-    @Test(.answersSheets) func panesCloseByCommandExitAndWithTheirSession() async throws {
+    @Test(.ownsGlobals) func panesCloseByCommandExitAndWithTheirSession() async throws {
         let (f, w, id) = setup()
         defer { f.cleanup() }
         let m = f.manager!

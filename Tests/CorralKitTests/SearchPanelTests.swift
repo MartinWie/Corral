@@ -157,7 +157,7 @@ struct SearchPanelTests {
 
     /// The → slide, and new results dropping the details while it still runs: the list comes back
     /// (a late end of the slide once hid it again, leaving the panel blank).
-    @Test func detailsSlideAndDropMidway() async throws {
+    @Test(.ownsGlobals) func detailsSlideAndDropMidway() async throws {
         let f = Fixture(start: true)
         defer { f.cleanup() }
         let (enabled, visible) = (Motion.enabled, Motion.assumeVisible)
@@ -280,7 +280,7 @@ struct SearchPanelTests {
         #expect(p.status.stringValue == "Recent sessions")
     }
 
-    @Test func doubleEscapeClearsThenCloses() {
+    @Test(.ownsGlobals) func doubleEscapeClearsThenCloses() {
         let f = Fixture(start: true)
         defer { f.cleanup() }
         let p = SearchPanelController(manager: f.manager)
@@ -314,7 +314,7 @@ struct SearchPanelTests {
         #expect(p.presentation == before + 1)
     }
 
-    @Test func clickAwayAndAnimatedDismiss() async throws {
+    @Test(.ownsGlobals) func clickAwayAndAnimatedDismiss() async throws {
         let f = Fixture()
         defer { f.cleanup() }
         let p = SearchPanelController(manager: f.manager)
@@ -475,7 +475,7 @@ struct SearchPanelTests {
         #expect(p.table.selectedRow == -1)
     }
 
-    @Test func queryEditorAndSurfaceFollowTheTheme() {
+    @Test(.ownsGlobals) func queryEditorAndSurfaceFollowTheTheme() {
         let f = Fixture()
         defer { f.cleanup() }
         let p = SearchPanelController(manager: f.manager)
@@ -785,7 +785,7 @@ struct SearchPanelTests {
         NotificationCenter.default.post(name: NSView.boundsDidChangeNotification, object: p.table.enclosingScrollView?.contentView)
     }
 
-    @Test func presentAnimationsRespectMotion() {
+    @Test(.ownsGlobals) func presentAnimationsRespectMotion() {
         let f = Fixture()
         defer { f.cleanup() }
         let p = SearchPanelController(manager: f.manager)
@@ -921,7 +921,7 @@ struct SearchPanelTests {
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
     }
 
-    @Test(.enabled(if: snapshotDir != nil)) func gallery() throws {
+    @Test(.ownsGlobals, .enabled(if: snapshotDir != nil)) func gallery() throws {
         let out = URL(fileURLWithPath: Self.snapshotDir!)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         let was = Motion.enabled

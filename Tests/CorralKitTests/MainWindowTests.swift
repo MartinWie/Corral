@@ -491,7 +491,7 @@ struct MainWindowTests {
         #expect(a.countText.foregroundColor == Theme.tokens.status.needsInput.onFill.cgColor)
     }
 
-    @Test func attentionAnimationsFollowM19() {
+    @Test(.ownsGlobals) func attentionAnimationsFollowM19() {
         withMotion(reduced: false) {
             let a = AttentionToolbarView()
             // 0 → n: capsule pop + fade in, outline glyph fades out.
@@ -531,7 +531,7 @@ struct MainWindowTests {
         }
     }
 
-    @Test func attentionSkipsNoOpMotion() {
+    @Test(.ownsGlobals) func attentionSkipsNoOpMotion() {
         withMotion(reduced: false) {
             let a = AttentionToolbarView()
             a.applyCount(120, animate: false)
@@ -598,7 +598,7 @@ struct MainWindowTests {
         #expect((a.fillGlyph.contents as! CGImage).width == w)
     }
 
-    @Test func attentionReduceMotionFadesOnly() {
+    @Test(.ownsGlobals) func attentionReduceMotionFadesOnly() {
         withMotion(reduced: true) {
             let a = AttentionToolbarView()
             a.applyCount(1, animate: true)
@@ -721,7 +721,7 @@ struct MainWindowTests {
     }
 
     /// Opt-in visual check (CORRAL_SNAPSHOTS=<dir>): toolbar controls in every attention state, dark and light.
-    @Test(.enabled(if: SnapshotTests.dir != nil)) func toolbarGallery() throws {
+    @Test(.ownsGlobals, .enabled(if: SnapshotTests.dir != nil)) func toolbarGallery() throws {
         let out = URL(fileURLWithPath: SnapshotTests.dir!)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         Motion.enabled = false

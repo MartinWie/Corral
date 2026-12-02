@@ -94,8 +94,8 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   app). `SessionServerPerformanceTests` (CorralServerTests):
   spawn, keystroke round trip, throughput relative to a raw PTY (macOS PTYs cap it ~21 MB/s), snapshot
   at 10k lines, attach to first frame, memory per idle session, idle CPU; `ServerWirePerformanceTests`. Tests must never put UI on screen: sheets/panels go through
-  `Presenter`, never call `showWindow`/`present`. Tests that set its handlers use `@Test(.answersSheets)`:
-  the handlers are global and suites run in parallel.
+  `Presenter`, never call `showWindow`/`present`. Tests that set its handlers, `Motion` or `SidebarFX`
+  use `@Test(.ownsGlobals)`: they're global, suites run in parallel, and run-loop spins start other tests.
 
 ## Architecture rules
 

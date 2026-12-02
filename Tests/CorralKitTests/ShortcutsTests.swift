@@ -91,7 +91,7 @@ struct ShortcutsTests {
         #expect(ShortcutsView.popover(menu: menu).contentSize.width == 2 * ShortcutsView.columnWidth + 24 + 2 * ShortcutsView.inset)
     }
 
-    @Test(.answersSheets) func iconAndMenuOpenTheSheetNextToTheCounts() {
+    @Test(.ownsGlobals) func iconAndMenuOpenTheSheetNextToTheCounts() {
         let f = Fixture()
         defer { f.cleanup() }
         var shown: [(NSView, NSRectEdge)] = []

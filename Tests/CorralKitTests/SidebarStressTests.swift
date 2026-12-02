@@ -32,7 +32,7 @@ struct SidebarStressTests {
 
     /// With animations forced on, they stall here as they do in the field; the heal puts every row
     /// back. Synchronous: other main-actor tests must not run while the global switch is on.
-    @Test(arguments: [1, 2] as [UInt64])
+    @Test(.ownsGlobals, arguments: [1, 2] as [UInt64])
     func stalledAnimationsAreHealed(seed: UInt64) throws {
         let was = (SidebarFX.forceAnimations, Motion.enabled)
         SidebarFX.forceAnimations = true
@@ -175,7 +175,7 @@ struct SidebarStressTests {
 
     /// An open folder moves as a remove and an insert (with or without full motion): it stays open, and
     /// its children's rows get their own heights (moveItem left them with the replaced rows' heights).
-    @Test(arguments: [false, true])
+    @Test(.ownsGlobals, arguments: [false, true])
     func movedFolderKeepsItsExpansion(reduced: Bool) throws {
         let t = SidebarTests()
         let (f, s, w) = t.makeWindowed()
@@ -263,7 +263,7 @@ struct SidebarStressTests {
         #expect(m.workspace.selected == selected && s.outline.selectedRow == t.row(s, .session(selected)))
     }
 
-    @Test func nothingAnimatesWhileDisplaysSleep() {
+    @Test(.ownsGlobals) func nothingAnimatesWhileDisplaysSleep() {
         let v = NSView()
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 10, height: 10), styleMask: [.borderless], backing: .buffered, defer: true)
         w.isReleasedWhenClosed = false

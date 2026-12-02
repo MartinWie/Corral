@@ -4,7 +4,7 @@ import Testing
 @testable import CorralKit
 
 @MainActor
-@Suite(.serialized)
+@Suite(.serialized, .ownsGlobals)
 struct StatusIconTests {
     typealias Look = StatusIconView.Look
 
@@ -813,7 +813,7 @@ struct StatusIconSnapshotTests {
         return root
     }
 
-    @Test(.enabled(if: dir != nil)) func statusIconGallery() throws {
+    @Test(.ownsGlobals, .enabled(if: dir != nil)) func statusIconGallery() throws {
         let out = URL(fileURLWithPath: Self.dir!)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         let wasEnabled = Motion.enabled
@@ -849,7 +849,7 @@ struct StatusIconSnapshotTests {
 struct StatusIconPerformanceTests {
     nonisolated static let enforce = ProcessInfo.processInfo.environment["CORRAL_PERF"] != nil
 
-    @Test func applyStaysCheap() {
+    @Test(.ownsGlobals) func applyStaysCheap() {
         let (wasEnabled, wasReduced) = (Motion.enabled, Motion.reduced)
         Motion.enabled = true
         if Motion.reduced { Motion.setReduced(false) }

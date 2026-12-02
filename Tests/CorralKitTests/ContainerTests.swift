@@ -837,7 +837,7 @@ struct ContainerTests {
     }
 
     /// Opt-in visual review: CORRAL_SNAPSHOTS=<dir> renders the card pages offscreen.
-    @Test(.enabled(if: cardSnapshotDir != nil)) func cardGallery() throws {
+    @Test(.ownsGlobals, .enabled(if: cardSnapshotDir != nil)) func cardGallery() throws {
         let out = URL(fileURLWithPath: cardSnapshotDir!)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         Motion.enabled = false

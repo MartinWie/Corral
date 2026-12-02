@@ -408,7 +408,7 @@ struct ShortcutCustomizeTests {
     }
 
     /// Every animation path, in an invisible click-through window (Reduce Motion off, then on).
-    @Test func recorderAnimatesInAWindow() {
+    @Test(.ownsGlobals) func recorderAnimatesInAWindow() {
         let wasEnabled = Motion.enabled, wasReduced = Motion.reduced
         Motion.enabled = true
         Motion.assumeVisible = true
@@ -463,7 +463,7 @@ struct ShortcutCustomizeTests {
 
     // MARK: Window
 
-    @Test func pageListsEveryCommandAndFollowsTheStore() throws {
+    @Test(.ownsGlobals) func pageListsEveryCommandAndFollowsTheStore() throws {
         let s = Setup()
         defer { s.cleanup() }
         let c = ShortcutSettingsView(store: s.store)

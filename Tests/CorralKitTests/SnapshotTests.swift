@@ -83,7 +83,7 @@ struct SnapshotTests {
         }
     }
 
-    @Test(.enabled(if: dir != nil)) func mainWindow() throws {
+    @Test(.ownsGlobals, .enabled(if: dir != nil)) func mainWindow() throws {
         let out = URL(fileURLWithPath: Self.dir!)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         Motion.enabled = false

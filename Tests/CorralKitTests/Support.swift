@@ -255,9 +255,10 @@ func removeSuite(_ suite: String) {
     try? FileManager.default.removeItem(atPath: suite + ".plist")
 }
 
-/// Presenter's handlers are global and suites run in parallel, so a test that sets them while another
-/// awaits takes over its sheets. Tests that answer sheets take turns and put the handlers back after.
-struct AnswersSheets: TestTrait, SuiteTrait, TestScoping {
+/// Process-wide UI switches (Presenter's handlers, Motion, SidebarFX) are global, suites run in parallel,
+/// and a test spinning the run loop lets others start inside it. Tests that set any of them take turns
+/// and get them back afterwards.
+struct OwnsGlobals: TestTrait, SuiteTrait, TestScoping {
     private actor Turn {
         private var busy = false
         private var waiting: [CheckedContinuation<Void, Never>] = []
@@ -274,15 +275,22 @@ struct AnswersSheets: TestTrait, SuiteTrait, TestScoping {
     func provideScope(for test: Test, testCase: Test.Case?,
                       performing function: @Sendable () async throws -> Void) async throws {
         await Self.turn.take()
-        let saved = await MainActor.run { (Presenter.alert, Presenter.openPanel, Presenter.popover) }
+        let saved = await MainActor.run {
+            (Presenter.alert, Presenter.openPanel, Presenter.popover,
+             Motion.enabled, Motion.assumeVisible, Motion.displaysAsleep, SidebarFX.forceAnimations)
+        }
         var failure: Error?
         do { try await function() } catch { failure = error }
-        await MainActor.run { (Presenter.alert, Presenter.openPanel, Presenter.popover) = saved }
+        await MainActor.run {
+            (Presenter.alert, Presenter.openPanel, Presenter.popover,
+             Motion.enabled, Motion.assumeVisible, Motion.displaysAsleep, SidebarFX.forceAnimations) = saved
+        }
         await Self.turn.give()
         if let failure { throw failure }
     }
 }
 
-extension Trait where Self == AnswersSheets {
-    static var answersSheets: Self { Self() }
+extension Trait where Self == OwnsGlobals {
+    /// Not on a test inside a suite that has it (the turn isn't reentrant).
+    static var ownsGlobals: Self { Self() }
 }
