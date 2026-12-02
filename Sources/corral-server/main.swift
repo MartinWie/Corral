@@ -45,6 +45,7 @@ let dir = executable?.deletingLastPathComponent()
 server.resources = resources ?? ["../Resources/ghostty", "../share/ghostty"].compactMap { dir?.appendingPathComponent($0).standardizedFileURL.path }
     .first { fm.fileExists(atPath: $0 + "/shell-integration") }
 if let hook = dir?.appendingPathComponent("corral-hook").path, fm.isExecutableFile(atPath: hook) { server.hookBinary = hook }
+server.manifest = executable.flatMap(InstallManifest.near(binary:))
 do {
     try server.start()
 } catch {

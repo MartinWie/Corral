@@ -158,7 +158,11 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   would hold ssh open) and `HostRelay` (a local socket the host's panes attach to, all multiplexed on
   that one channel since sshd allows 10 sessions per connection; only attach, detach, resize and
   `terminal` spawns pass; a drop keeps panes open with a notice, then re-sends what was unanswered and
-  re-attaches each session once for a snapshot). Close a dispatch source's fd only via `SourceFD`. The app starts the server detached (`ServerLauncher`, setsid, reaped by an exit
+  re-attaches each session once for a snapshot). `HostInstaller` probes (`uname`, `bin/VERSION`) and
+  installs into `RemoteHost.installDir` over the same ssh: bsdtar without owners, flags, ACLs or Mac
+  metadata piped into a one-line `sh -c` script (csh and fish login shells) that unpacks beside the
+  install and swaps it in; hello reports the `build` it came with (`InstallManifest`). ssh runs with
+  `ControlMaster=no`: a persisting master it started would hold the app's pipes open. Close a dispatch source's fd only via `SourceFD`. The app starts the server detached (`ServerLauncher`, setsid, reaped by an exit
   source), once per run if it fails (`serverStartFailed`); it quits 60 s after its last session and
   client. Same-uid is the socket's trust boundary (as tmux). Panes (⌘D) stay in the app.
   Private spec: ~/Documents/Dev/corral-private/server-spec.md (phases: SSH servers, iOS).

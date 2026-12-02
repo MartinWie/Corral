@@ -21,13 +21,25 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
     public static let installDir = "~/.local/share/corral"
     public static let remoteServer = installDir + "/bin/corral-server"
 
-    /// The connection's process: system ssh (the user's config, agent, ProxyJump, Tailscale SSH),
-    /// never prompting (a prompt is the "Log in" case), no pty (the stream is binary), probing a dead
-    /// link within ~45 s.
+    /// The connection's process.
     public var command: [String] {
         if let via, !via.isEmpty { return ["/bin/sh", "-c", via] }
-        return ["/usr/bin/ssh", "-T", "-e", "none", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-                "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--", target, Self.remoteServer + " stdio"]
+        return ssh(Self.remoteServer + " stdio")
+    }
+
+    /// A one-shot command on the host, run by `sh` whatever the login shell (fish reads POSIX differently).
+    /// With `via` it runs here: tests point HOME elsewhere.
+    public func command(running script: String) -> [String] {
+        if let via, !via.isEmpty { return ["/bin/sh", "-c", script] }
+        return ssh("sh -c " + shellQuote(script))
+    }
+
+    /// System ssh (the user's config, agent, ProxyJump, Tailscale SSH), never prompting (a prompt is the
+    /// "Log in" case), no pty (the stream is binary), probing a dead link within ~45 s. A master the
+    /// user opened is used, never started: a persisting one would hold this process's pipes open.
+    private func ssh(_ remote: String) -> [String] {
+        ["/usr/bin/ssh", "-T", "-e", "none", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ControlMaster=no",
+         "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--", target, remote]
     }
 }
 
@@ -74,6 +86,9 @@ public struct HostInfo: Equatable, Sendable {
     public var shell: String
     public var sessions: Int
     public var memory: Double
+    /// The Corral build and version it came with, when known.
+    public var build: Int?
+    public var app: String?
 
     public init?(hello m: [String: Any]) {
         guard let instance = m["instance"] as? String else { return nil }
@@ -83,5 +98,7 @@ public struct HostInfo: Equatable, Sendable {
         shell = m["shell"] as? String ?? ""
         sessions = m["sessions"] as? Int ?? 0
         memory = m["memory"] as? Double ?? 0
+        build = m["build"] as? Int
+        app = m["app"] as? String
     }
 }

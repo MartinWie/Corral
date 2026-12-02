@@ -12,6 +12,40 @@ struct RemoteHostTests {
         #expect(RemoteHost(name: "t", target: "x", via: "exec corral-server stdio").command == ["/bin/sh", "-c", "exec corral-server stdio"])
     }
 
+    /// One-shot commands run under sh whatever the login shell; `via` hosts run them here.
+    @Test func commandsOnTheHost() {
+        let h = RemoteHost(name: "box", target: "box")
+        #expect(Array(h.command(running: "uname -sm; echo 'a b'").suffix(3)) == ["--", "box", "sh -c 'uname -sm; echo '\\''a b'\\'''"])
+        #expect(h.command.contains("ControlMaster=no"))
+        #expect(RemoteHost(name: "t", target: "x", via: "v").command(running: "uname") == ["/bin/sh", "-c", "uname"])
+    }
+
+    @Test func whatAProbeFinds() {
+        let linux = HostInstaller.parse(Data("Welcome!\ncorral-probe\nLinux\nx86_64\n0\n".utf8))
+        #expect(linux == HostInstaller.Probe(os: "linux", arch: "x86_64", installed: nil) && linux?.supported == false)
+        let mac = HostInstaller.parse(Data("corral-probe\nDarwin\narm64\n1\n{\"build\":3,\"version\":\"0.3\"}".utf8))
+        #expect(mac?.installed == InstallManifest(build: 3, version: "0.3") && mac?.supported == true)
+        // A shell running under Rosetta still says x86_64.
+        #expect(HostInstaller.parse(Data("corral-probe\nDarwin\nx86_64\n1\n".utf8))?.supported == true)
+        #expect(HostInstaller.parse(Data("corral-probe\nDarwin\nx86_64\n0\n".utf8))?.supported == false)
+        #expect(HostInstaller.parse(Data("zsh: command not found: uname\n".utf8)) == nil)
+    }
+
+    /// An install's bin/VERSION, or the app bundle's Info.plist.
+    @Test func whatAServerCameWith() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rht-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let install = root.appendingPathComponent("install"), app = root.appendingPathComponent("Corral.app/Contents")
+        for dir in [install.appendingPathComponent("bin"), app.appendingPathComponent("MacOS")] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        try JSONEncoder().encode(InstallManifest(build: 5, version: "0.5")).write(to: install.appendingPathComponent("bin/VERSION"))
+        try (["CFBundleVersion": "28", "CFBundleShortVersionString": "0.2.11"] as NSDictionary).write(to: app.appendingPathComponent("Info.plist"))
+        #expect(InstallManifest.near(binary: install.appendingPathComponent("bin/corral-server")) == InstallManifest(build: 5, version: "0.5"))
+        #expect(InstallManifest.near(binary: app.appendingPathComponent("MacOS/corral-server")) == InstallManifest(build: 28, version: "0.2.11"))
+        #expect(InstallManifest.near(binary: root.appendingPathComponent("corral-server")) == nil)
+    }
+
     @Test func whyAConnectionNeverStarted() {
         #expect(HostState.classify(status: 255, stderr: "git@box: Permission denied (publickey).\n") == .needsLogin("git@box: Permission denied (publickey)."))
         #expect(HostState.classify(status: 255, stderr: "Host key verification failed.\r\n") == .needsLogin("Host key verification failed."))
@@ -27,8 +61,9 @@ struct RemoteHostTests {
     }
 
     @Test func helloDescribesTheHost() {
-        let info = HostInfo(hello: ["instance": "i1", "os": "linux", "home": "/home/u", "shell": "/bin/bash", "sessions": 2, "memory": 3.5])
-        #expect(info?.os == "linux" && info?.sessions == 2 && info?.memory == 3.5)
+        let info = HostInfo(hello: ["instance": "i1", "os": "linux", "home": "/home/u", "shell": "/bin/bash", "sessions": 2, "memory": 3.5,
+                                    "build": 28, "app": "0.2.11"])
+        #expect(info?.os == "linux" && info?.sessions == 2 && info?.memory == 3.5 && info?.build == 28 && info?.app == "0.2.11")
         #expect(HostInfo(hello: ["os": "linux"]) == nil)
     }
 

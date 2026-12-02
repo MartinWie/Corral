@@ -69,6 +69,8 @@ public final class SessionServer {
     public var resources: String?
     /// corral-hook next to the server: CORRAL_HOOK for sessions it sets up.
     public var hookBinary: String?
+    /// The Corral it came with (hello: `build`, `app`).
+    public var manifest: InstallManifest?
     public var loginShell = SessionServer.userShell()
     /// What sessions it sets up start from (the server's own).
     public var environment = ProcessInfo.processInfo.environment
@@ -196,7 +198,8 @@ public final class SessionServer {
         case "hello":
             reply(["t": "hello", "version": ServerWire.version, "server": "corral-server", "pid": Int(getpid()),
                    "instance": instance, "sessions": sessions.count, "memory": Self.footprintMB(), "os": Self.os,
-                   "home": home, "shell": loginShell, "features": Self.features])
+                   "home": home, "shell": loginShell, "features": Self.features,
+                   "build": manifest?.build ?? NSNull(), "app": manifest?.version ?? NSNull()])
         case "subscribe":
             client.subscribed = true
             reply(["t": "subscribed"])
