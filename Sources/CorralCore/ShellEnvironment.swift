@@ -5,7 +5,8 @@ import Foundation
 /// runs), CLAUDE_CONFIG_DIR and XDG_*. Read through `$SHELL -lic`, cached for the next launch, and used
 /// only where Corral looks things up itself. Never exported: terminals start login shells of their own.
 public enum ShellEnvironment {
-    public static let keys = ["PATH", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"]
+    public static let keys = ["PATH", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+                              "SSH_AUTH_SOCK"]
 
     private static let lock = NSLock()
     private static var values: [String: String] = [:]
@@ -17,11 +18,19 @@ public enum ShellEnvironment {
     }
 
     /// The value Corral uses for `key`: its own environment's, else the shell's. PATH is the shell's
-    /// (an app's own PATH is launchd's /usr/bin:/bin:/usr/sbin:/sbin).
+    /// (an app's own PATH is launchd's /usr/bin:/bin:/usr/sbin:/sbin), and so is SSH_AUTH_SOCK (rc files
+    /// point it at 1Password's or Secretive's agent; the app has launchd's).
     public static func value(_ key: String, process: [String: String] = ProcessInfo.processInfo.environment,
                              shell: [String: String] = ShellEnvironment.shell) -> String? {
-        if key == "PATH" { return nonEmpty(shell["PATH"]) ?? nonEmpty(process["PATH"]) }
+        if key == "PATH" { return nonEmpty(shell[key]) ?? nonEmpty(process[key]) }
+        // The cache is from the last launch: launchd's socket changes with every boot.
+        if key == "SSH_AUTH_SOCK", let s = nonEmpty(shell[key]), isSocket(s) { return s }
         return nonEmpty(process[key]) ?? nonEmpty(shell[key])
+    }
+
+    private static func isSocket(_ path: String) -> Bool {
+        var st = stat()
+        return stat(path, &st) == 0 && st.st_mode & S_IFMT == S_IFSOCK
     }
 
     /// Environment for a CLI Corral runs (`claude agents`): its own, with the shell's PATH and variables,

@@ -162,7 +162,12 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   installs into `RemoteHost.installDir` over the same ssh: bsdtar without owners, flags, ACLs or Mac
   metadata piped into a one-line `sh -c` script (csh and fish login shells) that unpacks beside the
   install and swaps it in; hello reports the `build` it came with (`InstallManifest`). ssh runs with
-  `ControlMaster=no`: a persisting master it started would hold the app's pipes open. Close a dispatch source's fd only via `SourceFD`. The app starts the server detached (`ServerLauncher`, setsid, reaped by an exit
+  `ControlMaster=no`: a persisting master it started would hold the app's pipes open. `HostManager`
+  (`SessionManager.hosts`) keeps one connection per `AppSettings.hosts` entry, relay sockets in
+  `hosts/<8 hex>.sock` beside corral.sock (a new connection waits for the old one's `stop` callback);
+  wake and network changes retry and `verify` (a link with no bytes in 5 s is dropped). ssh gets the
+  login shell's PATH and SSH_AUTH_SOCK (the cached one only while it's still a socket).
+  `HostDiscovery` offers ~/.ssh/config hosts and Tailscale peers. Close a dispatch source's fd only via `SourceFD`. The app starts the server detached (`ServerLauncher`, setsid, reaped by an exit
   source), once per run if it fails (`serverStartFailed`); it quits 60 s after its last session and
   client. Same-uid is the socket's trust boundary (as tmux). Panes (⌘D) stay in the app.
   Private spec: ~/Documents/Dev/corral-private/server-spec.md (phases: SSH servers, iOS).

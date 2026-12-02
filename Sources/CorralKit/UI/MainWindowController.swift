@@ -126,7 +126,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
             case .integrations:
                 self.container.placeholder.showAgents(self.manager.installedAgents)
                 self.toolbarDelegate.showInstalledAgents()
-            case .settings, .reveal:
+            case .settings, .reveal, .hosts:
                 break
             case .panes(let id):
                 self.container.panesChanged(id)

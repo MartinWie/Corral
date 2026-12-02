@@ -200,7 +200,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             case .integrations: self.updateBanner(animated: true)
             case .reveal(let id): self.reveal(id)
             case .panes: self.refreshCompanions()
-            case .appearance, .settings: break
+            case .appearance, .settings, .hosts: break
             }
         }
         reload()

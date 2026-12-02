@@ -443,6 +443,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var diagnostics = false
     /// New sessions run in the session server and keep running when Corral quits (off: quitting ends them).
     public var keepSessionsRunning = false
+    /// Other machines whose session servers Corral connects to (Settings › Servers).
+    public var hosts: [RemoteHost] = []
 
     public static let defaultSpawnNote = "When you are finished, run `~/.local/bin/corral report \"<result in one line>\"` "
         + "(add --fail if you could not do it), then end with a short summary of what you did."
@@ -452,7 +454,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.notifications = notifications
     }
 
-    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning }
+    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning, hosts }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -470,6 +472,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         quietSpawned = (try? c.decodeIfPresent(Bool.self, forKey: .quietSpawned)) ?? false
         diagnostics = (try? c.decodeIfPresent(Bool.self, forKey: .diagnostics)) ?? false
         keepSessionsRunning = (try? c.decodeIfPresent(Bool.self, forKey: .keepSessionsRunning)) ?? false
+        hosts = (try? c.decodeIfPresent([RemoteHost].self, forKey: .hosts)) ?? []
     }
 
     public func models(for agent: AgentKind) -> AgentModels {

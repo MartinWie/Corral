@@ -47,6 +47,8 @@ public final class HostConnection: @unchecked Sendable {
     /// Decided before the process ended (wrong version, no hello): what `ended` reports.
     private var verdict: HostState?
     private var failures = 0
+    /// Bytes read on this connection: `verify` takes any as an answer.
+    private var received = 0
     private var retry: DispatchWorkItem?
     private var helloWait: DispatchWorkItem?
     private var nextId = 0
@@ -93,15 +95,38 @@ public final class HostConnection: @unchecked Sendable {
         }
     }
 
-    public func stop() {
-        queue.async { [weak self] in
-            guard let self else { return }
+    /// `done` (main queue) once its relay socket is gone: a new connection may take the path.
+    /// Holds the connection until done: its teardown runs on its queue, not in a deinit elsewhere.
+    public func stop(_ done: (() -> Void)? = nil) {
+        queue.async {
             self.running = false
             self.failures = 0
             self.retry?.cancel()
             self.disconnect()
             self.relay?.stop()
             self.set(.stopped)
+            if let done { DispatchQueue.main.async(execute: done) }
+        }
+    }
+
+    /// The network changed: a link that doesn't answer within `timeout` is dropped now (ssh's own
+    /// keepalive takes ~45 s) and the connection starts over.
+    public func verify(timeout: TimeInterval = 5) {
+        queue.async { [weak self] in
+            guard let self, self.connected else { return }
+            let gen = self.generation, seen = self.received
+            self.nextId += 1
+            let id = self.nextId
+            let expiry = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.pending[id] = nil
+                // Only this link, and only if nothing came at all (a reply can wait behind a snapshot).
+                guard self.generation == gen, self.connected, self.received == seen else { return }
+                self.fail(.offline("Connection lost"))
+            }
+            self.pending[id] = (expiry, { _ in })
+            self.queue.asyncAfter(deadline: .now() + timeout, execute: expiry)
+            self.send(ServerWire.json(["t": "hello", "id": id, "version": ServerWire.version, "client": "app"]))
         }
     }
 
@@ -262,6 +287,7 @@ public final class HostConnection: @unchecked Sendable {
                 if let p = process, p.isRunning { p.terminate() }
                 return
             }
+            received += n
             var data = Data(buffer[0..<n])
             if var seen = preamble {
                 seen.append(data)

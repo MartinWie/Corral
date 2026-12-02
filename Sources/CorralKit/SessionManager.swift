@@ -28,6 +28,8 @@ enum ManagerChange {
     case panes(UUID)
     /// App-wide preferences changed (`workspace.settings`).
     case settings
+    /// A remote host's connection changed state (`hosts`).
+    case hosts
     /// Show this session in the sidebar even inside a collapsed folder (a notification was clicked).
     case reveal(UUID)
 }
@@ -257,6 +259,12 @@ final class SessionManager: TerminalActionHandler {
     private var observers: [(ManagerChange) -> Void] = []
     private var eventServer: EventServer?
     private var controlServer: ControlServer?
+    /// Connections to the saved remote hosts (`AppSettings.hosts`).
+    private(set) lazy var hosts: HostManager = {
+        let h = HostManager(relayDir: URL(fileURLWithPath: env.socketPath).deletingLastPathComponent().appendingPathComponent("hosts"))
+        h.onState = { [weak self] _, _ in self?.emit(.hosts) }
+        return h
+    }()
     /// What the `corral` command needs beyond the status (see SessionControl.swift).
     let control = ControlState()
     private var watchers: [String: FSWatcher] = [:]
@@ -350,6 +358,14 @@ final class SessionManager: TerminalActionHandler {
         if removed { workspace.settings.hooksRemoved.insert(agent) } else { workspace.settings.hooksRemoved.remove(agent) }
         scheduleSave()
         emit(.integrations)
+    }
+
+    func setHosts(_ list: [RemoteHost]) {
+        guard workspace.settings.hosts != list else { return }
+        workspace.settings.hosts = list
+        hosts.sync(list)
+        scheduleSave()
+        emit(.hosts)
     }
 
     func setKeepAwake(_ on: Bool) {
@@ -511,6 +527,7 @@ final class SessionManager: TerminalActionHandler {
         pumpRestores()
         // After the restores: hooks held while Corral was closed reach sessions that are there.
         if let launchInstance { ensureSubscribed(instance: launchInstance) }
+        if !workspace.settings.hosts.isEmpty { hosts.sync(workspace.settings.hosts) }
 
         eventServer = EventServer(path: env.socketPath) { [weak self] msg in self?.handleHook(msg) }
         do { try eventServer?.start() } catch { NSLog("Corral: hook socket failed: \(error)") }
@@ -606,6 +623,7 @@ final class SessionManager: TerminalActionHandler {
         }
         saveNow(wait: true)
         eventServer?.stop()
+        hosts.stopAll()
     }
 
     /// Finished, failed or waiting (and whether looked at) survives a restart: shown again once restored.
