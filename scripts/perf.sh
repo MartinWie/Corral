@@ -21,6 +21,11 @@ if [[ "${1:-}" == "--app" ]]; then
     DIST=${CORRAL_DIST:-dist}
     APP=$DIST/Corral.app/Contents/MacOS/Corral
     [[ -x "$APP" ]] || { echo "build the app first: scripts/bundle.sh" >&2; exit 1; }
+    # A bench of an older build passes or fails for the wrong code.
+    if [[ -n $(find Sources Package.swift -newer "$APP" -type f -print -quit) ]]; then
+        echo "$APP is older than Sources: run scripts/bundle.sh first" >&2
+        exit 1
+    fi
     # Headless: throwaway state, a window never ordered in, no focus change, no control socket.
     # A hung app must not hold up a release: killed after 10 minutes (its result then is missing).
     bench() {
@@ -44,7 +49,24 @@ if [[ "${1:-}" == "--app" ]]; then
         CHECK=(--baseline "$DIST/perf-baseline.json" --save "$DIST/perf-candidate.json")
         if ! scripts/perf-check.py "$RUN1" "${CHECK[@]}"; then
             echo "Running the bench again; each metric keeps its best of both runs." >&2
-            scripts/perf-check.py "$RUN1" "$(bench)" "${CHECK[@]}"
+            RUN2=$(bench)
+            if ! scripts/perf-check.py "$RUN1" "$RUN2" "${CHECK[@]}"; then
+                # The Mac's state (load, display, GPU) moves these numbers for every build: the last
+                # release benched now tells a regression from a slow moment. The gate still fails.
+                # The appcast's newest entry: a zip left by an unpublished attempt is no release.
+                LAST_V=$(grep -o 'sparkle:shortVersionString>[^<]*' "$DIST/appcast.xml" 2>/dev/null | head -1 | cut -d'>' -f2 || true)
+                LAST=$DIST/Corral-$LAST_V.zip
+                if [[ -n "$LAST_V" && -f "$LAST" ]]; then
+                    REF=$(mktemp -d -t corral-ref)
+                    trap 'rm -rf "$REF"' EXIT
+                    if ditto -x -k "$LAST" "$REF"; then
+                        echo "Benching the last release ($(basename "$LAST" .zip)) for comparison…" >&2
+                        REF_RUN=$(APP=$REF/Corral.app/Contents/MacOS/Corral bench)
+                        scripts/perf-check.py "$RUN1" "$RUN2" --baseline "$DIST/perf-baseline.json" --reference "$REF_RUN" || true
+                    fi
+                fi
+                exit 1
+            fi
         fi
     else
         python3 - "$RUN1" <<'PY'

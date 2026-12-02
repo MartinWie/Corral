@@ -1,4 +1,5 @@
 import AppKit
+import Testing
 @testable import CorralCore
 @testable import CorralKit
 
@@ -106,6 +107,7 @@ final class Effects {
     var awakeLapsed: Set<UInt32> = []
     var uptime: TimeInterval = 1000
     /// Notifications posted and withdrawn, and what macOS answers about permission.
+    var revealed: [URL] = []
     var notes: [CorralNote] = []
     var withdrawn: [String] = []
     var permission: Notifier.Permission = .allowed
@@ -140,6 +142,7 @@ final class Fixture {
                                                  piExtensionDir: dir.appendingPathComponent("pi-ext")))
         let fx = effects
         env.openURL = { fx.opened.append($0) }
+        env.reveal = { fx.revealed.append($0) }
         env.power = PowerAssertion(acquire: { reason, display, _ in
                                        fx.awake.append(reason)
                                        fx.awakeDisplay.append(display)
@@ -250,4 +253,36 @@ func scratchSuite(_ label: String) -> String {
 func removeSuite(_ suite: String) {
     UserDefaults().removePersistentDomain(forName: suite)
     try? FileManager.default.removeItem(atPath: suite + ".plist")
+}
+
+/// Presenter's handlers are global and suites run in parallel, so a test that sets them while another
+/// awaits takes over its sheets. Tests that answer sheets take turns and put the handlers back after.
+struct AnswersSheets: TestTrait, SuiteTrait, TestScoping {
+    private actor Turn {
+        private var busy = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        func take() async {
+            guard busy else { busy = true; return }
+            await withCheckedContinuation { waiting.append($0) }
+        }
+        func give() {
+            if waiting.isEmpty { busy = false } else { waiting.removeFirst().resume() }
+        }
+    }
+    private static let turn = Turn()
+
+    func provideScope(for test: Test, testCase: Test.Case?,
+                      performing function: @Sendable () async throws -> Void) async throws {
+        await Self.turn.take()
+        let saved = await MainActor.run { (Presenter.alert, Presenter.openPanel, Presenter.popover) }
+        var failure: Error?
+        do { try await function() } catch { failure = error }
+        await MainActor.run { (Presenter.alert, Presenter.openPanel, Presenter.popover) = saved }
+        await Self.turn.give()
+        if let failure { throw failure }
+    }
+}
+
+extension Trait where Self == AnswersSheets {
+    static var answersSheets: Self { Self() }
 }

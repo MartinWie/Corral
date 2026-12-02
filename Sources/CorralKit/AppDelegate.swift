@@ -10,7 +10,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
     private(set) var main: MainWindowController!
     /// The main menu `launch` installed.
     private(set) var mainMenu: NSMenu?
-    private(set) lazy var settings = SettingsWindowController(manager: manager, shortcuts: shortcuts, updater: updater)
+    private(set) lazy var settings: SettingsWindowController = {
+        let s = SettingsWindowController(manager: manager, shortcuts: shortcuts, updater: updater)
+        s.restartApp = { [weak self] in self?.restartCorral() }
+        return s
+    }()
     /// The user's shortcuts over the menu's built-in ones.
     let shortcuts: ShortcutStore
     /// Nil without an update feed (dev builds): no Check for Updates item, no Updates section.
@@ -52,6 +56,34 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         return { other.activate() }
     }
     var quit: () -> Void = { NSApp.terminate(nil) }
+
+    /// Quit, then open again once this process is gone (the single-instance check would hand over to it
+    /// otherwise). Only when the quit goes through: a cancelled one drops the request.
+    func restartCorral() {
+        relaunchOnQuit = true
+        quit()
+    }
+    private(set) var relaunchOnQuit = false
+    /// `update`: Sparkle replaces the app after it quits; opened once the bundle's build changed (60 s at most).
+    var openAgain: (_ update: Bool) -> Void = { update in
+        let bundle = Bundle.main.bundlePath
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+        var script = "while kill -0 \(getpid()) 2>/dev/null; do sleep 0.2; done\n"
+        if update {
+            let plist = shellQuote(bundle + "/Contents/Info.plist")
+            script += "n=0; while [ $n -lt 300 ]; do v=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' \(plist) "
+                + "2>/dev/null); [ -n \"$v\" ] && [ \"$v\" != \(shellQuote(build)) ] && break; n=$((n+1)); sleep 0.2; done\n"
+        }
+        // A test copy keeps its support folder (and, like any second copy, needs -n).
+        let env = ProcessInfo.processInfo.environment["CORRAL_SUPPORT_DIR"]
+            .map { "-n --env " + shellQuote("CORRAL_SUPPORT_DIR=" + $0) + " " } ?? ""
+        // LaunchServices may not have seen the old process go yet.
+        script += "sleep 0.3; exec /usr/bin/open \(env)\(shellQuote(bundle))"
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", script]
+        try? p.run()
+    }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         if benchOutput == nil, let activateOther = otherInstance() {
@@ -148,18 +180,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
 
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard bench == nil, let manager else { return .terminateNow }
-        let busy = manager.live.values.filter { $0.status.activity == .working || $0.status.activity == .needsInput }.count
+        let busy = manager.busyStoppedByQuit
         guard busy > 0 else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "Quit Corral?"
         alert.informativeText = "\(busy) agent session\(busy == 1 ? " is" : "s are") busy. They are resumed when Corral starts again."
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")
-        return runAlert(alert) == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+        guard runAlert(alert) == .alertFirstButtonReturn else {
+            relaunchOnQuit = false
+            return .terminateCancel
+        }
+        return .terminateNow
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
         manager?.prepareForTermination()
+        if relaunchOnQuit { openAgain(updater?.installsOnQuit == true) }
     }
 
     // MARK: Notifications

@@ -698,13 +698,16 @@ import Testing
         #expect(input.contains("This continues an earlier OpenCode session") && input.contains("OpenCode session ses_1 in"))
         #expect(f.terminal(id)?.launch.cwd == f.dir.path)
         let preview = SearchPreviewView(frame: .zero)
-        var chosen: AgentKind?
-        preview.onContinue = { chosen = $0 }
+        var chosen: SearchPreviewView.Action?
+        preview.onAction = { chosen = $0 }
         preview.show(hit, place: .outside, detail: nil, searched: false, continueIn: f.manager.continuationAgents(for: hit))
-        #expect(preview.continueButtons.map(\.title) == ["Continue in Claude Code", "Continue in PI"])
-        #expect(preview.continueButtons.map(\.keyEquivalent) == ["1", "2"])
-        preview.continueButtons[1].performClick(nil)
-        #expect(chosen == .pi)
+        let continues = preview.items.filter { if case .continueIn = $0.action { return true } else { return false } }
+        #expect(continues.map(\.title) == ["Continue in Claude Code", "Continue in PI"])
+        #expect(continues.map(\.key) == ["⌘1", "⌘2"])
+        let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0, context: nil,
+                                   characters: "2", charactersIgnoringModifiers: "2", isARepeat: false, keyCode: 19)!
+        #expect(preview.performKeyEquivalent(with: key))
+        #expect(chosen == .continueIn(.pi))
     }
 
     @Test func aSessionSteersOnlyWhatItStarted() throws {

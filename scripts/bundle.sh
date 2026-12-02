@@ -62,7 +62,8 @@ fi
 # evaluation, so skip the cache or a build from before libghostty existed hides the target.
 LOG=$(mktemp -t corral-bundle)
 if ! swift build -c release --manifest-cache none --product Corral >"$LOG" 2>&1 \
-   || ! swift build -c release --manifest-cache none --product corral-hook >>"$LOG" 2>&1; then
+   || ! swift build -c release --manifest-cache none --product corral-hook >>"$LOG" 2>&1 \
+   || ! swift build -c release --manifest-cache none --product corral-server >>"$LOG" 2>&1; then
     grep -E 'error:' "$LOG" | head -20 >&2
     echo "build failed, full log: $LOG" >&2
     exit 1
@@ -76,6 +77,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN/Corral" "$APP/Contents/MacOS/Corral"
 cp "$BIN/corral-hook" "$APP/Contents/MacOS/corral-hook"
+# The session server (Settings › Keep sessions running), with libghostty-vt.
+cp "$BIN/corral-server" "$APP/Contents/MacOS/corral-server"
 ditto "$BIN/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
 # Its XPC services are only for sandboxed apps (SUEnableInstallerLauncherService / SUEnableDownloaderService).
 rm -rf "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices" "$APP/Contents/Frameworks/Sparkle.framework/XPCServices"
@@ -146,7 +149,7 @@ if [[ $RELEASE == 1 ]]; then
     # Debug symbols hold this Mac's absolute source and object paths: kept in $DIST for crash reports.
     rm -rf "$DIST/Corral-$VERSION.dSYM"
     dsymutil "$APP/Contents/MacOS/Corral" -o "$DIST/Corral-$VERSION.dSYM" 2>/dev/null || true
-    strip -S -x "$APP/Contents/MacOS/Corral" "$APP/Contents/MacOS/corral-hook"
+    strip -S -x "$APP/Contents/MacOS/Corral" "$APP/Contents/MacOS/corral-hook" "$APP/Contents/MacOS/corral-server"
     # Before signing: the Developer ID certificate in the signature carries the developer's name.
     scripts/leak-scan.py "$APP"
 fi
@@ -160,6 +163,9 @@ done
 codesign --force "${RUNTIME[@]+"${RUNTIME[@]}"}" "${SIGN[@]}" --identifier dev.corral.hook "$APP/Contents/MacOS/corral-hook"
 ENTITLEMENTS=()
 [[ ${#RUNTIME[@]} -gt 0 ]] && ENTITLEMENTS=(--entitlements Resources/app/Corral.entitlements)
+# Programs in its sessions may ask for what programs in the app's terminals may: same entitlements.
+codesign --force "${RUNTIME[@]+"${RUNTIME[@]}"}" "${ENTITLEMENTS[@]+"${ENTITLEMENTS[@]}"}" "${SIGN[@]}" \
+    --identifier dev.corral.server "$APP/Contents/MacOS/corral-server"
 codesign --force "${RUNTIME[@]+"${RUNTIME[@]}"}" "${ENTITLEMENTS[@]+"${ENTITLEMENTS[@]}"}" "${SIGN[@]}" \
     --identifier dev.corral.app "$APP"
 codesign --verify --strict --deep "$APP"

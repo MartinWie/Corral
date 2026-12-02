@@ -8,6 +8,12 @@ public protocol AppUpdater: AnyObject {
     var lastCheck: Date? { get }
     /// Shows Sparkle's window: up to date, or the update with Install.
     func checkForUpdates()
+    /// A downloaded update installs when Corral quits (a restart waits for it).
+    var installsOnQuit: Bool { get }
+}
+
+public extension AppUpdater {
+    var installsOnQuit: Bool { false }
 }
 
 public enum UpdateText {
@@ -24,27 +30,61 @@ public enum UpdateText {
     }
 
     /// The appcast's notes cover every release, each under a "Corral 1.2.3" line (newest first):
-    /// only the ones newer than `installed` stay, their headings bold. Nil keeps the text as it is
+    /// only the ones newer than `installed` stay, laid out by `styled`. Nil keeps the text as it is
     /// (no headings found, or nothing newer).
     public static func releaseNotes(_ text: NSAttributedString, since installed: String) -> NSAttributedString? {
-        let string = text.string as NSString
-        var sections: [(version: [Int], start: Int, heading: NSRange)] = []
-        string.enumerateSubstrings(in: NSRange(location: 0, length: string.length), options: .byParagraphs) { line, range, _, _ in
-            guard let line, line.hasPrefix(headingPrefix), let v = versionParts(String(line.dropFirst(headingPrefix.count))) else { return }
-            sections.append((v, range.location, range))
+        let lines = text.string.components(separatedBy: .newlines)
+        var keep: [String] = []
+        var inNewer = false, found = false
+        let mine = versionParts(installed)
+        for line in lines {
+            if line.hasPrefix(headingPrefix), let v = versionParts(String(line.dropFirst(headingPrefix.count))) {
+                found = true
+                inNewer = mine.map { $0.lexicographicallyPrecedes(v) } ?? false
+            }
+            if inNewer { keep.append(line) }
         }
-        guard !sections.isEmpty, let mine = versionParts(installed) else { return nil }
+        guard found, keep.contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else { return nil }
+        let font = text.length > 0 ? text.attribute(.font, at: 0, effectiveRange: nil) as? NSFont : nil
+        return styled(keep, font: font ?? .systemFont(ofSize: NSFont.systemFontSize))
+    }
+
+    /// Release notes laid out to read: version headings larger with room above, every point its own
+    /// paragraph (hanging bullet, space below), `code` in monospace. Blank lines go (spacing does it).
+    static func styled(_ lines: [String], font: NSFont) -> NSAttributedString {
         let out = NSMutableAttributedString()
-        for (i, section) in sections.enumerated() where mine.lexicographicallyPrecedes(section.version) {
-            let end = i + 1 < sections.count ? sections[i + 1].start : string.length
+        let heading = NSFont.systemFont(ofSize: font.pointSize + 2, weight: .semibold)
+        let code = NSFont.monospacedSystemFont(ofSize: font.pointSize - 0.5, weight: .regular)
+        let indent: CGFloat = 16
+        for raw in lines {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+            let p = NSMutableParagraphStyle()
+            p.lineSpacing = 2
+            var body = line, f = font
+            if line.hasPrefix(headingPrefix), versionParts(String(line.dropFirst(headingPrefix.count))) != nil {
+                p.paragraphSpacingBefore = out.length == 0 ? 0 : 18
+                p.paragraphSpacing = 6
+                f = heading
+            } else if line.hasPrefix("• ") || line.hasPrefix("- ") {
+                body = "•\t" + line.dropFirst(2)
+                p.tabStops = [NSTextTab(textAlignment: .left, location: indent)]
+                p.headIndent = indent
+                p.paragraphSpacing = 8
+            } else {
+                p.paragraphSpacing = 10
+            }
+            if out.length > 0 { out.append(NSAttributedString(string: "\n")) }
             let start = out.length
-            out.append(text.attributedSubstring(from: NSRange(location: section.start, length: end - section.start)))
-            let font = text.attribute(.font, at: section.heading.location, effectiveRange: nil) as? NSFont ?? .systemFont(ofSize: NSFont.systemFontSize)
-            out.addAttribute(.font, value: NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask),
-                             range: NSRange(location: start, length: section.heading.length))
+            // `code` spans: every other piece between backticks (unbalanced ones stay as they are).
+            let pieces = body.components(separatedBy: "`")
+            let balanced = pieces.count % 2 == 1
+            for (i, piece) in (balanced ? pieces : [body]).enumerated() {
+                out.append(NSAttributedString(string: piece, attributes: [.font: balanced && i % 2 == 1 ? code : f,
+                                                                          .foregroundColor: NSColor.textColor]))
+            }
+            out.addAttribute(.paragraphStyle, value: p, range: NSRange(location: start, length: out.length - start))
         }
-        guard out.length > 0 else { return nil }
-        while out.string.last?.isNewline == true { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
         return out
     }
 

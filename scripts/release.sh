@@ -79,7 +79,7 @@ IDENTITY=$(codesign -dvv "$APP" 2>&1 | sed -n 's/^Authority=\(Developer ID Appli
 rm -f "$DIST/perf-candidate.json"
 if [[ "${CORRAL_SKIP_PERF:-}" != 1 ]]; then
     scripts/perf.sh --app --check >"$DIST/release-perf.log" 2>&1 \
-        || { tail -40 "$DIST/release-perf.log" >&2; echo "Performance check failed: $DIST/release-perf.log" >&2; exit 1; }
+        || { awk '/^metric/{t=""} {t=t $0 "\n"} END{printf "%s", t}' "$DIST/release-perf.log" >&2; echo "Performance check failed: $DIST/release-perf.log" >&2; exit 1; }
     sed -n '/^metric/,$p' "$DIST/release-perf.log"
 fi
 

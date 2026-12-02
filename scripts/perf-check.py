@@ -5,9 +5,10 @@ only ever makes a run worse); "equals" must hold in every run (an intermittent l
 A negative value is a measurement that failed (the bench records -1), never a good one. Exit 1 on
 any failure.
 
-  perf-check.py RUN.json [RUN2.json…] [--baseline FILE] [--save FILE]
+  perf-check.py RUN.json [RUN2.json…] [--baseline FILE] [--save FILE] [--reference RUN.json]
 
 --save writes the passing values (the next release's baseline once this one ships).
+--reference adds a column: the last release benched just now (machine state vs regression).
 """
 import json, os, sys
 
@@ -24,7 +25,8 @@ def main():
         value = args[i + 1]
         del args[i:i + 2]
         return value
-    baseline_path, save_path = option("--baseline"), option("--save")
+    baseline_path, save_path, reference_path = option("--baseline"), option("--save"), option("--reference")
+    reference = {m["name"]: m for m in json.load(open(reference_path))} if reference_path else {}
     runs = [{m["name"]: m for m in json.load(open(p))} for p in args]
     if not runs:
         sys.exit(__doc__)
@@ -40,7 +42,7 @@ def main():
         present = [r[name] for r in runs if name in r and r[name].get("samples")]
         if len(present) < len(runs):
             failures.append(f"{name}: missing or empty in {len(runs) - len(present)} run(s)")
-            rows.append((name, "missing", "", "", "FAIL"))
+            rows.append((name, "missing", "", "", "", "FAIL"))
             continue
         values = [m[b["stat"]] for m in present]
         unit = present[0]["unit"]
@@ -69,13 +71,18 @@ def main():
             best[name] = value
         else:
             failures.append(f"{name}: {value:.4g} {unit}, wanted {limit}")
-        rows.append((name, f"{value:.4g} {unit}", limit, f"{base:.4g}" if base is not None else "-", "ok" if ok else "FAIL"))
+        ref = reference.get(name)
+        ref = f"{ref[b['stat']]:.4g}" if ref and ref.get("samples") else "-"
+        rows.append((name, f"{value:.4g} {unit}", limit, f"{base:.4g}" if base is not None else "-", ref, "ok" if ok else "FAIL"))
 
     width = max(len(r[0]) for r in rows)
-    print(f"{'metric':{width}}  {'value':>14}  {'budget':<26}  {'last':>8}")
-    for name, value, limit, base, status in rows:
-        print(f"{name:{width}}  {value:>14}  {limit:<26}  {base:>8}  {status}")
+    now = f"  {'last now':>8}" if reference_path else ""
+    print(f"{'metric':{width}}  {'value':>14}  {'budget':<26}  {'last':>8}{now}")
+    for name, value, limit, base, ref, status in rows:
+        now = f"  {ref:>8}" if reference_path else ""
+        print(f"{name:{width}}  {value:>14}  {limit:<26}  {base:>8}{now}  {status}")
     if failures:
+        sys.stdout.flush()  # the table first, then the failures (release.sh shows the log's last table)
         print("\nPerformance check failed:\n  " + "\n  ".join(failures), file=sys.stderr)
         sys.exit(1)
     if save_path:

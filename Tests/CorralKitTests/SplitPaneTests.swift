@@ -56,7 +56,7 @@ struct SplitPaneTests {
         #expect(m.focusedTerminal(id) === a.terminal)
     }
 
-    @Test func panesCloseByCommandExitAndWithTheirSession() async throws {
+    @Test(.answersSheets) func panesCloseByCommandExitAndWithTheirSession() async throws {
         let (f, w, id) = setup()
         defer { f.cleanup() }
         let m = f.manager!
@@ -83,9 +83,7 @@ struct SplitPaneTests {
         let c = try #require(m.panes.values.first)
         (c.terminal as? FakeTerminal)?.needsConfirmQuit = true
         var asked: [String] = []
-        let saved = Presenter.alert
         Presenter.alert = { alert, _, done in asked.append(alert.messageText); done(.alertSecondButtonReturn) }
-        defer { Presenter.alert = saved }
         _ = m.perform(.closeSession, terminal: c.terminal)
         #expect(asked.isEmpty)  // not from inside Ghostty's key handling
         await waitUntil { !asked.isEmpty }

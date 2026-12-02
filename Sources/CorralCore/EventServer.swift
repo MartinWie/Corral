@@ -9,12 +9,21 @@ public final class EventServer {
     private var source: DispatchSourceRead?
     /// Serial: hook events must reach the reducer in the order they were sent (PostToolUse → Stop).
     private let queue = DispatchQueue(label: "corral.events")
-    private let handler: (HookWire.Message) -> Void
+    private let deliver: ([Data]) -> Void
 
     /// `handler` runs on the main queue.
-    public init(path: String = CorralPaths.socket.path, handler: @escaping (HookWire.Message) -> Void) {
+    public convenience init(path: String = CorralPaths.socket.path, handler: @escaping (HookWire.Message) -> Void) {
+        self.init(linesAt: path) { lines in
+            let messages = lines.compactMap { HookWire.decode(line: $0) }
+            guard !messages.isEmpty else { return }
+            DispatchQueue.main.async { messages.forEach(handler) }
+        }
+    }
+
+    /// Each connection's lines as sent (the session server passes them on), on the socket's queue.
+    public init(linesAt path: String, lines: @escaping ([Data]) -> Void) {
         self.path = path
-        self.handler = handler
+        self.deliver = lines
     }
 
     deinit { stop() }
@@ -65,9 +74,8 @@ public final class EventServer {
             if n <= 0 { break }
             data.append(buf, count: n)
         }
-        let messages = data.split(separator: 0x0A).compactMap { HookWire.decode(line: Data($0)) }
-        guard !messages.isEmpty else { return }
-        DispatchQueue.main.async { [handler] in messages.forEach(handler) }
+        let lines = data.split(separator: 0x0A).map { Data($0) }
+        if !lines.isEmpty { deliver(lines) }
     }
 }
 
@@ -75,20 +83,10 @@ public final class EventServer {
 public enum EventClient {
     @discardableResult
     public static func send(_ data: Data, to path: String) -> Bool {
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return false }
+        guard let fd = UnixSocket.connect(path) else { return false }
         defer { close(fd) }
         var tv = timeval(tv_sec: 1, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-        var noSigPipe: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-        guard var addr = UnixSocket.address(path) else { return false }
-        let rc = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        guard rc == 0 else { return false }
         return UnixSocket.write(data, to: fd)
     }
 }

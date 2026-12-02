@@ -305,7 +305,7 @@ struct SidebarTests {
         #expect(ids.firstIndex(of: a) == ids.firstIndex(of: b).map { $0 + 1 })
     }
 
-    @Test func contextMenusAndActions() throws {
+    @Test(.answersSheets) func contextMenusAndActions() throws {
         let (f, s) = make()
         defer { f.cleanup() }
         var prompts: [String] = []

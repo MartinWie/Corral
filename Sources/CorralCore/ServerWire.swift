@@ -1,0 +1,112 @@
+import Foundation
+
+/// The session server's wire format, the same over every byte stream (the local socket now, SSH stdio
+/// and the iOS app later): frames of `u32 length (big endian) | u8 kind | payload`. Control messages
+/// are JSON; terminal bytes travel in binary frames and never pass through JSON.
+public enum ServerWire {
+    /// Raised by both sides on `hello`; a client talks to a server of the same major.
+    public static let version = 1
+
+    /// The server's hook socket next to its socket (`server.sock` → `server-hooks.sock`): what its
+    /// sessions get as CORRAL_SOCKET, so their hooks reach it also while no app runs.
+    public static func hookPath(forSocket socket: String) -> String {
+        let s = socket as NSString
+        return (s.deletingLastPathComponent as NSString)
+            .appendingPathComponent((s.lastPathComponent as NSString).deletingPathExtension + "-hooks.sock")
+    }
+    /// No frame is larger (a snapshot comes in several).
+    public static let maxFrame = 4 << 20
+
+    public enum Kind: UInt8, Sendable {
+        /// A JSON object: `{"t": type, ...}`, replies carry the request's `id`.
+        case json = 1
+        /// Server → client: session id (16 bytes) | sequence number (u64) | terminal output.
+        case output = 2
+        /// Client → server: session id (16 bytes) | keyboard bytes.
+        case input = 3
+    }
+
+    public struct Frame: Equatable, Sendable {
+        public var kind: Kind
+        public var payload: Data
+    }
+
+    public struct WireError: Error, Equatable {
+        public var message: String
+    }
+
+    public static func frame(_ kind: Kind, _ payload: Data) -> Data {
+        var out = Data(capacity: 5 + payload.count)
+        var length = UInt32(payload.count + 1).bigEndian
+        withUnsafeBytes(of: &length) { out.append(contentsOf: $0) }
+        out.append(kind.rawValue)
+        out.append(payload)
+        return out
+    }
+
+    public static func json(_ object: [String: Any]) -> Data {
+        let body = (try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes])) ?? Data("{}".utf8)
+        return frame(.json, body)
+    }
+
+    public static func output(session: UUID, seq: UInt64, bytes: Data) -> Data {
+        var payload = uuidBytes(session)
+        var s = seq.bigEndian
+        withUnsafeBytes(of: &s) { payload.append(contentsOf: $0) }
+        payload.append(bytes)
+        return frame(.output, payload)
+    }
+
+    public static func input(session: UUID, bytes: Data) -> Data {
+        frame(.input, uuidBytes(session) + bytes)
+    }
+
+    public static func parseJSON(_ payload: Data) -> [String: Any]? {
+        try? JSONSerialization.jsonObject(with: payload) as? [String: Any]
+    }
+
+    public static func parseOutput(_ payload: Data) -> (session: UUID, seq: UInt64, bytes: Data)? {
+        guard payload.count >= 24, let id = uuid(payload.prefix(16)) else { return nil }
+        let seq = payload.dropFirst(16).prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        return (id, seq, Data(payload.dropFirst(24)))
+    }
+
+    public static func parseInput(_ payload: Data) -> (session: UUID, bytes: Data)? {
+        guard payload.count >= 16, let id = uuid(payload.prefix(16)) else { return nil }
+        return (id, Data(payload.dropFirst(16)))
+    }
+
+    static func uuidBytes(_ id: UUID) -> Data {
+        var u = id.uuid
+        return withUnsafeBytes(of: &u) { Data($0) }
+    }
+
+    static func uuid(_ bytes: Data) -> UUID? {
+        guard bytes.count == 16 else { return nil }
+        let b = Array(bytes)
+        return UUID(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
+    }
+
+    /// Splits a byte stream into frames as it arrives, in any chunking.
+    public struct Decoder {
+        private var buffer = Data()
+
+        public init() {}
+
+        /// The frames now complete; throws on a malformed stream (the connection is then dropped).
+        public mutating func feed(_ data: Data) throws -> [Frame] {
+            buffer.append(data)
+            var frames: [Frame] = []
+            while buffer.count >= 4 {
+                let length = buffer.prefix(4).reduce(0) { $0 << 8 | Int($1) }
+                guard length >= 1, length <= ServerWire.maxFrame + 1 else { throw WireError(message: "bad frame length \(length)") }
+                guard buffer.count >= 4 + length else { break }
+                let start = buffer.startIndex
+                guard let kind = Kind(rawValue: buffer[start + 4]) else { throw WireError(message: "unknown frame kind") }
+                frames.append(Frame(kind: kind, payload: Data(buffer[(start + 5)..<(start + 4 + length)])))
+                buffer.removeSubrange(start..<(start + 4 + length))
+            }
+            return frames
+        }
+    }
+}

@@ -153,14 +153,8 @@ struct SnapshotTests {
             RunLoop.main.run(until: Date().addingTimeInterval(0.3))
             let now = Date()
             p.preview.show(p.shown[0], place: .outside, detail: SearchDetail(
-                created: now.addingTimeInterval(-3 * 86_400), updated: now.addingTimeInterval(-900), total: 7,
-                matches: [
-                    SearchSnippet(role: "user", text: "why does the \u{1}kafka\u{2} consumer lag grow every night around 02:00? It started after the last deploy last week.",
-                                  date: now.addingTimeInterval(-3 * 86_400)),
-                    SearchSnippet(role: "command", text: "rg -n \u{1}kafka\u{2} src/main/kotlin --glob '*Consumer*'", date: now.addingTimeInterval(-3 * 86_400 + 60)),
-                    SearchSnippet(role: "assistant", text: "The lag comes from the nightly re-aggregation: it publishes 40k updates in one burst and the \u{1}kafka\u{2} listener commits per message. Batching the commits (max.poll.records 500) brings it back under a minute.",
-                                  date: now.addingTimeInterval(-3 * 86_400 + 300)),
-                ]), searched: true)
+                created: now.addingTimeInterval(-3 * 86_400), updated: now.addingTimeInterval(-900), total: 7, prompts: 14, replies: 31),
+                searched: true, continueIn: [.claude, .pi])
             RunLoop.main.run(until: Date().addingTimeInterval(0.2))
             Self.render(p.window!.contentView!, to: out.appendingPathComponent("search-details-\(name).png"))
         }

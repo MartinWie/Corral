@@ -494,6 +494,8 @@ struct SessionManagerTests {
         f.manager.attach(f.manager.background[0])
         let attached = f.selected!
         #expect(f.terminal(attached)?.launch.agentInput == "claude attach job1")
+        f.manager.live[attached]?.status.activity = .working
+        #expect(f.manager.busyStoppedByQuit == 0)  // the job runs in Claude's daemon, not in this pane
         #expect(f.manager.unattachedBackground.isEmpty)
         f.manager.attach(f.manager.background[0])
         #expect(f.selected == attached)

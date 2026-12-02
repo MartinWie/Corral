@@ -5,7 +5,7 @@ import Testing
 
 /// Sheet and open-panel flows, answered through Presenter (nothing is shown).
 @MainActor
-@Suite(.serialized)
+@Suite(.serialized, .answersSheets)
 struct PresenterFlowTests {
     func answer(_ response: NSApplication.ModalResponse, text: String? = nil) {
         Presenter.alert = { alert, _, done in

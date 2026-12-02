@@ -47,7 +47,7 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
     let emptyHint = NSTextField(labelWithString: "")
     private let searchGlyph = GlyphView(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
     private let emptyGlyph = GlyphView(frame: NSRect(x: 0, y: 0, width: 40, height: 36))
-    private let scroll = NSScrollView()
+    let scroll = NSScrollView()
     /// → on a result: its details and matching messages, in place of the list (← / esc back).
     let preview = SearchPreviewView()
     private(set) var previewShown = false
@@ -201,6 +201,9 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
         }
 
         preview.isHidden = true
+        // Layers for the → slide.
+        preview.wantsLayer = true
+        scroll.wantsLayer = true
         for v: NSView in [searchGlyph, field, clearButton, escKey, headerRule, filter, status, scroll, preview, emptyView,
                           footerRule, footerKey, footerAction, hints] {
             v.translatesAutoresizingMaskIntoConstraints = false
@@ -576,10 +579,7 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
             table.scrollRowToVisible(row)
         }
         // Back to the list after the reload, so it never lays out stale rows.
-        if dropPreview {
-            preview.isHidden = true
-            scroll.isHidden = false
-        }
+        if dropPreview { slide(in: scroll, out: preview, forward: false) }
         updateChrome()
     }
 
@@ -618,8 +618,10 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
     private func updateFooter() {
         let row = table.selectedRow
         let has = row >= 0 && row < shownPlaces.count
-        footerAction.stringValue = has ? shownPlaces[row].action : ""
-        footerKey.isHidden = !has
+        // ↩ in the details runs the chosen action.
+        let chosen = previewShown && preview.items.indices.contains(preview.selection) ? preview.items[preview.selection].title : nil
+        footerAction.stringValue = chosen ?? (has ? shownPlaces[row].action : "")
+        footerKey.isHidden = !has && chosen == nil
         if let cap = footerKeys.first, let label = footerLabels.first {
             cap.stringValue = previewShown ? "←" : "→"
             label.stringValue = previewShown ? "Back" : "Details"
@@ -630,24 +632,54 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
 
     // MARK: Details (→)
 
-    /// Shows the selected result's details; the index fills in its matches right after.
+    /// Shows the selected result's details; the index fills in its numbers right after.
     func showPreview() {
         let row = table.selectedRow
         guard row >= 0, row < shown.count else { return }
         previewShown = true
-        scroll.isHidden = true
         emptyView.isHidden = true
-        preview.isHidden = false
         loadPreview(row)
+        slide(in: preview, out: scroll, forward: true)
         updateFooter()
     }
 
     func hidePreview() {
         previewShown = false
         previewGeneration += 1
-        preview.isHidden = true
-        scroll.isHidden = false
+        slide(in: scroll, out: preview, forward: false)
         updateChrome()
+    }
+
+    private var slideGeneration = 0
+
+    /// As in Desko's → menu: the list slides out to the left while the details come in from the
+    /// right, and back. Instant without motion (or off screen).
+    private func slide(in incoming: NSView, out outgoing: NSView, forward: Bool) {
+        slideGeneration += 1
+        let gen = slideGeneration
+        for v in [incoming, outgoing] { v.layer?.removeAnimation(forKey: "slide"); v.layer?.removeAnimation(forKey: "fade") }
+        incoming.isHidden = false
+        guard Motion.full, Motion.shouldAnimate(incoming), let inLayer = incoming.layer, let outLayer = outgoing.layer else {
+            outgoing.isHidden = true
+            return
+        }
+        let dx = (forward ? 1 : -1) * min(48, incoming.bounds.width * 0.12)
+        inLayer.add(Motion.basic("transform.translation.x", from: dx, to: 0, duration: 0.24, timing: Motion.out), forKey: "slide")
+        inLayer.add(Motion.basic("opacity", from: 0, to: 1, duration: 0.18, timing: Motion.out), forKey: "fade")
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak outgoing] in
+            guard let outgoing, gen == self.slideGeneration else { return }
+            outgoing.isHidden = true
+            outgoing.layer?.removeAnimation(forKey: "slide")
+            outgoing.layer?.removeAnimation(forKey: "fade")
+        }
+        for a in [Motion.basic("transform.translation.x", from: 0, to: -dx, duration: 0.16, timing: Motion.exit),
+                  Motion.basic("opacity", from: 1, to: 0, duration: 0.14, timing: Motion.exit)] {
+            a.fillMode = .forwards
+            a.isRemovedOnCompletion = false
+            outLayer.add(a, forKey: a.keyPath == "opacity" ? "fade" : "slide")
+        }
+        CATransaction.commit()
     }
 
     /// Pause before asking the index, so holding ↓ doesn't queue a detail query per row.
@@ -661,11 +693,14 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
         previewGeneration += 1
         let gen = previewGeneration
         let others = manager.continuationAgents(for: hit)
-        preview.onContinue = { [weak self] agent in self?.continueSelected(hit, in: agent) }
+        preview.onAction = { [weak self] action in self?.perform(action, on: hit) }
+        preview.onBack = { [weak self] in self?.hidePreview() }
+        preview.onSelect = { [weak self] in self?.updateFooter() }
         preview.show(hit, place: place, detail: nil, searched: searched, continueIn: others)
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.previewDelay) { [weak self] in
             guard let self, gen == self.previewGeneration, self.previewShown else { return }
-            self.manager.index.detail(key: hit.key, query: query) { [weak self] detail in
+            // Counts only: the details show no messages.
+            self.manager.index.detail(key: hit.key, query: query, limit: 0) { [weak self] detail in
                 guard let self, gen == self.previewGeneration, self.previewShown else { return }
                 self.preview.show(hit, place: place, detail: detail, searched: searched, continueIn: others)
             }
@@ -674,23 +709,43 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
 
     private func updateClearButton() { clearButton.isHidden = field.stringValue.isEmpty }
 
-    /// Details › Continue in: the panel closes and the new session opens with the handover.
-    func continueSelected(_ hit: SearchHit, in agent: AgentKind) {
+    /// Where "Copy session ID" writes (tests swap in their own).
+    static var pasteboard = NSPasteboard.general
+
+    /// A details action. Those that open something close the panel first.
+    func perform(_ action: SearchPreviewView.Action, on hit: SearchHit) {
+        switch action {
+        case .open:
+            closeForAction()
+            manager.open(hit: hit)
+        case .continueIn(let agent):
+            closeForAction()
+            manager.continueElsewhere(hit, in: agent)
+        case .newTerminal:
+            closeForAction()
+            manager.newSession(agent: .shell, cwd: hit.cwd)
+        case .reveal:
+            closeForAction()
+            manager.env.reveal(URL(fileURLWithPath: hit.cwd, isDirectory: true))
+        case .copyId:
+            Self.pasteboard.clearContents()
+            Self.pasteboard.setString(hit.sessionId, forType: .string)
+            preview.confirm(.copyId, "Copied")
+        }
+    }
+
+    private func closeForAction() {
         invalidatePendingDismiss()
         staggerPending = false
         window?.orderOut(nil)
         window?.alphaValue = 1
-        manager.continueElsewhere(hit, in: agent)
     }
 
     @objc func openSelected() {
         let row = table.selectedRow
         guard row >= 0, row < shown.count else { return }
         let hit = shown[row]
-        invalidatePendingDismiss()
-        staggerPending = false
-        window?.orderOut(nil)
-        window?.alphaValue = 1
+        closeForAction()
         manager.open(hit: hit)
     }
 
@@ -712,8 +767,13 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
         switch sel {
-        case #selector(NSResponder.moveDown(_:)): moveSelection(1); return true
-        case #selector(NSResponder.moveUp(_:)): moveSelection(-1); return true
+        // In the details ↑↓ choose an action and ↩ runs it.
+        case #selector(NSResponder.moveDown(_:)):
+            if previewShown { preview.moveSelection(1) } else { moveSelection(1) }
+            return true
+        case #selector(NSResponder.moveUp(_:)):
+            if previewShown { preview.moveSelection(-1) } else { moveSelection(-1) }
+            return true
         case #selector(NSResponder.moveRight(_:)):
             // → at the end of the query opens the details; elsewhere it moves the caret.
             let caret = textView.selectedRange()
@@ -725,7 +785,9 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
             guard previewShown else { return false }
             hidePreview()
             return true
-        case #selector(NSResponder.insertNewline(_:)): openSelected(); return true
+        case #selector(NSResponder.insertNewline(_:)):
+            if previewShown { preview.runSelected() } else { openSelected() }
+            return true
         case #selector(NSResponder.insertTab(_:)): filter.cycle(1); return true
         case #selector(NSResponder.insertBacktab(_:)): filter.cycle(-1); return true
         case #selector(NSResponder.cancelOperation(_:)): cancel(); return true
@@ -778,7 +840,7 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
         table.enumerateAvailableRowViews { rowView, _ in
             (rowView.view(atColumn: 0) as? SearchHitCell)?.selected = rowView.isSelected
         }
-        // ↑↓ in the details browse the other results' details.
+        // The details follow the selected result (new results keeping it, a click in the list).
         if previewShown, table.selectedRow >= 0, table.selectedRow < shown.count { loadPreview(table.selectedRow) }
         updateFooter()
     }

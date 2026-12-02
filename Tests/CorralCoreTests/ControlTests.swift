@@ -748,3 +748,55 @@ import Testing
         #expect(SessionAnalysis.flags(SessionStats(), calls: [:], reads: [:]).isEmpty)
     }
 }
+
+struct ServerWireTests {
+    /// Frames survive any chunking; terminal bytes stay binary; a broken stream is refused.
+    @Test func framesRoundTripInAnyChunking() throws {
+        let id = UUID()
+        var stream = ServerWire.json(["t": "hello", "id": 1])
+        stream += ServerWire.output(session: id, seq: 1 << 40, bytes: Data([0x1b, 0x5b, 0x48, 0x00, 0xff]))
+        stream += ServerWire.input(session: id, bytes: Data("ls\n".utf8))
+        for chunk in [1, 3, 7, stream.count] {
+            var d = ServerWire.Decoder()
+            var frames: [ServerWire.Frame] = []
+            var i = 0
+            while i < stream.count {
+                frames += try d.feed(stream.subdata(in: i..<min(i + chunk, stream.count)))
+                i += chunk
+            }
+            #expect(frames.map(\.kind) == [.json, .output, .input])
+            #expect(ServerWire.parseJSON(frames[0].payload)?["t"] as? String == "hello")
+            let out = try #require(ServerWire.parseOutput(frames[1].payload))
+            #expect(out.session == id && out.seq == 1 << 40 && out.bytes == Data([0x1b, 0x5b, 0x48, 0x00, 0xff]))
+            #expect(ServerWire.parseInput(frames[2].payload)?.bytes == Data("ls\n".utf8))
+        }
+        var bad = ServerWire.Decoder()
+        #expect(throws: ServerWire.WireError.self) { try bad.feed(Data([0xff, 0xff, 0xff, 0xff, 1])) }
+        var unknown = ServerWire.Decoder()
+        #expect(throws: ServerWire.WireError.self) { try unknown.feed(ServerWire.frame(.json, Data()).prefix(4) + Data([9])) }
+        #expect(ServerWire.parseOutput(Data(count: 10)) == nil)
+    }
+}
+
+struct ServerWirePerformanceTests {
+    /// Every byte a session prints goes through the decoder on the client side.
+    @Test func decodingKeepsUpWithTerminalOutput() throws {
+        let id = UUID()
+        let chunk = Data(repeating: 0x79, count: 32 * 1024)
+        var stream = Data()
+        for i in 0..<1024 { stream += ServerWire.output(session: id, seq: UInt64(i) * 32768, bytes: chunk) }  // 32 MB
+        var decoder = ServerWire.Decoder()
+        let t0 = Date()
+        var frames = 0
+        var offset = 0
+        while offset < stream.count {
+            let end = min(offset + 65536, stream.count)
+            frames += try decoder.feed(stream.subdata(in: offset..<end)).count
+            offset = end
+        }
+        let mbps = Double(stream.count) / 1_048_576 / Date().timeIntervalSince(t0)
+        #expect(frames == 1024)
+        print("PERF wire decode MB/s (32 MB in 64 KB reads): \(String(format: "%.0f", mbps)) (budget >300)")
+        if ProcessInfo.processInfo.environment["CORRAL_PERF"] != nil { #expect(mbps > 300) }
+    }
+}

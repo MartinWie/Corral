@@ -14,12 +14,18 @@ public struct SearchDetail: Equatable, Sendable {
     /// All matching messages (`matches` holds the first `limit` of them, chronologically).
     public var total: Int
     public var matches: [SearchSnippet]
+    /// Messages indexed: the user's prompts and the agent's replies.
+    public var prompts: Int
+    public var replies: Int
 
-    public init(created: Date? = nil, updated: Date? = nil, total: Int = 0, matches: [SearchSnippet] = []) {
+    public init(created: Date? = nil, updated: Date? = nil, total: Int = 0, matches: [SearchSnippet] = [],
+                prompts: Int = 0, replies: Int = 0) {
         self.created = created
         self.updated = updated
         self.total = total
         self.matches = matches
+        self.prompts = prompts
+        self.replies = replies
     }
 }
 
@@ -369,6 +375,11 @@ public final class SearchIndex {
             d.created = c > 0 ? Date(timeIntervalSince1970: c) : nil
             d.updated = u > 0 ? Date(timeIntervalSince1970: u) : nil
         }
+        try db.prepare("SELECT role, COUNT(*) FROM doc_map WHERE session_key = ? AND role IN ('user', 'assistant') GROUP BY role")
+            .bind(key).rows { row in
+                if row.string(0) == "user" { d.prompts = Int(row.int(1)) } else { d.replies = Int(row.int(1)) }
+            }
+        guard limit > 0 else { return d }
         let match = Self.ftsQuery(query)
         let terms = Self.terms(query)
         // Which docs to show, in order (scrollback chunks share one timestamp: id breaks the tie).

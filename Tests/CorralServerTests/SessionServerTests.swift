@@ -1,0 +1,462 @@
+import CorralCore
+@testable import CorralServer
+import Foundation
+import Testing
+
+/// A client of the session server over its real socket: frames in, frames out.
+final class TestClient {
+    let fd: Int32
+    private var decoder = ServerWire.Decoder()
+    private(set) var frames: [ServerWire.Frame] = []
+    private var nextId = 0
+
+    init(path: String) throws {
+        fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        var addr = try #require(UnixSocket.address(path))
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        guard rc == 0 else { throw POSIXError(.ECONNREFUSED) }
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        var tv = timeval(tv_sec: 0, tv_usec: 100_000)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+    }
+
+    deinit { close(fd) }
+
+    func send(_ data: Data) { _ = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) } }
+
+    @discardableResult
+    func request(_ message: [String: Any]) -> Int {
+        nextId += 1
+        var m = message
+        m["id"] = nextId
+        send(ServerWire.json(m))
+        return nextId
+    }
+
+    /// Reads until `condition` holds over everything received, or `timeout` passes.
+    @discardableResult
+    func until(timeout: TimeInterval = 5, _ condition: ([ServerWire.Frame]) -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        while !condition(frames), Date() < deadline {
+            let n = Darwin.read(fd, &buffer, buffer.count)
+            if n > 0, let more = try? decoder.feed(Data(buffer[0..<n])) { frames += more }
+        }
+        return condition(frames)
+    }
+
+    func reply(_ id: Int) -> [String: Any]? {
+        frames.lazy.filter { $0.kind == .json }.compactMap { ServerWire.parseJSON($0.payload) }.first { $0["id"] as? Int == id }
+    }
+
+    func waitReply(_ id: Int) -> [String: Any]? {
+        until { _ in self.reply(id) != nil }
+        return reply(id)
+    }
+
+    func output(_ session: UUID) -> String {
+        String(decoding: frames.filter { $0.kind == .output }.compactMap { ServerWire.parseOutput($0.payload) }.filter { $0.session == session }
+            .reduce(Data()) { $0 + $1.bytes }, as: UTF8.self)
+    }
+
+    func pushed(_ type: String) -> [[String: Any]] {
+        frames.filter { $0.kind == .json }.compactMap { ServerWire.parseJSON($0.payload) }.filter { $0["t"] as? String == type }
+    }
+}
+
+@Suite(.serialized)
+struct SessionServerTests {
+    func server() throws -> SessionServer {
+        let path = NSTemporaryDirectory() + "cs-\(UInt32.random(in: 0...UInt32.max)).sock"
+        let s = SessionServer(path: path)
+        try s.start()
+        return s
+    }
+
+    func spawnShell(_ c: TestClient, cols: Int = 80, rows: Int = 24) throws -> UUID {
+        let id = c.request(["t": "spawn", "path": "/bin/sh", "args": ["-i"], "env": ["PS1": "$ ", "PATH": "/usr/bin:/bin", "TERM": "xterm-256color"],
+                            "cwd": NSTemporaryDirectory(), "cols": cols, "rows": rows])
+        let answer = try #require(c.waitReply(id))
+        return try #require((answer["session"] as? String).flatMap(UUID.init(uuidString:)))
+    }
+
+    func screen(_ c: TestClient, _ session: UUID) -> String {
+        (c.waitReply(c.request(["t": "text", "session": session.uuidString]))?["text"] as? String) ?? ""
+    }
+
+    @Test func helloAndListAnswer() throws {
+        let s = try server()
+        defer { s.stop() }
+        let c = try TestClient(path: s.path)
+        let hello = try #require(c.waitReply(c.request(["t": "hello", "version": ServerWire.version])))
+        #expect(hello["version"] as? Int == ServerWire.version && hello["server"] as? String == "corral-server")
+        #expect(hello["instance"] as? String == s.instance)
+        let list = try #require(c.waitReply(c.request(["t": "list"])))
+        #expect((list["sessions"] as? [Any])?.isEmpty == true)
+        #expect(list["instance"] as? String == s.instance && list["version"] as? Int == ServerWire.version)
+    }
+
+    /// A shell on a real PTY: what it prints lands in the server's terminal state, input reaches it,
+    /// resize changes its window, close ends it and every client hears.
+    @Test func aSessionRunsAndTakesInput() throws {
+        let s = try server()
+        defer { s.stop() }
+        let c = try TestClient(path: s.path)
+        let session = try spawnShell(c)
+        c.send(ServerWire.input(session: session, bytes: Data("echo typed-$((40+2))\n".utf8)))
+        var text = ""
+        let deadline = Date().addingTimeInterval(5)
+        while !text.contains("typed-42"), Date() < deadline { text = screen(c, session); usleep(50_000) }
+        #expect(text.contains("typed-42"))
+        _ = c.waitReply(c.request(["t": "resize", "session": session.uuidString, "cols": 100, "rows": 30]))
+        c.send(ServerWire.input(session: session, bytes: Data("stty size\n".utf8)))
+        #expect(c.until { _ in self.screen(c, session).contains("30 100") })
+        let list = try #require(c.waitReply(c.request(["t": "list"]))?["sessions"] as? [[String: Any]])
+        #expect(list.first?["cols"] as? Int == 100 && list.first?["alive"] as? Bool == true)
+        c.request(["t": "close", "session": session.uuidString])
+        #expect(c.until { _ in !c.pushed("exited").isEmpty })
+        #expect(c.pushed("exited").first?["session"] as? String == session.uuidString)
+    }
+
+    /// The point of the server: a session outlives its client, and the next client attaching sees the
+    /// screen as it is (snapshot), then live output.
+    @Test func aSessionOutlivesItsClientAndReattaches() throws {
+        let s = try server()
+        defer { s.stop() }
+        var first: TestClient? = try TestClient(path: s.path)
+        let session = try spawnShell(first!)
+        first!.send(ServerWire.input(session: session, bytes: Data("printf 'before-%s\\n' gone\n".utf8)))
+        #expect(first!.until { _ in self.screen(first!, session).contains("before-gone") })
+        first = nil  // the app quits
+        usleep(200_000)
+        let second = try TestClient(path: s.path)
+        #expect((second.waitReply(second.request(["t": "list"]))?["sessions"] as? [[String: Any]])?.count == 1)
+        let attached = try #require(second.waitReply(second.request(["t": "attach", "session": session.uuidString])))
+        #expect(attached["t"] as? String == "attached")
+        #expect(second.until { _ in second.output(session).contains("before-gone") })
+        #expect(second.output(session).hasPrefix("\u{1b}c"))
+        second.send(ServerWire.input(session: session, bytes: Data("echo after-$((1+1))\n".utf8)))
+        #expect(second.until { _ in second.output(session).contains("after-2") })
+        // Sequence numbers count output bytes: live frames continue where the snapshot's left off.
+        let seqs = second.frames.compactMap { $0.kind == .output ? ServerWire.parseOutput($0.payload)?.seq : nil }
+        #expect(seqs == seqs.sorted())
+    }
+
+    @Test func aSessionThatEndsByItselfIsReported() throws {
+        let s = try server()
+        defer { s.stop() }
+        let c = try TestClient(path: s.path)
+        let id = c.request(["t": "spawn", "path": "/bin/sh", "args": ["-c", "echo bye; exit 7"], "env": ["PATH": "/usr/bin:/bin"],
+                            "cwd": "/", "cols": 80, "rows": 24])
+        #expect(c.waitReply(id)?["t"] as? String == "spawned")
+        #expect(c.until { _ in !c.pushed("exited").isEmpty })
+        #expect(c.pushed("exited").first?["code"] as? Int == 7)
+        #expect((c.waitReply(c.request(["t": "list"]))?["sessions"] as? [Any])?.isEmpty == true)
+        // A program that can't run: the session says why and ends with 127, like a shell.
+        let bad = try #require(c.waitReply(c.request(["t": "spawn", "path": "/nonexistent/x", "cwd": "/"])))
+        let badId = try #require((bad["session"] as? String).flatMap { UUID(uuidString: $0) })
+        _ = c.waitReply(c.request(["t": "attach", "session": badId.uuidString]))
+        #expect(c.until { _ in c.pushed("exited").contains { $0["session"] as? String == badId.uuidString } })
+        #expect(c.pushed("exited").first { $0["session"] as? String == badId.uuidString }?["code"] as? Int == 127)
+        #expect(c.output(badId).contains("corral-server: can't run /nonexistent/x"))
+    }
+
+    /// A directory that is gone: the session starts in HOME instead, as a terminal does.
+    @Test func aMissingDirectoryFallsBackToHome() throws {
+        let s = try server()
+        defer { s.stop() }
+        let c = try TestClient(path: s.path)
+        let home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
+        let id = c.request(["t": "spawn", "path": "/bin/sh", "args": ["-c", "pwd; sleep 5"], "env": ["PATH": "/usr/bin:/bin", "HOME": home],
+                            "cwd": "/nonexistent/gone", "cols": 80, "rows": 24])
+        let spawned = c.waitReply(id)?["session"] as? String
+        let session = try #require(spawned.flatMap { UUID(uuidString: $0) })
+        #expect(c.until { _ in self.screen(c, session).contains(home) })
+    }
+
+    /// A long scrollback goes out in frames the decoder takes (`ServerWire.maxFrame`), all at the
+    /// snapshot's seq: one frame per snapshot broke every attach past 4 MB.
+    @Test func aSnapshotIsCutIntoFrames() throws {
+        let s = SessionServer(path: NSTemporaryDirectory() + "cs-\(UInt32.random(in: 0...UInt32.max)).sock")
+        s.snapshotChunk = 4096
+        try s.start()
+        defer { s.stop() }
+        let c = try TestClient(path: s.path)
+        let session = try spawnShell(c)
+        c.send(ServerWire.input(session: session, bytes: Data("seq 1 3000; echo FILLED-$((1+1))\n".utf8)))
+        #expect(c.until(timeout: 10) { _ in self.screen(c, session).contains("FILLED-2") })
+        let other = try TestClient(path: s.path)
+        _ = other.waitReply(other.request(["t": "attach", "session": session.uuidString]))
+        #expect(other.until { _ in other.output(session).contains("FILLED-2") })
+        let parts = other.frames.compactMap { $0.kind == .output ? ServerWire.parseOutput($0.payload) : nil }
+        #expect(parts.count > 2 && parts.allSatisfy { $0.bytes.count <= 4096 })
+        #expect(Set(parts.map(\.seq)).count == 1)
+        #expect(other.output(session).hasPrefix("\u{1b}c"))
+        #expect(other.output(session).contains("2999"))
+    }
+
+    /// A client reading slower than its session prints loses the backlog, not its connection: once it
+    /// reads again it gets the screen as it is now, then live output.
+    @Test func aSlowClientCatchesUpWithASnapshot() throws {
+        let s = SessionServer(path: NSTemporaryDirectory() + "cs-\(UInt32.random(in: 0...UInt32.max)).sock")
+        s.maxBacklog = 64 << 10
+        try s.start()
+        defer { s.stop() }
+        let c = try TestClient(path: s.path)
+        let session = try spawnShell(c, cols: 120, rows: 40)
+        let slow = try TestClient(path: s.path)
+        _ = slow.waitReply(slow.request(["t": "attach", "session": session.uuidString]))
+        c.send(ServerWire.input(session: session, bytes: Data("head -c 2000000 /dev/zero | tr '\\0' y; echo; echo DONE-$((6*7))\n".utf8)))
+        #expect(c.until(timeout: 20) { _ in self.screen(c, session).contains("DONE-42") })
+        #expect(slow.until(timeout: 10) { _ in slow.output(session).contains("DONE-42") })
+        let seen = slow.output(session)
+        #expect(seen.components(separatedBy: "\u{1b}c").count >= 3)  // the attach's snapshot and a later one
+        slow.send(ServerWire.input(session: session, bytes: Data("echo still-$((2+3))\n".utf8)))
+        #expect(slow.until { _ in slow.output(session).contains("still-5") })
+    }
+
+    /// Close takes the session out at once: the same id can start again (undo close) while the old
+    /// process still takes its time to end, and its end reaches no one.
+    @Test func aClosedIdCanStartAgainAtOnce() throws {
+        let s = try server()
+        defer { s.stop() }
+        let c = try TestClient(path: s.path)
+        let id = UUID()
+        let stubborn = c.request(["t": "spawn", "session": id.uuidString, "path": "/bin/sh", "args": ["-c", "trap '' HUP; sleep 30"],
+                                  "env": ["PATH": "/usr/bin:/bin"], "cwd": "/", "cols": 80, "rows": 24])
+        #expect(c.waitReply(stubborn)?["t"] as? String == "spawned")
+        _ = c.waitReply(c.request(["t": "attach", "session": id.uuidString]))
+        #expect(c.waitReply(c.request(["t": "close", "session": id.uuidString]))?["t"] as? String == "closing")
+        #expect(c.until { _ in c.pushed("exited").count == 1 })
+        let again = c.request(["t": "spawn", "session": id.uuidString, "path": "/bin/sh", "args": ["-i"],
+                               "env": ["PS1": "$ ", "PATH": "/usr/bin:/bin"], "cwd": "/", "cols": 80, "rows": 24])
+        #expect(c.waitReply(again)?["t"] as? String == "spawned")
+        _ = c.waitReply(c.request(["t": "attach", "session": id.uuidString]))
+        usleep(2_500_000)  // the old one is killed after 2 s
+        c.until(timeout: 0.3) { _ in false }
+        #expect(c.pushed("exited").count == 1)
+        let list = c.waitReply(c.request(["t": "list"]))?["sessions"] as? [[String: Any]]
+        #expect(list?.count == 1 && list?.first?["alive"] as? Bool == true)
+        let exists = c.waitReply(c.request(["t": "spawn", "session": id.uuidString, "path": "/bin/sh", "cwd": "/"]))
+        #expect(exists?["code"] as? String == "exists")
+    }
+
+    /// One close for several sessions (the app quitting with the setting off).
+    @Test func severalSessionsCloseInOneRequest() throws {
+        let s = try server()
+        defer { s.stop() }
+        let c = try TestClient(path: s.path)
+        let a = try spawnShell(c), b = try spawnShell(c)
+        let reply = c.waitReply(c.request(["t": "close", "sessions": [a.uuidString, b.uuidString, UUID().uuidString]]))
+        #expect(reply?["t"] as? String == "closing")
+        #expect((c.waitReply(c.request(["t": "list"]))?["sessions"] as? [Any])?.isEmpty == true)
+        #expect(c.waitReply(c.request(["t": "close", "sessions": [UUID().uuidString]]))?["t"] as? String == "error")
+    }
+
+    /// Attaching while the output stops in the middle of an escape sequence: the snapshot waits until
+    /// the sequence is complete (else its rest would arrive after the reset as text).
+    @Test func aSnapshotWaitsForASequenceToEnd() throws {
+        let s = SessionServer(path: NSTemporaryDirectory() + "cs-\(UInt32.random(in: 0...UInt32.max)).sock")
+        s.boundaryWait = 10
+        try s.start()
+        defer { s.stop() }
+        let c = try TestClient(path: s.path)
+        let id = c.request(["t": "spawn", "path": "/bin/sh", "args": ["-c", "printf 'READY\\033[3'; sleep 1; printf '1mRED-OK\\n'; sleep 30"],
+                            "env": ["PATH": "/usr/bin:/bin"], "cwd": "/", "cols": 80, "rows": 24])
+        let spawned = c.waitReply(id)?["session"] as? String
+        let session = try #require(spawned.flatMap { UUID(uuidString: $0) })
+        #expect(c.until { _ in self.screen(c, session).contains("READY") })
+        let other = try TestClient(path: s.path)
+        let t0 = Date()
+        _ = other.waitReply(other.request(["t": "attach", "session": session.uuidString]))
+        #expect(other.until(timeout: 5) { $0.contains { $0.kind == .output } })
+        #expect(Date().timeIntervalSince(t0) > 0.5)
+        let first = try #require(other.frames.first { $0.kind == .output }.flatMap { ServerWire.parseOutput($0.payload) })
+        #expect(String(decoding: first.bytes, as: UTF8.self).contains("RED-OK"))
+    }
+
+    @Test func sequenceBoundaries() {
+        func boundary(_ s: String) -> Bool {
+            var t = SequenceTracker()
+            t.feed(Data(s.utf8))
+            return t.atBoundary
+        }
+        #expect(boundary("plain text") && boundary("\u{1b}[31mred\u{1b}[0m") && boundary("\u{1b}]0;title\u{07}"))
+        #expect(boundary("\u{1b}]8;;https://x\u{1b}\\link") && boundary("é and 日本") && boundary("\u{1b}(B"))
+        #expect(!boundary("\u{1b}") && !boundary("\u{1b}[3") && !boundary("\u{1b}]0;tit") && !boundary("\u{1b}P1$r"))
+        var t = SequenceTracker()
+        t.feed(Data([0xE6, 0x97]))  // two bytes of a three-byte character
+        #expect(!t.atBoundary)
+        t.feed(Data([0xA5]))
+        #expect(t.atBoundary)
+        t.feed(Data("\u{1b}[3".utf8))
+        t.feed(Data([0x18]))  // CAN aborts it
+        #expect(t.atBoundary)
+    }
+
+    static func hookLine(_ session: UUID, _ event: String, payload: String = "{}") -> Data {
+        Data(#"{"surface":"\#(session.uuidString)","agent":"claude","event":"\#(event)","payload":\#(payload)}"#.utf8) + Data([0x0A])
+    }
+
+    func hookServer(maxHeld: Int? = nil) throws -> SessionServer {
+        let path = NSTemporaryDirectory() + "cs-\(UInt32.random(in: 0...UInt32.max)).sock"
+        let s = SessionServer(path: path, hookPath: ServerWire.hookPath(forSocket: path))
+        if let maxHeld { s.maxHeldHooks = maxHeld }
+        try s.start()
+        return s
+    }
+
+    func waitHeld(_ s: SessionServer, _ n: Int) {
+        let deadline = Date().addingTimeInterval(5)
+        while s.sync({ s.heldHooks.count }) != n, Date() < deadline { usleep(20_000) }
+    }
+
+    /// Hooks of its sessions wait in the server while no app listens, then reach the app that
+    /// subscribes (marked held), and after that flow straight through. Lines that aren't hooks, and
+    /// hooks of sessions it doesn't run (a closed one's process still ending), are dropped.
+    @Test func hooksWaitForAnApp() throws {
+        let s = try hookServer()
+        defer { s.stop() }
+        let hooks = try #require(s.hookPath)
+        let c = try TestClient(path: s.path)
+        let id = try spawnShell(c)
+        #expect(EventClient.send(Self.hookLine(id, "UserPromptSubmit") + Data("not a hook\n".utf8), to: hooks))
+        #expect(EventClient.send(Self.hookLine(UUID(), "SessionEnd"), to: hooks))
+        #expect(EventClient.send(Self.hookLine(id, "Stop"), to: hooks))
+        waitHeld(s, 2)
+        #expect(s.sync { s.heldHooks.count } == 2)
+        let app = try TestClient(path: s.path)
+        _ = app.waitReply(app.request(["t": "subscribe"]))
+        #expect(app.until { _ in app.pushed("hook").count == 2 })
+        #expect(app.pushed("hook").compactMap { $0["line"] as? String }.map { $0.contains("Stop") } == [false, true])
+        #expect(app.pushed("hook").allSatisfy { $0["held"] as? Bool == true })
+        #expect(s.sync { s.heldHooks.isEmpty })
+        #expect(EventClient.send(Self.hookLine(id, "Notification"), to: hooks))
+        #expect(app.until { _ in app.pushed("hook").count == 3 })
+        #expect(app.pushed("hook").last?["held"] == nil)
+        // Unsubscribed (the app quitting): held again.
+        #expect(app.waitReply(app.request(["t": "unsubscribe"]))?["t"] as? String == "unsubscribed")
+        #expect(EventClient.send(Self.hookLine(id, "Stop"), to: hooks))
+        waitHeld(s, 1)
+        #expect(s.sync { s.heldHooks.count } == 1 && app.pushed("hook").count == 3)
+    }
+
+    /// The held hooks keep the newest `maxHeldHooks` bytes; hooks an app never got (it stopped reading
+    /// and went) are held again, in front.
+    @Test func heldHooksAreBoundedAndNotLost() throws {
+        let s = try hookServer(maxHeld: 1 << 10)
+        defer { s.stop() }
+        let hooks = try #require(s.hookPath)
+        let c = try TestClient(path: s.path)
+        let id = try spawnShell(c)
+        for i in 0..<40 { EventClient.send(Self.hookLine(id, "E\(i)"), to: hooks) }
+        let deadline = Date().addingTimeInterval(5)
+        while s.sync({ s.heldHooks.last.map { String(decoding: $0, as: UTF8.self).contains("E39") } != true }), Date() < deadline {
+            usleep(20_000)
+        }
+        let kept = s.sync { s.heldHooks }
+        #expect(kept.reduce(0) { $0 + $1.count } <= 1 << 10 && kept.count < 40)
+        #expect(String(decoding: kept.last ?? Data(), as: UTF8.self).contains("E39"))
+
+        let big = "{\"message\":\"" + String(repeating: "x", count: 60_000) + "\"}"
+        let s2 = try hookServer()
+        defer { s2.stop() }
+        let c2 = try TestClient(path: s2.path)
+        let id2 = try spawnShell(c2)
+        var stalled: TestClient? = try TestClient(path: s2.path)
+        _ = stalled!.waitReply(stalled!.request(["t": "subscribe"]))
+        for i in 0..<20 { EventClient.send(Self.hookLine(id2, "Big\(i)", payload: big), to: try #require(s2.hookPath)) }
+        usleep(500_000)
+        stalled = nil  // never read most of them, and goes
+        let deadline2 = Date().addingTimeInterval(5)
+        while s2.sync({ s2.heldHooks.isEmpty }), Date() < deadline2 { usleep(20_000) }
+        let requeued = s2.sync { s2.heldHooks.map { String(decoding: $0, as: UTF8.self) } }
+        #expect(!requeued.isEmpty && requeued.last?.contains("Big19") == true)
+    }
+
+    /// The app's subscription doesn't keep an empty server: it quits, the app reconnects to the next.
+    @Test func aSubscribedAppDoesntKeepTheServer() throws {
+        let path = NSTemporaryDirectory() + "cs-\(UInt32.random(in: 0...UInt32.max)).sock"
+        let s = SessionServer(path: path, hookPath: ServerWire.hookPath(forSocket: path))
+        s.idleExit = 0.3
+        var quit = false
+        s.onExit = { quit = true }
+        try s.start()
+        defer { s.stop() }
+        let app = try TestClient(path: s.path)
+        _ = app.waitReply(app.request(["t": "subscribe"]))
+        let deadline = Date().addingTimeInterval(3)
+        while !s.sync({ quit }), Date() < deadline { usleep(50_000) }
+        #expect(s.sync { quit })
+        #expect(!FileManager.default.fileExists(atPath: path) && !FileManager.default.fileExists(atPath: ServerWire.hookPath(forSocket: path)))
+    }
+
+    /// Settings › Restart: quit ends every session and the server, its sockets first.
+    @Test func quitEndsTheServer() throws {
+        let s = try server()
+        var quit = false
+        s.onExit = { quit = true }
+        defer { s.stop() }
+        let c = try TestClient(path: s.path)
+        _ = try spawnShell(c)
+        let hello = try #require(c.waitReply(c.request(["t": "hello"])))
+        #expect((hello["memory"] as? Double ?? 0) > 0 && hello["sessions"] as? Int == 1)
+        #expect(c.waitReply(c.request(["t": "quit"]))?["t"] as? String == "quitting")
+        let deadline = Date().addingTimeInterval(6)
+        while !s.sync({ quit }), Date() < deadline { usleep(20_000) }
+        #expect(s.sync { quit && s.sessions.isEmpty })
+        #expect(!FileManager.default.fileExists(atPath: s.path))
+    }
+
+    /// The app's side: `ServerSubscription` knows its server's run, delivers held and live hooks on
+    /// the main queue, and unsubscribing hands over everything sent before it, inline.
+    @Test @MainActor func theAppsSubscriptionGetsHooks() async throws {
+        let s = try hookServer()
+        defer { s.stop() }
+        let hooks = try #require(s.hookPath)
+        let c = try TestClient(path: s.path)
+        let id = try spawnShell(c)
+        #expect(EventClient.send(Self.hookLine(id, "Stop"), to: hooks))
+        try await Task.sleep(for: .milliseconds(200))
+        var got: [String] = []
+        var held: [Bool] = []
+        let sub = try #require(ServerSubscription(path: s.path) { got.append($0.event.event); held.append($1) })
+        #expect(sub.instance == s.instance)
+        #expect(EventClient.send(Self.hookLine(id, "UserPromptSubmit"), to: hooks))
+        for _ in 0..<100 where got.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(got == ["Stop", "UserPromptSubmit"] && held == [true, false] && sub.isOpen)
+        // Quitting: a hook still on its way is handled by unsubscribe itself; later ones wait.
+        #expect(EventClient.send(Self.hookLine(id, "Notification"), to: hooks))
+        try await Task.sleep(for: .milliseconds(100))
+        sub.unsubscribe()
+        #expect(got.last == "Notification" && !sub.isOpen)
+        #expect(EventClient.send(Self.hookLine(id, "Stop"), to: hooks))
+        waitHeld(s, 1)
+        #expect(s.sync { s.heldHooks.count } == 1)
+        // A server that goes: the subscription says so.
+        var closed = false
+        let next = try #require(ServerSubscription(path: s.path) { _, _ in })
+        next.onClose = { closed = true }
+        s.stop()
+        for _ in 0..<100 where !closed { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(closed && !next.isOpen)
+        #expect(ServerSubscription(path: s.path) { _, _ in } == nil)
+    }
+
+    /// Nothing left: the server goes after its idle time; something left: it stays.
+    @Test func anIdleServerQuits() throws {
+        let path = NSTemporaryDirectory() + "cs-\(UInt32.random(in: 0...UInt32.max)).sock"
+        let s = SessionServer(path: path)
+        s.idleExit = 0.3
+        var quit = false
+        s.onExit = { quit = true }
+        try s.start()
+        defer { s.stop() }
+        let deadline = Date().addingTimeInterval(3)
+        while !s.sync({ quit }), Date() < deadline { usleep(50_000) }
+        #expect(s.sync { quit })
+    }
+}

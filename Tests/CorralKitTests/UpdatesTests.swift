@@ -11,19 +11,29 @@ final class FakeUpdater: AppUpdater {
 
 @MainActor
 struct UpdatesTests {
-    /// The update window shows every release since the installed one, headings bold.
+    /// The update window shows every release since the installed one: headings bold and larger, each
+    /// point its own spaced paragraph with a hanging bullet, `code` in monospace.
     @Test func releaseNotesCoverEveryVersionSinceTheInstalledOne() throws {
         let font = NSFont.systemFont(ofSize: 12)
-        let text = NSAttributedString(string: "Corral 0.2.10\nTen.\n• a\n\nCorral 0.2.9\nCorral no longer nags.\n\nCorral 0.2.8\nEight.",
+        let text = NSAttributedString(string: "Corral 0.2.10\nTen.\n• a point that wraps\n• `corral debug` shows more\n\nCorral 0.2.9\nCorral no longer nags.\n\nCorral 0.2.8\nEight.",
                                       attributes: [.font: font])
         let notes = try #require(UpdateText.releaseNotes(text, since: "0.2.8"))
-        #expect(notes.string == "Corral 0.2.10\nTen.\n• a\n\nCorral 0.2.9\nCorral no longer nags.")
-        let heading = try #require(notes.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
-        #expect(heading.fontDescriptor.symbolicTraits.contains(.bold))
-        let body = try #require(notes.attribute(.font, at: (notes.string as NSString).range(of: "Ten.").location, effectiveRange: nil) as? NSFont)
-        #expect(!body.fontDescriptor.symbolicTraits.contains(.bold))
-        #expect(UpdateText.releaseNotes(text, since: "0.2.9")?.string == "Corral 0.2.10\nTen.\n• a")
+        #expect(notes.string == "Corral 0.2.10\nTen.\n•\ta point that wraps\n•\tcorral debug shows more\nCorral 0.2.9\nCorral no longer nags.")
+        let s = notes.string as NSString
+        func fontAt(_ at: String) throws -> NSFont { try #require(notes.attribute(.font, at: s.range(of: at).location, effectiveRange: nil) as? NSFont) }
+        func style(_ at: String) throws -> NSParagraphStyle {
+            try #require(notes.attribute(.paragraphStyle, at: s.range(of: at).location, effectiveRange: nil) as? NSParagraphStyle)
+        }
+        #expect(try fontAt("Corral 0.2.10").fontDescriptor.symbolicTraits.contains(.bold) && fontAt("Corral 0.2.10").pointSize > 12)
+        #expect(try !fontAt("Ten.").fontDescriptor.symbolicTraits.contains(.bold))
+        #expect(try fontAt("corral debug").fontDescriptor.symbolicTraits.contains(.monoSpace))
+        #expect(try style("•\ta point").headIndent > 0 && style("•\ta point").paragraphSpacing > 0)
+        #expect(try style("Corral 0.2.9").paragraphSpacingBefore > 0 && style("Corral 0.2.10").paragraphSpacingBefore == 0)
+        #expect(UpdateText.releaseNotes(text, since: "0.2.9")?.string == "Corral 0.2.10\nTen.\n•\ta point that wraps\n•\tcorral debug shows more")
         #expect(UpdateText.releaseNotes(text, since: "0.2.10") == nil)
+        // Markdown dashes too; an unbalanced backtick stays as it is.
+        let dashed = NSAttributedString(string: "Corral 0.3.0\n- one `tick\n- two", attributes: [.font: font])
+        #expect(UpdateText.releaseNotes(dashed, since: "0.2.0")?.string == "Corral 0.3.0\n•\tone `tick\n•\ttwo")
         #expect(UpdateText.releaseNotes(NSAttributedString(string: "Plain notes."), since: "0.1.0") == nil)
         #expect(UpdateText.releaseNotes(text, since: "dev") == nil)
     }

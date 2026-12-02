@@ -30,5 +30,13 @@
   "resume_reveal":             {"stat": "p50", "max": 4000, "_measured": 1969},
   "resume_reveal_complete":    {"stat": "p50", "equals": 1},
   "session_close":             {"stat": "p95", "max": 60, "_measured": 20},
-  "memory_after_close":        {"stat": "p50", "max": 160, "_measured": 90}
+  "memory_after_close":        {"stat": "p50", "max": 160, "_measured": 90},
+  "server_mode":               {"stat": "p50", "equals": 1},
+  "server_session_ready":      {"stat": "p50", "max": 800},
+  "server_command_round_trip": {"stat": "p50", "max": 100, "_why": "p95 is the shell's first prompt, as command_round_trip"},
+  "server_memory":             {"stat": "p50", "max": 60},
+  "server_idle_cpu":           {"stat": "p50", "max": 1.0},
+  "server_restart_keeps_sessions": {"stat": "p50", "equals": 1, "_why": "8 server sessions stay open, in place, through Settings › Restart"},
+  "server_end_keeps_sessions": {"stat": "p50", "equals": 1, "_why": "turning the setting off (End and Continue) keeps all 8 open, in place, in the app"},
+  "server_hook_delivery":      {"stat": "p50", "max": 50, "_why": "hook → server → subscription → app; -1 = never arrived"}
 }

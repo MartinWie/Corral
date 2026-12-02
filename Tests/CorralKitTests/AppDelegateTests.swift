@@ -42,6 +42,21 @@ struct AppDelegateTests {
         #expect(d.applicationShouldTerminate(NSApplication.shared) == .terminateNow)
     }
 
+    /// Restart from Settings: quits, and opens again only from applicationWillTerminate.
+    @Test func restartQuitsThenOpensAgain() {
+        let d = AppDelegate(makeTerminals: { FakeFactory() })
+        var quits = 0, reopened = 0
+        d.quit = { quits += 1 }
+        var waitedForUpdate: [Bool] = []
+        d.openAgain = { reopened += 1; waitedForUpdate.append($0) }
+        d.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        #expect(reopened == 0)
+        d.restartCorral()
+        #expect(quits == 1 && reopened == 0)
+        d.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        #expect(reopened == 1 && waitedForUpdate == [false])
+    }
+
     @Test func installIntegrationsAndTerminationPrompts() throws {
         let f = Fixture()
         defer { f.cleanup() }
@@ -63,7 +78,10 @@ struct AppDelegateTests {
         d.manager.newSession(agent: .claude, cwd: f.dir.path)
         d.manager.apply(.hook(HookEvent(agent: .claude, event: "UserPromptSubmit")), to: d.manager.workspace.selected!)
         answer = .alertSecondButtonReturn
+        d.quit = {}
+        d.restartCorral()
         #expect(d.applicationShouldTerminate(NSApplication.shared) == .terminateCancel)
+        #expect(!d.relaunchOnQuit)  // a cancelled quit drops the restart
         answer = .alertFirstButtonReturn
         #expect(d.applicationShouldTerminate(NSApplication.shared) == .terminateNow)
         d.openGhosttyConfig(nil)

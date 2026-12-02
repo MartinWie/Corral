@@ -1,0 +1,6 @@
+// Only CorralNative.h: include/ghostty (a link to the vendored libghostty-vt headers) is included
+// from it, not claimed as a module of its own.
+module CorralNative {
+    header "CorralNative.h"
+    export *
+}

@@ -409,6 +409,8 @@ public enum CorralPaths {
     public static var socket: URL { support.appendingPathComponent("corral.sock") }
     /// Requests from the `corral` command (`ControlServer`).
     public static var control: URL { support.appendingPathComponent("control.sock") }
+    /// The session server (`corral-server`), when sessions run outside the app.
+    public static var server: URL { support.appendingPathComponent("server.sock") }
     public static var index: URL { support.appendingPathComponent("index.sqlite") }
     public static var scrollback: URL { support.appendingPathComponent("scrollback", isDirectory: true) }
 }
@@ -439,6 +441,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var quietSpawned = false
     /// Repairs of terminals and the sidebar go to Console, and `corral debug` answers.
     public var diagnostics = false
+    /// New sessions run in the session server and keep running when Corral quits (off: quitting ends them).
+    public var keepSessionsRunning = false
 
     public static let defaultSpawnNote = "When you are finished, run `~/.local/bin/corral report \"<result in one line>\"` "
         + "(add --fail if you could not do it), then end with a short summary of what you did."
@@ -448,7 +452,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.notifications = notifications
     }
 
-    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics }
+    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -465,6 +469,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         tidyMinutes = (try? c.decodeIfPresent(Int.self, forKey: .tidyMinutes)) ?? 0
         quietSpawned = (try? c.decodeIfPresent(Bool.self, forKey: .quietSpawned)) ?? false
         diagnostics = (try? c.decodeIfPresent(Bool.self, forKey: .diagnostics)) ?? false
+        keepSessionsRunning = (try? c.decodeIfPresent(Bool.self, forKey: .keepSessionsRunning)) ?? false
     }
 
     public func models(for agent: AgentKind) -> AgentModels {

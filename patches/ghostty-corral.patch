@@ -16,6 +16,110 @@ index 85a91fb..c0779c1 100644
              lib_shared.installHeader(); // Only need one header
              if (config.target.result.os.tag == .windows) {
                  lib_shared.install("ghostty-internal.dll");
+diff --git a/src/App.zig b/src/App.zig
+index 840dac6..8c741ce 100644
+--- a/src/App.zig
++++ b/src/App.zig
+@@ -290,7 +290,7 @@ fn drainMailbox(self: *App, rt_app: *apprt.App) !void {
+             ),
+             .new_window => |msg| try self.newWindow(rt_app, msg),
+             .close => |surface| self.closeSurface(surface),
+-            .surface_message => |msg| try self.surfaceMessage(msg.surface, msg.message),
++            .surface_message => |msg| try self.surfaceMessage(msg.surface, msg.generation, msg.message),
+ 
+             // If we're quitting, then we set the quit flag and stop
+             // draining the mailbox immediately. This lets us defer
+@@ -519,11 +519,12 @@ pub fn performAllAction(
+ }
+ 
+ /// Handle a window message
+-fn surfaceMessage(self: *App, surface: *Surface, msg: apprt.surface.Message) !void {
++fn surfaceMessage(self: *App, surface: *Surface, generation: u64, msg: apprt.surface.Message) !void {
+     // We want to ensure our window is still active. Window messages
+     // are quite rare and we normally don't have many windows so we do
+-    // a simple linear search here.
+-    if (self.hasSurface(surface)) {
++    // a simple linear search here. Corral: and that it is the same surface,
++    // not a new one that reuses a freed one's address (0: sender didn't say).
++    if (self.hasSurface(surface) and (generation == 0 or surface.generation == generation)) {
+         try surface.handleMessage(msg);
+     }
+ 
+@@ -567,6 +568,7 @@ pub const Message = union(enum) {
+     /// A message for a specific surface.
+     surface_message: struct {
+         surface: *Surface,
++        generation: u64 = 0,
+         message: apprt.surface.Message,
+     },
+ 
+diff --git a/src/Surface.zig b/src/Surface.zig
+index 369bb23..8c541cc 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -11,6 +11,9 @@
+ //! (i.e. with focus, without focus, and so on).
+ const Surface = @This();
+ 
++/// Corral: source of `generation`.
++var next_generation = std.atomic.Value(u64).init(1);
++
+ const apprt = @import("apprt.zig");
+ pub const Mailbox = apprt.surface.Mailbox;
+ pub const Message = apprt.surface.Message;
+@@ -156,6 +159,10 @@ config_conditional_state: configpkg.ConditionalState,
+ /// This is used to determine if we need to confirm, hold open, etc.
+ child_exited: bool = false,
+ 
++/// Corral: unique per surface. Messages carry it, so one queued for a freed
++/// surface is dropped instead of reaching a new surface at the same address.
++generation: u64 = 0,
++
+ /// We maintain our focus state and assume we're focused by default.
+ /// If we're not initially focused then apprts can call focusCallback
+ /// to let us know.
+@@ -571,6 +578,7 @@ pub fn init(
+ 
+     // Create our terminal grid with the initial size
+     const app_mailbox: App.Mailbox = .{ .rt_app = rt_app, .mailbox = &app.mailbox };
++    const generation = next_generation.fetchAdd(1, .monotonic);
+     var renderer_impl = renderer: {
+         // Renderer.init takes ownership of the config only on success, after
+         // which the errdefer below frees it, so this errdefer must end here.
+@@ -582,7 +590,7 @@ pub fn init(
+             .config = renderer_config,
+             .font_grid = font_grid,
+             .size = size,
+-            .surface_mailbox = .{ .surface = self, .app = app_mailbox },
++            .surface_mailbox = .{ .surface = self, .generation = generation, .app = app_mailbox },
+             .rt_surface = rt_surface,
+             .thread = &self.renderer_thread,
+         });
+@@ -609,6 +617,7 @@ pub fn init(
+     errdefer io_thread.deinit();
+ 
+     self.* = .{
++        .generation = generation,
+         .id = id: {
+             while (true) {
+                 const candidate = candidate: {
+@@ -717,7 +726,7 @@ pub fn init(
+             .renderer_state = &self.renderer_state,
+             .renderer_wakeup = render_thread.wakeup,
+             .renderer_mailbox = render_thread.mailbox,
+-            .surface_mailbox = .{ .surface = self, .app = app_mailbox },
++            .surface_mailbox = .{ .surface = self, .generation = generation, .app = app_mailbox },
+         });
+     }
+     // Outside the block, IO has now taken ownership of our temporary state
+@@ -888,6 +897,7 @@ pub fn close(self: *Surface) void {
+ inline fn surfaceMailbox(self: *Surface) Mailbox {
+     return .{
+         .surface = self,
++        .generation = self.generation,
+         .app = .{ .rt_app = self.rt_app, .mailbox = &self.app.mailbox },
+     };
+ }
 diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
 index 697f0a7..e1705db 100644
 --- a/src/apprt/embedded.zig
@@ -29,6 +133,27 @@ index 697f0a7..e1705db 100644
              }
          }
  
+diff --git a/src/apprt/surface.zig b/src/apprt/surface.zig
+index 3b1a04d..ef4d26e 100644
+--- a/src/apprt/surface.zig
++++ b/src/apprt/surface.zig
+@@ -186,6 +186,8 @@ pub const Message = union(enum) {
+ /// A surface mailbox.
+ pub const Mailbox = struct {
+     surface: *Surface,
++    /// Corral: the surface's `generation` (see Surface.zig).
++    generation: u64 = 0,
+     app: App.Mailbox,
+ 
+     /// Send a message to the surface.
+@@ -200,6 +202,7 @@ pub const Mailbox = struct {
+         return self.app.push(.{
+             .surface_message = .{
+                 .surface = self.surface,
++                .generation = self.generation,
+                 .message = msg,
+             },
+         }, timeout);
 diff --git a/src/build/SharedDeps.zig b/src/build/SharedDeps.zig
 index 8f4e239..e5fa7af 100644
 --- a/src/build/SharedDeps.zig
@@ -79,4 +204,37 @@ index b14068f..8354d90 100644
 +        .{ source, @as(?*anyopaque, null), &err },
      );
      try checkError(err);
+ 
+diff --git a/src/termio/Exec.zig b/src/termio/Exec.zig
+index df57e0f..076dc87 100644
+--- a/src/termio/Exec.zig
++++ b/src/termio/Exec.zig
+@@ -1204,14 +1204,20 @@ const Subprocess = struct {
+             // The gist is that it lets us detect when children
+             // are still alive without blocking so that we can
+             // kill them again.
+-            const res_pid = while (true) {
+-                const rc = posix.system.waitpid(pid, null, std.c.W.NOHANG);
+-                if (posix.errno(rc) == .INTR) continue;
+-                break rc;
+-            };
+-            log.debug("waitpid result={}", .{res_pid});
+-            if (res_pid != 0) break;
+-            try std.Io.sleep(global.io(), .fromMilliseconds(10), .awake);
++            //
++            // Corral: a shell exits within a few ms of SIGHUP and freeing the
++            // surface waits for this on the main thread, so check every 1 ms;
++            // signal again every 10 ms as before.
++            for (0..10) |_| {
++                const res_pid = while (true) {
++                    const rc = posix.system.waitpid(pid, null, std.c.W.NOHANG);
++                    if (posix.errno(rc) == .INTR) continue;
++                    break rc;
++                };
++                log.debug("waitpid result={}", .{res_pid});
++                if (res_pid != 0) return;
++                try std.Io.sleep(global.io(), .fromMilliseconds(1), .awake);
++            }
+         }
+     }
  

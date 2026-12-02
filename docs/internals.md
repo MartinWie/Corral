@@ -279,7 +279,11 @@ terminals open once switching has settled (2026-11-30: 10 s window after 6.5 s),
 events while idle, no frames held by hidden terminals, 53 MB of IOSurfaces (the shown terminal's). Direct agent launch with a stub agent: first agent output after
 ~255 ms, cover gone ~310 ms (probe granularity), nothing on screen before the agent (the typed
 path shows prompt + echoed command first), exit status reported, follow-up shell has Ghostty
-integration (prompt ~270 ms after the agent exits). Real transcripts here: first index 750 MB
+integration (prompt ~270 ms after the agent exits). Session server (2026-12-01): spawn 2.9 ms p95,
+keystroke round trip 0.42 ms p50 / 0.46 ms p95, output 18.9 MB/s (89% of a raw PTY's 21.2 MB/s), attach
+to first frame 1.5 ms with 10k lines of scrollback (snapshot 49 KB), ~0 MB and ~0% CPU per idle
+session; in the app a server session's shell is ready in ~245 ms and its command round trip is 19 ms
+p50; the server itself 2.7 MB, 0.01% CPU idle; a hook through the server reaches the app in 2.4 ms. Real transcripts here: first index 750 MB
 Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
 
 ## Layout

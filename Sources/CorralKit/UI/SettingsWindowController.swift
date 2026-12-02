@@ -51,6 +51,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     // General
     let keepAwakeSwitch = NSSwitch()
     private(set) var keepAwakeRow: SettingsRow!
+    private(set) var keepRunningRow: SettingsRow!
     let keepDisplaySwitch = NSSwitch()
     private(set) var keepDisplayRow: SettingsRow!
     private(set) var searchRow: SettingsRow!
@@ -61,6 +62,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     let checkNowButton = NSButton(title: "Check Now", target: nil, action: nil)
     private(set) var updatesRow: SettingsRow?
     let diagnosticsSwitch = NSSwitch()
+    let keepRunningSwitch = NSSwitch()
+    let restartServerButton = NSButton(title: "Restart", target: nil, action: nil)
+    private(set) var serverRow: SettingsRow?
     /// Info.plist the version row reads (tests inject one).
     var appInfo: () -> [String: Any] = { Bundle.main.infoDictionary ?? [:] }
 
@@ -294,6 +298,18 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         keepDisplayRow = SettingsRow(title: "Keep the display on too", caption: Self.keepDisplayCaption,
                                      accessory: keepDisplaySwitch)
         page.addSection("Power", SettingsList([keepAwakeRow, keepDisplayRow]))
+
+        keepRunningSwitch.target = self
+        keepRunningSwitch.action = #selector(keepRunningChanged(_:))
+        keepRunningSwitch.controlSize = .small
+        keepRunningSwitch.setAccessibilityLabel("Run sessions in the background")
+        let keepRunning = SettingsRow(title: "Run sessions in the background", caption: Self.keepRunningCaption,
+                                      accessory: keepRunningSwitch)
+        keepRunningRow = keepRunning
+        button(restartServerButton, #selector(restartServer(_:)))
+        let serverRow = SettingsRow(title: "Server", caption: Self.serverCaption(nil), accessory: restartServerButton)
+        self.serverRow = serverRow
+        page.addSection("Background sessions", SettingsList([keepRunning, serverRow]))
 
         button(rebuildButton, #selector(rebuildIndex(_:)))
         searchRow = SettingsRow(title: "Search index", caption: Self.searchCaption(), accessory: rebuildButton)
@@ -599,6 +615,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         manager.refreshIntegrations()
         refresh()
         refreshTerminal()
+        refreshServer()
         notifications.refreshPermission()
         applyTheme(animated: false)
         if let pane { show(pane, animated: false) }
@@ -749,6 +766,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     static let keepAwakeCaption = "Only while a session or background job is working, never while it waits for you. "
         + "Closing the lid still sleeps the Mac."
     static let keepDisplayCaption = "No display sleep, screen saver or lock while an agent works."
+    static let keepRunningCaption = "They keep running when Corral quits, updates or crashes. Open sessions need a "
+        + "restart."
     static let diagnosticsCaption = "Logs repairs of blank terminals and the sidebar to Console (search for Corral), "
         + "and turns on corral debug, which reports how a terminal is drawn."
 
@@ -772,6 +791,29 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     func refreshDiagnostics() {
         let on: NSControl.StateValue = manager.workspace.settings.diagnostics ? .on : .off
         if diagnosticsSwitch.state != on { diagnosticsSwitch.state = on }
+        let keep: NSControl.StateValue = manager.workspace.settings.keepSessionsRunning ? .on : .off
+        if keepRunningSwitch.state != keep { keepRunningSwitch.state = keep }
+        // Sessions start in the server through the zsh launch; another login shell can't use it (but can
+        // still turn it off).
+        let zsh = AgentLaunch.supportsDirect(shell: manager.env.loginShell)
+        keepRunningSwitch.isEnabled = manager.env.serverBinary != nil && (zsh || keep == .on)
+        keepRunningRow?.caption = zsh ? Self.keepRunningCaption : "Needs zsh as your login shell."
+        if window?.isVisible == true { refreshServer() }
+    }
+
+    /// Asks the server (off the main thread), so only while the window shows.
+    func refreshServer() {
+        manager.serverState { [weak self] state in
+            self?.serverRow?.caption = Self.serverCaption(state)
+            self?.restartServerButton.isEnabled = state != nil
+        }
+    }
+
+    static func serverCaption(_ state: (sessions: Int, memoryMB: Double)?) -> String {
+        guard let state else { return "Not running. Starts with the first background session, stops a minute after the last." }
+        let n = state.sessions
+        let running = "Running: \(n) session\(n == 1 ? "" : "s"), \(max(1, Int(state.memoryMB.rounded()))) MB."
+        return n == 0 ? running : running + " Restart ends \(n == 1 ? "it" : "them"): agents resume, shells start fresh."
     }
 
     /// Config paths can appear or go away while the window is closed: read when the page shows.
@@ -840,6 +882,65 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     @objc func keepDisplayChanged(_ sender: NSSwitch) {
         manager.setKeepDisplayOn(sender.state == .on)
+    }
+
+    /// Quits and opens Corral again (AppDelegate); open sessions then start in the server.
+    var restartApp: () -> Void = {}
+
+    @objc func keepRunningChanged(_ sender: NSSwitch) {
+        let on = sender.state == .on
+        manager.setKeepSessionsRunning(on)
+        if on {
+            guard manager.usesServer, manager.live.keys.contains(where: manager.endsWithApp) else { return }
+            let alert = NSAlert()
+            alert.messageText = "Restart Corral?"
+            alert.informativeText = "Open sessions move to the background: agents resume their conversation, shells start fresh."
+            alert.addButton(withTitle: "Restart")
+            alert.addButton(withTitle: "Later")
+            Presenter.alert(alert, window) { [weak self] response in
+                if response == .alertFirstButtonReturn { self?.restartApp() }
+            }
+            return
+        }
+        let n = manager.serverSessionsLive.count
+        guard !on, n > 0 else { return }
+        // Off is for sessions started from now on; the ones already in the server are asked about.
+        let alert = NSAlert()
+        alert.messageText = "\(n) session\(n == 1 ? " runs" : "s run") in the background"
+        alert.informativeText = "Keep \(n == 1 ? "it" : "them") running until closed, or end "
+            + "\(n == 1 ? "it" : "them") now and continue in Corral: agents resume their conversation, shells start fresh."
+        alert.addButton(withTitle: "Keep Running")
+        alert.addButton(withTitle: "End and Continue in Corral")
+        Presenter.alert(alert, window) { [weak self] response in
+            guard response == .alertSecondButtonReturn else { return }
+            self?.manager.endServerSessions()
+            self?.refreshServer()
+        }
+    }
+
+    /// Asks the server for its sessions first: the caption's count can be stale.
+    @objc func restartServer(_ sender: Any?) {
+        manager.serverState { [weak self] state in self?.confirmRestart(sessions: state?.sessions ?? 0) }
+    }
+
+    private func confirmRestart(sessions n: Int) {
+        let restart: () -> Void = { [weak self] in
+            self?.manager.restartServer {
+                // Again once the panes have started the next one (while the setting is on).
+                self?.refreshServer()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { self?.refreshServer() }
+            }
+        }
+        guard n > 0 else { return restart() }
+        let alert = NSAlert()
+        alert.messageText = "Restart the background server?"
+        alert.informativeText = "Its \(n) session\(n == 1 ? " ends" : "s end"): agents resume their conversation, "
+            + "shells start fresh."
+        alert.addButton(withTitle: "Restart")
+        alert.addButton(withTitle: "Cancel")
+        Presenter.alert(alert, window) { response in
+            if response == .alertFirstButtonReturn { restart() }
+        }
     }
 
     @objc func diagnosticsChanged(_ sender: NSSwitch) {

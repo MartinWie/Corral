@@ -18,7 +18,14 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   (a different version).
 - `patches/ghostty-corral.patch`: runtime Metal shader compile (`newLibraryWithSource`) + plain
   static lib install + no forced `wait-after-command` for surfaces with a command (embedded.zig;
-  without it a direct-launched session stays open as "Process exited" after `exit`).
+  without it a direct-launched session stays open as "Process exited" after `exit`) + closing a
+  surface checks every 1 ms for the shell to exit after SIGHUP (Exec.zig `killPid`; upstream sleeps
+  10 ms, which `ghostty_surface_free` waited out on the main thread for a shell gone in 2–4 ms) +
+  surface messages carry a per-surface `generation` (Surface.zig, apprt/surface.zig, App.zig). Upstream
+  checks only that a surface still exists at the message's address: a child-exited message queued
+  for a freed surface reached the new surface allocated at the same address and closed it (End and
+  Continue lost 6 of 10 sessions on 2026-12-02). Never free a pane whose child already exited and
+  create its replacement in the same pass without this.
   Regenerate with `git -C vendor/ghostty diff > patches/ghostty-corral.patch`.
 - Package.swift drops the app target when `libghostty.a` is missing, so core tests always build.
   SwiftPM caches manifest evaluation: building the app needs `--manifest-cache none`
@@ -70,23 +77,84 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   suites share the main thread. `release.sh` gates on `scripts/perf.sh --app --check`: the release
   build runs headless (`CORRAL_BENCH`) and `scripts/perf-check.py` holds it to `scripts/perf-budgets.json`
   and to 1.5x (+ slack) the last release's numbers (`dist/perf-baseline.json`, machine-local, promoted
-  after each release); a failing run is benched once more, best value per metric. Idle is measured
+  after each release); a failing run is benched once more, best value per metric. Still failing, it
+  benches the appcast's last release zip right then and adds a "last now" column: the Mac's state
+  (seen late one evening: create/close growing ~2 ms per open session, last release alike, not
+  reproduced since) moves every build's numbers. `session_create_model` and `session_close_free`
+  (no budgets) split create/close into session + terminal vs drawing, and terminal free vs rest. It benches
+  `dist/Corral.app` as built (refuses one older than Sources): `scripts/bundle.sh` first. Never edit
+  perf.sh while it runs (bash reads it as it goes). Idle is measured
   after `settle` (hidden frames dropped): idle CPU, `idle_watch_events` (file-watch batches, must be 0:
   catches self-triggering watchers like 0.2.8's OpenCode -shm loop, which the bench's WAL database
   reproduces), `hidden_frames_held`, `memory_settled`, `iosurface_settled`. Add a metric and its budget
-  for each resource bug found by hand. `CORRAL_SKIP_PERF=1` skips the gate. Tests must never put UI on screen: sheets/panels go through
-  `Presenter` (tests override it), never call `showWindow`/`present`.
+  for each resource bug found by hand. `CORRAL_SKIP_PERF=1` skips the gate. The bench also runs a
+  server-mode pass (`measureServerMode`, its own socket in the bench folder, its server killed after):
+  `server_session_ready`, `server_command_round_trip` (needs the shell integration through the
+  server), `server_memory`, `server_idle_cpu`, `server_hook_delivery` (hook socket → subscription →
+  app). `SessionServerPerformanceTests` (CorralServerTests):
+  spawn, keystroke round trip, throughput relative to a raw PTY (macOS PTYs cap it ~21 MB/s), snapshot
+  at 10k lines, attach to first frame, memory per idle session, idle CPU; `ServerWirePerformanceTests`. Tests must never put UI on screen: sheets/panels go through
+  `Presenter`, never call `showWindow`/`present`. Tests that set its handlers use `@Test(.answersSheets)`:
+  the handlers are global and suites run in parallel.
 
 ## Architecture rules
 
 - Targets: CorralCore (no AppKit) → CorralKit (AppKit, terminal-agnostic via `TerminalSurface`) →
-  Corral (libghostty glue only). Keep logic out of Corral so it stays testable.
+  Corral (libghostty glue only). Keep logic out of Corral so it stays testable. The session server is
+  separate: CorralNative (C: `corral_pty_spawn`, forkpty + execve since Swift can't fork; libghostty-vt
+  headers via include/ghostty, its own module map) → CorralServer (`SessionServer`, `AttachClient`,
+  `VTScreen` on libghostty-vt.a, linked by path: the folder also has a dylib) → `corral-server`.
+- Session server (Settings › General › Run sessions in the background, `AppSettings.keepSessionsRunning`, off by
+  default; zsh login shells only): `corral-server` owns the PTYs so sessions outlive the app (quit,
+  update, crash). Sessions open in the app move there on the next start: switching it on offers
+  "Restart Corral?" (`AppDelegate.restartCorral`; the relaunch helper waits for the old process, and
+  for Sparkle's install when an update waits for the quit). The quit question counts only sessions
+  that end with the app (`endsWithApp`: not in the server, not a Claude background job). Wire: `ServerWire` frames (JSON control, binary output with byte `seq`, input), same
+  for SSH/iOS later. A server session's pane runs `corral-server attach --session ID [--spawn -- CMD]`:
+  with `--spawn` it starts CMD in the server with its own environment, which is the one Ghostty set
+  up for the pane (TERM, terminfo, login, shell features) plus the zsh integration (`ZDOTDIR`) the app
+  adds because Ghostty can't see zsh in that command (`serverPane`). Attach = RIS + libghostty-vt
+  snapshot (cut into `snapshotChunk` frames), then live bytes. Snapshots wait (up to `boundaryWait`)
+  until the output sits between terminal sequences (`SequenceTracker`), else the rest of a cut sequence
+  would arrive after the reset as text. A client reading slower than its sessions print loses its live
+  backlog past `maxBacklog`, never its connection: each session concerned gets a fresh snapshot at once
+  (a newer one replaces what is unsent of the last). `close` (one id or `sessions`) takes sessions out
+  at once (`closing` until reaped), so undo-close can spawn the same id. Each server run has an
+  `instance` (hello, list): the app keeps the one each session runs in (`serverInstanceOf`), and a
+  session missing from another instance resumes; `ServerLauncher.ensureRunning` returns it only for the
+  same `ServerWire.version` (no usable server: sessions run in the app; at launch a server of another
+  version gets its sessions closed, they resume). `SessionRecord.serverHosted`; launch asks `list`
+  once (`serverAlive`): alive ones only attach (no resume, no launch cover), dead ones resume into the
+  server again, ones without an open record are closed (a lost close). A pane that ends doesn't close a
+  server session by itself: `recoverServerPane` asks the server and reattaches (alive in its instance),
+  resumes (its server gone or replaced) or closes (ended there), at most 3 times in 30 s; never trust
+  the attach client's exit code. Close sends `close` (async, `askServer`); quitting only detaches.
+  Hooks: a server session's CORRAL_SOCKET is the server's hook socket (`ServerWire.hookPath`, next to
+  its socket); the server takes hooks only for sessions it runs (a closed one's dying process can't
+  reach a reopened id), holds them while no app is subscribed (`maxHeldHooks`, newest kept) and
+  forwards them to the app's `ServerSubscription` (one per server `instance`, reconnects when
+  dropped), which feeds `handleHook`: status logic stays in the app, and a turn ending while Corral is
+  closed arrives at the next launch, marked held (no notifications for those). Quitting unsubscribes
+  first (a handshake: what the server sent before is handled inline, then saved; later hooks it
+  holds), and hooks an app never read go back to the held ones. Attached sessions also keep working
+  and needsInput across a restart when hooks drive them (`keptAttached`; a turn end held for
+  background commands saves as done; resumed ones only done/error). An app's subscription alone
+  doesn't keep an empty server. Turning the setting off with server sessions asks:
+  keep them (until closed, also across quits) or `endServerSessions` (close there, resume in the app).
+  Settings › Background sessions › Server shows its state (`hello`: sessions, memory) and restarts it (`quit`:
+  sockets go first, then sessions; panes resume through `recoverServerPane`). Agent detection asks the server for the foreground pid (the pane's is
+  the attach client). The app starts the server detached (`ServerLauncher`, setsid, reaped by an exit
+  source), once per run if it fails (`serverStartFailed`); it quits 60 s after its last session and
+  client. Same-uid is the socket's trust boundary (as tmux). Panes (⌘D) stay in the app.
+  Private spec: ~/Documents/Dev/corral-private/server-spec.md (phases: SSH servers, iOS).
 - Updates: `AppUpdater` (CorralKit protocol; menu item and Settings › General › Updates exist only
   with one) backed by `SparkleUpdater` in the Corral target. Sparkle is a dependency of the app target
   only, so core/kit tests resolve no packages. Bench runs get no updater. Updates always prompt:
   `SUAllowsAutomaticUpdates` false (no silent installs, no checkbox offering them); daily checks on.
   The update window shows every release since the installed one: Sparkle's plain-text notes hook
-  (`standardUserDriverWillShowReleaseNotesText`) → `UpdateText.releaseNotes`. HTML notes skip that hook.
+  (`standardUserDriverWillShowReleaseNotesText`) → `UpdateText.releaseNotes`, laid out by `styled`
+  (headings, spaced hanging bullets, `code`); the installed app does the styling, so a change shows
+  from the update after the one shipping it. HTML notes skip that hook.
 - Agents offered: `SessionManager.installedAgents` (`env.agentInstalled`: command on the login shell's
   PATH or fallback dirs, or config folder; refreshed on app activation and when Settings opens). Hooks
   are offered by the stricter `agentPresent` (config folder: the agent has run here). New-session items
@@ -287,7 +355,9 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   session's request makes (`--folder`, `corral folder create/move`) goes right below that session and
   the folders it owns (`slotBelow`) and is its own (`Folder.named`: not where its plain spawns go);
   scripts' folders append.
-  Search › → details › "Continue in <agent>" (⌘1…): `continueElsewhere` opens a new session of
+  Search › → details (slides in like Desko's → menu): stat tiles, then actions chosen with ↑↓ and run
+  with ↩ (`SearchPreviewView.itemList`: open, continue in, new terminal, Finder, copy id); no message
+  dump. "Continue in <agent>" (⌘1…): `continueElsewhere` opens a new session of
   another agent in the old one's directory with `Handover.prompt` (first prompt, latest messages from
   the index, where the full record is); the old agent is never asked anything. Tests get no control socket and no skill home unless they set
   `controlPath` / `skillHome`.

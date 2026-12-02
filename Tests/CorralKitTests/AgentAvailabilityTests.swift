@@ -109,13 +109,11 @@ struct AgentAvailabilityTests {
         #expect(tilesInGrid() == ["New Shell", "Claude Code", "OpenCode"])
     }
 
-    @Test func directoryDialogOffersOnlyInstalledAgents() {
+    @Test(.answersSheets) func directoryDialogOffersOnlyInstalledAgents() {
         let present = Present()
         let f = fixture(present)
         defer { f.cleanup() }
         let w = MainWindowController(manager: f.manager)
-        let saved = Presenter.openPanel
-        defer { Presenter.openPanel = saved }
         var titles: [String] = []
         Presenter.openPanel = { panel, _, done in
             titles = (panel.accessoryView as? NSPopUpButton)?.itemTitles ?? []
@@ -168,7 +166,7 @@ struct AgentAvailabilityTests {
     }
 
     /// Settings › Agents › Remove: asks, takes the hooks out, and the sidebar stops offering them.
-    @Test func removingHooksAsksAndStopsTheBanner() throws {
+    @Test(.answersSheets) func removingHooksAsksAndStopsTheBanner() throws {
         let present = Present()
         present.agents = [.claude, .opencode]
         let f = fixture(present)
@@ -179,8 +177,6 @@ struct AgentAvailabilityTests {
         let w = SettingsWindowController(manager: f.manager)
         w.refresh()
         #expect(w.installedLabels[.claude]?.isHidden == false && w.removeButtons[.claude] != nil)
-        let saved = Presenter.alert
-        defer { Presenter.alert = saved }
         var asked: [String] = []
         var answer = NSApplication.ModalResponse.alertSecondButtonReturn
         Presenter.alert = { alert, _, done in asked.append(alert.messageText); done(answer) }

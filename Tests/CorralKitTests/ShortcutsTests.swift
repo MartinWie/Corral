@@ -91,13 +91,11 @@ struct ShortcutsTests {
         #expect(ShortcutsView.popover(menu: menu).contentSize.width == 2 * ShortcutsView.columnWidth + 24 + 2 * ShortcutsView.inset)
     }
 
-    @Test func iconAndMenuOpenTheSheetNextToTheCounts() {
+    @Test(.answersSheets) func iconAndMenuOpenTheSheetNextToTheCounts() {
         let f = Fixture()
         defer { f.cleanup() }
         var shown: [(NSView, NSRectEdge)] = []
-        let saved = Presenter.popover
         Presenter.popover = { _, _, view, edge in shown.append((view, edge)) }
-        defer { Presenter.popover = saved }
         let w = MainWindowController(manager: f.manager)
         let button = w.sidebar.bottomBar.shortcutsButton
         #expect(button.action == #selector(MainWindowController.showShortcuts(_:)))

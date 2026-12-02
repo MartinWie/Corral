@@ -7,6 +7,23 @@ let packageDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().pat
 let ghosttyLib = "\(packageDir)/vendor/ghostty-out/lib"
 // Without the library (fresh clone, CI) the app target is left out so core tests still build.
 let hasGhostty = FileManager.default.fileExists(atPath: "\(ghosttyLib)/libghostty.a")
+// The session server keeps terminal state with libghostty-vt (built alongside libghostty).
+let hasVT = FileManager.default.fileExists(atPath: "\(ghosttyLib)/libghostty-vt.a")
+
+let serverTargets: [Target] = [
+    // C: the PTY spawn (Swift can't fork) and the libghostty-vt headers.
+    // include/ghostty links to the vendored headers without their folder's module map (which would
+    // claim them for a GhosttyKit module), and CorralNative.h as umbrella keeps the rest out.
+    .target(name: "CorralNative"),
+    .target(
+        name: "CorralServer",
+        dependencies: ["CorralCore", "CorralNative"],
+        // The static archive by path: the folder also holds a dylib the linker would prefer.
+        linkerSettings: [.unsafeFlags(["\(ghosttyLib)/libghostty-vt.a"]), .linkedLibrary("c++")]
+    ),
+    .executableTarget(name: "corral-server", dependencies: ["CorralServer"]),
+    .testTarget(name: "CorralServerTests", dependencies: ["CorralServer", "CorralCore"]),
+]
 
 let appTargets: [Target] = [
     .systemLibrary(name: "GhosttyKit", path: "Sources/GhosttyKit"),
@@ -34,7 +51,8 @@ let package = Package(
     platforms: [.macOS(.v15)],
     products: [
         .executable(name: "corral-hook", targets: ["corral-hook"]),
-    ] + (hasGhostty ? [.executable(name: "Corral", targets: ["Corral"])] : []),
+    ] + (hasGhostty ? [.executable(name: "Corral", targets: ["Corral"])] : [])
+      + (hasVT ? [.executable(name: "corral-server", targets: ["corral-server"])] : []),
     // Updates (app target only), so core tests resolve no packages.
     dependencies: hasGhostty ? [.package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.0")] : [],
     targets: [
@@ -54,6 +72,6 @@ let package = Package(
         ),
         .testTarget(name: "CorralCoreTests", dependencies: ["CorralCore"]),
         .testTarget(name: "CorralKitTests", dependencies: ["CorralKit", "CorralCore"]),
-    ] + (hasGhostty ? appTargets : []),
+    ] + (hasGhostty ? appTargets : []) + (hasVT ? serverTargets : []),
     swiftLanguageModes: [.v5]
 )

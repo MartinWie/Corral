@@ -166,6 +166,9 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     /// shown again after the restart until the session does something new.
     public var lastActivity: Activity?
     public var lastUnread: Bool?
+    /// Runs in the session server (`corral-server`), not in the app: survives Corral quitting, and the
+    /// next launch attaches to it instead of resuming.
+    public var serverHosted: Bool?
     /// True while the agent process was running; decides whether restore resumes it.
     public var agentRunning: Bool
     public var createdAt: Date

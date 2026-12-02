@@ -101,14 +101,19 @@ struct SearchPanelTests {
         #expect(p.preview.titleLabel.stringValue == p.shown[0].title)
         #expect(p.preview.factRows.map(\.0).contains("Directory"))
         #expect(p.footerLabels.first?.stringValue == "Back")
-        await waitUntil { !p.preview.messageViews.isEmpty }
-        #expect(p.preview.matchesHeader.attributedStringValue.string.uppercased() == "MATCHES · 1")
-        #expect(p.preview.messageViews.allSatisfy { $0.body.attributedStringValue.string.lowercased().contains("zebra") })
-        #expect(p.preview.messageViews.allSatisfy { $0.body.isSelectable })
-        // ↓ shows the next result's details.
+        // The numbers, no message dump: when it ran (a shell's scrollback has no prompts to count).
+        #expect(p.preview.stats.map(\.label.stringValue) == ["Started", "Last active"])
+        #expect(p.preview.items.first?.action == .open && p.preview.items.contains { $0.action == .reveal })
+        #expect(!p.preview.items.contains { $0.action == .copyId })
+        // ↑↓ choose an action, the details stay on their session.
         let firstKey = p.preview.hitKey
         #expect(p.control(p.field, textView: tv, doCommandBy: #selector(NSResponder.moveDown(_:))))
-        #expect(p.preview.hitKey != firstKey && p.previewShown)
+        #expect(p.preview.selection == 1 && p.preview.hitKey == firstKey && p.previewShown)
+        #expect(p.preview.rows[1].selected && !p.preview.rows[0].selected && p.preview.rows[1].keyLabel.stringValue.hasSuffix("↩"))
+        #expect(p.footerAction.stringValue == p.preview.items[1].title)
+        #expect(p.control(p.field, textView: tv, doCommandBy: #selector(NSResponder.moveUp(_:))))
+        #expect(p.control(p.field, textView: tv, doCommandBy: #selector(NSResponder.moveUp(_:))))
+        #expect(p.preview.selection == 0)
         // ← back to the list; esc closes the details before anything else.
         #expect(p.control(p.field, textView: tv, doCommandBy: #selector(NSResponder.moveLeft(_:))))
         #expect(!p.previewShown && p.preview.isHidden)
@@ -130,13 +135,6 @@ struct SearchPanelTests {
         p.runQuery()
         await waitUntil { p.shown.first?.key != kept }
         #expect(!p.previewShown && p.preview.isHidden)
-        // Recent list (no query): the details show the latest messages.
-        p.field.stringValue = ""
-        p.runQuery()
-        await waitUntil { p.status.stringValue == "Recent sessions" && !p.shown.isEmpty }
-        p.showPreview()
-        await waitUntil { !p.preview.messageViews.isEmpty }
-        #expect(p.preview.matchesHeader.attributedStringValue.string.uppercased() == "LATEST MESSAGES")
         // After a click into the details' text (to copy), typing keys go back to the query field.
         if let panel = p.window as? SearchPanel {
             p.showPreview()
@@ -146,10 +144,74 @@ struct SearchPanelTests {
                                        context: nil, characters: "x", charactersIgnoringModifiers: "x", isARepeat: false, keyCode: 7)!
             panel.sendEvent(key)
             #expect(p.field.currentEditor() != nil && panel.firstResponder === p.field.currentEditor())
+            p.field.stringValue = "zebra"
+            p.runQuery()
+            await waitUntil { p.shown.count == 2 }
         }
-        #expect(SearchPreviewView.roleName("user", agent: .claude) == "You")
-        #expect(SearchPreviewView.roleName("assistant", agent: .claude) == "Claude Code")
-        #expect(SearchPreviewView.roleName("command", agent: .claude) == "Command")
+        // ↩ runs the chosen action: Show in Finder opens the directory and closes the panel.
+        p.showPreview()
+        while p.preview.items[p.preview.selection].action != .reveal { p.preview.moveSelection(1) }
+        #expect(p.control(p.field, textView: tv, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        #expect(f.effects.revealed.last?.path == f.dir.path && p.window?.isVisible != true)
+    }
+
+    /// The → slide, and new results dropping the details while it still runs: the list comes back
+    /// (a late end of the slide once hid it again, leaving the panel blank).
+    @Test func detailsSlideAndDropMidway() async throws {
+        let f = Fixture(start: true)
+        defer { f.cleanup() }
+        let (enabled, visible) = (Motion.enabled, Motion.assumeVisible)
+        Motion.enabled = true
+        Motion.assumeVisible = true
+        defer { Motion.enabled = enabled; Motion.assumeVisible = visible }
+        for title in ["alpha walrus", "beta walrus"] {
+            f.manager.index.addScrollback(session: UUID(), title: title, cwd: f.dir.path, text: "walrus",
+                                          created: Date(timeIntervalSince1970: 1_000_000), closed: Date())
+        }
+        f.manager.index.queue.sync {}
+        let p = SearchPanelController(manager: f.manager)
+        p.field.stringValue = "alpha"
+        p.runQuery()
+        await waitUntil { p.shown.count == 1 }
+        p.showPreview()
+        #expect(!p.preview.isHidden && p.preview.layer?.animation(forKey: "slide") != nil)
+        p.field.stringValue = "beta"
+        p.runQuery()
+        await waitUntil { p.shown.first?.title == "beta walrus" }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(!p.previewShown && !p.scroll.isHidden && p.preview.isHidden)
+    }
+
+    /// An agent conversation's details count its prompts and replies, and copy its id.
+    @Test func detailsCountAndCopy() async throws {
+        let f = Fixture(start: true)
+        defer { f.cleanup() }
+        let board = NSPasteboard(name: .init("corral-test-\(UUID().uuidString)"))
+        let saved = SearchPanelController.pasteboard
+        SearchPanelController.pasteboard = board
+        defer { SearchPanelController.pasteboard = saved; board.releaseGlobally() }
+        let project = f.env.roots.claudeProjects.appendingPathComponent("-test")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let lines = [
+            #"{"type":"user","sessionId":"abc-1","cwd":"/tmp","timestamp":"2026-11-01T10:00:00Z","message":{"role":"user","content":"count the giraffes"}}"#,
+            #"{"type":"assistant","sessionId":"abc-1","cwd":"/tmp","timestamp":"2026-11-01T10:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"Three giraffes."}]}}"#,
+            #"{"type":"user","sessionId":"abc-1","cwd":"/tmp","timestamp":"2026-11-01T10:01:00Z","message":{"role":"user","content":"and the zebras"}}"#,
+        ]
+        try (lines.joined(separator: "\n") + "\n").write(to: project.appendingPathComponent("abc-1.jsonl"), atomically: true, encoding: .utf8)
+        f.manager.refreshIndex([.claude])
+        f.manager.index.queue.sync {}
+        let p = SearchPanelController(manager: f.manager)
+        p.field.stringValue = "giraffes"
+        p.runQuery()
+        await waitUntil { p.shown.count == 1 }
+        p.showPreview()
+        #expect(p.preview.stats.map(\.label.stringValue) == ["Started", "Last active", "Prompts", "Matches"])
+        await waitUntil { p.preview.stats[2].valueLabel.stringValue != "–" }
+        #expect(p.preview.stats[2].valueLabel.stringValue == "2" && p.preview.stats[3].valueLabel.stringValue == "2")
+        let copy = try #require(p.preview.items.firstIndex { $0.action == .copyId })
+        p.preview.run(copy)
+        #expect(board.string(forType: .string) == "abc-1" && p.previewShown)
+        #expect(p.preview.rows[copy].detailLabel.stringValue == "Copied")
     }
 
     @Test func snippetHighlighting() {

@@ -53,6 +53,8 @@ final class BenchRunner {
     var agentLaunchCheck: Bool
     /// Tab completion through the real key path (CORRAL_BENCH_TAB=0 skips it).
     var tabCheck: Bool
+    /// Sessions in the session server, when bundled (CORRAL_BENCH_SERVER=0 skips it).
+    var serverCheck: Bool
     private(set) var metrics: [Metric] = []
     private var readyWaiters: [UUID: () -> Void] = [:]
     private var commandWaiters: [UUID: () -> Void] = [:]
@@ -69,6 +71,7 @@ final class BenchRunner {
         readyTimeout = 8
         agentLaunchCheck = e["CORRAL_BENCH_AGENT"] != "0"
         tabCheck = e["CORRAL_BENCH_TAB"] != "0"
+        serverCheck = e["CORRAL_BENCH_SERVER"] != "0"
         manager.onTerminalAction = { [weak self] id, action in self?.observe(id, action) }
         manager.onHook = { [weak self] msg in
             guard msg.event.event == AgentLaunch.exitEvent else { return }
@@ -104,9 +107,10 @@ final class BenchRunner {
         env.store = WorkspaceStore(url: dir.appendingPathComponent("state.json"))
         env.indexPath = dir.appendingPathComponent("index.sqlite").path
         env.socketPath = NSTemporaryDirectory() + "corral-bench-\(getpid()).sock"
-        // Never the running app's control socket or skill link.
+        // Never the running app's control socket, session server or skill link.
         env.controlPath = nil
         env.skillHome = nil
+        env.serverSocket = dir.appendingPathComponent("server.sock").path
         env.roots = SearchIndex.Roots(claudeProjects: claude.appendingPathComponent("projects"), opencodeDB: ocDB, piSessions: pi)
         env.jobsDir = claude.appendingPathComponent("jobs")
         env.claudeBinary = nil
@@ -146,7 +150,9 @@ final class BenchRunner {
                 self.measureIdle {
                     self.measureAgentLaunch {
                         self.measureTabCompletion {
-                            self.measureSplit { self.measureResumeReveal { self.finish(completion) } }
+                            self.measureSplit {
+                                self.measureResumeReveal { self.measureServerMode { self.finish(completion) } }
+                            }
                         }
                     }
                 }
@@ -172,21 +178,160 @@ final class BenchRunner {
         metrics.append(Metric(name: name, unit: unit, samples: samples))
     }
 
-    private func createSessions(remaining: Int, create: [Double], ready: [Double], done: @escaping () -> Void) {
+    /// `model`: the session and its terminal without drawing the window (diagnostics, no budget).
+    private func createSessions(remaining: Int, create: [Double], model: [Double] = [], ready: [Double],
+                                done: @escaping () -> Void) {
         guard remaining > 0 else {
             record("session_create_sync", "ms", create)
+            record("session_create_model", "ms", model)
             record("session_shell_ready", "ms", ready)
             done()
             return
         }
         let t0 = Self.now()
         manager.newSession(agent: .shell)
+        let modelMs = Self.ms(since: t0)
         window?.window?.displayIfNeeded()
         let syncMs = Self.ms(since: t0)
         guard let id = manager.workspace.selected else { done(); return }
         wait(for: id, in: \.readyWaiters) { [weak self] in
-            self?.createSessions(remaining: remaining - 1, create: create + [syncMs], ready: ready + [Self.ms(since: t0)], done: done)
+            self?.createSessions(remaining: remaining - 1, create: create + [syncMs], model: model + [modelMs],
+                                 ready: ready + [Self.ms(since: t0)], done: done)
         }
+    }
+
+    /// Settings › Run sessions in the background: a session in the session server, its pane running the attach
+    /// client. Shell ready and command round trips through it (`commandFinished` comes from the shell
+    /// integration the session prints, so the environment handed over works), then what the server costs.
+    func measureServerMode(done: @escaping () -> Void) {
+        guard serverCheck, manager.env.serverBinary != nil, let socket = manager.env.serverSocket,
+              AgentLaunch.supportsDirect(shell: manager.env.loginShell) else { done(); return }
+        manager.setKeepSessionsRunning(true)
+        let t0 = Self.now()
+        manager.newSession(agent: .shell)
+        guard let id = manager.workspace.selected, manager.workspace.sessions[id]?.serverHosted == true else {
+            record("server_mode", "bool", [0])
+            manager.setKeepSessionsRunning(false)
+            done()
+            return
+        }
+        record("server_mode", "bool", [1])
+        wait(for: id, in: \.readyWaiters) { [weak self] in
+            guard let self else { return }
+            self.record("server_session_ready", "ms", [Self.ms(since: t0)])
+            self.serverRoundTrips(id, remaining: 5, samples: []) {
+              self.serverHookTrip(id, socket: socket) {
+                let pid = pid_t(self.manager.env.serverRequest(socket, ["t": "hello"])?["pid"] as? Int ?? 0)
+                let cpu0 = Self.processCPUSeconds(pid), wall0 = Self.now()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    if pid > 0 {
+                        let wall = Double(Self.now() - wall0) / 1e9
+                        self.record("server_idle_cpu", "%", [100 * (Self.processCPUSeconds(pid) - cpu0) / max(wall, 0.001)])
+                        self.record("server_memory", "MB", [Self.processFootprintMB(pid)])
+                    }
+                    self.serverSessionsSurvive(id) { ids in
+                        // Restart started another server: the bench's own (its socket is in the bench
+                        // folder), never the user's.
+                        let now = pid_t(self.manager.env.serverRequest(socket, ["t": "hello"])?["pid"] as? Int ?? 0)
+                        ids.forEach(self.manager.close)
+                        self.manager.setKeepSessionsRunning(false)
+                        for p in Set([pid, now]) where p > 0 { kill(p, SIGTERM) }
+                        done()
+                    }
+                }
+              }
+            }
+        }
+    }
+
+    /// Losing open sessions is the worst failure there is. With several in the server: Settings › Restart
+    /// (they resume in a new server) and turning the setting off with End and Continue (they continue in
+    /// the app) keep every one open, in its place. 0.2.11 drafts lost some on End: a pane's queued
+    /// child-exited message reached the replacement surface at the same address and closed it.
+    private func serverSessionsSurvive(_ first: UUID, done: @escaping ([UUID]) -> Void) {
+        var ids = [first]
+        let order = { [unowned self] in self.manager.workspace.openSessionsInOrder.filter(ids.contains) }
+        let kept: ([UUID]) -> Bool = { [unowned self] before in
+            ids.allSatisfy { self.manager.live[$0] != nil && self.manager.workspace.sessions[$0]?.closedAt == nil }
+                && order() == before
+        }
+        func more(_ n: Int, then: @escaping () -> Void) {
+            guard n > 0 else { return then() }
+            manager.newSession(agent: .shell)
+            guard let id = manager.workspace.selected, !ids.contains(id) else { return then() }
+            ids.append(id)
+            wait(for: id, in: \.readyWaiters) { more(n - 1, then: then) }
+        }
+        more(7) { [weak self] in
+            guard let self else { return }
+            let before = order()
+            self.manager.restartServer()
+            self.poll(timeout: 4, until: { !kept(before) }) {
+                self.record("server_restart_keeps_sessions", "bool", [kept(before) ? 1 : 0])
+                self.manager.setKeepSessionsRunning(false)
+                self.manager.endServerSessions()
+                self.poll(timeout: 4, until: { !kept(before) }) {
+                    let inApp = ids.allSatisfy { self.manager.workspace.sessions[$0]?.serverHosted != true }
+                    self.record("server_end_keeps_sessions", "bool", [kept(before) && inApp ? 1 : 0])
+                    done(ids)
+                }
+            }
+        }
+    }
+
+    /// A hook sent to the server's hook socket, as a server session's agent sends it: how long until it
+    /// reaches the app through its subscription (-1: never).
+    private func serverHookTrip(_ id: UUID, socket: String, done: @escaping () -> Void) {
+        let t0 = Self.now()
+        let previous = manager.onHook
+        var finished = false
+        let finish: (Double) -> Void = { [weak self] ms in
+            guard let self, !finished else { return }
+            finished = true
+            self.manager.onHook = previous
+            self.record("server_hook_delivery", "ms", [ms])
+            done()
+        }
+        manager.onHook = { msg in
+            previous?(msg)
+            if msg.surface == id, msg.event.event == "CorralBench" { finish(Self.ms(since: t0)) }
+        }
+        let line = Data(#"{"surface":"\#(id.uuidString)","agent":"shell","event":"CorralBench","payload":{}}"#.utf8)
+        EventClient.send(line + Data([0x0A]), to: ServerWire.hookPath(forSocket: socket))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { finish(-1) }
+    }
+
+    private func serverRoundTrips(_ id: UUID, remaining: Int, samples: [Double], done: @escaping () -> Void) {
+        guard remaining > 0, let ls = manager.live[id] else {
+            record("server_command_round_trip", "ms", samples)
+            done()
+            return
+        }
+        let t0 = Self.now()
+        wait(for: id, in: \.commandWaiters) { [weak self] in
+            self?.serverRoundTrips(id, remaining: remaining - 1, samples: samples + [Self.ms(since: t0)], done: done)
+        }
+        ls.terminal.perform(binding: "text:true\\n")
+    }
+
+    /// Another process's footprint and CPU time (the session server).
+    static func processFootprintMB(_ pid: pid_t) -> Double {
+        pidUsage(pid).map { Double($0.ri_phys_footprint) / 1_048_576 } ?? 0
+    }
+
+    static func processCPUSeconds(_ pid: pid_t) -> Double {
+        guard let r = pidUsage(pid) else { return 0 }
+        var tb = mach_timebase_info_data_t()
+        mach_timebase_info(&tb)
+        return Double(r.ri_user_time + r.ri_system_time) * Double(tb.numer) / Double(tb.denom) / 1e9
+    }
+
+    private static func pidUsage(_ pid: pid_t) -> rusage_info_v2? {
+        var info = rusage_info_v2()
+        let rc = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V2, $0) }
+        }
+        return rc == 0 ? info : nil
     }
 
     private func commandRoundTrips(remaining: Int, samples: [Double], done: @escaping () -> Void) {
@@ -277,14 +422,18 @@ final class BenchRunner {
     }
 
     func measureClose() {
-        var samples: [Double] = []
+        var samples: [Double] = [], closeFree: [Double] = []
         for id in manager.workspace.openSessionsInOrder {
             let t0 = Self.now()
+            // Freeing the terminal, measured apart (diagnostics, no budget). destroy() is idempotent: close's own call then finds the terminal ended.
+            manager.live[id]?.terminal.destroy()
+            closeFree.append(Self.ms(since: t0))
             manager.close(id)
             window?.window?.displayIfNeeded()
             samples.append(Self.ms(since: t0))
         }
         record("session_close", "ms", samples)
+        record("session_close_free", "ms", closeFree)
     }
 
     // MARK: Direct agent launch
@@ -436,7 +585,7 @@ final class BenchRunner {
                     self.record("tab_completion_key", "bool", [viaKey ? 1 : 0])
                     if viaKey {
                         self.record("tab_completion_key_ms", "ms", [Self.ms(since: t0)])
-                        self.measureTabMenu(id, done: done)
+                        self.measureTabMenu(done: done)
                         return
                     }
                     // Same line, raw tab byte straight to the pty.
@@ -450,17 +599,25 @@ final class BenchRunner {
         }
     }
 
-    /// Several matches: the user's completion menu (e.g. fzf-tab) must list them.
-    private func measureTabMenu(_ id: UUID, done: @escaping () -> Void) {
-        guard let ls = manager.live[id] else { done(); return }
+    /// Several matches: the user's completion menu (e.g. fzf-tab) must list them. In a shell of its own:
+    /// clearing the last check's line with Ctrl-C didn't always land on a busy machine, and the typing
+    /// then went onto that line.
+    private func measureTabMenu(done: @escaping () -> Void) {
         for n in ["corral-tab-menu-alpha", "corral-tab-menu-beta"] {
             try? FileManager.default.createDirectory(at: Self.benchDirectory.appendingPathComponent(n), withIntermediateDirectories: true)
         }
-        ls.terminal.perform(binding: "text:\\x03")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+        manager.newSession(agent: .shell, cwd: Self.benchDirectory.path)
+        guard let id = manager.workspace.selected, let ls = manager.live[id] else { done(); return }
+        let listed = { [weak self] in
+            let t = self?.text(id) ?? ""
+            return t.contains("alpha") && t.contains("beta")
+        }
+        wait(for: id, in: \.readyWaiters) { [weak self] in
+            guard let self else { return }
             ls.terminal.perform(binding: "text:cd corral-tab-menu-")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                 let view = ls.terminal.view
+                self.window?.window?.makeFirstResponder(view)
                 for type in [NSEvent.EventType.keyDown, .keyUp] {
                     if let tab = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                   windowNumber: self.window?.window?.windowNumber ?? 0, context: nil,
@@ -468,13 +625,13 @@ final class BenchRunner {
                         type == .keyDown ? view.keyDown(with: tab) : view.keyUp(with: tab)
                     }
                 }
-                let listed = { [weak self] in
-                    let t = self?.text(id) ?? ""
-                    return t.contains("alpha") && t.contains("beta")
-                }
                 // Correctness, not speed (that is tab_completion_key_ms): room for a busy machine's shell.
                 self.poll(timeout: 8, until: listed) {
                     self.record("tab_menu_lists_matches", "bool", [listed() ? 1 : 0])
+                    // What the screen showed instead, next to the results (the shell is the user's own).
+                    if !listed(), let output = self.output {
+                        try? self.text(id).write(to: output.appendingPathExtension("tab-menu.txt"), atomically: true, encoding: .utf8)
+                    }
                     ls.terminal.perform(binding: "text:\\x1b")
                     done()
                 }

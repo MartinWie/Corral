@@ -1,33 +1,55 @@
 import AppKit
 import CorralCore
 
-/// → on a search result: the session in depth, in place of the result list. Title, where it lives
-/// and when it ran, then every matching message in order with room around the match, so the right
-/// session is easy to tell apart. All text can be selected and copied. ← or esc goes back.
+/// → on a search result: the session at a glance, in place of the result list. Title and where it
+/// lives, a few numbers (when it started and ran last, how many prompts), then what can be done with
+/// it as a list: ↑↓ choose, ↩ runs, ⌘1… continue in another agent, ← or esc goes back.
 final class SearchPreviewView: NSView {
     let scroll = NSScrollView()
     private let content = FlippedStack()
+    let backButton = NSButton()
     let titleLabel = NSTextField(wrappingLabelWithString: "")
     let placeTag = PlaceTagView()
-    /// "Claude Code · ~/Documents/Code · <session id>", selectable (copy the id).
+    /// "Claude Code · ~/Documents/Code".
     let contextLabel = NSTextField(labelWithString: "")
-    let matchesHeader = NSTextField(labelWithString: "")
-    let loadingLabel = NSTextField(labelWithString: "Loading…")
-    let moreLabel = NSTextField(labelWithString: "")
+    let actionsHeader = NSTextField(labelWithString: "")
+    /// "Session <id>", selectable (copy by hand).
+    let idLabel = NSTextField(labelWithString: "")
     private(set) var factRows: [(String, String)] = []
-    private(set) var messageViews: [MessageView] = []
+    private(set) var stats: [StatTile] = []
+    private(set) var items: [Item] = []
+    private(set) var rows: [ActionRow] = []
+    private(set) var selection = 0
     private(set) var hitKey: String?
     private var tagWidth: NSLayoutConstraint!
-    /// "Continue in" buttons (⌘1, ⌘2, …): a new session of that agent, told about this one.
-    private(set) var continueButtons: [NSButton] = []
-    var onContinue: ((AgentKind) -> Void)?
+    var onAction: ((Action) -> Void)?
+    var onBack: (() -> Void)?
+    /// The chosen action changed (the footer names it).
+    var onSelect: (() -> Void)?
+
+    enum Action: Equatable {
+        case open
+        case continueIn(AgentKind)
+        case newTerminal
+        case reveal
+        case copyId
+    }
+
+    struct Item: Equatable {
+        let action: Action
+        let title: String
+        let detail: String?
+        let symbol: String
+        /// "⌘1"… for the agents to continue in.
+        let key: String?
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         content.orientation = .vertical
         content.alignment = .leading
         content.spacing = 6
-        content.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 14, right: 14)
+        content.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 14, right: 12)
         content.translatesAutoresizingMaskIntoConstraints = false
         scroll.documentView = content
         scroll.drawsBackground = false
@@ -47,116 +69,147 @@ final class SearchPreviewView: NSView {
             content.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
             content.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
         ])
-        titleLabel.font = Fonts.hitTitle
-        titleLabel.maximumNumberOfLines = 3
+        backButton.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back")?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
+        backButton.isBordered = false
+        backButton.imagePosition = .imageOnly
+        backButton.target = self
+        backButton.action = #selector(backClicked)
+        backButton.toolTip = "Back to the results (←)"
+        backButton.setContentHuggingPriority(.required, for: .horizontal)
+        titleLabel.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
+        titleLabel.maximumNumberOfLines = 2
+        titleLabel.cell?.truncatesLastVisibleLine = true
         titleLabel.isSelectable = true
-        contextLabel.font = Fonts.hitCode
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        contextLabel.font = Fonts.caption
         contextLabel.lineBreakMode = .byTruncatingMiddle
-        contextLabel.isSelectable = true
         contextLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        idLabel.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        idLabel.lineBreakMode = .byTruncatingMiddle
+        idLabel.isSelectable = true
+        idLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         tagWidth = placeTag.widthAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([tagWidth, placeTag.heightAnchor.constraint(equalToConstant: 14)])
-        for l in [matchesHeader, loadingLabel, moreLabel] { l.font = Fonts.caption }
         setAccessibilityLabel("Session details")
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Fills the view for `hit`; `detail` nil shows the header and "Loading…" (the index answers
-    /// right after). `searched`: a query is typed (matches), else the latest messages.
+    /// Fills the view for `hit`; `detail` nil leaves the numbers the index has to count as "–" (it
+    /// answers right after). `searched`: a query is typed (its matches are counted).
     func show(_ hit: SearchHit, place: SearchPlace, detail: SearchDetail?, searched: Bool, continueIn: [AgentKind] = [],
               now: Date = Date()) {
         let r = Theme.ramp(.elevated)
-        let scrolledToTop = hitKey != hit.key
+        let sameHit = hitKey == hit.key
         hitKey = hit.key
         content.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        messageViews = []
+        let inner: CGFloat = -24
 
         titleLabel.stringValue = hit.title.isEmpty ? "Untitled" : hit.title
         titleLabel.textColor = r.primary
+        backButton.contentTintColor = r.tertiary
         placeTag.place = place
-        let titleRow = NSStackView(views: [titleLabel] + (placeTag.isHidden ? [] : [placeTag]))
+        tagWidth.constant = placeTag.preferredWidth
+        let titleRow = NSStackView(views: [backButton, titleLabel] + (placeTag.isHidden ? [] : [placeTag]))
         titleRow.orientation = .horizontal
         titleRow.alignment = .firstBaseline
-        titleRow.spacing = 8
-        tagWidth.constant = placeTag.preferredWidth
+        titleRow.spacing = 6
         content.addArrangedSubview(titleRow)
-        titleRow.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -28).isActive = true
+        titleRow.widthAnchor.constraint(equalTo: content.widthAnchor, constant: inner).isActive = true
 
-        // One context line (the list row already says when it ran): what, where, which session.
         factRows = Self.factList(hit, detail: detail, now: now)
-        contextLabel.stringValue = factRows.map(\.1).joined(separator: "  ·  ")
+        contextLabel.stringValue = factRows.filter { $0.0 != "Session" }.map(\.1).joined(separator: "  ·  ")
         contextLabel.textColor = r.tertiary
         content.addArrangedSubview(contextLabel)
-        contextLabel.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor, constant: -28).isActive = true
-        content.setCustomSpacing(14, after: contextLabel)
+        contextLabel.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor, constant: inner - 20).isActive = true
+        content.setCustomSpacing(12, after: contextLabel)
 
-        continueButtons = continueIn.enumerated().map { i, agent in
-            let b = NSButton(title: "Continue in \(agent.displayName)", target: self, action: #selector(continueClicked(_:)))
-            b.bezelStyle = .push
-            b.controlSize = .small
-            b.font = Fonts.caption
-            b.tag = AgentKind.allCases.firstIndex(of: agent) ?? 0
-            if i < 9 {
-                b.keyEquivalent = "\(i + 1)"
-                b.keyEquivalentModifierMask = .command
-                b.toolTip = "⌘\(i + 1): a new \(agent.displayName) session in this directory, told what this one was about"
-            }
-            return b
+        stats = Self.statList(hit, detail: detail, searched: searched, now: now).map { StatTile(value: $0.1, label: $0.0) }
+        let tiles = NSStackView(views: stats)
+        tiles.orientation = .horizontal
+        tiles.distribution = .fillEqually
+        tiles.spacing = 8
+        content.addArrangedSubview(tiles)
+        tiles.widthAnchor.constraint(equalTo: content.widthAnchor, constant: inner).isActive = true
+        content.setCustomSpacing(16, after: tiles)
+
+        actionsHeader.attributedStringValue = Fonts.sectionString("Actions", color: r.tertiary)
+        content.addArrangedSubview(actionsHeader)
+        let newItems = Self.itemList(hit, place: place, continueIn: continueIn)
+        if !sameHit || newItems != items { selection = 0 }
+        items = newItems
+        rows = items.enumerated().map { i, item in
+            let row = ActionRow(item)
+            row.onClick = { [weak self] in self?.run(i) }
+            return row
         }
-        if !continueButtons.isEmpty {
-            let row = NSStackView(views: continueButtons)
-            row.orientation = .horizontal
-            row.spacing = 8
+        for row in rows {
             content.addArrangedSubview(row)
-            content.setCustomSpacing(14, after: row)
+            row.widthAnchor.constraint(equalTo: content.widthAnchor, constant: inner).isActive = true
         }
+        content.setCustomSpacing(2, after: actionsHeader)
+        rows.dropLast().forEach { content.setCustomSpacing(2, after: $0) }
+        updateSelection()
 
-        if let detail {
-            let title = searched ? (detail.total > 0 ? "Matches · \(detail.total)" : "Matches") : "Latest messages"
-            matchesHeader.attributedStringValue = Fonts.sectionString(title, color: r.tertiary)
-            content.addArrangedSubview(matchesHeader)
-            for m in detail.matches {
-                let v = MessageView(m, agent: hit.agent)
-                content.addArrangedSubview(v)
-                v.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -28).isActive = true
-                messageViews.append(v)
-                content.setCustomSpacing(10, after: v)
-            }
-            if detail.total > detail.matches.count {
-                moreLabel.stringValue = "Showing the first \(detail.matches.count) of \(detail.total) matches"
-                moreLabel.textColor = r.tertiary
-                content.addArrangedSubview(moreLabel)
-            } else if detail.matches.isEmpty {
-                moreLabel.stringValue = searched ? "Only the title matches" : "Nothing indexed for this session yet"
-                moreLabel.textColor = r.tertiary
-                content.addArrangedSubview(moreLabel)
-            }
-        } else {
-            loadingLabel.textColor = r.tertiary
-            content.addArrangedSubview(loadingLabel)
+        if let id = factRows.first(where: { $0.0 == "Session" })?.1 {
+            if let last = rows.last { content.setCustomSpacing(14, after: last) }
+            idLabel.stringValue = "Session \(id)"
+            idLabel.textColor = r.quaternary
+            content.addArrangedSubview(idLabel)
+            idLabel.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor, constant: inner).isActive = true
         }
         content.layoutSubtreeIfNeeded()
-        if scrolledToTop { scroll.contentView.scroll(to: .zero) }
+        if !sameHit { scroll.contentView.scroll(to: .zero) }
         setAccessibilityLabel("Details: \(titleLabel.stringValue)")
     }
 
-    @objc private func continueClicked(_ sender: NSButton) {
-        guard AgentKind.allCases.indices.contains(sender.tag) else { return }
-        onContinue?(AgentKind.allCases[sender.tag])
+    // MARK: Actions
+
+    func moveSelection(_ d: Int) {
+        guard !items.isEmpty else { return }
+        selection = max(0, min(items.count - 1, selection + d))
+        updateSelection()
+        if rows.indices.contains(selection) { rows[selection].scrollToVisible(rows[selection].bounds.insetBy(dx: 0, dy: -8)) }
     }
 
-    private static let dateTime: DateFormatter = {
-        let f = DateFormatter()
-        f.dateStyle = .medium
-        f.timeStyle = .short
-        f.doesRelativeDateFormatting = true
-        return f
-    }()
+    func runSelected() { run(selection) }
 
-    static func date(_ d: Date) -> String { dateTime.string(from: d) }
+    func run(_ index: Int) {
+        guard items.indices.contains(index) else { return }
+        selection = index
+        updateSelection()
+        onAction?(items[index].action)
+    }
 
-    /// What the context line shows, as (key, value): agent, directory, session id.
+    /// A short note in place of a row's detail ("Copied"), then the detail again.
+    func confirm(_ action: Action, _ note: String) {
+        guard let i = items.firstIndex(where: { $0.action == action }), rows.indices.contains(i) else { return }
+        let row = rows[i]
+        row.note(note)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak row] in row?.note(nil) }
+    }
+
+    private func updateSelection() {
+        for (i, row) in rows.enumerated() { row.selected = i == selection }
+        onSelect?()
+    }
+
+    @objc private func backClicked() { onBack?() }
+
+    /// ⌘1… continue in the agents offered, in order.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard !isHiddenOrHasHiddenAncestor, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+              let n = event.charactersIgnoringModifiers.flatMap(Int.init), n >= 1 else { return super.performKeyEquivalent(with: event) }
+        let agents = items.indices.filter { if case .continueIn = items[$0].action { return true } else { return false } }
+        guard n <= agents.count else { return false }
+        run(agents[n - 1])
+        return true
+    }
+
+    // MARK: Content
+
+    /// The context line's facts, as (key, value): agent, directory, session id.
     static func factList(_ hit: SearchHit, detail: SearchDetail?, now: Date) -> [(String, String)] {
         var rows: [(String, String)] = [("Agent", hit.agent.displayName)]
         if !hit.cwd.isEmpty { rows.append(("Directory", SearchHitCell.abbreviateHome(hit.cwd))) }
@@ -164,67 +217,183 @@ final class SearchPreviewView: NSView {
         return rows
     }
 
-    /// Role, as the preview names it.
-    static func roleName(_ role: String, agent: AgentKind) -> String {
-        switch role {
-        case "user": return "You"
-        case "assistant": return agent == .shell ? "Output" : agent.displayName
-        case "command": return "Command"
-        case "terminal": return "Terminal"
-        case "title", "name": return "Title"
-        default: return role.capitalized
+    /// The numbers, as (label, value); "–" for what the index hasn't counted yet.
+    static func statList(_ hit: SearchHit, detail: SearchDetail?, searched: Bool, now: Date) -> [(String, String)] {
+        let started = detail?.created ?? hit.created, last = detail?.updated ?? hit.updated
+        var out = [("Started", started.map { SearchHitCell.ago($0, now: now) } ?? "–"),
+                   ("Last active", last.map { SearchHitCell.ago($0, now: now) } ?? "–")]
+        if hit.agent != .shell {
+            out.append(("Prompts", detail.map { String($0.prompts) } ?? "–"))
+            out.append(searched ? ("Matches", String(hit.matchCount)) : ("Replies", detail.map { String($0.replies) } ?? "–"))
         }
+        return out
     }
 
-    /// One message: "You · Today at 17:16", then the text with the matches highlighted.
-    final class MessageView: NSView {
-        let header = NSTextField(labelWithString: "")
-        let body = NSTextField(wrappingLabelWithString: "")
+    /// What can be done with the session, the usual first (↩ in the list does the same).
+    static func itemList(_ hit: SearchHit, place: SearchPlace, continueIn: [AgentKind]) -> [Item] {
+        let open: (String, String) = switch place {
+        case .open: ("Show session", "It's open in Corral")
+        case .closed: ("Reopen session", "Back from Closed, where it left off")
+        case .outside: ("Resume session", "Picks up the conversation in a new session")
+        }
+        var items = [Item(action: .open, title: open.0, detail: open.1, symbol: place == .outside ? "play.circle" : "arrow.up.forward.circle", key: nil)]
+        for (i, agent) in continueIn.enumerated() {
+            items.append(Item(action: .continueIn(agent), title: "Continue in \(agent.displayName)",
+                              detail: "A new session here, told what this one was about", symbol: "arrow.triangle.branch",
+                              key: i < 9 ? "⌘\(i + 1)" : nil))
+        }
+        var isDir: ObjCBool = false
+        if !hit.cwd.isEmpty, FileManager.default.fileExists(atPath: hit.cwd, isDirectory: &isDir), isDir.boolValue {
+            let dir = SearchHitCell.abbreviateHome(hit.cwd)
+            items.append(Item(action: .newTerminal, title: "New terminal here", detail: dir, symbol: "terminal", key: nil))
+            items.append(Item(action: .reveal, title: "Show in Finder", detail: dir, symbol: "folder", key: nil))
+        }
+        if hit.agent != .shell, !hit.sessionId.isEmpty {
+            items.append(Item(action: .copyId, title: "Copy session ID", detail: hit.sessionId, symbol: "doc.on.doc", key: nil))
+        }
+        return items
+    }
 
-        init(_ m: SearchSnippet, agent: AgentKind) {
+    /// One number: the value large, what it counts below.
+    final class StatTile: NSView {
+        let valueLabel = NSTextField(labelWithString: "")
+        let label = NSTextField(labelWithString: "")
+
+        init(value: String, label text: String) {
             super.init(frame: .zero)
             let r = Theme.ramp(.elevated)
-            translatesAutoresizingMaskIntoConstraints = false
-            header.font = Fonts.caption
-            header.textColor = r.tertiary
-            header.stringValue = [SearchPreviewView.roleName(m.role, agent: agent),
-                                  m.date.map(SearchPreviewView.date) ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
-            body.attributedStringValue = SearchPreviewView.highlighted(m.text, code: m.role == "command" || m.role == "terminal")
-            body.maximumNumberOfLines = 10
-            body.cell?.truncatesLastVisibleLine = true
-            body.isSelectable = true
-            body.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            for v in [header, body] {
+            wantsLayer = true
+            layer?.cornerRadius = 8
+            layer?.cornerCurve = .continuous
+            layer?.backgroundColor = r.sunken.cgColor
+            layer?.borderWidth = 1
+            layer?.borderColor = r.hairline.cgColor
+            valueLabel.stringValue = value
+            valueLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+            valueLabel.textColor = r.primary
+            valueLabel.lineBreakMode = .byTruncatingTail
+            label.stringValue = text
+            label.font = Fonts.caption
+            label.textColor = r.tertiary
+            for v in [valueLabel, label] {
                 v.translatesAutoresizingMaskIntoConstraints = false
+                v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
                 addSubview(v)
             }
             NSLayoutConstraint.activate([
-                header.topAnchor.constraint(equalTo: topAnchor),
-                header.leadingAnchor.constraint(equalTo: leadingAnchor),
-                header.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-                body.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 2),
-                body.leadingAnchor.constraint(equalTo: leadingAnchor),
-                body.trailingAnchor.constraint(equalTo: trailingAnchor),
-                body.bottomAnchor.constraint(equalTo: bottomAnchor),
+                valueLabel.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+                valueLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+                valueLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+                label.topAnchor.constraint(equalTo: valueLabel.bottomAnchor, constant: 1),
+                label.leadingAnchor.constraint(equalTo: valueLabel.leadingAnchor),
+                label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+                label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
             ])
+            setAccessibilityElement(true)
+            setAccessibilityLabel("\(text): \(value)")
         }
 
         required init?(coder: NSCoder) { fatalError() }
     }
 
-    /// Snippet text (matches between \u{1}…\u{2}) as wrapping text with the matches emphasized.
-    static func highlighted(_ text: String, code: Bool) -> NSAttributedString {
-        let t = Theme.tokens
-        let r = t.ramp(.elevated)
-        let base: [NSAttributedString.Key: Any] = [.font: code ? Fonts.hitCode : Fonts.hitSnippet, .foregroundColor: r.secondary]
-        let strong: [NSAttributedString.Key: Any] = [
-            .font: code ? NSFont.monospacedSystemFont(ofSize: 11.5, weight: .semibold) : Fonts.hitSnippetStrong,
-            .foregroundColor: r.primary,
-            .backgroundColor: t.accent.withAlphaComponent(t.isChromeDark ? 0.28 : 0.18),
-        ]
-        let out = NSMutableAttributedString()
-        SearchMarkup.append(text, to: out, base: base, strong: strong)
-        return out
+    /// One action: symbol, title, a detail line, its key (and ↩ while selected).
+    final class ActionRow: NSView {
+        let item: Item
+        let icon = NSImageView()
+        let titleLabel = NSTextField(labelWithString: "")
+        let detailLabel = NSTextField(labelWithString: "")
+        let keyLabel = NSTextField(labelWithString: "")
+        private let fill = CALayer()
+        private let bar = CALayer()
+        var onClick: (() -> Void)?
+        var selected = false { didSet { if selected != oldValue { refresh() } } }
+
+        init(_ item: Item) {
+            self.item = item
+            super.init(frame: .zero)
+            translatesAutoresizingMaskIntoConstraints = false
+            wantsLayer = true
+            for l in [fill, bar] {
+                l.actions = ["backgroundColor": NSNull(), "frame": NSNull(), "position": NSNull(), "bounds": NSNull(), "hidden": NSNull()]
+                layer?.addSublayer(l)
+            }
+            fill.cornerRadius = 8
+            fill.cornerCurve = .continuous
+            bar.cornerRadius = 1.25
+            bar.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+            icon.image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
+            titleLabel.stringValue = item.title
+            titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+            detailLabel.font = Fonts.caption
+            detailLabel.lineBreakMode = .byTruncatingMiddle
+            keyLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+            keyLabel.alignment = .right
+            for v in [icon, titleLabel, detailLabel, keyLabel] {
+                v.translatesAutoresizingMaskIntoConstraints = false
+                addSubview(v)
+            }
+            for v in [titleLabel, detailLabel] { v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal) }
+            keyLabel.setContentHuggingPriority(.required, for: .horizontal)
+            keyLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let hasDetail = item.detail != nil
+            NSLayoutConstraint.activate([
+                heightAnchor.constraint(equalToConstant: hasDetail ? 40 : 30),
+                icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+                icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+                icon.widthAnchor.constraint(equalToConstant: 20),
+                titleLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 10),
+                titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: keyLabel.leadingAnchor, constant: -8),
+                detailLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+                detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: keyLabel.leadingAnchor, constant: -8),
+                keyLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+                keyLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ] + (hasDetail ? [
+                titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+                detailLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 0),
+            ] : [titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor)]))
+            detailLabel.isHidden = !hasDetail
+            setAccessibilityElement(true)
+            setAccessibilityRole(.button)
+            setAccessibilityLabel(item.title)
+            refresh()
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        /// Shows `text` in place of the detail; nil brings the detail back.
+        func note(_ text: String?) {
+            detailLabel.stringValue = text ?? item.detail ?? ""
+            detailLabel.textColor = text == nil ? Theme.ramp(.elevated).tertiary : Theme.tokens.accent
+        }
+
+        private func refresh() {
+            let r = Theme.ramp(.elevated)
+            titleLabel.textColor = r.primary
+            icon.contentTintColor = selected ? Theme.tokens.accent : r.secondary
+            note(nil)
+            keyLabel.stringValue = [item.key, selected ? "↩" : nil].compactMap { $0 }.joined(separator: "  ")
+            keyLabel.textColor = r.tertiary
+            Motion.quiet {
+                fill.backgroundColor = selected ? r.selected.cgColor : NSColor.clear.cgColor
+                bar.backgroundColor = Theme.tokens.accent.cgColor
+                bar.isHidden = !selected
+            }
+            setAccessibilitySelected(selected)
+        }
+
+        override func layout() {
+            super.layout()
+            Motion.quiet {
+                fill.frame = bounds
+                bar.frame = CGRect(x: 0, y: bounds.midY - 9, width: 2.5, height: 18)
+            }
+        }
+
+        override func mouseDown(with event: NSEvent) {}
+        override func mouseUp(with event: NSEvent) {
+            if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
+        }
     }
 }
 

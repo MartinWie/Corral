@@ -147,8 +147,8 @@ public final class ControlServer {
     }
 }
 
-enum UnixSocket {
-    static func address(_ path: String) -> sockaddr_un? {
+public enum UnixSocket {
+    public static func address(_ path: String) -> sockaddr_un? {
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         let bytes = Array(path.utf8)
@@ -161,7 +161,7 @@ enum UnixSocket {
     }
 
     /// The socket file a listener bound (device and inode), to tell it from one bound later by someone else.
-    struct Bound: Equatable {
+    public struct Bound: Equatable, Sendable {
         let dev: dev_t
         let ino: ino_t
     }
@@ -169,7 +169,7 @@ enum UnixSocket {
     /// A non-blocking listening socket at `path` (0600). A file there nobody answers on (left by a crash)
     /// is replaced; one another process still listens on is not: unlinking it would cut that process
     /// off for good (a bench run once took the running app's control socket this way).
-    static func listen(at path: String) throws -> (fd: Int32, bound: Bound) {
+    public static func listen(at path: String) throws -> (fd: Int32, bound: Bound) {
         try FileManager.default.createDirectory(
             atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         if answers(path) { throw POSIXError(.EADDRINUSE) }
@@ -190,30 +190,43 @@ enum UnixSocket {
             throw POSIXError(.init(rawValue: err) ?? .EIO)
         }
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         return (fd, Bound(dev: st.st_dev, ino: st.st_ino))
     }
 
     /// The file at `path` is still the socket `bound` names.
-    static func isBound(_ path: String, _ bound: Bound?) -> Bool {
+    public static func isBound(_ path: String, _ bound: Bound?) -> Bool {
         var st = stat()
         guard let bound, lstat(path, &st) == 0 else { return false }
         return Bound(dev: st.st_dev, ino: st.st_ino) == bound
     }
 
     /// Removes the socket file only while it is still the one `bound` names.
-    static func remove(_ path: String, _ bound: Bound?) {
+    public static func remove(_ path: String, _ bound: Bound?) {
         if isBound(path, bound) { unlink(path) }
     }
 
     /// Something listens at `path`.
-    static func answers(_ path: String) -> Bool {
+    public static func answers(_ path: String) -> Bool {
+        guard let fd = connect(path) else { return false }
+        close(fd)
+        return true
+    }
+
+    /// A stream socket connected to `path` (no SIGPIPE, closed on exec); nil when nothing listens there.
+    public static func connect(_ path: String) -> Int32? {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return false }
-        defer { close(fd) }
-        guard var addr = address(path) else { return false }
-        return withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
-        } == 0
+        guard fd >= 0 else { return nil }
+        guard var addr = address(path), withUnsafePointer(to: &addr, {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }) == 0 else {
+            close(fd)
+            return nil
+        }
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        return fd
     }
 
     /// All of `data`, false when the other side stops taking it.
@@ -247,16 +260,8 @@ public enum ControlClient {
     /// app closes the connection (`corral events`). Nil when it ended in order.
     public static func stream(_ object: [String: Any], path: String = CorralPaths.control.path, timeout: TimeInterval? = nil,
                               each: ([String: Any]) -> Bool) -> Failure? {
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return .notRunning }
+        guard let fd = UnixSocket.connect(path) else { return .notRunning }
         defer { close(fd) }
-        var one: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-        guard var addr = UnixSocket.address(path) else { return .notRunning }
-        let rc = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
-        }
-        guard rc == 0 else { return .notRunning }
         guard var data = try? JSONSerialization.data(withJSONObject: object) else { return .noAnswer }
         data.append(0x0A)
         guard UnixSocket.write(data, to: fd) else { return .noAnswer }
