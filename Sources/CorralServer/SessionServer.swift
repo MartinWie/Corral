@@ -850,38 +850,6 @@ final class Client {
     }
 }
 
-/// A descriptor dispatch sources watch, closed once the last of them is cancelled: closed earlier, its
-/// number could be reused by a new descriptor while a source still watches it.
-final class SourceFD {
-    let fd: Int32
-    private var sources = 0
-    private var released = false
-    private var closed = false
-
-    init(_ fd: Int32) { self.fd = fd }
-
-    /// Call before `source.resume()`; the source's cancel handler is taken.
-    func watch(_ source: DispatchSourceProtocol) {
-        sources += 1
-        source.setCancelHandler { [self] in
-            sources -= 1
-            closeIfDone()
-        }
-    }
-
-    /// Closes it now, or once its sources are cancelled.
-    func release() {
-        released = true
-        closeIfDone()
-    }
-
-    private func closeIfDone() {
-        guard released, sources == 0, !closed else { return }
-        closed = true
-        Darwin.close(fd)
-    }
-}
-
 /// Where a byte stream stands between terminal sequences (escape, CSI, OSC/DCS strings, UTF-8): a
 /// snapshot taken in the middle of one would leave its rest to arrive as text.
 struct SequenceTracker {

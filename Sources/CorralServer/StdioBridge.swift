@@ -22,6 +22,7 @@ public enum StdioBridge {
             tcsetattr(STDIN_FILENO, TCSANOW, &raw)
         }
         let original = saved
+        _ = ServerWire.stdioMarker.withUnsafeBytes { write(STDOUT_FILENO, $0.baseAddress, $0.count) }
         Thread {
             copy(from: sock, to: STDOUT_FILENO)
             var t = original

@@ -151,7 +151,14 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   through `/bin/sh -c` with the server's PATH, so clients wrap it in a login shell); `foreground`
   adds the agent and Claude's background shells, `watch` pushes `gone {pid}`, `ls` lists directories;
   `hello` reports os, home, shell and `features`. New abilities go in `features`: bumping
-  `ServerWire.version` makes the app close a running server's sessions. The app starts the server detached (`ServerLauncher`, setsid, reaped by an exit
+  `ServerWire.version` makes the app close a running server's sessions. Remote hosts (CorralCore):
+  `RemoteHost` (system ssh with BatchMode, or `via` for tests), `HostConnection` (one process per host,
+  hello only after `ServerWire.stdioMarker`, subscribe only after hello passes, backoff only while
+  `.offline`; login, install and update wait for the user; its pipe fds are close-on-exec or terminals
+  would hold ssh open) and `HostRelay` (a local socket the host's panes attach to, all multiplexed on
+  that one channel since sshd allows 10 sessions per connection; only attach, detach, resize and
+  `terminal` spawns pass; a drop keeps panes open with a notice, then re-sends what was unanswered and
+  re-attaches each session once for a snapshot). Close a dispatch source's fd only via `SourceFD`. The app starts the server detached (`ServerLauncher`, setsid, reaped by an exit
   source), once per run if it fails (`serverStartFailed`); it quits 60 s after its last session and
   client. Same-uid is the socket's trust boundary (as tmux). Panes (⌘D) stay in the app.
   Private spec: ~/Documents/Dev/corral-private/server-spec.md (phases: SSH servers, iOS).

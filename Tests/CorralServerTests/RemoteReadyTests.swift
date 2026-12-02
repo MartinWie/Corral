@@ -220,6 +220,7 @@ struct RemoteReadyTests {
         }
         var decoder = ServerWire.Decoder()
         var frames: [ServerWire.Frame] = []
+        var sawMarker = false, pending = Data()
         func send(_ m: [String: Any]) { input.fileHandleForWriting.write(ServerWire.json(m)) }
         func read(until done: ([ServerWire.Frame]) -> Bool) -> Bool {
             let deadline = Date().addingTimeInterval(10)
@@ -227,9 +228,15 @@ struct RemoteReadyTests {
                 // Never block past the deadline on a bridge that says nothing.
                 var p = pollfd(fd: output.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
                 guard poll(&p, 1, 200) > 0 else { continue }
-                let data = output.fileHandleForReading.availableData
+                var data = output.fileHandleForReading.availableData
                 if data.isEmpty { break }
-                frames += (try? decoder.feed(data)) ?? []
+                if !sawMarker {
+                    pending += data
+                    guard let r = pending.range(of: ServerWire.stdioMarker) else { continue }
+                    sawMarker = true
+                    data = pending[r.upperBound...]
+                }
+                frames += (try? decoder.feed(Data(data))) ?? []
             }
             return done(frames)
         }

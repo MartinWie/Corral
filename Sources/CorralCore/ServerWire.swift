@@ -16,6 +16,9 @@ public enum ServerWire {
     }
     /// No frame is larger (a snapshot comes in several).
     public static let maxFrame = 4 << 20
+    /// What `corral-server stdio` writes before its first frame: over SSH, rc files may print before it
+    /// runs, and the client skips everything up to here.
+    public static let stdioMarker = Data("\u{0}CORRAL-STDIO-1\u{0}".utf8)
 
     public enum Kind: UInt8, Sendable {
         /// A JSON object: `{"t": type, ...}`, replies carry the request's `id`.

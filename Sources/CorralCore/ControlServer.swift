@@ -287,3 +287,35 @@ public enum ControlClient {
         }
     }
 }
+
+/// A descriptor dispatch sources watch, closed once the last of them is cancelled: closed earlier, its
+/// number could be reused by a new descriptor while a source still watches it.
+public final class SourceFD {
+    public let fd: Int32
+    private var sources = 0
+    private var released = false
+    private var closed = false
+
+    public init(_ fd: Int32) { self.fd = fd }
+
+    /// Call before `source.resume()`; the source's cancel handler is taken.
+    public func watch(_ source: DispatchSourceProtocol) {
+        sources += 1
+        source.setCancelHandler { [self] in
+            sources -= 1
+            closeIfDone()
+        }
+    }
+
+    /// Closes it now, or once its sources are cancelled.
+    public func release() {
+        released = true
+        closeIfDone()
+    }
+
+    private func closeIfDone() {
+        guard released, sources == 0, !closed else { return }
+        closed = true
+        Darwin.close(fd)
+    }
+}
