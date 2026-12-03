@@ -1,7 +1,13 @@
+#if canImport(Darwin)
+// Budgets are for macOS.
 import CorralCore
 import CorralNative
 @testable import CorralServer
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import Testing
 
@@ -197,3 +203,5 @@ struct SessionServerPerformanceTests {
                100 * (Self.cpuSeconds() - cpu0) / Date().timeIntervalSince(t0), below: 1)
     }
 }
+
+#endif

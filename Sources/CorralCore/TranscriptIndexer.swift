@@ -1,3 +1,5 @@
+#if canImport(Darwin)
+// App only: the session server builds for Linux without it.
 import Foundation
 
 /// Reads agent transcripts into the search index. Append-only JSONL files are read
@@ -419,3 +421,5 @@ public enum TranscriptTail {
         return nil
     }
 }
+
+#endif

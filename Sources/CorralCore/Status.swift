@@ -442,7 +442,7 @@ public enum AgentDetector {
                 if base == "claude" || arg.contains("@anthropic-ai/claude-code") { return .claude }
             }
         }
-        let shells: Set<String> = ["zsh", "-zsh", "bash", "-bash", "fish", "-fish", "sh", "nu", "login"]
+        let shells: Set<String> = ["zsh", "-zsh", "bash", "-bash", "fish", "-fish", "sh", "dash", "ash", "nu", "login"]
         if shells.contains(exe) { return .shell }
         return nil
     }

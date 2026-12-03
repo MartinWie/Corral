@@ -104,13 +104,13 @@ public enum ShellEnvironment {
     }
 
     // <spawn.h> flags Swift doesn't import.
-    private static let setsid: Int16 = 0x0400, cloexecDefault: Int16 = 0x4000, setSigDefault: Int16 = 0x0004,
-                       setSigMask: Int16 = 0x0008
+    private static let setsid = Spawn.setsid, cloexecDefault = Spawn.cloexecDefault, setSigDefault = Spawn.setSigDefault,
+                       setSigMask = Spawn.setSigMask
 
     /// posix_spawn in a new session, every inherited descriptor closed but stdio (on /dev/null), all
     /// signals unblocked and at their defaults (a GCD worker thread blocks most of them).
     private static func spawn(_ path: String, _ args: [String], _ env: [String: String]) -> pid_t? {
-        var attr: posix_spawnattr_t?
+        var attr = Spawn.attr()
         posix_spawnattr_init(&attr)
         defer { posix_spawnattr_destroy(&attr) }
         posix_spawnattr_setflags(&attr, setsid | cloexecDefault | setSigDefault | setSigMask)
@@ -120,7 +120,7 @@ public enum ShellEnvironment {
         var all = sigset_t()
         sigfillset(&all)
         posix_spawnattr_setsigdefault(&attr, &all)
-        var files: posix_spawn_file_actions_t?
+        var files = Spawn.files()
         posix_spawn_file_actions_init(&files)
         defer { posix_spawn_file_actions_destroy(&files) }
         posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0)
@@ -130,6 +130,7 @@ public enum ShellEnvironment {
         let envp = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer { (argv + envp).forEach { free($0) } }
         var pid: pid_t = 0
+        Spawn.closeInherited(&files)
         guard posix_spawn(&pid, path, &files, &attr, argv, envp) == 0 else { return nil }
         return pid
     }
@@ -143,7 +144,7 @@ public enum ShellEnvironment {
         while !exited {
             var info = siginfo_t()
             let r = waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT)
-            if r == 0, info.si_pid == pid {
+            if r == 0, Sys.pid(info) == pid {
                 exited = true
             } else if (r == -1 && errno != EINTR) || ProcessInfo.processInfo.systemUptime >= deadline {
                 break

@@ -1,3 +1,5 @@
+#if canImport(Darwin)
+// App only: the session server builds for Linux without it.
 import Foundation
 import SQLite3
 
@@ -133,3 +135,5 @@ public final class SQLiteDB {
         public func isNull(_ i: Int32) -> Bool { sqlite3_column_type(stmt, i) == SQLITE_NULL }
     }
 }
+
+#endif

@@ -5,7 +5,7 @@ import Foundation
 // corral-server [--socket PATH] [--idle-exit SECONDS]  (hooks: ServerWire.hookPath next to the socket)
 // Owns terminal sessions so they outlive the app (Settings › General, off by default). Started by the
 // app, detached from it; quits when it has had no session and no client for the idle time.
-// corral-server attach --session ID [--socket PATH] [--spawn -- COMMAND]: a terminal pane's side of a
+// corral-server attach --session ID [--socket PATH] [--terminal [--cwd DIR]] [--spawn -- COMMAND]: a terminal pane's side of a
 // session it owns (started first with --spawn).
 // corral-server stdio [--socket PATH]: stdin/stdout as a connection to the server (started if none
 // answers), for clients on another machine over SSH.
@@ -33,7 +33,11 @@ if args.first == "attach" {
     let spawn = args.firstIndex(of: "--spawn").map { i in
         args[(i + 1)...].drop { $0 == "--" }.joined(separator: " ")
     }
-    exit(AttachClient.run(socketPath: path, session: session, spawn: spawn.flatMap { $0.isEmpty ? nil : $0 }))
+    // Flags only before the command: it may hold the same words.
+    let head = args[..<(args.firstIndex(of: "--spawn") ?? args.endIndex)]
+    let cwd = head.firstIndex(of: "--cwd").flatMap { $0 + 1 < head.endIndex ? head[$0 + 1] : nil }
+    exit(AttachClient.run(socketPath: path, session: session, spawn: spawn.flatMap { $0.isEmpty ? nil : $0 },
+                          terminal: head.contains("--terminal"), cwd: cwd))
 }
 let idle = option("--idle-exit").flatMap(TimeInterval.init) ?? 60
 signal(SIGHUP, SIG_IGN)

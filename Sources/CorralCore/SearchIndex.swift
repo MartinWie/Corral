@@ -1,3 +1,5 @@
+#if canImport(Darwin)
+// App only: the session server builds for Linux without it.
 import Foundation
 
 public struct SearchSnippet: Equatable, Sendable {
@@ -652,3 +654,5 @@ public final class SearchIndex {
         return out
     }
 }
+
+#endif

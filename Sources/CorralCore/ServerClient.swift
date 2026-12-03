@@ -8,7 +8,7 @@ public enum ServerClient {
     public static func request(_ message: [String: Any], path: String, timeout: TimeInterval = 1) -> [String: Any]? {
         guard let fd = UnixSocket.connect(path) else { return nil }
         defer { close(fd) }
-        var tv = timeval(tv_sec: Int(timeout), tv_usec: Int32((timeout - floor(timeout)) * 1_000_000))
+        var tv = timeval(tv_sec: Int(timeout), tv_usec: .init((timeout - floor(timeout)) * 1_000_000))
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         var m = message
         m["id"] = 1
@@ -33,19 +33,19 @@ public enum ServerClient {
 /// outlives the app; it quits by itself once it has nothing to do.
 public enum ServerLauncher {
     // <spawn.h> flags Swift doesn't import.
-    private static let setsid: Int16 = 0x0400, cloexecDefault: Int16 = 0x4000
-    private static let reapers = Mutex<[pid_t: DispatchSourceProcess]>([:])
+    private static let setsid = Spawn.setsid, cloexecDefault = Spawn.cloexecDefault
+    private static let reapers = Mutex<[pid_t: ExitWatch]>([:])
 
     /// The instance of the server answering at `socket` (started now if none does); nil when none
     /// answers after `wait`, or the one there speaks another wire version (an update left it running).
     @discardableResult
     public static func ensureRunning(binary: String, socket: String, wait: TimeInterval = 3) -> String? {
         if UnixSocket.answers(socket) { return usable(socket) }
-        var attr: posix_spawnattr_t?
+        var attr = Spawn.attr()
         posix_spawnattr_init(&attr)
         defer { posix_spawnattr_destroy(&attr) }
         posix_spawnattr_setflags(&attr, setsid | cloexecDefault)
-        var files: posix_spawn_file_actions_t?
+        var files = Spawn.files()
         posix_spawn_file_actions_init(&files)
         defer { posix_spawn_file_actions_destroy(&files) }
         posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0)
@@ -55,17 +55,17 @@ public enum ServerLauncher {
         let envp = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer { (argv + envp).forEach { free($0) } }
         var pid: pid_t = 0
+        Spawn.closeInherited(&files)
         guard posix_spawn(&pid, binary, &files, &attr, argv, envp) == 0 else { return nil }
         // Reaped if it ends while the app runs (no zombie); after the app quits launchd adopts it.
-        let exit = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global(qos: .utility))
-        exit.setEventHandler {
-            var status: Int32 = 0
-            waitpid(pid, &status, WNOHANG)
-            exit.cancel()
-            reapers.withLock { $0[pid] = nil }
+        // Stored under the lock it's armed in: an early exit can't clear it before it's there.
+        reapers.withLock {
+            $0[pid] = ExitWatch(pid: pid, queue: .global(qos: .utility)) {
+                var status: Int32 = 0
+                waitpid(pid, &status, WNOHANG)
+                reapers.withLock { $0[pid]?.cancel(); $0[pid] = nil }
+            }
         }
-        reapers.withLock { $0[pid] = exit }
-        exit.resume()
         let deadline = Date().addingTimeInterval(wait)
         while Date() < deadline {
             if UnixSocket.answers(socket) { return usable(socket) }
@@ -108,7 +108,7 @@ public final class ServerSubscription: @unchecked Sendable {
         self.handler = handler
         let hello = ServerWire.json(["t": "hello", "id": 1, "version": ServerWire.version, "client": "app"])
             + ServerWire.json(["t": "subscribe", "id": 2])
-        var tv = timeval(tv_sec: Int(timeout), tv_usec: Int32((timeout - floor(timeout)) * 1_000_000))
+        var tv = timeval(tv_sec: Int(timeout), tv_usec: .init((timeout - floor(timeout)) * 1_000_000))
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         // The handshake, blocking: the instance, then "subscribed" (held hooks may come in the same read).
         var instance: String?, subscribed = false
@@ -125,7 +125,7 @@ public final class ServerSubscription: @unchecked Sendable {
             }
         }
         guard subscribed, let instance else {
-            Darwin.close(fd)
+            Sys.close(fd)
             return nil
         }
         self.instance = instance
@@ -133,7 +133,7 @@ public final class ServerSubscription: @unchecked Sendable {
         let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         let socket = fd
         src.setEventHandler { [weak self] in self?.readAvailable() }
-        src.setCancelHandler { Darwin.close(socket) }
+        src.setCancelHandler { Sys.close(socket) }
         source = src
         src.resume()
         deliverLater()

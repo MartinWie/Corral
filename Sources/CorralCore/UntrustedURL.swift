@@ -1,3 +1,5 @@
+#if canImport(Darwin)
+// App only: the session server builds for Linux without it.
 // Ported verbatim from Ghostty (macos/Sources/Helpers/UntrustedURL.swift, v1.4.0).
 // Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors. MIT License.
 
@@ -270,3 +272,5 @@ private extension UntrustedURL {
         .script,
     ]
 }
+
+#endif

@@ -1,10 +1,12 @@
 import CorralCore
 import Foundation
 
-/// `corral-server attach --session ID [--socket PATH] [--spawn -- COMMAND]`: what a terminal pane in the
-/// app runs for a session the server owns. With `--spawn` a session not there yet is started first, running
-/// COMMAND (through /bin/sh) in this process's directory and environment, which are what Ghostty set up
-/// for the pane: TERM, terminfo, shell integration, the login environment. Its own tty goes raw; keyboard bytes go to the session, the session's output
+/// `corral-server attach --session ID [--socket PATH] [--terminal [--cwd DIR]] [--spawn -- COMMAND]`: what a
+/// terminal pane in the app runs for a session the server owns. With `--spawn` a session not there yet is
+/// started first, running COMMAND (through /bin/sh) in this process's directory and environment, which are
+/// what Ghostty set up for the pane: TERM, terminfo, shell integration, the login environment. With
+/// `--terminal` (a host's session) the server sets up the environment on its side and starts the login
+/// shell, or COMMAND, in DIR (default: home). Its own tty goes raw; keyboard bytes go to the session, the session's output
 /// (a snapshot first, then live) comes back to the tty, and the window size follows the pane (SIGWINCH).
 /// Ghostty in the app sees every byte the session prints, so its actions (title, pwd, prompt marks,
 /// notifications) keep working.
@@ -13,7 +15,8 @@ import Foundation
 /// version), 3 when it has no such session, 4 when the server went away mid-session. The app doesn't
 /// rely on these (a session can end with any of them): it asks the server what became of the session.
 public enum AttachClient {
-    public static func run(socketPath: String, session: UUID, spawn command: String? = nil) -> Int32 {
+    public static func run(socketPath: String, session: UUID, spawn command: String? = nil, terminal: Bool = false,
+                           cwd: String? = nil) -> Int32 {
         guard let sock = UnixSocket.connect(socketPath) else { return 2 }
 
         // Raw tty, restored however this ends.
@@ -55,18 +58,27 @@ public enum AttachClient {
         }
         func sendSize() {
             var ws = winsize()
-            guard ioctl(STDIN_FILENO, TIOCGWINSZ, &ws) == 0, ws.ws_col > 0, ws.ws_row > 0 else { return }
+            guard ioctl(STDIN_FILENO, .init(TIOCGWINSZ), &ws) == 0, ws.ws_col > 0, ws.ws_row > 0 else { return }
             _ = send(ServerWire.json(["t": "resize", "session": session.uuidString, "cols": Int(ws.ws_col), "rows": Int(ws.ws_row)]))
         }
         guard send(ServerWire.json(["t": "hello", "id": 1, "version": ServerWire.version, "client": "attach"])) else { return 2 }
-        if let command {
+        if command != nil || terminal {
             var ws = winsize()
-            let sized = ioctl(STDIN_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0
+            let sized = ioctl(STDIN_FILENO, .init(TIOCGWINSZ), &ws) == 0 && ws.ws_col > 0
+            var spawn: [String: Any] = ["t": "spawn", "id": 3, "session": session.uuidString,
+                                        "cols": sized ? Int(ws.ws_col) : 80, "rows": sized ? Int(ws.ws_row) : 24]
+            if terminal {
+                spawn["terminal"] = [:] as [String: Any]
+                if let command { spawn["command"] = command }
+                if let cwd { spawn["cwd"] = cwd }
+            } else if let command {
+                spawn["path"] = "/bin/sh"
+                spawn["args"] = ["-c", "exec " + command]
+                spawn["env"] = ProcessInfo.processInfo.environment
+                spawn["cwd"] = FileManager.default.currentDirectoryPath
+            }
             // Already there (the app reopened its pane): the server says so and this only attaches.
-            _ = send(ServerWire.json(["t": "spawn", "id": 3, "session": session.uuidString, "path": "/bin/sh",
-                                      "args": ["-c", "exec " + command], "env": ProcessInfo.processInfo.environment,
-                                      "cwd": FileManager.default.currentDirectoryPath,
-                                      "cols": sized ? Int(ws.ws_col) : 80, "rows": sized ? Int(ws.ws_row) : 24]))
+            _ = send(ServerWire.json(spawn))
         }
         sendSize()
         guard send(ServerWire.json(["t": "attach", "id": 2, "session": session.uuidString])) else { return 2 }

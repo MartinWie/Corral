@@ -11,21 +11,20 @@ final class TestClient {
     private var nextId = 0
 
     init(path: String) throws {
-        fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        fd = socket(AF_UNIX, Sys.stream, 0)
         var addr = try #require(UnixSocket.address(path))
         let rc = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
         guard rc == 0 else { throw POSIXError(.ECONNREFUSED) }
-        var one: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        Sys.noSigPipe(socket: fd)
         var tv = timeval(tv_sec: 0, tv_usec: 100_000)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
     }
 
     deinit { close(fd) }
 
-    func send(_ data: Data) { _ = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) } }
+    func send(_ data: Data) { _ = data.withUnsafeBytes { Sys.write(fd, $0.baseAddress, $0.count) } }
 
     @discardableResult
     func request(_ message: [String: Any]) -> Int {
@@ -42,7 +41,7 @@ final class TestClient {
         let deadline = Date().addingTimeInterval(timeout)
         var buffer = [UInt8](repeating: 0, count: 65536)
         while !condition(frames), Date() < deadline {
-            let n = Darwin.read(fd, &buffer, buffer.count)
+            let n = Sys.read(fd, &buffer, buffer.count)
             if n > 0, let more = try? decoder.feed(Data(buffer[0..<n])) { frames += more }
         }
         return condition(frames)

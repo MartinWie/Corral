@@ -46,7 +46,7 @@ struct HostConnectionTests {
         c.start()
         defer { c.stop() }
         #expect(await eventually { connected(c) != nil }, "\(c.state)")
-        #expect(connected(c)?.os == "darwin" && connected(c)?.home == NSHomeDirectory())
+        #expect(connected(c)?.os == SessionServer.os && connected(c)?.home == NSHomeDirectory())
         let list = await ask(c, ["t": "list"])
         #expect(list?["t"] as? String == "list" && (list?["sessions"] as? [Any])?.isEmpty == true)
     }

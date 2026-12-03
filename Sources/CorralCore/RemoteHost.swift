@@ -9,12 +9,40 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
     public var target: String
     /// Instead of ssh: a shell command whose stdin and stdout reach `corral-server stdio` on the host.
     public var via: String?
+    /// Private key to log in with (only that one); nil leaves it to the ssh config and agent.
+    public var identityFile: String?
+    public var port: Int?
 
-    public init(id: UUID = UUID(), name: String, target: String, via: String? = nil) {
+    public init(id: UUID = UUID(), name: String, target: String, via: String? = nil, identityFile: String? = nil, port: Int? = nil) {
         self.id = id
         self.name = name
         self.target = target
         self.via = via
+        self.identityFile = identityFile
+        self.port = port
+    }
+
+    /// Same connection, whatever the name.
+    public func reaches(like other: RemoteHost) -> Bool {
+        var me = self
+        me.name = other.name
+        return me == other
+    }
+
+    /// What this host adds to an ssh command line before `--`.
+    public var sshOptions: [String] {
+        var o: [String] = []
+        if let identityFile, !identityFile.isEmpty { o += ["-i", identityFile, "-o", "IdentitiesOnly=yes"] }
+        if let port { o += ["-p", String(port)] }
+        return o
+    }
+
+    /// Typed into a terminal to log in by hand (a password, a passphrase, a new host key).
+    public var loginCommand: String {
+        var words = ["ssh"]
+        if let identityFile, !identityFile.isEmpty { words += ["-i", shellQuote(identityFile), "-o", "IdentitiesOnly=yes"] }
+        if let port { words += ["-p", String(port)] }
+        return (words + ["--", shellQuote(target)]).joined(separator: " ")
     }
 
     /// Where the installer puts Corral on a host (`~` is the remote login's home).
@@ -39,7 +67,7 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
     /// user opened is used, never started: a persisting one would hold this process's pipes open.
     private func ssh(_ remote: String) -> [String] {
         ["/usr/bin/ssh", "-T", "-e", "none", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ControlMaster=no",
-         "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--", target, remote]
+         "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"] + sshOptions + ["--", target, remote]
     }
 }
 

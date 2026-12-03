@@ -16,8 +16,8 @@ enum ChildProcess {
     }
 
     // <spawn.h> flags Swift doesn't import.
-    private static let cloexecDefault: Int16 = 0x4000, setSigDefault: Int16 = 0x0004, setSigMask: Int16 = 0x0008,
-                       setPGroup: Int16 = 0x0002
+    private static let cloexecDefault = Spawn.cloexecDefault, setSigDefault = Spawn.setSigDefault,
+                       setSigMask = Spawn.setSigMask, setPGroup: Int16 = 0x0002
 
     static func run(_ bin: String, _ args: [String], environment: [String: String]? = nil,
                     errors: Errors = .discard, timeout: TimeInterval) throws -> Output {
@@ -29,7 +29,7 @@ enum ChildProcess {
             throw error
         }
 
-        var attr: posix_spawnattr_t?
+        var attr = Spawn.attr()
         posix_spawnattr_init(&attr)
         defer { posix_spawnattr_destroy(&attr) }
         // Its own process group: a timeout takes along what it started (an nvm shim's node).
@@ -40,7 +40,7 @@ enum ChildProcess {
         sigfillset(&all)
         posix_spawnattr_setsigmask(&attr, &none)
         posix_spawnattr_setsigdefault(&attr, &all)
-        var files: posix_spawn_file_actions_t?
+        var files = Spawn.files()
         posix_spawn_file_actions_init(&files)
         defer { posix_spawn_file_actions_destroy(&files) }
         posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0)
@@ -54,6 +54,7 @@ enum ChildProcess {
         let envp = (environment ?? ProcessInfo.processInfo.environment).map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer { (argv + envp).forEach { free($0) } }
         var pid: pid_t = 0
+        Spawn.closeInherited(&files)
         let rc = posix_spawn(&pid, bin, &files, &attr, argv, envp)
         // The child has its copies; ours would keep the pipes from ever ending.
         close(out.write)
@@ -96,7 +97,7 @@ enum ChildProcess {
     /// (a terminal) must not inherit them.
     private static func pipe() throws -> (read: Int32, write: Int32) {
         var fds: [Int32] = [-1, -1]
-        guard Darwin.pipe(&fds) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard Sys.pipe(&fds) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         for fd in fds { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
         return (fds[0], fds[1])
     }
@@ -135,7 +136,7 @@ enum ChildProcess {
                 if ready < 0, errno == EINTR { continue }
                 if ready < 0 { break }
                 if ready == 0 { continue }
-                let n = Darwin.read(fd, &buffer, buffer.count)
+                let n = Sys.read(fd, &buffer, buffer.count)
                 if n <= 0 { break }
                 collected.append(buffer[0..<n])
             }

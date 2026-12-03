@@ -1,3 +1,5 @@
+#if canImport(Darwin)
+// App only: the session server builds for Linux without it.
 import CoreServices
 import Foundation
 
@@ -39,3 +41,5 @@ public final class FSWatcher {
         }
     }
 }
+
+#endif

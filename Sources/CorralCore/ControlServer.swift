@@ -103,10 +103,8 @@ public final class ControlServer {
             let client = accept(fd, nil, nil)
             if client < 0 { return }
             // Only this user's processes (the socket is 0600 as well).
-            var uid: uid_t = 0, gid: gid_t = 0
-            guard getpeereid(client, &uid, &gid) == 0, uid == getuid() else { close(client); continue }
-            var one: Int32 = 1
-            setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            guard Sys.peerUID(client) == getuid() else { close(client); continue }
+            Sys.noSigPipe(socket: client)
             var tv = timeval(tv_sec: 2, tv_usec: 0)
             setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
             _ = fcntl(client, F_SETFL, fcntl(client, F_GETFL) | O_NONBLOCK)
@@ -174,7 +172,7 @@ public enum UnixSocket {
             atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         if answers(path) { throw POSIXError(.EADDRINUSE) }
         unlink(path)
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        let fd = socket(AF_UNIX, Sys.stream, 0)
         guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         guard var addr = address(path) else {
             close(fd)
@@ -184,7 +182,7 @@ public enum UnixSocket {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
         var st = stat()
-        guard rc == 0, chmod(path, 0o600) == 0, Darwin.listen(fd, 64) == 0, lstat(path, &st) == 0 else {
+        guard rc == 0, chmod(path, 0o600) == 0, Sys.listen(fd, 64) == 0, lstat(path, &st) == 0 else {
             let err = errno
             close(fd)
             throw POSIXError(.init(rawValue: err) ?? .EIO)
@@ -215,16 +213,15 @@ public enum UnixSocket {
 
     /// A stream socket connected to `path` (no SIGPIPE, closed on exec); nil when nothing listens there.
     public static func connect(_ path: String) -> Int32? {
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        let fd = socket(AF_UNIX, Sys.stream, 0)
         guard fd >= 0 else { return nil }
         guard var addr = address(path), withUnsafePointer(to: &addr, {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Sys.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }) == 0 else {
             close(fd)
             return nil
         }
-        var one: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        Sys.noSigPipe(socket: fd)
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         return fd
     }
@@ -235,7 +232,7 @@ public enum UnixSocket {
         data.withUnsafeBytes { raw in
             var off = 0
             while off < raw.count {
-                let n = Darwin.write(fd, raw.baseAddress! + off, raw.count - off)
+                let n = Sys.write(fd, raw.baseAddress! + off, raw.count - off)
                 if n <= 0 { return false }
                 off += n
             }
@@ -316,6 +313,6 @@ public final class SourceFD {
     private func closeIfDone() {
         guard released, sources == 0, !closed else { return }
         closed = true
-        Darwin.close(fd)
+        Sys.close(fd)
     }
 }

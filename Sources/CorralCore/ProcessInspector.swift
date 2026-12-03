@@ -1,8 +1,29 @@
-import Darwin
 import Foundation
 
 /// Executable path and argv of a process, used to tell which agent runs in a terminal.
 public enum ProcessInspector {
+    #if os(Linux)
+    public static func executablePath(pid: pid_t) -> String? {
+        try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\(pid)/exe")
+    }
+
+    public static func arguments(pid: pid_t) -> [String] {
+        guard let data = FileManager.default.contents(atPath: "/proc/\(pid)/cmdline") else { return [] }
+        var parts = data.split(separator: 0, omittingEmptySubsequences: false)
+        // NUL-terminated unless the process rewrote its title.
+        if parts.last?.isEmpty == true { parts.removeLast() }
+        return parts.map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// Direct children of `pid` (from each thread's `children` list).
+    public static func children(of pid: pid_t) -> [pid_t] {
+        guard pid > 0, let tasks = try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(pid)/task") else { return [] }
+        return tasks.flatMap { tid in
+            (try? String(contentsOfFile: "/proc/\(pid)/task/\(tid)/children", encoding: .utf8))?
+                .split(separator: " ").compactMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? []
+        }
+    }
+    #else
     public static func executablePath(pid: pid_t) -> String? {
         var buf = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         let n = proc_pidpath(pid, &buf, UInt32(buf.count))
@@ -39,6 +60,7 @@ public enum ProcessInspector {
         guard bytes > 0 else { return [] }
         return buf.prefix(Int(bytes) / MemoryLayout<pid_t>.size).filter { $0 > 0 }
     }
+    #endif
 
     /// Commands Claude Code still runs in the background under the agent process `pid`: its Bash tool's
     /// shells, started from Claude's shell snapshot. Foreground tool calls end before the turn does, so

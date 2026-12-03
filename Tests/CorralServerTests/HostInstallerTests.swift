@@ -5,7 +5,8 @@ import Testing
 
 /// Installing on a host, run here (`via`) with HOME in a temporary folder.
 @MainActor
-@Suite(.serialized)
+// Packs with macOS bsdtar: the installer runs in the app.
+@Suite(.serialized, .enabled(if: SessionServer.isDarwin))
 struct HostInstallerTests {
     final class Home {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("chi-\(UInt32.random(in: 0...UInt32.max))")

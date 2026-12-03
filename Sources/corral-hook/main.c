@@ -116,8 +116,10 @@ static void send_line(const char *socket_path, const buf_t *line) {
     strcpy(addr.sun_path, socket_path);
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return;
+#ifdef SO_NOSIGPIPE
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
     long long deadline = now_ms() + SEND_BUDGET_MS;
     if (connect(fd, (struct sockaddr *)&addr, sizeof addr) == 0) {

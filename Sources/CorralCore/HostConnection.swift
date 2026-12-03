@@ -190,7 +190,7 @@ public final class HostConnection: @unchecked Sendable {
         input = own(inPipe.fileHandleForWriting)
         output = own(outPipe.fileHandleForReading)
         errors = own(errPipe.fileHandleForReading)
-        _ = fcntl(input!.fd, F_SETNOSIGPIPE, 1)
+        Sys.noSigPipe(pipe: input!.fd)
         decoder = ServerWire.Decoder()
         preamble = Data()
         stderr = Data()

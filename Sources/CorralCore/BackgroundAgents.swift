@@ -1,3 +1,5 @@
+#if canImport(Darwin)
+// App only: the session server builds for Linux without it.
 import Foundation
 
 /// A Claude Code background job (`claude --bg`), as listed by `claude agents --json`.
@@ -159,3 +161,5 @@ public enum BackgroundAgents {
         return agent
     }
 }
+
+#endif

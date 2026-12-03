@@ -167,7 +167,18 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   `hosts/<8 hex>.sock` beside corral.sock (a new connection waits for the old one's `stop` callback);
   wake and network changes retry and `verify` (a link with no bytes in 5 s is dropped). ssh gets the
   login shell's PATH and SSH_AUTH_SOCK (the cached one only while it's still a socket).
-  `HostDiscovery` offers ~/.ssh/config hosts and Tailscale peers. Close a dispatch source's fd only via `SourceFD`. The app starts the server detached (`ServerLauncher`, setsid, reaped by an exit
+  `HostDiscovery` offers ~/.ssh/config hosts, Tailscale peers and the private keys in ~/.ssh. Settings ›
+  Servers (`ServersPane`) adds and edits them (name, address, port, key: `RemoteHost.sshOptions`, `-i`
+  with IdentitiesOnly; targets allowlisted, since Log In types `RemoteHost.loginCommand` into a shell
+  session), installs after asking and retries; kit test fixtures set `hosts.connects = false` (no ssh, no
+  Tailscale). Linux hosts (aarch64 for now): `scripts/build-linux.sh [--test]` builds corral-server and
+  corral-hook in a Swift container (Docker, runtime linked in) into `dist/linux-<arch>` and runs
+  CorralServerTests there; bundle.sh copies them to `Contents/Resources/linux-<arch>`, and
+  `HostInstaller.Probe.platform` picks the build. Platform differences live in `Platform.swift` (`Sys`,
+  `Spawn`, `ExitWatch`: Linux has no process sources, so it polls 4×/s; no SO_NOSIGPIPE, so the process
+  ignores SIGPIPE; no CLOEXEC_DEFAULT, so spawns close fds past stdio). App-only CorralCore files are
+  `#if canImport(Darwin)`. Ghostty's terminfo gets letter dirs (`x/` → `78/`) for Linux ncurses.
+  `LiveHostTests` (CORRAL_LIVE_HOST, CORRAL_LIVE_KEY) install on a real host and work a session there. Close a dispatch source's fd only via `SourceFD`. The app starts the server detached (`ServerLauncher`, setsid, reaped by an exit
   source), once per run if it fails (`serverStartFailed`); it quits 60 s after its last session and
   client. Same-uid is the socket's trust boundary (as tmux). Panes (⌘D) stay in the app.
   Private spec: ~/Documents/Dev/corral-private/server-spec.md (phases: SSH servers, iOS).

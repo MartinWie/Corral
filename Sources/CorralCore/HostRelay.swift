@@ -162,10 +162,8 @@ final class HostRelay {
         while true {
             let fd = accept(listenFD, nil, nil)
             if fd < 0 { return }
-            var uid: uid_t = 0, gid: gid_t = 0
-            guard getpeereid(fd, &uid, &gid) == 0, uid == getuid() else { close(fd); continue }
-            var one: Int32 = 1
-            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            guard Sys.peerUID(fd) == getuid() else { close(fd); continue }
+            Sys.noSigPipe(socket: fd)
             _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
             _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
             let p = Pane(fd: fd, queue: queue, maxQueued: maxQueued)

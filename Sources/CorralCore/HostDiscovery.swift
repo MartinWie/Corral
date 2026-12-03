@@ -78,11 +78,31 @@ public enum HostDiscovery {
         return out
     }
 
+    /// Private keys in `dir` (PEM or OpenSSH header), for the key menu.
+    public static func privateKeys(in dir: String) -> [String] {
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: dir) else { return [] }
+        return names.sorted().compactMap { name in
+            let path = dir + "/" + name
+            // Regular files only: opening a FIFO would block.
+            guard !name.hasPrefix("."), !name.hasSuffix(".pub"),
+                  (try? fm.attributesOfItem(atPath: path)[.type] as? FileAttributeType) == .typeRegular,
+                  let h = FileHandle(forReadingAtPath: path) else { return nil }
+            defer { try? h.close() }
+            let head = String(decoding: (try? h.read(upToCount: 64)) ?? Data(), as: UTF8.self)
+            return head.hasPrefix("-----BEGIN") && head.contains("PRIVATE KEY") ? path : nil
+        }
+    }
+
     private static func glob(_ pattern: String) -> [String] {
+        #if !canImport(Darwin)
+        return []
+        #else
         var g = glob_t()
         defer { globfree(&g) }
         guard Darwin.glob(pattern, 0, nil, &g) == 0 else { return [] }
         return (0..<Int(g.gl_pathc)).compactMap { g.gl_pathv[$0].map { String(cString: $0) } }
+        #endif
     }
 
     /// Peers that can run a server (not phones), online first: MagicDNS name when there is one.

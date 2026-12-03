@@ -4,6 +4,15 @@ import Foundation
 ///
 ///     {"surface":"<session uuid>","agent":"claude","event":"Stop","payload":{...raw hook JSON...}}
 public enum HookWire {
+    /// A JSON true/false (Foundation hands those over as NSNumber too).
+    static func isBool(_ n: NSNumber) -> Bool {
+        #if canImport(Darwin)
+        CFGetTypeID(n) == CFBooleanGetTypeID()
+        #else
+        String(cString: n.objCType) == "c"
+        #endif
+    }
+
     public struct Message: Equatable, Sendable {
         public var surface: UUID
         public var event: HookEvent
@@ -46,7 +55,7 @@ public enum HookWire {
         }
         e.isSubSession = (str(payload["parent_id"]) != nil)
         if name == AgentLaunch.exitEvent, let code = payload["exit"] as? NSNumber,
-           CFGetTypeID(code) != CFBooleanGetTypeID() {
+           !HookWire.isBool(code) {
             e.exitCode = code.intValue
         }
         return Message(surface: surface, event: e)

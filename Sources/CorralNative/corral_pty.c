@@ -6,7 +6,11 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <pty.h>
+#else
 #include <util.h>
+#endif
 
 int corral_pty_spawn(const char *path, char *const argv[], char *const envp[], const char *cwd,
                      unsigned short cols, unsigned short rows, int *master_out, pid_t *pid_out) {

@@ -29,6 +29,8 @@ struct RemoteHostTests {
         #expect(HostInstaller.parse(Data("corral-probe\nDarwin\nx86_64\n1\n".utf8))?.supported == true)
         #expect(HostInstaller.parse(Data("corral-probe\nDarwin\nx86_64\n0\n".utf8))?.supported == false)
         #expect(HostInstaller.parse(Data("zsh: command not found: uname\n".utf8)) == nil)
+        #expect(mac?.platform == "darwin-arm64")
+        #expect(HostInstaller.parse(Data("corral-probe\nLinux\naarch64\n0\n".utf8))?.platform == "linux-aarch64")
     }
 
     /// An install's bin/VERSION, or the app bundle's Info.plist.

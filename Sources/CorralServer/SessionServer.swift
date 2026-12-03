@@ -140,10 +140,8 @@ public final class SessionServer {
         while true {
             let fd = accept(listenFD, nil, nil)
             if fd < 0 { return }
-            var uid: uid_t = 0, gid: gid_t = 0
-            guard getpeereid(fd, &uid, &gid) == 0, uid == getuid() else { close(fd); continue }
-            var one: Int32 = 1
-            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            guard Sys.peerUID(fd) == getuid() else { close(fd); continue }
+            Sys.noSigPipe(socket: fd)
             _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
             _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
             let client = Client(fd: fd, queue: queue, maxBacklog: maxBacklog, maxReplies: maxReplies)
@@ -296,10 +294,18 @@ public final class SessionServer {
             // The app's agent detection reads the terminal's foreground process: its own pane's is the
             // attach client.
             guard let session, let s = sessions[session] else { return fail("no session") }
-            let pid = s.foregroundPid
+            var pid = s.foregroundPid
+            var agent = pid > 0 ? ProcessInspector.agent(pid: pid) : nil
+            // A shell that didn't exec its command (dash's `sh -c`): the agent is its child, in its group
+            // (a job stopped or in the background at a prompt has a group of its own).
+            if agent == nil || agent == .shell, pid > 0, let child = ProcessInspector.children(of: pid).lazy
+                .filter({ getpgid($0) == getpgid(pid) })
+                .compactMap({ c in ProcessInspector.agent(pid: c).map { (c, $0) } }).first(where: { $0.1 != .shell }) {
+                (pid, agent) = child
+            }
             var answer: [String: Any] = ["t": "foreground", "pid": Int(pid)]
             // A client on another machine can't look at this one's processes.
-            if pid > 0, let agent = ProcessInspector.agent(pid: pid) { answer["agent"] = agent.rawValue }
+            if let agent { answer["agent"] = agent.rawValue }
             if pid > 0, m["background"] as? Bool == true {
                 answer["background"] = ProcessInspector.claudeBackgroundShells(agent: pid).map { Int($0) }
             }
@@ -449,12 +455,20 @@ public final class SessionServer {
     }
 
     static func footprintMB() -> Double {
+        #if os(Linux)
+        // Resident set (VmRSS, kB).
+        let status = (try? String(contentsOfFile: "/proc/self/status", encoding: .utf8)) ?? ""
+        let kb = status.split(separator: "\n").first { $0.hasPrefix("VmRSS:") }
+            .flatMap { $0.split(separator: " ").dropFirst().first.flatMap { Double($0) } } ?? 0
+        return (kb / 1024 * 10).rounded() / 10
+        #else
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
         let kr = withUnsafeMutablePointer(to: &info) {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
         }
         return kr == KERN_SUCCESS ? (Double(info.phys_footprint) / 1_048_576 * 10).rounded() / 10 : 0
+        #endif
     }
 
     // MARK: Idle exit
@@ -498,7 +512,7 @@ final class Session {
     var onExit: (Int32) -> Void = { _ in }
     private let queue: DispatchQueue
     private var readSource: DispatchSourceRead?
-    private var exitSource: DispatchSourceProcess?
+    private var exitSource: ExitWatch?
     private var writeSource: DispatchSourceWrite?
     private var pendingInput = Data()
     private var exitStatus: Int32?
@@ -540,16 +554,13 @@ final class Session {
         masterFD.watch(read)
         read.resume()
         readSource = read
-        let exited = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
-        exited.setEventHandler { [weak self] in self?.reap() }
-        exited.resume()
-        exitSource = exited
+        exitSource = ExitWatch(pid: pid, queue: queue) { [weak self] in self?.reap() }
     }
 
     private func readAvailable() {
         var buffer = [UInt8](repeating: 0, count: 65536)
         while masterOpen {
-            let n = Darwin.read(master, &buffer, buffer.count)
+            let n = Sys.read(master, &buffer, buffer.count)
             if n > 0 {
                 let data = Data(buffer[0..<n])
                 screen.write(data)
@@ -574,7 +585,7 @@ final class Session {
 
     private func flushInput() {
         while masterOpen, !pendingInput.isEmpty {
-            let n = pendingInput.withUnsafeBytes { Darwin.write(master, $0.baseAddress, $0.count) }
+            let n = pendingInput.withUnsafeBytes { Sys.write(master, $0.baseAddress, $0.count) }
             if n > 0 { pendingInput.removeFirst(n); continue }
             if n < 0, errno == EINTR { continue }
             if n < 0, errno == EAGAIN {
@@ -603,7 +614,7 @@ final class Session {
     func resize(cols: UInt16, rows: UInt16) {
         guard cols > 0, rows > 0, masterOpen else { return }
         var ws = winsize(ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0)
-        _ = ioctl(master, TIOCSWINSZ, &ws)
+        _ = ioctl(master, .init(TIOCSWINSZ), &ws)
         screen.resize(cols: cols, rows: rows)
     }
 
@@ -678,7 +689,7 @@ final class Client {
     private var open = true
     private let maxReplies: Int
     /// Processes it asked about (`watch`), until they end or it goes.
-    private var watches: [pid_t: DispatchSourceProcess] = [:]
+    private var watches: [pid_t: ExitWatch] = [:]
 
     init(fd: Int32, queue: DispatchQueue, maxBacklog: Int, maxReplies: Int) {
         self.fd = fd
@@ -699,7 +710,7 @@ final class Client {
     private func readAvailable() {
         var buffer = [UInt8](repeating: 0, count: 65536)
         while open {
-            let n = Darwin.read(fd, &buffer, buffer.count)
+            let n = Sys.read(fd, &buffer, buffer.count)
             if n > 0 {
                 do {
                     // A frame may close the client: nothing after it runs.
@@ -791,7 +802,7 @@ final class Client {
     private func flush() {
         while open, head < pending.count {
             let frame = pending[head]
-            let n = frame.data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress! + sent, $0.count - sent) }
+            let n = frame.data.withUnsafeBytes { Sys.write(fd, $0.baseAddress! + sent, $0.count - sent) }
             if n > 0 {
                 sent += n
                 if sent == frame.data.count {
@@ -823,10 +834,7 @@ final class Client {
     /// Pushes gone {pid} once `pid` has ended, at once if it already has.
     func watch(_ pid: pid_t) {
         guard open, watches[pid] == nil else { return }
-        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
-        source.setEventHandler { [weak self] in self?.gone(pid) }
-        watches[pid] = source
-        source.resume()
+        watches[pid] = ExitWatch(pid: pid, queue: queue) { [weak self] in self?.gone(pid) }
         // Gone before the source was armed: it never fires.
         if kill(pid, 0) != 0, errno == ESRCH { gone(pid) }
     }

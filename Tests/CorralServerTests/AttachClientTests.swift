@@ -11,6 +11,9 @@ enum ServerBinary {
     /// The newest build of a product (scripts/test.sh builds corral-server and corral-hook first).
     static func named(_ name: String) -> URL? {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        // Next to the test runner first: a build with its own --scratch-path (the Linux one).
+        let beside = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent(name)
+        if FileManager.default.isExecutableFile(atPath: beside.path) { return beside }
         return ["out/Products/Debug", "out/Products/Release", "debug", "release"]
             .map { root.appendingPathComponent(".build/\($0)/\(name)") }
             .filter { FileManager.default.isExecutableFile(atPath: $0.path) }
@@ -53,7 +56,7 @@ final class Pane {
 
     func resize(cols: UInt16, rows: UInt16) {
         var ws = winsize(ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0)
-        _ = ioctl(master, TIOCSWINSZ, &ws)
+        _ = ioctl(master, .init(TIOCSWINSZ), &ws)
     }
 
     @discardableResult

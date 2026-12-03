@@ -4,3 +4,4 @@ vendor/
 *.xcodeproj
 .DS_Store
 *.profraw
+.build-linux-*/

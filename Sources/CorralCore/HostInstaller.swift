@@ -39,8 +39,22 @@ public struct HostInstaller: Sendable {
         public var arch: String
         public var installed: InstallManifest?
 
-        /// Apple silicon Macs for now.
-        public var supported: Bool { os == "darwin" && arch == "arm64" }
+        public init(os: String, arch: String, installed: InstallManifest?) {
+            self.os = os
+            self.arch = arch
+            self.installed = installed
+        }
+
+        /// The server build this host runs: `darwin-arm64` (the app's own) or `linux-aarch64` (x86_64 builds, but isn't bundled or tested yet); nil for none.
+        public var platform: String? {
+            switch (os, arch) {
+            case ("darwin", "arm64"): return "darwin-arm64"
+            case ("linux", "aarch64"), ("linux", "arm64"): return "linux-aarch64"
+            default: return nil
+            }
+        }
+
+        public var supported: Bool { platform != nil }
     }
 
     public enum Failure: Error, Equatable, Sendable {
@@ -66,11 +80,13 @@ public struct HostInstaller: Sendable {
                             (terminfo, "share/terminfo")], manifest: manifest)
         }
 
-        /// This app's own (Contents/MacOS, Contents/Resources).
-        public static func app(_ bundle: Bundle = .main) -> Payload? {
+        /// This app's own for `platform` (Contents/MacOS, or Contents/Resources/<platform> for Linux).
+        public static func app(_ bundle: Bundle = .main, platform: String = "darwin-arm64") -> Payload? {
             let contents = bundle.bundleURL.appendingPathComponent("Contents")
             guard let manifest = InstallManifest.near(binary: contents.appendingPathComponent("MacOS/corral-server")) else { return nil }
-            return standard(server: contents.appendingPathComponent("MacOS/corral-server"), hook: contents.appendingPathComponent("MacOS/corral-hook"),
+            let bin = platform == "darwin-arm64" ? contents.appendingPathComponent("MacOS")
+                : contents.appendingPathComponent("Resources/\(platform)")
+            return standard(server: bin.appendingPathComponent("corral-server"), hook: bin.appendingPathComponent("corral-hook"),
                             ghostty: contents.appendingPathComponent("Resources/ghostty"), terminfo: contents.appendingPathComponent("Resources/terminfo"),
                             manifest: manifest)
         }

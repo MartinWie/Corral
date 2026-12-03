@@ -1,3 +1,5 @@
+#if canImport(Darwin)
+// App only: the session server builds for Linux without it.
 import Foundation
 
 /// Continuing a session in another agent (search → details → Continue in …): what the index holds
@@ -93,3 +95,5 @@ extension SearchIndex {
         return h
     }
 }
+
+#endif

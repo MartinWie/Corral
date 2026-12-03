@@ -53,6 +53,10 @@ rm -rf vendor/ghostty-out
         -Dsentry=false \
         -p ../ghostty-out
 )
+# Linux ncurses looks for terminfo by first letter (x/xterm-ghostty), macOS by its hex code (78/).
+for d in vendor/ghostty-out/share/terminfo/[0-9a-f][0-9a-f]; do
+    ln -sfn "$(basename "$d")" "vendor/ghostty-out/share/terminfo/$(printf "\\x$(basename "$d")")"
+done
 test -f vendor/ghostty-out/lib/libghostty.a
 test -d vendor/ghostty-out/share/ghostty/shell-integration
 echo "Built vendor/ghostty-out (libghostty.a + share/ghostty + share/terminfo)"

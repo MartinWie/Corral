@@ -52,7 +52,7 @@ struct RemoteReadyTests {
         defer { s.stop() }
         let c = try TestClient(path: s.path)
         let hello = try #require(c.waitReply(c.request(["t": "hello", "version": ServerWire.version])))
-        #expect(hello["os"] as? String == "darwin" && hello["home"] as? String == home.path)
+        #expect(hello["os"] as? String == SessionServer.os && hello["home"] as? String == home.path)
         #expect(hello["shell"] as? String == "/bin/zsh")
         #expect(Set(hello["features"] as? [String] ?? []) == ["terminal", "watch", "ls"])
     }
@@ -113,8 +113,8 @@ struct RemoteReadyTests {
         let claude = home.appendingPathComponent("claude")
         try Data("#include <unistd.h>\nint main(void) { sleep(5); return 0; }\n".utf8).write(to: home.appendingPathComponent("claude.c"))
         let cc = Process()
-        cc.executableURL = URL(fileURLWithPath: "/usr/bin/cc")
-        cc.arguments = [home.appendingPathComponent("claude.c").path, "-o", claude.path]
+        cc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        cc.arguments = [SessionServer.isDarwin ? "cc" : "clang", home.appendingPathComponent("claude.c").path, "-o", claude.path]
         try cc.run()
         cc.waitUntilExit()
         try #require(cc.terminationStatus == 0)

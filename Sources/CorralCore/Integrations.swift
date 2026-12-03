@@ -74,7 +74,7 @@ public enum Integrations {
         case .pi: return fm.fileExists(atPath: paths.piExtensionDir.deletingLastPathComponent().deletingLastPathComponent().path)
         }
     }
-
+    #if canImport(Darwin)
     /// Installed on this Mac: its config folder exists or its command is on `path` (the login shell's
     /// PATH) or in `fallbacks`. Menus offer only installed agents; Settings greys out the rest. Hooks
     /// are offered by the stricter `toolPresent` (the agent has run here).
@@ -84,6 +84,7 @@ public enum Integrations {
         guard let command = agent.launchCommand else { return true }
         return toolPresent(agent, paths: paths) || BackgroundAgents.command(command, path: path, fallbacks: fallbacks) != nil
     }
+    #endif
 
     public static func status(paths: Paths = .standard) -> Status {
         let settings = (try? String(contentsOf: paths.claudeSettings, encoding: .utf8)) ?? ""

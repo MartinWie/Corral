@@ -86,6 +86,17 @@ cp Resources/app/AppIcon.icns "$APP/Contents/Resources/"
 # Ghostty looks for Contents/Resources/{ghostty,terminfo} next to the binary.
 cp -R vendor/ghostty-out/share/ghostty "$APP/Contents/Resources/ghostty"
 cp -R vendor/ghostty-out/share/terminfo "$APP/Contents/Resources/terminfo"
+# The session server for Linux hosts (scripts/build-linux.sh), copied there by Settings › Servers.
+for d in dist/linux-*; do
+    [[ -x $d/corral-server ]] || continue
+    # Hosts update by the app's version: a stale build would ship as current.
+    if [[ -n $(find Sources/CorralServer Sources/CorralCore Sources/CorralNative Sources/corral-server Sources/corral-hook -newer "$d/corral-server" -print -quit) ]]; then
+        echo "$d is older than the sources: run scripts/build-linux.sh" >&2
+        [[ ${RELEASE:-0} == 1 ]] && exit 1
+    fi
+    mkdir -p "$APP/Contents/Resources/$(basename "$d")"
+    cp "$d/corral-server" "$d/corral-hook" "$APP/Contents/Resources/$(basename "$d")/"
+done
 
 # Marketing version from VERSION; the build number counts commits (numeric, always increasing);
 # the exact source goes into CorralCommit (-dirty: uncommitted changes were built).
