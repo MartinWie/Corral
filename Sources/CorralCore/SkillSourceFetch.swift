@@ -102,7 +102,9 @@ public enum SkillSourceFetch {
     }
 
     static func commit(_ owner: String, _ repo: String, _ ref: String?, load: Load) async throws -> String {
-        let url = URL(string: "https://api.github.com/repos/\(owner)/\(repo)/commits/\(ref ?? "HEAD")")!
+        guard let url = URL(string: "https://api.github.com/repos/\(owner)/\(repo)/commits/\(ref ?? "HEAD")") else {
+            throw Failure("Not a GitHub repository Corral can read.")
+        }
         let sha = String(decoding: try await get(url, accept: "application/vnd.github.sha", load: load), as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard sha.count >= 7, sha.allSatisfy(\.isHexDigit) else { throw Failure("GitHub didn't say which version \(owner)/\(repo) is at.") }
@@ -130,7 +132,10 @@ public enum SkillSourceFetch {
         switch kind {
         case .github(let owner, let repo, let ref, let path):
             version = try await commit(owner, repo, ref, load: load)
-            let data = try await get(URL(string: "https://codeload.github.com/\(owner)/\(repo)/tar.gz/\(version)")!, load: load)
+            guard let tarball = URL(string: "https://codeload.github.com/\(owner)/\(repo)/tar.gz/\(version)") else {
+                throw Failure("Not a GitHub repository Corral can read.")
+            }
+            let data = try await get(tarball, load: load)
             try await unpack(data, name: "source.tar.gz", in: work, to: unpacked)
             // GitHub puts everything in one top folder.
             let top = (try fm.contentsOfDirectory(atPath: unpacked.path)).filter { !$0.hasPrefix(".") }
@@ -226,7 +231,9 @@ public enum SkillSourceFetch {
                 let name = meta["name"].flatMap { SkillFolders.isName($0) ? $0 : nil } ?? dir.lastPathComponent
                 guard SkillFolders.isName(name) else { return }
                 let files = (fm.enumerator(atPath: dir.path)?.allObjects as? [String]) ?? []
+                // Frontmatter granting tools or running hooks counts too: it widens what the agent does unasked.
                 let scripts = files.contains { !$0.hasSuffix(".md") && !SkillFolders.isDirectory(dir.path + "/" + $0) }
+                    || SkillFolders.grants(text)
                 out.append(Found(name: name, description: meta["description"] ?? "", scripts: scripts, folder: dir))
                 return
             }

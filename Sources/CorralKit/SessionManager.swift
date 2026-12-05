@@ -448,6 +448,7 @@ final class SessionManager: TerminalActionHandler {
         for id in orphans { close(id, endingOnHost: false) }
         dropUnusedFormerHosts()
         workspace.foundUntil = workspace.foundUntil.filter { $0.key == "mac" || UUID(uuidString: $0.key).map(kept.contains) == true }
+        workspace.foundHeld = workspace.foundHeld.filter { $0.key == "mac" || UUID(uuidString: $0.key).map(kept.contains) == true }
         workspace.settings.skippedServerBuilds = workspace.settings.skippedServerBuilds.filter { UUID(uuidString: $0.key).map(kept.contains) ?? false }
         hostGaveUp = hostGaveUp.filter { workspace.sessions[$0]?.host.map(kept.contains) ?? false }
         workspace.keepDevicesApart()

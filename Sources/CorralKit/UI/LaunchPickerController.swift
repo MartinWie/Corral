@@ -66,7 +66,10 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
             case .connecting: status = "Connecting…"
             default: status = "Not connected"
             }
-            for a in agents { out.append(Option(agent: a, host: host.id, place: host.name, status: status)) }
+            // A shell always; agents only where their command is there (unknown: all).
+            for a in agents where { if case .connected(let info) = state { info.has(a) } else { true } }() {
+                out.append(Option(agent: a, host: host.id, place: host.name, status: status))
+            }
         }
         return out
     }

@@ -56,14 +56,7 @@ public enum BackgroundAgents {
         return claudeDir.appendingPathComponent("jobs")
     }
 
-    /// Where agent installers put their command when the login shell's PATH doesn't have it (native
-    /// installers, Homebrew, npm/volta/bun global bins).
-    public static func fallbackDirs(home: String) -> [String] {
-        ["\(home)/.local/bin", "\(home)/.claude/local", "\(home)/.opencode/bin", "/opt/homebrew/bin", "/usr/local/bin",
-         "\(home)/.npm-global/bin", "\(home)/.volta/bin", "\(home)/.bun/bin"]
-    }
-
-    public static var defaultFallbacks: [String] { fallbackDirs(home: FileManager.default.homeDirectoryForCurrentUser.path) }
+    public static var defaultFallbacks: [String] { AgentCommands.fallbackDirs(home: FileManager.default.homeDirectoryForCurrentUser.path) }
 
     /// `claude` on the login shell's PATH, else in `fallbacks`.
     public static func claudeBinary(path: String? = ShellEnvironment.value("PATH"),

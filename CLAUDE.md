@@ -161,7 +161,7 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   and corral-hook, CORRAL_SURFACE_ID = the session or its hooks are dropped; a command runs as given
   through `/bin/sh -c` with the server's PATH, so clients wrap it in a login shell); `foreground`
   adds the agent and Claude's background shells, `watch` pushes `gone {pid}`, `ls` lists directories;
-  `hello` reports os, home, shell and `features`. New abilities go in `features`: bumping
+  `hello` reports os, home, shell, `features` and `agents` (`AgentCommands.present` on the login shell's PATH, `learnShellPath`, cached in `shell-env.json` beside the socket; `HostInfo.has` filters New Session… and Continue in). New abilities go in `features`: bumping
   `ServerWire.version` makes the app close a running server's sessions. Remote hosts (CorralCore):
   `RemoteHost` (system ssh with BatchMode, or `via` for tests), `HostConnection` (one process per host,
   hello only after `ServerWire.stdioMarker`, subscribe only after hello passes, backoff only while
@@ -349,7 +349,7 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   join Closed once quiet for `foundQuiet` (`addFoundConversations`, `Workspace.foundUntil` per device: a
   forgotten one comes back only when used again; one KeepClosed would drop isn't added). Every mirror pass
   looks, also one that copied nothing. One that may belong to an open session without an id (same agent and
-  folder, not older than it) holds the mark back instead of being marked seen. A removed server's sessions open as "Continue here"
+  folder, not older than it) is held (`foundHeld`, looked up by key on every look) instead of marked seen. A removed server's sessions open as "Continue here"
   (`continueHere`: a local agent with the handover). Removing a server can forget its sessions here
   (`forgetHost`) and delete the copied conversations there (`deleteConversations`), each a checkbox.
   A removed server keeps its name (`AppSettings.formerHosts`, "Box (removed)", `serverName`) while

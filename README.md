@@ -70,3 +70,13 @@ Command Line Tools are enough, no Xcode needed. Notes for working on the code:
 
 Terminals by [Ghostty](https://ghostty.org)'s libghostty, updates by [Sparkle](https://sparkle-project.org).
 Licenses of everything Corral ships: [THIRD_PARTY_NOTICES.txt](Resources/app/THIRD_PARTY_NOTICES.txt).
+
+## License
+
+MIT, see [LICENSE](LICENSE).
+
+## Support
+
+If Corral is useful to you, you can give the repo a star or buy me a coffee.
+
+<a href="https://buymeacoffee.com/MartinWie" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-blue.png" alt="Buy Me A Coffee" width="170"></a>

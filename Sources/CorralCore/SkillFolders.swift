@@ -150,6 +150,21 @@ public struct SkillFolders: Sendable {
         return out
     }
 
+    /// Whether a SKILL.md's frontmatter sets `allowed-tools` or `hooks`.
+    public static func grants(_ text: String) -> Bool {
+        // Per scalar: "\r\n" is one Character, and a BOM may lead.
+        let lines = text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { String(String.UnicodeScalarView($0)).trimmingCharacters(in: CharacterSet(charactersIn: "\u{FEFF}\r")) }
+        guard lines.first?.trimmingCharacters(in: .whitespaces) == "---" else { return false }
+        for line in lines.dropFirst() {
+            if line.trimmingCharacters(in: .whitespaces) == "---" { return false }
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = line[..<colon].trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            if key == "allowed-tools" || key == "hooks" { return true }
+        }
+        return false
+    }
+
     private func read(agent: String, name: String, at path: String, enabled: Bool) -> Skill? {
         guard let text = try? String(contentsOfFile: path + "/SKILL.md", encoding: .utf8) else { return nil }
         let meta = Self.frontmatter(text)
@@ -158,7 +173,7 @@ public struct SkillFolders: Sendable {
         let files = (FileManager.default.enumerator(atPath: path)?.allObjects as? [String]) ?? []
         let scripts = files.prefix(Self.maxFiles).contains { f in
             !f.hasSuffix(".md") && f != Self.markerFile && !Self.isDirectory(path + "/" + f)
-        }
+        } || Self.grants(text)
         return Skill(agent: agent, name: name, description: meta["description"] ?? "", enabled: enabled,
                      source: marker?["source"] as? String, version: marker?["version"] as? String,
                      corral: text.contains(AgentSkill.marker), scripts: scripts)

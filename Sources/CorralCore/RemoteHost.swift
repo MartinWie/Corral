@@ -179,6 +179,14 @@ public struct HostInfo: Equatable, Sendable {
     public var logoutEnds = false
     /// What its server does beyond the basics (`hello`'s features).
     public var features: Set<String> = []
+    /// Agent commands found there; nil from an older server (offer all).
+    public var agents: [String]?
+
+    /// Whether `agent` can start there (shell always; unknown with an older server).
+    public func has(_ agent: AgentKind) -> Bool {
+        guard let agents, let command = agent.launchCommand else { return true }
+        return agents.contains(command)
+    }
 
     public init?(hello m: [String: Any]) {
         guard let instance = m["instance"] as? String else { return nil }
@@ -192,5 +200,6 @@ public struct HostInfo: Equatable, Sendable {
         app = m["app"] as? String
         logoutEnds = m["logoutEnds"] as? Bool ?? false
         features = Set(m["features"] as? [String] ?? [])
+        agents = m["agents"] as? [String]
     }
 }

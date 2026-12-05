@@ -846,16 +846,18 @@ extension SessionManager {
     /// closed when last active; `KeepClosed` applies as to any. Each is looked at once it's indexed
     /// (`foundUntil`: one forgotten comes back only when used again). One active in the last
     /// `foundQuiet` seconds waits (a session starting in Corral may not have told its id yet), and so
-    /// is one in a folder where a session of that agent runs without an id (it may be that one's).
+    /// is one in a folder where a session of that agent runs without an id (it may be that one's: `foundHeld`).
     func addFoundConversations(on host: UUID?) {
         guard !terminating else { return }
         let key = host?.uuidString ?? "mac"
-        index.conversations(host: host, indexedAfter: workspace.foundUntil[key]?.timeIntervalSince1970) { [weak self] all in
+        index.conversations(host: host, indexedAfter: workspace.foundUntil[key]?.timeIntervalSince1970,
+                            also: workspace.foundHeld[key] ?? []) { [weak self] all in
             guard let self, !self.terminating, let all else { return }
             // Another look may have answered first (and its additions been forgotten since).
             let seen = self.workspace.foundUntil[key]?.timeIntervalSince1970 ?? -1
-            let rows = all.filter { $0.indexed > seen + SearchIndex.foundSlack }
-            guard !rows.isEmpty else { return }
+            let held = Set(self.workspace.foundHeld[key] ?? [])
+            let rows = all.filter { $0.indexed > seen + SearchIndex.foundSlack || held.contains($0.hit.key) }
+            guard !rows.isEmpty || !held.isEmpty else { return }
             if let host, !self.workspace.settings.hosts.contains(where: { $0.id == host }) { return }
             let quiet = Date().addingTimeInterval(-self.foundQuiet)
             let known = Set(self.workspace.sessions.values.compactMap(\.searchKey))
@@ -866,14 +868,13 @@ extension SessionManager {
                 let k = "\(r.agent.rawValue) \(r.agentCwd ?? r.cwd)"
                 unnamed[k] = min(unnamed[k] ?? r.createdAt, r.createdAt)
             }
-            var found: [SessionRecord] = [], waiting: [Double] = [], blocked: [Double] = []
+            var found: [SessionRecord] = [], waiting: [Double] = [], blocked: [String] = []
             for (hit, at) in rows where !known.contains(hit.key) && !hit.sessionId.isEmpty {
                 let last = hit.updated ?? quiet
                 guard last <= quiet else { continue }
-                // Maybe that session's: looked at again on the next look (connect, activation, a hook), not
-                // marked seen, or it would never come.
+                // Maybe that session's: held and looked at again on every look, or it would never come.
                 if let since = unnamed["\(hit.agent.rawValue) \(hit.cwd)"], (hit.created ?? last) > since.addingTimeInterval(-60) {
-                    blocked.append(at)
+                    blocked.append(hit.key)
                     continue
                 }
                 var r = SessionRecord(cwd: hit.cwd, agent: hit.agent, title: hit.title == "Untitled" ? "" : hit.title,
@@ -888,8 +889,12 @@ extension SessionManager {
             }
             for (hit, at) in rows where (hit.updated ?? .distantPast) > quiet && !known.contains(hit.key) { waiting.append(at) }
             // Up to the first one still waiting: it's looked at again once quiet.
-            let mark = (waiting + blocked).min().map { $0 - 0.001 } ?? rows.map(\.indexed).max() ?? 0
-            self.workspace.foundUntil[key] = Date(timeIntervalSince1970: mark)
+            let before = (self.workspace.foundUntil[key], self.workspace.foundHeld[key])
+            if let mark = waiting.min().map({ $0 - 0.001 }) ?? rows.map(\.indexed).max() {
+                self.workspace.foundUntil[key] = Date(timeIntervalSince1970: max(mark, seen))
+            }
+            // Capped (also below SQLite's 999 bound parameters): past it, one comes back only when used again.
+            self.workspace.foundHeld[key] = blocked.isEmpty ? nil : Array(blocked.suffix(Self.maxFoundHeld))
             if !waiting.isEmpty, self.foundRecheck.insert(key).inserted {
                 DispatchQueue.main.asyncAfter(deadline: .now() + self.foundQuiet + 1) { [weak self] in
                     self?.foundRecheck.remove(key)
@@ -902,9 +907,11 @@ extension SessionManager {
                 self.syncAgentNames()
                 self.emit(.structure)
             }
-            self.scheduleSave()
+            if !found.isEmpty || before != (self.workspace.foundUntil[key], self.workspace.foundHeld[key]) { self.scheduleSave() }
         }
     }
+
+    static let maxFoundHeld = 500
 
     /// A removed server's sessions leave this Mac: their records, search entries and copies.
     func forgetHost(_ host: UUID) {
@@ -914,6 +921,7 @@ extension SessionManager {
             index.removeSession(key: "corral:\(id.uuidString)")
         }
         workspace.foundUntil[host.uuidString] = nil
+        workspace.foundHeld[host.uuidString] = nil
         dropUnusedFormerHosts()
         index.removeHost(host)
         mirrors.delete(host)
@@ -965,10 +973,19 @@ extension SessionManager {
 
     /// Where a search result can go on: in each other agent on its server (while saved), and in each
     /// agent installed on this Mac (its own too for a server's, unless the result opens here already).
+    /// The agent's command is on that server (as its last hello said); unknown (older server, not
+    /// connected): assumed.
+    func hostHas(_ agent: AgentKind, _ host: UUID) -> Bool {
+        guard case .connected(let info) = hosts.state(host) else { return true }
+        return info.has(agent)
+    }
+
     func continuationAgents(for hit: SearchHit) -> [SearchPreviewView.Continuation] {
         let all: [AgentKind] = [.claude, .opencode, .pi]
         var out: [SearchPreviewView.Continuation] = []
-        if let host = hit.hostId { out += all.filter { $0 != hit.agent }.map { .init(agent: $0, host: host) } }
+        if let host = hit.hostId {
+            out += all.filter { $0 != hit.agent && hostHas($0, host) }.map { .init(agent: $0, host: host) }
+        }
         let ownHere = hit.server != nil && hit.hostId != nil
         out += all.filter { ($0 != hit.agent || ownHere) && installedAgents.contains($0) }.map { .init(agent: $0, host: nil) }
         return out

@@ -417,7 +417,7 @@ final class PillTabs: NSView {
     }
 
     var items: [Item] = [] { didSet { if items != oldValue { rebuild() } } }
-    var selected = 0 { didSet { buttons.enumerated().forEach { $0.element.isOn = $0.offset == selected } } }
+    var selected = 0 { didSet { guard selected != oldValue else { return }; buttons.enumerated().forEach { $0.element.isOn = $0.offset == selected } } }
     var onSelect: (Int) -> Void = { _ in }
     var surface: Surface = .card { didSet { refresh() } }
     private let stack = NSStackView()

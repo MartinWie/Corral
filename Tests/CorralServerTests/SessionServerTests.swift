@@ -111,6 +111,7 @@ struct SessionServerTests {
         let hello = try #require(c.waitReply(c.request(["t": "hello", "version": ServerWire.version])))
         #expect(hello["version"] as? Int == ServerWire.version && hello["server"] as? String == "corral-server")
         #expect(hello["instance"] as? String == s.instance)
+        #expect(hello["agents"] is [String])
         let list = try #require(c.waitReply(c.request(["t": "list"])))
         #expect((list["sessions"] as? [Any])?.isEmpty == true)
         #expect(list["instance"] as? String == s.instance && list["version"] as? Int == ServerWire.version)
@@ -553,4 +554,24 @@ struct SessionServerTests {
         while !s.sync({ quit }), Date() < deadline { usleep(50_000) }
         #expect(s.sync { quit })
     }
+}
+
+/// Agent commands count where they are executable, on PATH or in the installers' folders; nothing else does.
+@Test func agentCommandsFound() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ac-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let bin = dir.appendingPathComponent("bin"), local = dir.appendingPathComponent(".local/bin")
+    for d in [bin, local, dir.appendingPathComponent(".claude")] { try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
+    for (d, name, mode) in [(bin, "pi", 0o755), (local, "opencode", 0o755), (bin, "claude", 0o644)] {
+        FileManager.default.createFile(atPath: d.appendingPathComponent(name).path, contents: Data(), attributes: [.posixPermissions: mode])
+    }
+    // System folders (/usr/local/bin, Homebrew) may add others on the machine running this.
+    let system = Set(AgentCommands.present(home: "/nonexistent", path: nil))
+    #expect(Set(AgentCommands.present(home: dir.path, path: bin.path)) == system.union(["opencode", "pi"]))
+    #expect(Set(AgentCommands.present(home: dir.path, path: nil)) == system.union(["opencode"]))
+    // nvm's folders count without being on PATH.
+    let nvm = dir.appendingPathComponent(".nvm/versions/node/v22.1.0/bin")
+    try FileManager.default.createDirectory(at: nvm, withIntermediateDirectories: true)
+    FileManager.default.createFile(atPath: nvm.appendingPathComponent("claude").path, contents: Data(), attributes: [.posixPermissions: 0o755])
+    #expect(Set(AgentCommands.present(home: dir.path, path: nil)) == system.union(["opencode", "claude"]))
 }

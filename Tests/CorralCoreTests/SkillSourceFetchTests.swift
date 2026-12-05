@@ -75,6 +75,13 @@ struct SkillSourceFetchTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: dest.path).sorted() == ["notes", "pdf"])
         #expect(!FileManager.default.fileExists(atPath: dest.appendingPathComponent("notes/secret").path))
         #expect(SkillSourceFetch.skills(in: dest, depth: 1).map(\.name) == ["notes", "pdf"])
+        #expect(SkillSourceFetch.skills(in: dest, depth: 1).first { $0.name == "notes" }?.scripts == false)
+        // Granting tools or running hooks counts as scripts; only in the frontmatter.
+        #expect(SkillFolders.grants("---\nname: a\nallowed-tools: Bash\n---\n"))
+        #expect(SkillFolders.grants("---\nhooks:\n  PreToolUse: []\n---\n"))
+        #expect(!SkillFolders.grants("---\nname: a\n---\nhooks: in the body\n"))
+        #expect(!SkillFolders.grants("allowed-tools: Bash\n"))
+        #expect(SkillFolders.grants("\u{FEFF}---\r\nname: a\r\n\"allowed-tools\": Bash\r\n---\r\n"))
         // Leaves nothing beside the cache.
         #expect(try FileManager.default.contentsOfDirectory(atPath: dest.deletingLastPathComponent().path) == ["one"])
 

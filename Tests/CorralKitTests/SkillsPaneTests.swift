@@ -55,6 +55,12 @@ struct SkillsPaneTests {
 
     func ready(_ pane: SkillsPane, _ d: SkillManager.Device = .mac) async {
         await waitUntil { pane.skills.listing(d) != nil }
+        await settled()
+    }
+
+    /// Lets the pane's coalesced refresh run.
+    func settled() async {
+        await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
     }
 
     @Test func corralsSkillPerAgent() async throws {
@@ -114,6 +120,7 @@ struct SkillsPaneTests {
         let m = f.manager.skills
         for on in [false, true, false, true, false] { m.setEnabled(.mac, agent: "claude", name: "alpha", on) }
         #expect(m.wanted[SkillManager.Key(device: .mac, agent: "claude", name: "alpha")] == false)
+        await settled()
         #expect(control(NSSwitch.self, "alpha for Claude Code", in: pane)?.state == .off)
         await waitUntil { m.wanted.isEmpty && pane.entries.first?.byAgent["claude"]?.enabled == false }
         #expect(pane.entries.map(\.name) == ["alpha", "corral", "mid", "zeta"], "turned off, still in its place")
@@ -122,6 +129,7 @@ struct SkillsPaneTests {
         pane.switchFlipped(try #require(control(NSSwitch.self, "corral for PI", in: pane)).with(.on))
         m.setEnabled(.mac, agent: "pi", name: "corral", false)
         await waitUntil { m.wanted.isEmpty && pane.entries.first { $0.name == "corral" }?.byAgent["pi"] != nil }
+        await settled()
         #expect(pane.entries.first { $0.name == "corral" }?.byAgent["pi"]?.enabled == false)
 
         // A put queued behind a flip still runs, and every caller hears back.
@@ -255,6 +263,7 @@ struct SkillsPaneTests {
         Presenter.alert = { _, _, done in done(.alertFirstButtonReturn) }
         pane.removeSource(try #require(control(NSButton.self, "Remove github.com/acme/skills", in: pane)))
         #expect(m.sources.isEmpty && m.library.isEmpty && !FileManager.default.fileExists(atPath: m.cache(s.id).path))
+        await settled()
         #expect(pane.entries.first { $0.name == "pdf" }?.origin == .local(agent: "claude"))
         #expect(pane.entries.first { $0.name == "tool" } == nil)
     }

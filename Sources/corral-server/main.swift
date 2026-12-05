@@ -83,6 +83,7 @@ server.manifest = executable.flatMap(InstallManifest.near(binary:))
 server.executable = executable
 do {
     try server.start()
+    server.learnShellPath(cache: URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("shell-env.json"))
 } catch {
     FileHandle.standardError.write(Data("corral-server: \(path): \(error)\n".utf8))
     exit(1)

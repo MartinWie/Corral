@@ -164,6 +164,6 @@ struct ShellEnvironmentTests {
         // Relative entries and a folder named claude don't count.
         try FileManager.default.createDirectory(at: root.appendingPathComponent("dirs/claude"), withIntermediateDirectories: true)
         #expect(BackgroundAgents.claudeBinary(path: "nvm/v22/bin::\(root.path)/dirs", fallbacks: [fallback]) == volta)
-        #expect(BackgroundAgents.fallbackDirs(home: "/h").contains("/h/.local/bin"))
+        #expect(AgentCommands.fallbackDirs(home: "/h").contains("/h/.local/bin"))
     }
 }

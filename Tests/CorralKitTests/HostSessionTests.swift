@@ -105,6 +105,9 @@ struct HostSessionTests {
         let pi = all.filter { LaunchPickerController.matches($0, query: "pi het") }
         #expect(pi.map(\.agent) == [.pi] && pi.map(\.host) == [other.id])
         #expect(LaunchPickerController.options(installed: [.shell], hosts: [(other, .stopped)], only: .pi).map(\.agent) == [.pi])
+        // Connected, its server says which agents it has: only those (and a shell).
+        let info = HostInfo(hello: ["instance": "i", "agents": ["pi"]])!
+        #expect(LaunchPickerController.options(installed: [], hosts: [(other, .connected(info))], only: nil).map(\.agent) == [.shell, .pi])
     }
 
     /// A new-session shortcut starts on the server its settings name; the agent is offered once a server is saved.

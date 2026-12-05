@@ -204,8 +204,8 @@ public final class SearchIndex {
 
     /// Agent conversations of `host` (nil: this Mac's) indexed after `after`, with when each was
     /// indexed: candidates for Closed. On the writer queue, so after the refresh that queued it.
-    /// Completion on main; nil when the index can't be read.
-    public func conversations(host: UUID?, indexedAfter after: Double?, completion: @escaping ([(hit: SearchHit, indexed: Double)]?) -> Void) {
+    /// `also`: keys returned whenever indexed. Completion on main; nil when the index can't be read.
+    public func conversations(host: UUID?, indexedAfter after: Double?, also: [String] = [], completion: @escaping ([(hit: SearchHit, indexed: Double)]?) -> Void) {
         let lower = (after ?? -1) + Self.foundSlack
         queue.async { [weak self] in
             var out: [(SearchHit, Double)] = []
@@ -213,8 +213,8 @@ public final class SearchIndex {
             SELECT key, agent, session_id, cwd, title_custom, title_ai, first_prompt, updated, created, host,
                    COALESCE(indexed, updated, 0) AS at FROM sessions
             WHERE key NOT LIKE 'corral:%' AND agent IN ('claude', 'pi', 'opencode') AND \(host == nil ? "host IS NULL" : "host = ?")
-              AND at > ? ORDER BY updated
-            """).bindAll(host.map { [$0.uuidString, lower] as [Any?] } ?? [lower]).rows { out.append((Self.hit(from: $0), $0.double(10))) }) != nil
+              AND (at > ?\(also.isEmpty ? "" : " OR key IN (" + Array(repeating: "?", count: also.count).joined(separator: ",") + ")")) ORDER BY updated
+            """).bindAll((host.map { [$0.uuidString] as [Any?] } ?? []) + [lower] + also).rows { out.append((Self.hit(from: $0), $0.double(10))) }) != nil
             DispatchQueue.main.async { completion(ok ? out.map { (hit: $0.0, indexed: $0.1) } : nil) }
         }
     }

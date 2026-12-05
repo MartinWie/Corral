@@ -336,12 +336,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             top.append(h)
         }
         // Capped per device: one device's many closed sessions mustn't push another's out.
-        var perDevice: [UUID?: Int] = [:]
-        let closed = ws.recentlyClosed(limit: .max).filter { r in
-            perDevice[r.host, default: 0] += 1
-            return perDevice[r.host]! <= Self.closedLimit
-        }
-        closedCounts = perDevice
+        let (closed, counts) = ws.recentlyClosed(perDevice: Self.closedLimit)
+        closedCounts = counts
         if !closed.isEmpty {
             let h = node(.closedHeader)
             // Split by device while any of them is a server's, also one removed since.

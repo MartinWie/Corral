@@ -276,12 +276,12 @@ final class SkillManager {
         }
         var errors: [String] = []
         let group = DispatchGroup()
-        let executable = executable()
+        let executable = executable(), wire = files.map(\.wire)
         for agent in agents {
             group.enter()
             run(Key(device: d, agent: agent, name: name), Step(on: enabled, put: true) { [weak self] finished in
                 guard let self else { return finished("Corral is quitting.") }
-                self.change(d, ["t": "skill-put", "agent": agent, "name": name, "files": files.map(\.wire), "enabled": enabled], local: { local in
+                self.change(d, ["t": "skill-put", "agent": agent, "name": name, "files": wire, "enabled": enabled], local: { local in
                     try local.put(agent: agent, name: name, files: files, enabled: enabled)
                     if origin == .corral { _ = try? CommandLineLink.ensure(home: URL(fileURLWithPath: local.home), executable: executable) }
                 }, done: finished)

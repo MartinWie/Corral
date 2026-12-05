@@ -6,7 +6,7 @@ import Foundation
 /// app, and serves them over `ServerWire` to any number of clients. Everything runs on one serial queue.
 ///
 /// Control messages (`{"t": ..., "id": n}`, replies echo `id`):
-///   hello → hello {version, server, pid, instance, sessions, memory, os, home, shell, features}
+///   hello → hello {version, server, pid, instance, sessions, memory, os, home, shell, features, agents}
 ///   list → list {version, instance, sessions: [{session, pid, cwd, command, cols, rows, alive}]}
 ///   spawn {path, args, env, cwd, cols, rows, session?} → spawned {session, pid}
 ///   spawn {terminal: {features?, version?}, command?, env?, cwd, cols, rows, session?}: the server sets up
@@ -87,6 +87,8 @@ public final class SessionServer {
     /// The Corral it came with (hello: `build`, `app`).
     public var manifest: InstallManifest?
     public var loginShell = SessionServer.userShell()
+    /// The login shell's PATH (sessions start there; a server started over ssh may lack rc files' folders).
+    private var shellPath: String?
     /// What sessions it sets up start from (the server's own).
     public var environment = ProcessInfo.processInfo.environment
     public var home = NSHomeDirectory()
@@ -115,6 +117,15 @@ public final class SessionServer {
         listener = UnixListener(path: path)
         self.hookPath = hookPath
         self.controlPath = controlPath
+    }
+
+    /// Reads the login shell's PATH in the background (cached in `cache`, refreshed each run) for hello's `agents`.
+    public func learnShellPath(cache: URL) {
+        let shell = loginShell, env = environment
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let path = ShellEnvironment.resolve(shell: shell, cache: cache, wait: 10, environment: env)["PATH"]
+            self?.queue.async { self?.shellPath = path }
+        }
     }
 
     public func start() throws {
@@ -223,6 +234,7 @@ public final class SessionServer {
             reply(["t": "hello", "version": ServerWire.version, "server": "corral-server", "pid": Int(getpid()),
                    "instance": instance, "sessions": sessions.count, "memory": Self.footprintMB(), "os": Self.os,
                    "home": home, "shell": loginShell, "features": Self.features,
+                   "agents": AgentCommands.present(home: home, path: [shellPath, environment["PATH"]].compactMap { $0 }.joined(separator: ":")),
                    "build": manifest?.build ?? NSNull(), "app": manifest?.version ?? NSNull(),
                    "logoutEnds": Logind.logoutEndsServer(user: NSUserName()) ?? NSNull()])
         case "subscribe":

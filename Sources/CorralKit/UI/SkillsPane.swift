@@ -58,7 +58,7 @@ final class SkillsPane: NSObject {
         self.manager = manager
         super.init()
         build()
-        skills.onChange = { [weak self] in self?.refresh() }
+        skills.onChange = { [weak self] in self?.refreshSoon() }
     }
 
     private func build() {
@@ -119,7 +119,20 @@ final class SkillsPane: NSObject {
         refresh()
     }
 
+    private var refreshQueued = false
+
+    /// One refresh per run-loop pass, however many changes arrive in it.
+    private func refreshSoon() {
+        guard !refreshQueued else { return }
+        refreshQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.refreshQueued else { return }
+            self.refresh()
+        }
+    }
+
     func refresh() {
+        refreshQueued = false
         rebuildDevices()
         entries = makeEntries()
         rebuildRows()

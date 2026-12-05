@@ -21,16 +21,20 @@ public struct Workspace: Codable, Equatable, Sendable {
     /// Per device ("mac" or a host's id): conversations last active up to then were looked at for
     /// Closed (`addFound`), so one forgotten there comes back only when it's used again.
     public var foundUntil: [String: Date] = [:]
+    /// Per device: index keys past `foundUntil` held back because an open session without an id may own
+    /// them; looked at again on every look.
+    public var foundHeld: [String: [String]] = [:]
 
     public init() {}
 
     // Every field optional on decode so older state files keep loading after new fields appear.
-    enum CodingKeys: String, CodingKey { case version, sessions, folders, tree, selected, agentDefaults, settings, splits, foundUntil }
+    enum CodingKeys: String, CodingKey { case version, sessions, folders, tree, selected, agentDefaults, settings, splits, foundUntil, foundHeld }
 
     public static func == (a: Workspace, b: Workspace) -> Bool {
         a.version == b.version && a.sessions == b.sessions && a.folders == b.folders && a.tree == b.tree
             && a.selected == b.selected && a.agentDefaults == b.agentDefaults && a.settings == b.settings
             && a.splits == b.splits && a.foundUntil == b.foundUntil
+            && a.foundHeld == b.foundHeld
     }
 
     public init(from decoder: Decoder) throws {
@@ -44,6 +48,7 @@ public struct Workspace: Codable, Equatable, Sendable {
         settings = try c.decodeIfPresent(AppSettings.self, forKey: .settings) ?? AppSettings()
         splits = (try? c.decodeIfPresent([UUID: PaneLayout].self, forKey: .splits)) ?? [:]
         foundUntil = (try? c.decodeIfPresent([String: Date].self, forKey: .foundUntil)) ?? [:]
+        foundHeld = (try? c.decodeIfPresent([String: [String]].self, forKey: .foundHeld)) ?? [:]
         rebuildClosedOrder()
     }
 
@@ -176,6 +181,17 @@ public struct Workspace: Codable, Equatable, Sendable {
     }
 
     public var closedCount: Int { closedOrder.count }
+
+    /// The `limit` most recently closed sessions of each device, newest first, and how many each has.
+    public func recentlyClosed(perDevice limit: Int) -> (records: [SessionRecord], counts: [UUID?: Int]) {
+        var counts: [UUID?: Int] = [:], out: [SessionRecord] = []
+        for id in closedOrder {
+            guard let r = sessions[id] else { continue }
+            counts[r.host, default: 0] += 1
+            if counts[r.host]! <= limit { out.append(r) }
+        }
+        return (out, counts)
+    }
 
     public func children(of folder: UUID?) -> [TreeItem] {
         guard let folder else { return tree }
