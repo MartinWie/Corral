@@ -16,6 +16,8 @@ final class HostManager {
     let environment: () -> [String: String]
     /// Each hook from a host, and whether its server held it while no app was connected (main queue).
     var onHook: (UUID, HookWire.Message, Bool) -> Void = { _, _, _ in }
+    /// What else a host's server pushes: relayed `corral` requests (main queue).
+    var onPush: (UUID, [String: Any]) -> Void = { _, _ in }
     /// Sessions closed while their host was out of reach: ended there once it connects.
     private(set) var closing: [UUID: Set<UUID>] = [:]
     /// Closes sent and not answered yet: a `list` answered before them still has these sessions.
@@ -158,6 +160,7 @@ final class HostManager {
                 self.onState(id, s)
             }
             c.onHook = { [weak self] m, held in self?.onHook(id, m, held) }
+            c.onPush = { [weak self] m in self?.onPush(id, m) }
             connections[id] = c
             c.start()
         }
@@ -169,6 +172,9 @@ final class HostManager {
         guard let c = connections[host] else { return reply(nil) }
         c.request(message, timeout: timeout, reply)
     }
+
+    /// A message to `host`'s server that wants no reply.
+    func post(_ host: UUID, _ message: [String: Any]) { connections[host]?.post(message) }
 
     /// Ends `session` on `host`, now or once it connects (a removed host's are dropped).
     func close(_ session: UUID, on host: UUID) {

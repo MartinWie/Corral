@@ -104,7 +104,11 @@ final class HostMirrorSync {
             mirror.save()
             let piRemote = mirror.state.pi, claude = mirror.claudeRoot, pi = mirror.piRoot
             DispatchQueue.main.async {
-                guard copied > 0, let manager = self.manager, !self.dropping.contains(host) else { return self.finish(host, started, copied) }
+                guard copied > 0, let manager = self.manager, !self.dropping.contains(host) else {
+                    // Nothing new, but ones held back last time (or a reset mark) still get their look.
+                    if let manager = self.manager, !self.dropping.contains(host) { manager.addFoundConversations(on: host) }
+                    return self.finish(host, started, copied)
+                }
                 manager.index.refreshMirror(claude: claude, pi: pi, piRemote: piRemote, host: host) { [weak self] in
                     self?.manager?.addFoundConversations(on: host)
                     self?.finish(host, started, copied)

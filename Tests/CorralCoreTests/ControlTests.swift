@@ -17,7 +17,7 @@ import Testing
                                 "check", "the", "logs", "--", "--permission-mode", "acceptEdits"],
                                env: [CorralCLI.sessionVariable: "ABC"])
         let r = call.request
-        #expect(r["cmd"] as? String == "spawn" && r["agent"] as? String == "claude" && r["model"] as? String == "easy")
+        #expect(r["cmd"] as? String == "spawn" && r["agent"] == nil && r["model"] as? String == "easy")
         #expect(r["cwd"] as? String == "/work/sub" && r["name"] as? String == "Look" && r["focus"] as? Bool == true)
         #expect(r["prompt"] as? String == "check the logs" && r["caller"] as? String == "ABC")
         #expect(r["extra"] as? [String] == ["--permission-mode", "acceptEdits"])

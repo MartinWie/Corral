@@ -3,13 +3,14 @@ import CorralCore
 
 /// The Settings pages, in nav order.
 enum SettingsPane: String, CaseIterable {
-    case general, notifications, agents, servers, shortcuts, terminal
+    case general, notifications, agents, skills, servers, shortcuts, terminal
 
     var title: String {
         switch self {
         case .general: return "General"
         case .notifications: return "Notifications"
         case .agents: return "Agents"
+        case .skills: return "Skills"
         case .servers: return "Servers"
         case .shortcuts: return "Shortcuts"
         case .terminal: return "Terminal"
@@ -21,6 +22,7 @@ enum SettingsPane: String, CaseIterable {
         case .general: return "gearshape"
         case .notifications: return "bell.badge"
         case .agents: return "sparkles"
+        case .skills: return "puzzlepiece.extension"
         case .servers: return "server.rack"
         case .shortcuts: return "keyboard"
         case .terminal: return "terminal"
@@ -32,6 +34,7 @@ enum SettingsPane: String, CaseIterable {
         case .general: return "How Corral behaves while your agents work."
         case .notifications: return "What Corral tells you about while you're elsewhere. Click a notification to go to its session."
         case .agents: return "Where new sessions start, which folder they join, and the hooks that report their status."
+        case .skills: return "The skills your agents load, on this Mac and your servers, turned on per agent, and the sources they come from."
         case .servers: return "Macs and Linux machines Corral reaches over SSH, with your ssh config and keys. Their sessions show in the sidebar."
         case .shortcuts: return ShortcutSettingsView.introText
         case .terminal: return "Corral's terminals run on Ghostty and use your Ghostty config."
@@ -123,6 +126,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     // Notifications
     private(set) var notifications: NotificationsPane!
     private(set) var servers: ServersPane!
+    private(set) var skills: SkillsPane!
 
     // Shortcuts
     private(set) var shortcutsView: ShortcutSettingsView?
@@ -159,7 +163,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     static let controlCaption = "The corral command starts sessions, reads them and answers their permission prompts, "
         + "for any program running as you."
     static let skillCaption = "Teaches agents the corral command and links it at ~/.local/bin/corral. Installing turns "
-        + "the command on."
+        + "the command on. Settings › Skills installs it for PI and on servers too."
     static let controlAllCaption = "Off: a session can approve, type into and close only the sessions it started. "
         + "Your own scripts can always. This keeps agents out of each other's way; it doesn't stop a program of yours."
     static let quietCaption = "Sessions started through corral notify you only when one fails, or has waited for an "
@@ -167,10 +171,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     static let spawnNoteCaption = "The text below goes at the end of the prompt of every session corral spawn starts."
     static let measureCaption = "corral stats shows each session's token use and flags wasted effort: failed or repeated "
         + "tool calls, files read again and again, compactions, a large model on a small job. Claude Code only."
-    static let modelsFootnote = "Models: what corral spawn --model easy, medium or high starts, and the tier new sessions "
-        + "use. An empty field leaves the choice to the agent."
-    static let agentsFootnote = "A folder's own default directory wins over these. With no default at all, a new session "
-        + "starts in the selected session's directory, then in your home folder."
     static let terminalFootnote = "Fonts, colors, themes and keybinds come from your Ghostty config. Corral's window "
         + "takes its colors from the terminal background."
 
@@ -234,6 +234,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 if self.window?.isVisible == true { self.servers.refresh() }
             case .hosts:
                 self.servers.refresh()
+                if self.window?.isVisible == true, self.pane == .skills { self.skills.hostsDidChange() }
                 self.rebuildShortcutsIfServersChanged()
                 self.refresh()
             case .status, .background:
@@ -282,6 +283,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         pages[.agents] = buildAgents()
         servers = ServersPane(manager: manager)
         pages[.servers] = servers.page
+        skills = SkillsPane(manager: manager)
+        pages[.skills] = skills.page
         if let shortcuts { pages[.shortcuts] = buildShortcuts(shortcuts) }
         pages[.terminal] = buildTerminal()
         for (p, page) in pages {
@@ -461,8 +464,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             list.setAccessibilityElement(true)
             list.setAccessibilityRole(.group)
             list.setAccessibilityLabel(agent.displayName)
-            page.addSection(nil, list, footnote: i == AgentKind.allCases.count - 1
-                ? Self.agentsFootnote + "\n" + Self.modelsFootnote : nil)
+            page.addSection(nil, list)
         }
 
         controlSwitch.target = self
@@ -676,6 +678,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if new == .terminal { refreshTerminal() }
         if new == .notifications { notifications.refreshPermission() }
         if new == .servers { servers.refresh(); servers.loadSuggestions() }
+        if new == .skills { skills.appeared() }
         if animated, Motion.shouldAnimate(next), let layer = next.layer {
             layer.add(Motion.basic("opacity", from: 0, to: 1, duration: Motion.base), forKey: "in")
             if Motion.full {
@@ -940,6 +943,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         shellLabel.textColor = r.secondary
         notifications.applyTheme()
         servers.applyTheme()
+        skills.applyTheme()
         shortcutsView?.applyTheme()
         root.needsDisplay = true
         card.needsDisplay = true

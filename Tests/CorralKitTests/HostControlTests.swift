@@ -106,6 +106,95 @@ struct HostControlTests {
         #expect(counted[0]["sessions"] as? Int == 3 && counted[1]["sessions"] as? Int == 0)
     }
 
+    /// `corral` on the server: through its control socket to this app, which lets it see and steer only
+    /// that server's sessions; what it starts runs there.
+    @Test func corralOnTheServer() async throws {
+        let s = try await setup()
+        defer { s.cleanup() }
+        let m: SessionManager = s.f.manager
+        let control = ServerWire.controlPath(forSocket: s.socket)
+        func there(_ request: [String: Any], timeout: TimeInterval = 10) async -> [String: Any] {
+            await Task.detached {
+                switch ControlClient.request(request, path: control, timeout: timeout) {
+                case .success(let answer): return answer
+                case .failure(let failure): return ["failure": "\(failure)"]
+                }
+            }.value
+        }
+        let parent = m.newSession(agent: .shell, cwd: "/tmp", host: s.box.id)
+        let mac = m.newSession(agent: .shell, cwd: "/tmp")
+
+        let child = try spawned(await there(["cmd": "spawn", "agent": "claude", "cwd": "/tmp", "cwdDefault": true,
+                                             "caller": parent.uuidString]))
+        #expect(m.workspace.sessions[child]?.host == s.box.id && m.workspace.sessions[child]?.parent == parent)
+        #expect(m.workspace.sessions[child]?.cwd == "/tmp")
+        // Its folder is the server's; a script there gets the server's own "Automated"; no focus taken.
+        let childFolder = try #require(m.workspace.parent(of: child) ?? nil)
+        #expect(m.workspace.folders[childFolder]?.host == s.box.id)
+        let selected = m.workspace.selected
+        let scripted = try spawned(await there(["cmd": "spawn", "agent": "claude", "cwd": "/tmp", "focus": true]))
+        let auto = try #require(m.workspace.parent(of: scripted) ?? nil)
+        #expect(m.workspace.folders[auto]?.host == s.box.id && m.workspace.folders[auto]?.name == "Automated")
+        #expect(m.workspace.selected == selected)
+        #expect(await there(["cmd": "close", "id": scripted.uuidString])["ok"] as? Bool == true)
+        let listed = (await there(["cmd": "list"])["sessions"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+        #expect(Set(listed) == Set([parent, child].map { $0.uuidString.lowercased() }))
+        // This Mac's sessions, other servers and the Mac's own commands are out of reach.
+        #expect(await there(["cmd": "status", "id": mac.uuidString])["error"] as? String == "No open session with id \(mac.uuidString).")
+        #expect(await there(["cmd": "close", "id": mac.uuidString])["ok"] as? Bool == false && m.live[mac] != nil)
+        #expect(await there(["cmd": "hosts"])["error"] as? String == "corral hosts works on the Mac, not on a server.")
+        #expect(await there(["cmd": "spawn", "agent": "claude", "host": "down"])["error"] as? String
+            == "From a server, sessions start on that server.")
+        // Unknown names don't list the Mac's other servers.
+        #expect(await there(["cmd": "list", "host": "nope"])["error"] as? String == "From a server, corral lists that server's sessions.")
+        #expect(await there(["cmd": "list", "host": "box"])["ok"] as? Bool == true)
+        // A Mac session made to look like the caller's child stays out of its waits.
+        let fake = m.newSession(agent: .shell, cwd: "/tmp")
+        m.workspace.sessions[fake]?.parent = parent
+        #expect(await there(["cmd": "wait", "caller": parent.uuidString, "timeout": 0.2])["timeout"] as? Bool == true)
+        m.close(fake)
+        // A Mac session named as the caller is nobody there.
+        let stray = await there(["cmd": "list", "mine": true, "caller": mac.uuidString])
+        #expect(stray["error"] as? String == "--mine works inside a Corral session.")
+
+        // A wait its client gives up on ends here too.
+        #expect(await there(["cmd": "wait", "ids": [child.uuidString]], timeout: 1)["failure"] as? String == "noAnswer")
+        await waitUntil(timeout: 5) { m.hostControls.isEmpty }
+        #expect(m.hostControls.isEmpty)
+        #expect(await there(["cmd": "close", "id": child.uuidString, "caller": parent.uuidString])["ok"] as? Bool == true)
+        #expect(m.live[child] == nil)
+
+        // The binary as `corral` asks the same way.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("chc-cli-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let link = dir.appendingPathComponent("corral")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: try #require(HostRestartTests.server))
+        let out: String = try await Task.detached {
+            let p = Process()
+            p.executableURL = link
+            p.arguments = ["list"]
+            p.environment = ["PATH": "/usr/bin:/bin", "CORRAL_CONTROL": control]
+            let pipe = Pipe()
+            p.standardOutput = pipe
+            try p.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            return String(decoding: data, as: UTF8.self)
+        }.value
+        #expect(out.contains(String(parent.uuidString.lowercased().prefix(8))), "\(out)")
+
+        // Nobody connected: it says so.
+        m.setHosts([s.down])
+        var gone: [String: Any] = [:]
+        for _ in 0..<40 {
+            gone = await there(["cmd": "list"])
+            if (gone["error"] as? String)?.hasPrefix("Corral isn't connected") == true { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        #expect((gone["error"] as? String)?.hasPrefix("Corral isn't connected to this machine") == true, "\(gone)")
+    }
+
     /// --trust on a server: only in a directory the user has a session of their own open in, there.
     @Test func trustOnAServer() async throws {
         let s = try await setup()

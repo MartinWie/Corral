@@ -212,6 +212,16 @@ when Corral isn't running it starts it with `open -g`.
   Closed too, under Settings › General › Closed sessions to keep. Once a server is removed its sessions
   open as "Continue here": a new session on this Mac told what the old one was about. Removing a server
   can also forget its sessions here and delete its conversations there (two checkboxes).
+- `corral` on a server: Corral's skill there links `~/.local/bin/corral` to the server binary, which
+  asks the server's `server-control.sock`; the server relays each request to the app connected to it
+  and the answers back. From there only that server's sessions are visible and steerable, spawns run
+  there, and `hosts`, `folder`, `stats` and `debug` are refused. No app connected: it says so.
+- Skills (Settings › Skills): per device (this Mac, each server through its `skills` requests) and per
+  agent (Claude Code, OpenCode, PI). Off moves a skill to Corral's `skills-off/<agent>/` folder, on moves
+  it back; nothing is deleted except by Uninstall. Sources (a GitHub repository or folder, an archive, a
+  SKILL.md over https) are fetched into `skill-sources/<id>/`, checked when the page opens (at most
+  hourly) and updated only on Update, which rewrites their skills where installed. Installed source
+  skills carry `.corral-skill.json` (source and version). A skill is at most 2 MB (one wire frame).
 - Servers: `spawn --host NAME` (a saved server by name, any case, else its ssh target) starts the
   session there; `--cwd` is a path on it (absolute or `~/…`, checked with the server's own `ls`;
   default its home), and the agent isn't checked against this Mac. A spawn into a folder that runs on

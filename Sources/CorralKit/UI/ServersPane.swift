@@ -616,7 +616,20 @@ final class HostForm: NSObject {
         for f in [name, hostname, auth, key, password] as [NSView] { f.widthAnchor.constraint(equalToConstant: 260).isActive = true }
         user.widthAnchor.constraint(equalToConstant: 160).isActive = true
         port.widthAnchor.constraint(equalToConstant: 70).isActive = true
-        view = grid
+        // Sized once for the taller of the key and password rows: the alert lays out its accessory only when
+        // shown, so a grid growing afterwards would spill over the text above it.
+        var size = NSSize.zero
+        for row in [5, 6] {
+            grid.row(at: 5).isHidden = row != 5
+            grid.row(at: 6).isHidden = row != 6
+            let s = grid.fittingSize
+            size = NSSize(width: max(size.width, s.width), height: max(size.height, s.height))
+        }
+        let box = NSView(frame: NSRect(origin: .zero, size: size))
+        grid.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(grid)
+        NSLayoutConstraint.activate([grid.topAnchor.constraint(equalTo: box.topAnchor), grid.leadingAnchor.constraint(equalTo: box.leadingAnchor)])
+        view = box
         showAuth()
     }
 
@@ -626,7 +639,6 @@ final class HostForm: NSObject {
     private func showAuth() {
         grid.row(at: 5).isHidden = chosenAuth != .key
         grid.row(at: 6).isHidden = chosenAuth != .password
-        grid.frame = NSRect(origin: .zero, size: grid.fittingSize)
     }
 
     @objc func authChosen(_ sender: NSPopUpButton) {

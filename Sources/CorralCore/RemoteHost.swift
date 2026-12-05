@@ -177,6 +177,8 @@ public struct HostInfo: Equatable, Sendable {
     public var app: String?
     /// Logging out of the host ends its sessions (Linux: logind's KillUserProcesses without linger).
     public var logoutEnds = false
+    /// What its server does beyond the basics (`hello`'s features).
+    public var features: Set<String> = []
 
     public init?(hello m: [String: Any]) {
         guard let instance = m["instance"] as? String else { return nil }
@@ -189,5 +191,6 @@ public struct HostInfo: Equatable, Sendable {
         build = m["build"] as? Int
         app = m["app"] as? String
         logoutEnds = m["logoutEnds"] as? Bool ?? false
+        features = Set(m["features"] as? [String] ?? [])
     }
 }

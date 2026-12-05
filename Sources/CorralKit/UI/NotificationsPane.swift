@@ -30,8 +30,6 @@ final class NotificationsPane: NSObject {
         (.failed, "Errors", "A turn stopped on an API or tool error."),
         (.command, "Long commands", "A command in a plain terminal session finished after 10 seconds or more."),
     ]
-    static let agentsFootnote = "Never for the session you're looking at. A newer notification replaces a session's "
-        + "older one, and answered questions disappear from Notification Center."
     static let soundOn = "speaker.wave.2.fill"
     static let soundOff = "speaker.slash.fill"
 
@@ -92,7 +90,7 @@ final class NotificationsPane: NSObject {
             rows[entry.kind] = row
             if entry.kind == .command { terminalRows.append(row) } else { agentRows.append(row) }
         }
-        page.addSection("Agents", SettingsList(agentRows), footnote: Self.agentsFootnote)
+        page.addSection("Agents", SettingsList(agentRows))
         page.addSection("Terminal", SettingsList(terminalRows))
 
         whileActiveSwitch.controlSize = .small

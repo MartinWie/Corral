@@ -406,3 +406,142 @@ final class QuietButton: NSButton {
     override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
     override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
 }
+
+/// Tabs in one rounded track, the chosen one raised; an optional dot before a title (a server's link).
+/// Drawn from the theme, so it matches the cards in light and dark.
+final class PillTabs: NSView {
+    struct Item: Equatable {
+        var title: String
+        /// A dot's color, nil: none.
+        var dot: NSColor?
+    }
+
+    var items: [Item] = [] { didSet { if items != oldValue { rebuild() } } }
+    var selected = 0 { didSet { buttons.enumerated().forEach { $0.element.isOn = $0.offset == selected } } }
+    var onSelect: (Int) -> Void = { _ in }
+    var surface: Surface = .card { didSet { refresh() } }
+    private let stack = NSStackView()
+    private(set) var buttons: [Tab] = []
+    private let size: CGFloat
+
+    init(small: Bool = false) {
+        size = small ? 11 : 12
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = small ? 9 : 7
+        layer?.cornerCurve = .continuous
+        translatesAutoresizingMaskIntoConstraints = false
+        stack.spacing = small ? 4 : 2
+        stack.edgeInsets = NSEdgeInsets(top: 2, left: 2, bottom: 2, right: 2)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor), stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor), stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+        setContentHuggingPriority(.required, for: .horizontal)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.radioGroup)
+        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged), name: .corralThemeDidChange, object: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    @objc private func themeChanged() { MainActor.assumeIsolated { refresh() } }
+
+    private func rebuild() {
+        buttons.forEach { $0.removeFromSuperview() }
+        buttons = items.enumerated().map { i, item in
+            let b = Tab(item: item, size: size, radius: (layer?.cornerRadius ?? 7) - 2)
+            b.target = self
+            b.action = #selector(clicked(_:))
+            b.tag = i
+            b.isOn = i == selected
+            b.surface = surface
+            stack.addArrangedSubview(b)
+            return b
+        }
+        refresh()
+    }
+
+    @objc private func clicked(_ sender: Tab) {
+        guard sender.tag != selected else { return }
+        selected = sender.tag
+        onSelect(sender.tag)
+    }
+
+    private func refresh() {
+        let r = Theme.ramp(surface)
+        layer?.backgroundColor = ColorMath.mix(RGB(r.surface), RGB(r.primary), 0.07).color.cgColor
+        buttons.forEach { $0.surface = surface }
+    }
+
+    final class Tab: NSButton {
+        let item: Item
+        let size: CGFloat
+        var isOn = false { didSet { refresh() } }
+        var surface: Surface = .card { didSet { refresh() } }
+        private var hovered = false
+        private var tracking: NSTrackingArea?
+
+        init(item: Item, size: CGFloat, radius: CGFloat) {
+            self.item = item
+            self.size = size
+            super.init(frame: .zero)
+            isBordered = false
+            bezelStyle = .regularSquare
+            wantsLayer = true
+            layer?.cornerRadius = radius
+            layer?.cornerCurve = .continuous
+            setButtonType(.momentaryChange)
+            setAccessibilityRole(.radioButton)
+            setAccessibilityLabel(item.title)
+            refresh()
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func accessibilityValue() -> Any? { isOn ? 1 : 0 }
+
+        private func refresh() {
+            let r = Theme.ramp(surface)
+            let text = NSMutableAttributedString()
+            if let dot = item.dot {
+                text.append(NSAttributedString(string: "● ", attributes: [.font: NSFont.systemFont(ofSize: size - 4), .foregroundColor: dot,
+                                                                         .baselineOffset: 1]))
+            }
+            text.append(NSAttributedString(string: item.title, attributes: [
+                .font: NSFont.systemFont(ofSize: size, weight: isOn ? .semibold : .regular),
+                .foregroundColor: isOn ? r.primary : r.secondary,
+            ]))
+            attributedTitle = text
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+        }
+
+        override var intrinsicContentSize: NSSize {
+            let s = attributedTitle.size()
+            return NSSize(width: ceil(s.width) + (size < 12 ? 18 : 24), height: size < 12 ? 18 : 22)
+        }
+
+        override var wantsUpdateLayer: Bool { true }
+
+        override func updateLayer() {
+            let r = Theme.ramp(surface)
+            let mix = isOn ? 0.17 : hovered ? 0.06 : 0
+            layer?.backgroundColor = mix == 0 ? NSColor.clear.cgColor : ColorMath.mix(RGB(r.surface), RGB(r.primary), mix).color.cgColor
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let tracking { removeTrackingArea(tracking) }
+            let t = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil)
+            addTrackingArea(t)
+            tracking = t
+        }
+
+        override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
+        override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+    }
+}

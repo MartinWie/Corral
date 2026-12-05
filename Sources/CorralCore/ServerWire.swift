@@ -16,6 +16,13 @@ public enum ServerWire {
         return (s.deletingLastPathComponent as NSString)
             .appendingPathComponent((s.lastPathComponent as NSString).deletingPathExtension + "-hooks.sock")
     }
+
+    /// Where `corral` on a host asks (relayed to the app subscribed to that server).
+    public static func controlPath(forSocket socket: String) -> String {
+        let s = socket as NSString
+        return (s.deletingLastPathComponent as NSString)
+            .appendingPathComponent((s.lastPathComponent as NSString).deletingPathExtension + "-control.sock")
+    }
     /// No frame is larger (a snapshot comes in several).
     public static let maxFrame = 4 << 20
     /// What `corral-server stdio` writes before its first frame: over SSH, rc files may print before it

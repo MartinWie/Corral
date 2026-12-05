@@ -80,7 +80,10 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     /// A reveal scrolls itself; selection sync must not jump there first.
     private var revealing = false
     static let dragType = NSPasteboard.PasteboardType("dev.corral.sidebar-node")
-    static let closedLimit = 40
+    /// Closed sessions listed per device (newest first); search reaches the rest.
+    static let closedLimit = 200
+    /// Closed sessions per device, also those past the cap (their headers' counts).
+    private var closedCounts: [UUID?: Int] = [:]
     private var clockTimer: Timer?
 
     /// Structural diff planner (§4.4); tests substitute fake plans.
@@ -332,7 +335,13 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             h.children = bg.map { node(.background($0.id)) }
             top.append(h)
         }
-        let closed = ws.recentlyClosed(limit: Self.closedLimit)
+        // Capped per device: one device's many closed sessions mustn't push another's out.
+        var perDevice: [UUID?: Int] = [:]
+        let closed = ws.recentlyClosed(limit: .max).filter { r in
+            perDevice[r.host, default: 0] += 1
+            return perDevice[r.host]! <= Self.closedLimit
+        }
+        closedCounts = perDevice
         if !closed.isEmpty {
             let h = node(.closedHeader)
             // Split by device while any of them is a server's, also one removed since.
@@ -907,7 +916,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             (view as? SectionHeaderView)?.configure(title: deviceName(d), count: sessionCount(n.children), noun: "session",
                                                     expanded: outline.isItemExpanded(n), animated: animated)
         case .closedDevice(let d):
-            (view as? SectionHeaderView)?.configure(title: deviceName(d), count: n.children.count, noun: "session",
+            (view as? SectionHeaderView)?.configure(title: deviceName(d), count: closedCounts[d] ?? n.children.count, noun: "session",
                                                     expanded: outline.isItemExpanded(n), animated: animated)
         case .background(let job):
             guard let cell = view as? CompactRowView, let a = manager.background.first(where: { $0.id == job }) else { return }

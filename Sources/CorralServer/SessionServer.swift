@@ -27,14 +27,27 @@ import Foundation
 ///   subscribe → subscribed, then the hooks held so far (hook {line, held}) and every new one (hook {line})
 ///   unsubscribe → unsubscribed: hooks are held again (the app quitting); every hook sent before comes first
 ///   quit → quitting: ends every session and the server (Settings › Restart)
+///   skills → skills {present: [agent], skills: [{agent, name, description, enabled, source?, version?, corral, scripts}]}
+///   skill-put {agent, name, files: [{path, data, executable}], enabled} · skill-set {agent, name, enabled} ·
+///   skill-remove {agent, name} → skill {ok} (`SkillFolders`; Corral's own skill also links ~/.local/bin/corral)
+///   controlReply {control, reply, more?}: the app's answer to a relayed `corral` request (no reply)
 /// Pushed: exited {session, code} to every client. Input frames carry keyboard bytes for a session.
 /// Hooks: its sessions' CORRAL_SOCKET is `hookPath` (the app's line protocol, `EventServer`); lines
 /// wait here while no app is subscribed, so a status change while Corral is closed isn't lost.
+/// `corral` here asks at `controlPath`; each request goes to a subscribed app (pushed control {control,
+/// request}, control-gone {control} when its client left) and its answers come back as `controlReply`.
 public final class SessionServer {
     public let path: String
     public let hookPath: String?
+    public let controlPath: String?
     let queue = DispatchQueue(label: "corral.server")
     private var hooks: EventServer?
+    private var controlServer: ControlServer?
+    /// Relayed `corral` requests waiting for the app, and the client that has each.
+    private var controls: [Int: (connection: ControlServer.Connection, client: ObjectIdentifier)] = [:]
+    private var nextControl = 0
+    var pendingControls: Int { controls.count }
+    static let maxControls = 256
     /// Hook lines that came while no app was subscribed, oldest first from `heldHead`, at most
     /// `maxHeldHooks` bytes.
     private var held: [Data] = []
@@ -80,9 +93,12 @@ public final class SessionServer {
     /// LANG for sessions it sets up when its own environment has none (an SSH login often doesn't).
     public lazy var locale: String? = SessionServer.systemLocale()
     /// What this server does beyond the first protocol (`hello`), for clients that need it.
-    static let features = ["terminal", "watch", "ls", "transcripts"]
+    static let features = ["terminal", "watch", "ls", "transcripts", "control", "skills"]
     /// The agents' conversation files it hands out (`transcripts`, `read`, `forget`).
     public var transcripts = TranscriptFiles.standard()
+    /// The agents' skills here (`skills`, `skill-*`), and the binary `corral` links to.
+    public var skills = SkillFolders.standard()
+    public var executable: URL?
     static let maxListing = 5000
     /// One listing at a time: a hung mount holds this queue, not a thread per request.
     private let listing = DispatchQueue(label: "corral.server.ls")
@@ -94,10 +110,11 @@ public final class SessionServer {
     static let isDarwin = false
 #endif
 
-    public init(path: String, hookPath: String? = nil) {
+    public init(path: String, hookPath: String? = nil, controlPath: String? = nil) {
         self.path = path
         listener = UnixListener(path: path)
         self.hookPath = hookPath
+        self.controlPath = controlPath
     }
 
     public func start() throws {
@@ -114,6 +131,18 @@ public final class SessionServer {
             do { try hooks.start() } catch { stop(); throw error }
             self.hooks = hooks
         }
+        if let controlPath {
+            // Handler and onClose run on the main queue.
+            let control = ControlServer(path: controlPath) { [weak self] request, connection in
+                guard let self else { return connection.reply(["ok": false, "error": "Corral's server is stopping."]) }
+                // Set before anything can close it (both on main, in order); the relay runs first on `queue`.
+                let ticket = ControlTicket()
+                connection.onClose = { [weak self] in self?.queue.async { self?.controlGone(ticket) } }
+                self.queue.async { self.relay(request, connection, ticket) }
+            }
+            do { try control.start() } catch { stop(); throw error }
+            controlServer = control
+        }
         queue.async { self.scheduleIdleCheck() }
     }
 
@@ -125,6 +154,10 @@ public final class SessionServer {
         listener.stop()
         hooks?.stop()
         hooks = nil
+        controlServer?.stop()
+        controlServer = nil
+        for c in controls.values { c.connection.reply(["ok": false, "error": "Corral's server stopped."]) }
+        controls.removeAll()
         idleWork?.cancel()
         for s in sessions.values { s.terminate() }
         for s in closing.values { s.terminate() }
@@ -151,6 +184,7 @@ public final class SessionServer {
         client.onClose = { [weak self, weak client] in
             guard let self, let client else { return }
             self.clients[ObjectIdentifier(client)] = nil
+            self.dropControls(of: client)
             // Hooks it never got are held again for the next app, unless another one listens.
             if !client.unsentHooks.isEmpty, !self.clients.values.contains(where: \.subscribed) {
                 self.requeue(client.unsentHooks)
@@ -201,7 +235,17 @@ public final class SessionServer {
             scheduleIdleCheck()
         case "unsubscribe":
             client.subscribed = false
+            dropControls(of: client)
             reply(["t": "unsubscribed"])
+        case "controlReply":
+            guard let n = m["control"] as? Int, let c = controls[n], c.client == ObjectIdentifier(client) else { return }
+            let answer = m["reply"] as? [String: Any] ?? ["ok": false, "error": "No answer from Corral."]
+            if m["more"] as? Bool == true {
+                c.connection.push(answer)
+            } else {
+                controls[n] = nil
+                c.connection.reply(answer)
+            }
         case "quit":
             reply(["t": "quitting"])
             queue.async { [weak self] in
@@ -331,6 +375,13 @@ public final class SessionServer {
                     client.send(ServerWire.json(o))
                 }
             }
+        case "skills", "skill-put", "skill-set", "skill-remove":
+            let skills = self.skills, executable = self.executable
+            listing.async { [weak self, weak client] in
+                var o = Self.skillReply(m, skills, executable: executable)
+                o["id"] = id
+                self?.queue.async { client?.send(ServerWire.json(o)) }
+            }
         case "transcripts", "read", "forget":
             let files = transcripts
             listing.async { [weak self, weak client] in
@@ -340,6 +391,32 @@ public final class SessionServer {
             }
         default:
             fail("unknown message")
+        }
+    }
+
+    /// Off the terminals' queue.
+    static func skillReply(_ m: [String: Any], _ skills: SkillFolders, executable: URL?) -> [String: Any] {
+        let agent = m["agent"] as? String ?? "", name = m["name"] as? String ?? ""
+        do {
+            switch m["t"] as? String {
+            case "skills":
+                skills.sweep()
+                return ["t": "skills", "present": SkillFolders.agents.filter(skills.present), "skills": skills.list().map(\.wire)]
+            case "skill-put":
+                let files = (m["files"] as? [[String: Any]] ?? []).compactMap(SkillFolders.File.init(wire:))
+                try skills.put(agent: agent, name: name, files: files, enabled: m["enabled"] as? Bool ?? true)
+                if name == AgentSkill.name, files.contains(where: { String(decoding: $0.data, as: UTF8.self).contains(AgentSkill.marker) }) {
+                    _ = try? CommandLineLink.ensure(home: URL(fileURLWithPath: skills.home), executable: executable)
+                }
+            case "skill-set":
+                try skills.set(agent: agent, name: name, enabled: m["enabled"] as? Bool ?? true)
+            case "skill-remove":
+                try skills.remove(agent: agent, name: name)
+            default: break
+            }
+            return ["t": "skill", "ok": true]
+        } catch {
+            return ["t": "error", "error": error.localizedDescription]
         }
     }
 
@@ -381,6 +458,7 @@ public final class SessionServer {
         // Who the hooks are for: the server takes only its own sessions' (`hooked`).
         l.env["CORRAL_SURFACE_ID"] = session.uuidString
         l.env["CORRAL_SOCKET"] = hookPath
+        l.env["CORRAL_CONTROL"] = controlPath
         l.env["CORRAL_HOOK"] = hookBinary
         l.env["PWD"] = dir
         return (l, dir)
@@ -422,6 +500,37 @@ public final class SessionServer {
             ServerWire.output(session: s.id, seq: s.seq, bytes: bytes.subdata(in: $0..<min($0 + snapshotChunk, bytes.count)))
         }
         client.sendSnapshot(frames, of: s.id)
+    }
+
+    // MARK: corral
+
+    /// A `corral` request from this machine, for an app connected to it.
+    private func relay(_ request: [String: Any], _ connection: ControlServer.Connection, _ ticket: ControlTicket) {
+        guard let app = clients.values.first(where: \.subscribed) else {
+            return connection.reply(["ok": false, "error": "Corral isn't connected to this machine. Open Corral on the Mac "
+                + "that has it in Settings › Servers."])
+        }
+        guard controls.count < Self.maxControls else { return connection.reply(["ok": false, "error": "Too many corral commands at once."]) }
+        nextControl += 1
+        let n = nextControl
+        controls[n] = (connection, ObjectIdentifier(app))
+        ticket.number = n
+        app.send(ServerWire.json(["t": "control", "control": n, "request": request]))
+    }
+
+    /// Its client left before the answer: the app stops working on it.
+    private func controlGone(_ ticket: ControlTicket) {
+        guard let n = ticket.number, let c = controls.removeValue(forKey: n) else { return }
+        clients[c.client]?.send(ServerWire.json(["t": "control-gone", "control": n]))
+    }
+
+    /// The app that had them went: their commands end.
+    private func dropControls(of client: Client) {
+        let id = ObjectIdentifier(client)
+        for (n, c) in controls where c.client == id {
+            controls[n] = nil
+            c.connection.reply(["ok": false, "error": "Corral disconnected from this machine."])
+        }
     }
 
     // MARK: Hooks
@@ -1036,4 +1145,9 @@ struct SequenceTracker {
             if b == 0x5C { state = .ground } else { state = .escape; step(b) }
         }
     }
+}
+
+/// A relayed request's number (server queue).
+final class ControlTicket {
+    var number: Int?
 }

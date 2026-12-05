@@ -25,6 +25,12 @@ var path = givenSocket ?? CorralPaths.server.path
 if givenSocket == nil, ProcessInfo.processInfo.environment["CORRAL_SUPPORT_DIR"] == nil, !UnixSocket.answers(path),
    UnixSocket.answers(CorralPaths.legacyServer.path) { path = CorralPaths.legacyServer.path }
 #endif
+// `corral` on a host: ~/.local/bin/corral links here (made with Corral's skill). Its requests go through
+// this machine's server to the app connected to it.
+if CommandLine.arguments.first.map({ ($0 as NSString).lastPathComponent }) == "corral" {
+    let control = ProcessInfo.processInfo.environment["CORRAL_CONTROL"] ?? ServerWire.controlPath(forSocket: path)
+    exit(CorralCLI.run(args, io: .host(control: control)))
+}
 let resources = option("--resources")
 let executable = Bundle.main.executablePath.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath() }
 // corral-server hooks install|remove: Corral's status reporters for the agents on this machine (a host's;
@@ -65,7 +71,8 @@ if args.first == "attach" {
 let idle = option("--idle-exit").flatMap(TimeInterval.init) ?? 60
 signal(SIGHUP, SIG_IGN)
 signal(SIGPIPE, SIG_IGN)
-let server = SessionServer(path: path, hookPath: ServerWire.hookPath(forSocket: path))
+let server = SessionServer(path: path, hookPath: ServerWire.hookPath(forSocket: path),
+                           controlPath: ServerWire.controlPath(forSocket: path))
 server.idleExit = idle
 let fm = FileManager.default
 let dir = executable?.deletingLastPathComponent()
@@ -73,6 +80,7 @@ server.resources = resources ?? ["../Resources/ghostty", "../share/ghostty"].com
     .first { fm.fileExists(atPath: $0 + "/shell-integration") }
 if let hook = dir?.appendingPathComponent("corral-hook").path, fm.isExecutableFile(atPath: hook) { server.hookBinary = hook }
 server.manifest = executable.flatMap(InstallManifest.near(binary:))
+server.executable = executable
 do {
     try server.start()
 } catch {

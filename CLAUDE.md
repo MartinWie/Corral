@@ -347,12 +347,29 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   hooks; off in kit fixtures, since a `via` host lists this Mac's own). Indexed with `sessions.host`
   (PI keyed by its path there, so `searchKey` matches). Those and this Mac's own that no record names
   join Closed once quiet for `foundQuiet` (`addFoundConversations`, `Workspace.foundUntil` per device: a
-  forgotten one comes back only when used again). A removed server's sessions open as "Continue here"
+  forgotten one comes back only when used again; one KeepClosed would drop isn't added). Every mirror pass
+  looks, also one that copied nothing. One that may belong to an open session without an id (same agent and
+  folder, not older than it) holds the mark back instead of being marked seen. A removed server's sessions open as "Continue here"
   (`continueHere`: a local agent with the handover). Removing a server can forget its sessions here
   (`forgetHost`) and delete the copied conversations there (`deleteConversations`), each a checkbox.
   A removed server keeps its name (`AppSettings.formerHosts`, "Box (removed)", `serverName`) while
   anything listed is its (`dropUnusedFormerHosts`); its sidebar groups offer "Remove from This Mac…".
   Tests that let a server list files run it with `env -i HOME=<temp>`.
+- `corral` on servers: `~/.local/bin/corral` there links to corral-server (made with Corral's skill there),
+  which runs `CorralCLI` with `IO.host` against `ServerWire.controlPath` (`CORRAL_CONTROL` in its
+  sessions). The server relays each request to a subscribed app (`control`, `control-gone` when the
+  client leaves; answers as `controlReply`, `more` for events) and ends them when that app goes. The app
+  answers with `handleControl(from: host)`: `serverCommands` only, sessions resolved on that host only,
+  spawns forced there (no `--agent`: the caller's agent, since a server may have only that one); running ones in `hostControls`, dropped when the link drops or the host is removed.
+- Skills (Settings › Skills, `SkillsPane` → `SkillManager`): `SkillFolders` (Core, also the server's
+  `skills`/`skill-put`/`skill-set`/`skill-remove`) lists and changes each agent's skills folder; off moves
+  to `skills-off/<agent>/` in Corral's support folder there. Sources (`AppSettings.skillSources`,
+  `SkillSourceFetch`, Darwin): fetched into `skill-sources/<id>/`, checked on page open (hourly at most),
+  never updated on their own. Corral's own skill (`AgentSkill.markdown`) put on a server also links
+  `corral` there. Kit tests point the local skills at the fixture's skill home and run servers with `env -i HOME=`.
+  Changes run one at a time per skill and agent (`SkillManager.run`): later flips replace queued ones, puts
+  are never dropped, and a switch shows the last wish (`wanted`) until the next listing of that device.
+  Rows stay in name order and are rebuilt only when their shape changes (else switches update in place).
 - Closed sessions: kept all by default; Settings › General › Closed sessions to keep (`KeepClosed`:
   last N or last N days) forgets the rest like "Remove from List" (record and last-screen index entry;
   transcripts stay). Applied at launch, after each close and on a change (Settings asks when that forgets any).
@@ -400,7 +417,8 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   first sync sees names given earlier.
 - Device groups: once a server is saved (`Workspace.devices`: this Mac, saved servers, removed ones still
   holding open items) the sidebar's top level is one header per device (`.device`), and Closed splits the
-  same way (`.closedDevice`), also with no server left while a removed one's closed sessions remain. The tree stays one list; `displayTree` orders it by device, and drops map group
+  same way (`.closedDevice`), also with no server left while a removed one's closed sessions remain. Closed
+  lists `closedLimit` (200) per device, newest first; headers count all (search reaches the rest). The tree stays one list; `displayTree` orders it by device, and drops map group
   indexes to tree indexes (`treeIndex`/`groupIndex`). A folder's device is its `host`: `move`, `addSession`
   and `reopen` never put an item in another device's folder, and `keepDevicesApart` moves strays to the top
   level (`adopt` at launch: a Mac folder holding only one server's sessions becomes that server's). Folded

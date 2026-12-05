@@ -859,13 +859,23 @@ extension SessionManager {
             if let host, !self.workspace.settings.hosts.contains(where: { $0.id == host }) { return }
             let quiet = Date().addingTimeInterval(-self.foundQuiet)
             let known = Set(self.workspace.sessions.values.compactMap(\.searchKey))
-            let unnamed = Set(self.workspace.sessions.values.filter { $0.closedAt == nil && $0.agentSessionId == nil && $0.host == host }
-                .map { "\($0.agent.rawValue) \($0.agentCwd ?? $0.cwd)" })
-            var found: [SessionRecord] = [], waiting: [Double] = []
-            for (hit, _) in rows where !known.contains(hit.key) && !hit.sessionId.isEmpty
-                && !unnamed.contains("\(hit.agent.rawValue) \(hit.cwd)") {
+            // Open sessions without an id, by agent and folder: when the first started (older conversations
+            // can't be theirs).
+            var unnamed: [String: Date] = [:]
+            for r in self.workspace.sessions.values where r.closedAt == nil && r.agentSessionId == nil && r.host == host {
+                let k = "\(r.agent.rawValue) \(r.agentCwd ?? r.cwd)"
+                unnamed[k] = min(unnamed[k] ?? r.createdAt, r.createdAt)
+            }
+            var found: [SessionRecord] = [], waiting: [Double] = [], blocked: [Double] = []
+            for (hit, at) in rows where !known.contains(hit.key) && !hit.sessionId.isEmpty {
                 let last = hit.updated ?? quiet
                 guard last <= quiet else { continue }
+                // Maybe that session's: looked at again on the next look (connect, activation, a hook), not
+                // marked seen, or it would never come.
+                if let since = unnamed["\(hit.agent.rawValue) \(hit.cwd)"], (hit.created ?? last) > since.addingTimeInterval(-60) {
+                    blocked.append(at)
+                    continue
+                }
                 var r = SessionRecord(cwd: hit.cwd, agent: hit.agent, title: hit.title == "Untitled" ? "" : hit.title,
                                       agentSessionId: hit.sessionId, now: hit.created ?? last)
                 r.agentRunning = false
@@ -873,11 +883,12 @@ extension SessionManager {
                 r.host = host
                 r.lastActiveAt = last
                 r.closedAt = last
+                guard self.workspace.wouldKeep(closedAt: last, self.workspace.settings.keepClosed) else { continue }
                 found.append(r)
             }
             for (hit, at) in rows where (hit.updated ?? .distantPast) > quiet && !known.contains(hit.key) { waiting.append(at) }
             // Up to the first one still waiting: it's looked at again once quiet.
-            let mark = waiting.min().map { $0 - 0.001 } ?? rows.map(\.indexed).max() ?? 0
+            let mark = (waiting + blocked).min().map { $0 - 0.001 } ?? rows.map(\.indexed).max() ?? 0
             self.workspace.foundUntil[key] = Date(timeIntervalSince1970: mark)
             if !waiting.isEmpty, self.foundRecheck.insert(key).inserted {
                 DispatchQueue.main.asyncAfter(deadline: .now() + self.foundQuiet + 1) { [weak self] in

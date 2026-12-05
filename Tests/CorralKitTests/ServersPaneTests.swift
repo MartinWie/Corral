@@ -254,3 +254,18 @@ struct ServersPaneTests {
         #expect(w.servers.rows[id]?.row.caption == "me@box · Not connected.")
     }
 }
+
+extension ServersPaneTests {
+    /// Switching how ssh signs in never grows the form past what the alert laid out.
+    @Test func hostFormKeepsItsSize() {
+        let form = HostForm(host: RemoteHost(name: "box", target: "box"), keys: ["/k/id_ed25519"], hasPassword: false)
+        let size = form.view.frame.size
+        for auth in [HostForm.Auth.key, .password, .ssh, .key] {
+            form.auth.selectItem(at: auth.rawValue)
+            form.authChosen(form.auth)
+            form.view.layoutSubtreeIfNeeded()
+            #expect(form.view.frame.size == size)
+            #expect(form.view.subviews.allSatisfy { $0.frame.minY >= -0.5 && $0.frame.maxY <= size.height + 0.5 }, "\(auth)")
+        }
+    }
+}

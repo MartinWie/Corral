@@ -263,6 +263,28 @@ struct SidebarTests {
 
     /// With a server saved, the list groups by device (open and closed), and a drag never takes a session
     /// to another device's group or folder.
+    /// Closed is capped per device: many on this Mac never push a server's out, and headers count them all.
+    @Test func closedCapIsPerDevice() {
+        let f = Fixture(start: true) { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
+        let s = SidebarViewController(manager: f.manager)
+        _ = s.view
+        defer { f.cleanup() }
+        let host = RemoteHost(name: "Box", target: "box")
+        f.manager.setHosts([host])
+        f.manager.newSession(agent: .claude, cwd: "/srv", folder: .some(nil), host: host.id)
+        let remote = f.selected!
+        f.manager.close(remote)
+        for _ in 0..<(SidebarViewController.closedLimit + 3) {
+            f.manager.newSession(agent: .claude, cwd: f.dir.path, folder: .some(nil))
+            f.manager.close(f.selected!)
+        }
+        s.reload()
+        #expect(s.node(.closedDevice(nil)).children.count == SidebarViewController.closedLimit)
+        #expect(s.node(.closedDevice(host.id)).children.map(\.kind) == [.closed(remote)])
+        let header = s.outlineView(s.outline, viewFor: nil, item: s.node(.closedDevice(nil))) as? SectionHeaderView
+        #expect(header?.countLabel.stringValue == "\(SidebarViewController.closedLimit + 3)")
+    }
+
     @Test func devicesGroupTheList() {
         let f = Fixture(start: true) { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
         let s = SidebarViewController(manager: f.manager)

@@ -283,6 +283,7 @@ final class SessionManager: TerminalActionHandler {
         h.onState = { [weak self] host, state in
             guard let self else { return }
             self.emit(.hosts)
+            if case .connected = state {} else { self.dropHostControls(host) }
             if case .connected = state {
                 // A new connection may attach what failed before.
                 self.hostGaveUp = self.hostGaveUp.filter { self.workspace.sessions[$0].map { $0.host != host } ?? false }
@@ -292,6 +293,7 @@ final class SessionManager: TerminalActionHandler {
                 if let sel = self.workspace.selected, self.workspace.sessions[sel]?.host == host { self.offerServerUpdate(host) }
             }
         }
+        h.onPush = { [weak self] host, message in self?.hostControl(host, message) }
         h.onHook = { [weak self] host, message, held in
             guard let self else { return }
             // Its conversations changed there.
@@ -316,6 +318,8 @@ final class SessionManager: TerminalActionHandler {
     /// Agents running when Corral restarted their host's server: its shutdown can look like the agent
     /// exiting, so recovery resumes them anyway. Emptied by recovery and close.
     var restartedAgents: Set<UUID> = []
+    /// `corral` commands from a host still running (`wait`, `events`): ended when its link drops.
+    var hostControls: [UUID: [Int: () -> Void]] = [:]
     /// Hosts with a hook-triggered `syncHostSessions` waiting for its answer.
     var hostSyncing: Set<UUID> = []
     /// Conversations active this recently aren't added to Closed yet (`addFoundConversations`).
@@ -431,6 +435,7 @@ final class SessionManager: TerminalActionHandler {
             if let host = workspace.sessions[id]?.host { hosts.request(host, ["t": "close", "session": id.uuidString]) { _ in } }
         }
         for (id, f) in workspace.folders where f.host.map({ !kept.contains($0) }) == true { workspace.folders[id]?.host = nil }
+        for h in hostControls.keys where !kept.contains(h) { dropHostControls(h) }
         for agent in AgentKind.allCases {
             var d = workspace.defaults(for: agent)
             guard let h = d.host, !kept.contains(h) else { continue }
@@ -484,6 +489,22 @@ final class SessionManager: TerminalActionHandler {
         workspace.sessions[id]?.unreported = state
         scheduleSave()
     }
+
+    func setSkillSources(_ list: [SkillSource]) {
+        guard workspace.settings.skillSources != list else { return }
+        workspace.settings.skillSources = list
+        scheduleSave()
+    }
+
+    /// Settings › Skills: skills here (under the skill home; none without one) and on servers.
+    lazy var skills: SkillManager = {
+        let support = env.store.url.deletingLastPathComponent()
+        let local = env.skillHome.map {
+            SkillFolders(home: $0.path, claude: env.integrationPaths.claudeSettings.deletingLastPathComponent().path,
+                         off: support.appendingPathComponent("skills-off").path)
+        }
+        return SkillManager(manager: self, local: local, cacheDir: support.appendingPathComponent("skill-sources"))
+    }()
 
     func setControlAll(_ on: Bool) {
         guard workspace.settings.controlAll != on else { return }

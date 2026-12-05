@@ -72,6 +72,21 @@ import Testing
         #expect(f.terminal(plain)?.launch.agentInput?.contains("--model") == false)
     }
 
+    /// No agent named: the caller's own, else Claude.
+    @Test func spawnDefaultsToTheCallersAgent() throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        f.manager.setControl(true)
+        let pi = f.manager.newSession(agent: .pi, cwd: f.dir.path)
+        let shell = f.manager.newSession(agent: .shell, cwd: f.dir.path)
+        for (caller, agent) in [(pi, AgentKind.pi), (shell, .claude)] {
+            let answer = ask(f, ["cmd": "spawn", "cwd": f.dir.path, "caller": caller.uuidString])
+            let raw = (answer["session"] as? [String: Any])?["id"] as? String ?? ""
+            let child = try #require(UUID(uuidString: raw), "\(answer)")
+            #expect(f.manager.workspace.sessions[child]?.agent == agent)
+        }
+    }
+
     @Test func spawnRefusesWhatCannotStart() throws {
         let f = Fixture { $0.agentInstalled = { agent, _ in agent != .pi } }
         defer { f.cleanup() }

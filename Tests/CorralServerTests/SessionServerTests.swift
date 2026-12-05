@@ -397,6 +397,57 @@ struct SessionServerTests {
         #expect(!requeued.isEmpty && requeued.last?.contains("Big19") == true)
     }
 
+    /// `corral` here goes to the subscribed app and its answers back (several for events); a client
+    /// that leaves is reported to the app, an app that leaves ends what it had; no app: says so.
+    @Test func corralRequestsReachTheApp() throws {
+        let path = NSTemporaryDirectory() + "cs-\(UInt32.random(in: 0...UInt32.max)).sock"
+        let control = ServerWire.controlPath(forSocket: path)
+        let s = SessionServer(path: path, controlPath: control)
+        try s.start()
+        defer { s.stop() }
+        func ask(_ request: [String: Any], timeout: TimeInterval = 5) -> [String: Any]? {
+            if case .success(let answer) = ControlClient.request(request, path: control, timeout: timeout) { return answer }
+            return nil
+        }
+        #expect((ask(["cmd": "list"])?["error"] as? String)?.hasPrefix("Corral isn't connected to this machine") == true)
+
+        var app: TestClient! = try TestClient(path: s.path)
+        _ = app.waitReply(app.request(["t": "subscribe"]))
+        let answered = Locked<[String: Any]?>(nil)
+        DispatchQueue.global().async { let a = ask(["cmd": "list", "caller": "x"]); answered.withLock { $0 = a } }
+        #expect(app.until { _ in app.pushed("control").count == 1 })
+        let first = try #require(app.pushed("control").first)
+        #expect((first["request"] as? [String: Any])?["cmd"] as? String == "list")
+        let n = try #require(first["control"] as? Int)
+        app.send(ServerWire.json(["t": "controlReply", "control": n, "reply": ["ok": true, "sessions": []]]))
+        let deadline = Date().addingTimeInterval(5)
+        while answered.withLock({ $0 }) == nil, Date() < deadline { usleep(20_000) }
+        #expect(answered.withLock { $0 }?["ok"] as? Bool == true)
+
+        // Events: several lines, then the client goes and the app hears of it.
+        let lines = Locked<[[String: Any]]>([])
+        DispatchQueue.global().async {
+            _ = ControlClient.stream(["cmd": "events"], path: control) { line in
+                lines.withLock { $0.append(line); return $0.count < 2 }
+            }
+        }
+        #expect(app.until { _ in app.pushed("control").count == 2 })
+        let events = try #require(app.pushed("control").last?["control"] as? Int)
+        app.send(ServerWire.json(["t": "controlReply", "control": events, "reply": ["ok": true], "more": true]))
+        app.send(ServerWire.json(["t": "controlReply", "control": events, "reply": ["event": "done"], "more": true]))
+        #expect(app.until { _ in app.pushed("control-gone").first?["control"] as? Int == events })
+        #expect(lines.withLock { $0.count } == 2 && s.sync { s.pendingControls } == 0)
+
+        // The app goes: what it had ends.
+        let ended = Locked<[String: Any]?>(nil)
+        DispatchQueue.global().async { let a = ask(["cmd": "wait"], timeout: 10); ended.withLock { $0 = a } }
+        #expect(app.until { _ in app.pushed("control").count == 3 })
+        app = nil
+        let deadline2 = Date().addingTimeInterval(5)
+        while ended.withLock({ $0 }) == nil, Date() < deadline2 { usleep(20_000) }
+        #expect(ended.withLock { $0 }?["error"] as? String == "Corral disconnected from this machine.")
+    }
+
     /// The app's subscription doesn't keep an empty server: it quits, the app reconnects to the next.
     @Test func aSubscribedAppDoesntKeepTheServer() throws {
         let path = NSTemporaryDirectory() + "cs-\(UInt32.random(in: 0...UInt32.max)).sock"

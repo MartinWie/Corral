@@ -16,6 +16,10 @@ final class ControlState {
             case ids(Set<UUID>)
             /// The sessions started from this one.
             case children(UUID)
+            /// Every session on this server (asked from there).
+            case host(UUID)
+            /// Started from this one and on that server (asked from there).
+            case hostChildren(UUID, UUID)
         }
 
         let scope: Scope
@@ -245,7 +249,7 @@ extension SessionManager {
         for s in control.subscribers where s.scope.map({ inScope($0, id) }) ?? true { s.push(event) }
     }
 
-    private func subscribe(_ request: [String: Any], caller: UUID?, push: (([String: Any]) -> Void)?,
+    private func subscribe(_ request: [String: Any], caller: UUID?, origin: UUID?, push: (([String: Any]) -> Void)?,
                            reply: @escaping ([String: Any]) -> Void) -> (() -> Void)? {
         guard let push else {
             reply(["ok": false, "error": "Events need a connection that stays open."])
@@ -255,7 +259,7 @@ extension SessionManager {
         if let raw = request["ids"] as? [String], !raw.isEmpty {
             var ids = Set<UUID>()
             for r in raw {
-                guard case .success(let id) = resolveSession(r) else {
+                guard case .success(let id) = resolveSession(r, on: origin) else {
                     reply(["ok": false, "error": "No open session with id \(r)."])
                     return nil
                 }
@@ -267,7 +271,9 @@ extension SessionManager {
                 reply(["ok": false, "error": "--mine works inside a Corral session."])
                 return nil
             }
-            scope = .children(caller)
+            scope = origin.map { .hostChildren(caller, $0) } ?? .children(caller)
+        } else if let origin {
+            scope = .host(origin)
         }
         // Only changes from here on are announced.
         if control.subscribers.isEmpty { for id in live.keys { control.announced[id] = controlState(id) } }
@@ -348,6 +354,8 @@ extension SessionManager {
         switch scope {
         case .ids(let ids): return ids.contains(id)
         case .children(let parent): return workspace.sessions[id]?.parent == parent
+        case .host(let host): return workspace.sessions[id]?.host == host
+        case .hostChildren(let parent, let host): return workspace.sessions[id]?.parent == parent && workspace.sessions[id]?.host == host
         }
     }
 
@@ -376,19 +384,29 @@ extension SessionManager {
     /// Answers through `reply`, at once or (wait) later. Returns what to run when the client leaves
     /// before it was answered.
     @discardableResult
-    func handleControl(_ request: [String: Any], push: (([String: Any]) -> Void)? = nil,
+    /// `origin`: a `corral` on that server asked (relayed by its server): it sees and steers only that
+    /// server's sessions, and what it starts runs there.
+    func handleControl(_ request: [String: Any], from origin: UUID? = nil, push: (([String: Any]) -> Void)? = nil,
                        reply: @escaping ([String: Any]) -> Void) -> (() -> Void)? {
         func fail(_ message: String) -> (() -> Void)? {
             reply(["ok": false, "error": message])
             return nil
         }
         guard workspace.settings.control else { return fail(Self.controlOff) }
-        let caller = (request["caller"] as? String).flatMap(UUID.init(uuidString:)).flatMap { live[$0] != nil ? $0 : nil }
+        let caller = (request["caller"] as? String).flatMap(UUID.init(uuidString:)).flatMap {
+            live[$0] != nil && (origin == nil || workspace.sessions[$0]?.host == origin) ? $0 : nil
+        }
         let command = request["cmd"] as? String ?? ""
+        var originHost: RemoteHost?
+        if let origin {
+            guard let h = workspace.settings.hosts.first(where: { $0.id == origin }) else { return fail("This server was removed from Corral.") }
+            guard Self.serverCommands.contains(command) else { return fail("corral \(command) works on the Mac, not on a server.") }
+            originHost = h
+        }
 
         var target: UUID?
         if let raw = request["id"] as? String {
-            switch resolveSession(raw) {
+            switch resolveSession(raw, on: origin) {
             case .success(let id): target = id
             case .failure(let error): return fail(error.message)
             }
@@ -396,7 +414,9 @@ extension SessionManager {
 
         switch command {
         case "spawn":
-            guard let agent = (request["agent"] as? String).flatMap(AgentKind.init(rawValue:)), agent != .shell else {
+            let callerAgent = caller.flatMap { workspace.sessions[$0]?.agent }.flatMap { $0 == .shell ? nil : $0 }
+            guard let agent = (request["agent"] as? String).flatMap(AgentKind.init(rawValue:)) ?? (request["agent"] == nil ? callerAgent ?? .claude : nil),
+                  agent != .shell else {
                 return fail("Unknown agent. Use claude, opencode or pi.")
             }
             let extra = request["extra"] as? [String] ?? []
@@ -410,7 +430,11 @@ extension SessionManager {
                 return fail("The prompt is too long for a command line. Put it in a file and tell the session to read it.")
             }
             var host: RemoteHost?
-            if let raw = request["host"] as? String {
+            if let originHost {
+                // Only its own name: a server learns nothing of the others.
+                if let raw = request["host"] as? String, !Self.names(originHost, raw) { return fail("From a server, sessions start on that server.") }
+                host = originHost
+            } else if let raw = request["host"] as? String {
                 switch resolveHost(raw) {
                 case .success(let h): host = h
                 case .failure(let error): return fail(error.message)
@@ -453,7 +477,8 @@ extension SessionManager {
                         return refuse("--trust works only in a folder you have a session open in yourself.")
                     }
                 }
-                let folder = folderPath.flatMap { self.resolveFolder($0, create: true, for: caller) } ?? self.spawnFolder(for: caller)
+                let folder = folderPath.flatMap { self.resolveFolder($0, create: true, for: caller, server: origin) }
+                    ?? self.spawnFolder(for: caller, server: origin)
                 var note: String?
                 if host == nil, !self.integrations.installed(agent) {
                     note = "\(agent.displayName)'s status hooks aren't installed, so Corral can't tell when this session needs "
@@ -463,7 +488,7 @@ extension SessionManager {
                 let id = self.newSession(agent: agent, cwd: dir, folder: folder,
                                          model: self.workspace.settings.model(for: agent, named: named),
                                          prompt: prompt, extra: extra, parent: caller, name: request["name"] as? String,
-                                         spawned: true, select: request["focus"] as? Bool == true,
+                                         spawned: true, select: origin == nil && request["focus"] as? Bool == true,
                                          host: .some(host?.id))
                 self.controlPublish(id)
                 if request["trust"] as? Bool == true { self.control.trusted.insert(id) }
@@ -491,7 +516,10 @@ extension SessionManager {
             let mine = request["mine"] as? Bool == true
             if mine, caller == nil { return fail("--mine works inside a Corral session.") }
             var on: UUID?
-            if let raw = request["host"] as? String {
+            if let originHost {
+                if let raw = request["host"] as? String, !Self.names(originHost, raw) { return fail("From a server, corral lists that server's sessions.") }
+                on = originHost.id
+            } else if let raw = request["host"] as? String {
                 switch resolveHost(raw) {
                 case .success(let h): on = h.id
                 case .failure(let error): return fail(error.message)
@@ -507,7 +535,7 @@ extension SessionManager {
             guard let target else { return fail("Which session?") }
             reply(controlReport(target))
         case "wait":
-            return wait(request, caller: caller, reply: reply)
+            return wait(request, caller: caller, origin: origin, reply: reply)
         case "approve", "deny":
             guard let target, live[target] != nil else { return fail("Which session?") }
             guard target != caller else { return fail("A session can't answer its own prompt.") }
@@ -550,7 +578,7 @@ extension SessionManager {
         case "folder":
             return folderRequest(request, reply: reply)
         case "events":
-            return subscribe(request, caller: caller, push: push, reply: reply)
+            return subscribe(request, caller: caller, origin: origin, push: push, reply: reply)
         case "report":
             guard let caller else { return fail("corral report works inside a session Corral started.") }
             guard let text = request["text"] as? String, !text.isEmpty else { return fail("Nothing to report.") }
@@ -584,6 +612,44 @@ extension SessionManager {
         return nil
     }
 
+    /// What a `corral` on a server may ask: its own sessions only (no folders, hosts, stats or debug).
+    static let serverCommands: Set<String> = ["spawn", "list", "status", "wait", "approve", "deny", "send", "output",
+                                              "events", "report", "close"]
+
+    static func names(_ host: RemoteHost, _ raw: String) -> Bool {
+        host.name.caseInsensitiveCompare(raw) == .orderedSame || host.target == raw
+    }
+
+    /// A `corral` request relayed by `host`'s server; answers go back the same way.
+    func hostControl(_ host: UUID, _ message: [String: Any]) {
+        guard let n = message["control"] as? Int else { return }
+        switch message["t"] as? String {
+        case "control":
+            let request = message["request"] as? [String: Any] ?? [:]
+            // A restarted server numbers from 1 again: what had the number ends.
+            hostControls[host]?.removeValue(forKey: n)?()
+            var answered = false
+            let cancel = handleControl(request, from: host, push: { [weak self] in
+                self?.hosts.post(host, ["t": "controlReply", "control": n, "reply": $0, "more": true])
+            }) { [weak self] answer in
+                answered = true
+                self?.hostControls[host]?[n] = nil
+                if self?.hostControls[host]?.isEmpty == true { self?.hostControls[host] = nil }
+                self?.hosts.post(host, ["t": "controlReply", "control": n, "reply": answer])
+            }
+            if let cancel, !answered { hostControls[host, default: [:]][n] = cancel }
+        case "control-gone":
+            hostControls[host]?.removeValue(forKey: n)?()
+            if hostControls[host]?.isEmpty == true { hostControls[host] = nil }
+        default: break
+        }
+    }
+
+    /// The link to `host` dropped: its server already ended those commands.
+    func dropHostControls(_ host: UUID) {
+        hostControls.removeValue(forKey: host)?.values.forEach { $0() }
+    }
+
     // MARK: Folders
 
     /// "Monitoring/Disk": the folder's names from the top.
@@ -601,33 +667,37 @@ extension SessionManager {
 
     /// Where a spawn without `--folder` goes, so started sessions are always grouped: a folder of the
     /// caller's own, right below it (reused while it exists), or "Automated" for scripts.
-    func spawnFolder(for caller: UUID?) -> UUID {
+    /// `server`: asked from that server, whose scripts get its own "Automated".
+    func spawnFolder(for caller: UUID?, server: UUID? = nil) -> UUID {
         guard let caller, workspace.contains(caller), let record = workspace.sessions[caller] else {
-            return resolveFolder(Self.scriptFolder, create: true)!
+            return resolveFolder(Self.scriptFolder, create: true, server: server)!
         }
         if let own = workspace.folders.values.first(where: { $0.owner == caller && $0.named != true && workspace.contains($0.id) }) {
             return own.id
         }
         let parent = workspace.parent(of: caller) ?? nil
         let index = workspace.children(of: parent).firstIndex { $0.id == caller }.map { $0 + 1 }
-        return newFolder(name: "\(record.displayTitle) · agents", in: parent, at: index, auto: true, owner: caller)
+        // On the caller's device, like the caller.
+        return newFolder(name: "\(record.displayTitle) · agents", in: parent, at: index, auto: true, owner: caller, host: record.host)
     }
 
     /// The folder at `path` (names separated by "/", matched without case), made on the way with
     /// `create`. Nil when there is none, or for an empty path (the top level). A top-level folder made
     /// for a session's request goes right below that session and is its own, like `spawnFolder`'s.
-    func resolveFolder(_ path: String, create: Bool, for caller: UUID? = nil) -> UUID? {
+    /// `server`: asked from that server: only its folders, and new ones are its.
+    func resolveFolder(_ path: String, create: Bool, for caller: UUID? = nil, server: UUID? = nil) -> UUID? {
         var parent: UUID?
         for name in path.split(separator: "/").map({ $0.trimmingCharacters(in: .whitespaces) }) where !name.isEmpty {
             let existing = workspace.children(of: parent).first {
                 $0.isFolder && workspace.folders[$0.id]?.name.caseInsensitiveCompare(name) == .orderedSame
+                    && (server == nil || workspace.folders[$0.id]?.host == server)
             }
             if let existing {
                 parent = existing.id
             } else if create {
                 let below = parent == nil ? caller.flatMap(slotBelow) : nil
                 parent = newFolder(name: name, in: parent, at: below, auto: true, owner: below == nil ? nil : caller,
-                                   named: below != nil)
+                                   named: below != nil, host: server)
             } else {
                 return nil
             }
@@ -788,20 +858,23 @@ extension SessionManager {
     }
 
     /// An open session by id or unique id prefix.
-    func resolveSession(_ raw: String) -> Result<UUID, ControlError> {
+    /// `on`: asked from that server, which sees only its own sessions.
+    func resolveSession(_ raw: String, on origin: UUID? = nil) -> Result<UUID, ControlError> {
         let wanted = raw.lowercased()
-        let matches = workspace.openSessionsInOrder.filter { $0.uuidString.lowercased().hasPrefix(wanted) }
+        let matches = workspace.openSessionsInOrder.filter {
+            $0.uuidString.lowercased().hasPrefix(wanted) && (origin == nil || workspace.sessions[$0]?.host == origin)
+        }
         guard !wanted.isEmpty, let id = matches.first else { return .failure(.init(message: "No open session with id \(raw).")) }
         guard matches.count == 1 else { return .failure(.init(message: "\(raw) matches \(matches.count) sessions: use more of the id.")) }
         return .success(id)
     }
 
-    private func wait(_ request: [String: Any], caller: UUID?, reply: @escaping ([String: Any]) -> Void) -> (() -> Void)? {
+    private func wait(_ request: [String: Any], caller: UUID?, origin: UUID?, reply: @escaping ([String: Any]) -> Void) -> (() -> Void)? {
         let scope: ControlState.Waiter.Scope
         if let raw = request["ids"] as? [String], !raw.isEmpty {
             var ids = Set<UUID>()
             for r in raw {
-                switch resolveSession(r) {
+                switch resolveSession(r, on: origin) {
                 case .success(let id): ids.insert(id)
                 case .failure(let error):
                     reply(["ok": false, "error": error.message])
@@ -810,7 +883,7 @@ extension SessionManager {
             }
             scope = .ids(ids)
         } else if let caller {
-            scope = .children(caller)
+            scope = origin.map { .hostChildren(caller, $0) } ?? .children(caller)
         } else {
             reply(["ok": false, "error": "Which sessions? Outside a Corral session, name the ids to wait for."])
             return nil

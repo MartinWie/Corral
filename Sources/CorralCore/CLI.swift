@@ -127,7 +127,8 @@ public enum CorralCLI {
 
         switch command {
         case "spawn":
-            request["agent"] = values["agent"] ?? "claude"
+            // None given: the app uses the caller's agent (a server may only have that one).
+            if let agent = values["agent"] { request["agent"] = agent }
             if let model = values["model"] { request["model"] = model }
             if let host = values["host"] {
                 // A path on the host: only an absolute one or one from its home means anything there.
@@ -357,8 +358,22 @@ public enum CorralCLI {
         }
         public var sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
         public var installSkill: (String?) throws -> String = { try AgentSkill.install(named: $0).path }
+        /// Set for a host's `corral` (no app here to start): what to say when nothing answers.
+        public var unreachable: String?
 
         public init() {}
+
+        /// A host's `corral`: asks its server's control socket, which relays to the app connected to it.
+        public static func host(control path: String) -> IO {
+            var io = IO()
+            io.request = { ControlClient.request($0, path: path, timeout: $1) }
+            io.stream = { ControlClient.stream($0, path: path, each: $1) }
+            io.launchApp = { false }
+            io.appRunning = { false }
+            io.controlOn = { true }
+            io.unreachable = "corral: Corral's server isn't running here. It starts with the first session Corral opens on this machine."
+            return io
+        }
     }
 
     /// How long a freshly started app gets to open its socket.
@@ -446,6 +461,10 @@ public enum CorralCLI {
             }
         }
         var failure = run()
+        if failure == .notRunning, let message = io.unreachable {
+            io.err(message)
+            return 1
+        }
         if failure == .notRunning, io.appRunning() {
             io.err(notReachable(io))
             return 1
@@ -472,6 +491,10 @@ public enum CorralCLI {
     /// Asks the app, starting it first when it isn't running.
     private static func ask(_ request: [String: Any], timeout: TimeInterval?, io: IO) -> [String: Any]? {
         var result = io.request(request, timeout)
+        if result == .failure(.notRunning), let message = io.unreachable {
+            io.err(message)
+            return nil
+        }
         if result == .failure(.notRunning), io.appRunning() {
             io.err(notReachable(io))
             return nil
@@ -501,7 +524,7 @@ public enum CorralCLI {
     /// Claude Code then takes each new session for a child of that one and keeps no transcript for it.
     public static func agentSessionVariables(in env: [String: String]) -> [String] {
         let exact: Set<String> = ["CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "OPENCODE", sessionVariable,
-                                  "CORRAL_SURFACE_ID", "CORRAL_HOOK", "CORRAL_SOCKET"]
+                                  "CORRAL_SURFACE_ID", "CORRAL_HOOK", "CORRAL_SOCKET", "CORRAL_CONTROL"]
         let prefixes = ["CLAUDE_CODE_SESSION", "CLAUDE_CODE_CHILD", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH",
                         "CLAUDE_CODE_MESSAGING", "CLAUDE_CODE_SSE"]
         return env.keys.filter { key in exact.contains(key) || prefixes.contains { key.hasPrefix($0) } }.sorted()

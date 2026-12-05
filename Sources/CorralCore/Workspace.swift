@@ -157,6 +157,19 @@ public struct Workspace: Codable, Equatable, Sendable {
         }
     }
 
+    /// Whether a session closed at `closedAt` would stay under `keep` (found conversations that wouldn't
+    /// are never added: forgotten at once, they'd come back on every look).
+    public func wouldKeep(closedAt: Date, _ keep: KeepClosed, now: Date = Date()) -> Bool {
+        switch keep {
+        case .all: return true
+        case .last(let n):
+            guard n > 0 else { return false }
+            guard closedOrder.count >= n, let nth = sessions[closedOrder[n - 1]]?.closedAt else { return true }
+            return closedAt > nth
+        case .days(let n): return closedAt >= now.addingTimeInterval(-Double(max(0, n)) * 86_400)
+        }
+    }
+
     /// The `limit` most recently closed sessions (O(limit)).
     public func recentlyClosed(limit: Int) -> [SessionRecord] {
         closedOrder.prefix(limit).compactMap { sessions[$0] }
@@ -506,6 +519,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var skippedServerBuilds: [String: Int] = [:]
     /// Names of removed servers whose sessions are still listed (host id → name).
     public var formerHosts: [String: String] = [:]
+    /// Settings › Skills › Sources.
+    public var skillSources: [SkillSource] = []
     /// Sidebar device groups folded away (`Workspace.deviceKey`).
     public var collapsedDevices: [String] = []
     /// Which closed sessions stay listed (and searchable by their last screen); the rest are forgotten.
@@ -519,7 +534,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.notifications = notifications
     }
 
-    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts }
+    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -540,6 +555,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         hosts = (try? c.decodeIfPresent([RemoteHost].self, forKey: .hosts)) ?? []
         skippedServerBuilds = (try? c.decodeIfPresent([String: Int].self, forKey: .skippedServerBuilds)) ?? [:]
         formerHosts = (try? c.decodeIfPresent([String: String].self, forKey: .formerHosts)) ?? [:]
+        skillSources = (try? c.decodeIfPresent([SkillSource].self, forKey: .skillSources)) ?? []
         collapsedDevices = (try? c.decodeIfPresent([String].self, forKey: .collapsedDevices)) ?? []
         keepClosed = (try? c.decodeIfPresent(KeepClosed.self, forKey: .keepClosed)) ?? .all
     }

@@ -32,7 +32,7 @@ public enum AgentSkill {
     static func file(in skills: URL) -> URL { skills.appendingPathComponent("\(name)/SKILL.md") }
 
     /// In the text, so another tool's skill of the same name is never taken for this one.
-    static let marker = "<!-- Written by the Corral app; reinstalled on updates. -->"
+    public static let marker = "<!-- Written by the Corral app; reinstalled on updates. -->"
 
     static func isOurs(_ file: URL) -> Bool {
         (try? String(contentsOf: file, encoding: .utf8))?.contains(marker) == true
@@ -111,11 +111,12 @@ public enum AgentSkill {
     $c report [--fail] "one-line result"   # when another session started you: once, before your final answer
     ```
 
-    - Spawn: the prompt must stand alone (goal, paths, what done looks like, what to report). Pick the cheapest tier that does the job, or name a model. `--trust` answers Claude's folder trust question with yes (only in a folder the user has their own session open in). `--prompt-file F`, `--agent opencode|pi`, `--focus`, agent arguments after `--`.
+    - Spawn: the prompt must stand alone (goal, paths, what done looks like, what to report). Pick the cheapest tier that does the job, or name a model. `--trust` answers Claude's folder trust question with yes (only in a folder the user has their own session open in). `--prompt-file F`, `--agent claude|opencode|pi` (default: your own agent), `--focus`, agent arguments after `--`.
     - Wait: without ids it watches what you started. Run it as a background command, handle the event, run it again; each event comes once. `--done` returns only at the end and leaves prompts to the user.
     - Events: `needs_permission` shows `request:` (tool and input); `needs_input` is a question (read it with `output ID --screen`); `done` has `result:` and the child's `report:`. From scripts `spawn --wait --done` blocks; exit status 0 done, 3 reported failed, 10 permission, 11 input, 12 error, 13 gone, 124 timeout. An `error` whose detail names a rate or usage limit isn't a failed task: the session stays open, Claude Code usually continues it itself at the reset; if it is still idle after the reset, `send ID "continue"`.
     - You may approve, type into and close only sessions you started. Approve what you would run yourself for the task you gave; deny or leave the rest for the user.
     - Without `--folder` what you start goes in a folder of yours below you; collapse what the user needn't see. Close sessions you are done with; don't spawn what you can do faster yourself.
+    - On a server Corral connects to, the same commands reach Corral on the user's Mac: you see and steer that server's sessions only, what you spawn runs there, and `--cwd` is a path there. `hosts`, `folder`, `stats` and `debug` work only on the Mac.
     """
 }
 
@@ -137,7 +138,9 @@ public enum CommandLineLink {
             let target = URL(fileURLWithPath: destination, relativeTo: link.deletingLastPathComponent()).resolvingSymlinksInPath()
             if target.path == executable.path { return true }
             let dangling = !fm.fileExists(atPath: target.path)
-            guard dangling || target.path.hasSuffix(".app/Contents/MacOS/\(executable.lastPathComponent)") else { return false }
+            // An app's, or on a host an install's server.
+            guard dangling || target.path.hasSuffix(".app/Contents/MacOS/\(executable.lastPathComponent)")
+                || target.path.hasSuffix("/corral/bin/corral-server") else { return false }
             try fm.removeItem(at: link)
         } else if fm.fileExists(atPath: link.path) {
             return false

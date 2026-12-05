@@ -160,6 +160,14 @@ public final class HostConnection: @unchecked Sendable {
         }
     }
 
+    /// `message` without a reply (dropped when not connected).
+    public func post(_ message: [String: Any]) {
+        queue.async { [weak self] in
+            guard let self, self.connected else { return }
+            self.send(ServerWire.json(message))
+        }
+    }
+
     // MARK: Connection
 
     private func connect() {

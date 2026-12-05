@@ -83,6 +83,12 @@ struct WorkspaceTests {
         #expect(ws.pastKeeping(.days(2), now: now) == [ids[2], ids[3]])
         #expect(ws.pastKeeping(.days(30), now: now).isEmpty)
         #expect(!ws.pastKeeping(.last(0), now: now).contains(ids[4]))
+        // A found one is added only where it would stay.
+        let older = now.addingTimeInterval(-5 * 86_400), newer = now.addingTimeInterval(-30)
+        #expect(ws.wouldKeep(closedAt: older, .all, now: now) && !ws.wouldKeep(closedAt: older, .days(2), now: now))
+        #expect(ws.wouldKeep(closedAt: newer, .days(2), now: now) && ws.wouldKeep(closedAt: newer, .last(2), now: now))
+        #expect(!ws.wouldKeep(closedAt: older, .last(2), now: now) && ws.wouldKeep(closedAt: older, .last(10), now: now))
+        #expect(!ws.wouldKeep(closedAt: newer, .last(0), now: now))
 
         // Saved with the settings; anything unreadable, and older state, keeps all.
         var settings = AppSettings()

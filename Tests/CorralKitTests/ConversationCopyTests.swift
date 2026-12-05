@@ -229,6 +229,12 @@ extension ConversationCopyTests {
         await waitUntil(timeout: 10) { !found(f, on: nil).isEmpty }
         try await Task.sleep(for: .milliseconds(300))
         #expect(found(f, on: nil).map(\.cwd) == ["/work"])
+        // That session gone, the next look takes it: it wasn't marked seen.
+        f.manager.close(try #require(f.selected))
+        f.manager.addFoundConversations(on: nil)
+        let busy = { found(f, on: nil).filter { $0.cwd == "/busy" && $0.agentSessionId != nil } }
+        await waitUntil(timeout: 10) { !busy().isEmpty }
+        #expect(busy().count == 1)
     }
 }
 
