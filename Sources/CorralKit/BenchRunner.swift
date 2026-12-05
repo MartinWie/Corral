@@ -255,7 +255,8 @@ final class BenchRunner {
                         self.manager.index.search("zebrafish") { hits in
                             self.record("mirror_search", "ms", [Self.ms(since: t0)])
                             self.record("mirror_search_hits", "count", [Double(hits.count)])
-                            self.record("mirror_memory_delta", "MB", [Self.footprintMB() - memory0])
+                            // Memory freed meanwhile reads as none: negative values mean a failed measurement.
+                            self.record("mirror_memory_delta", "MB", [max(0, Self.footprintMB() - memory0)])
                             end()
                         }
                     }
