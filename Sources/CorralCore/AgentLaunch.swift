@@ -58,6 +58,62 @@ public enum AgentLaunch {
         return "\(shellQuote(shell)) -fc \(shellQuote(outerScript(input: input, shell: shell, agent: agent)))"
     }
 
+    /// Holds the command a typed launch runs: the text typed at the prompt is fixed and only names it,
+    /// so the command is never parsed with another shell's quoting, nor typed (control characters act
+    /// as keys there).
+    public static let inputVariable = "CORRAL_INPUT"
+
+    /// What to type at a non-zsh login shell's first prompt for `input` (POSIX-quoted), and the variables
+    /// that go with it. POSIX shells get the command itself (it shows, and lands in history) unless it holds
+    /// control characters, which would act as keys while typed.
+    /// Shells that parse `shellQuote`'s quoting (an allowlist: pwsh, xonsh or elvish would run part of a
+    /// prompt typed as is).
+    public static let posixShells: Set<String> = ["sh", "bash", "dash", "ksh", "mksh", "yash", "zsh"]
+    /// Shells `typedLine` knows how to hand `$CORRAL_INPUT` to sh in. Others get no typed line at all.
+    public static func typable(shell: String) -> Bool {
+        posixShells.contains(shell.pathLeaf) || ["fish", "csh", "tcsh", "nu"].contains(shell.pathLeaf)
+    }
+
+    /// What to type at a non-zsh login shell's first prompt for `input` (POSIX-quoted), and the variables
+    /// that go with it. POSIX shells get the command itself (it shows, and lands in history) when it is
+    /// printable ASCII (control characters act as keys, high bytes as Meta keys in some readlines).
+    public static func typed(input: String, shell: String) -> (line: String, env: [String: String]) {
+        if posixShells.contains(shell.pathLeaf), input.unicodeScalars.allSatisfy({ (0x20..<0x7F).contains($0.value) }) {
+            return (input, [:])
+        }
+        return (typedLine(shell: shell), [inputVariable: input])
+    }
+
+    /// What gets typed at a login shell's first prompt to run `$CORRAL_INPUT` (POSIX-quoted), then forget
+    /// it: POSIX shells eval it (aliases and functions still apply), fish, csh and nu hand it to sh.
+    public static func typedLine(shell: String) -> String {
+        let v = inputVariable
+        switch shell.pathLeaf {
+        case "fish": return "sh -c \"$\(v)\"; set -e \(v)"
+        case "csh", "tcsh": return "sh -c $\(v):q; unsetenv \(v)"
+        case "nu": return "sh -c $env.\(v); hide-env \(v)"
+        default: return "eval \"$\(v)\"; unset \(v)"
+        }
+    }
+
+    /// For a login shell `typable` refuses: the terminal runs this instead, `input` in sh, then the shell.
+    public static func viaSh(input: String, shell: String) -> String {
+        "/bin/sh -c \(shellQuote("\(input); exec \(shellQuote(shell)) -l"))"
+    }
+
+    /// On a host, run by sh there: the agent in its login shell (interactive; csh takes `-l` only alone,
+    /// so no login there), then that shell. Shells with other quoting rules (csh, fish, nu) get the
+    /// command through a variable and hand it to sh, never parsing it themselves.
+    public static func remoteCommand(input: String) -> String {
+        let q = shellQuote(input), v = inputVariable
+        return "\(v)=\(q); export \(v); s=${SHELL:-/bin/sh}; case ${s##*/} in "
+            + "csh|tcsh) \"$s\" -i -c 'sh -c $\(v):q' ;; "
+            + "fish) \"$s\" -lic 'sh -c \"$\(v)\"' ;; "
+            + "nu) \"$s\" -l -i -c 'sh -c $env.\(v)' ;; "
+            + "sh|bash|dash|ksh|mksh|yash|zsh) \"$s\" -lic \"$\(v)\" ;; "
+            + "*) sh -c \"$\(v)\" ;; esac; unset \(v); exec \"$s\" -l"
+    }
+
     /// The outer, non-interactive zsh (no rc files, Ghostty's environment untouched): runs the agent in
     /// an interactive login zsh, reports how that ended, then `exec`s the follow-up login shell.
     ///

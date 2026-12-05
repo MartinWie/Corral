@@ -56,9 +56,14 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   key in the login keychain made codesign prompt; no hardened runtime, as library validation would
   reject Sparkle without a team ID), else ad hoc. Sparkle's XPC services are removed (sandbox only).
 - Releases: `scripts/release.sh` (clean tree, HEAD pushed to main, new VERSION,
-  `release-notes/<version>.md`; checks the Sparkle key and notary credentials first): tests →
-  `bundle.sh --release` (notices check, `strip -S -x` since debug symbols hold absolute paths, dSYM
-  kept as `dist/Corral-<version>.dSYM`, leak scan before signing) → notarize + staple the app → zip
+  `release-notes/<version>.md`; checks the Sparkle key and notary credentials first):
+  `security-check.sh` (every `accept(` file checks `peerUID`, typed input only via `AgentLaunch.typed`,
+  no secrets interpolated into `Diag.log`, no credentials tracked) → `coverage.sh` (tests + 90% gate)
+  → `build-linux.sh --test` for aarch64 and x86_64 → `LiveHostTests` when `CORRAL_LIVE_HOST` is set
+  (else a warning) → `bundle.sh --release` (notices check, `strip -S -x` since debug symbols hold
+  absolute paths, dSYM kept as `dist/Corral-<version>.dSYM`, leak scan before signing) →
+  `security-check.sh <app>` (entitlements within `Corral.entitlements`, hardened runtime, prompt-only
+  https updates with our key, both Linux servers shipped) → perf gate → notarize + staple the app → zip
   via `ditto --noextattr` → DMG (app + Applications link, signed, notarized, stapled) → `sign_update
   --account corral` → `dist/appcast.xml` (one item; its plain-text description holds every
   `release-notes/*.md`, newest first, each under "Corral X.Y.Z") → `gh release create` with DMG, zip, appcast.
@@ -118,7 +123,11 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   until the output sits between terminal sequences (`SequenceTracker`), else the rest of a cut sequence
   would arrive after the reset as text. A client reading slower than its sessions print loses its live
   backlog past `maxBacklog`, never its connection: each session concerned gets a fresh snapshot at once
-  (a newer one replaces what is unsent of the last). `close` (one id or `sessions`) takes sessions out
+  (a newer one replaces what is unsent of the last). A client's queue has two lanes: control frames and
+  sessions with ≤ `urgentShare` unsent go ahead of flooding sessions' bulk output (`exited` uses
+  `send(_:after:)`, staying behind its session's output), so typing in one session stays fast while
+  another floods. PTY and socket reads take at most `ServerWire.readsPerWakeup` per wakeup (drains at
+  exit exempt, `drain: true`). `close` (one id or `sessions`) takes sessions out
   at once (`closing` until reaped), so undo-close can spawn the same id. Each server run has an
   `instance` (hello, list): the app keeps the one each session runs in (`serverInstanceOf`), and a
   session missing from another instance resumes; `ServerLauncher.ensureRunning` returns it only for the
@@ -134,7 +143,9 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   reach a reopened id), holds them while no app is subscribed (`maxHeldHooks`, newest kept) and
   forwards them to the app's `ServerSubscription` (one per server `instance`, reconnects when
   dropped), which feeds `handleHook`: status logic stays in the app, and a turn ending while Corral is
-  closed arrives at the next launch, marked held (no notifications for those). Quitting unsubscribes
+  closed arrives at the next launch, marked held (no notifications for those). A hook that has to ask
+  the server first (background shells, `holdForBackground`) queues the session's later hooks behind it
+  (`hooksWaiting`, matched by request token, each keeping its held flag; flushed at quit). Quitting unsubscribes
   first (a handshake: what the server sent before is handled inline, then saved; later hooks it
   holds), and hooks an app never read go back to the held ones. Attached sessions also keep working
   and needsInput across a restart when hooks drive them (`keptAttached`; a turn end held for
@@ -161,24 +172,31 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   re-attaches each session once for a snapshot). `HostInstaller` probes (`uname`, `bin/VERSION`) and
   installs into `RemoteHost.installDir` over the same ssh: bsdtar without owners, flags, ACLs or Mac
   metadata piped into a one-line `sh -c` script (csh and fish login shells) that unpacks beside the
-  install and swaps it in; hello reports the `build` it came with (`InstallManifest`). ssh runs with
+  install and swaps it in; hello reports the `build` it came with (`InstallManifest`). A host's server older than the bundled one (`HostManager.behind`) gets Update in Settings › Servers and one question per run when a session opens there (Skip This Version: `skippedServerBuilds`); Update installs, then restarts the server (`restartHostServer`: `quit`, its sessions end: agents resume, shells reopen; agents running at that moment resume even when the shutdown read as their exit, `restartedAgents`). A host pane ending never marks its session exited (`childExited`): an agent lost with a crashed server came back as a shell. Restart Server shows when an install landed without the restart (`awaitsRestart`). ssh runs with
   `ControlMaster=no`: a persisting master it started would hold the app's pipes open. `HostManager`
   (`SessionManager.hosts`) keeps one connection per `AppSettings.hosts` entry, relay sockets in
   `hosts/<8 hex>.sock` beside corral.sock (a new connection waits for the old one's `stop` callback);
-  wake and network changes retry and `verify` (a link with no bytes in 5 s is dropped). ssh gets the
+  wake and network changes retry and `verify` (a link with no bytes in 5 s is dropped). What runs on a host shows in the sidebar by itself (`syncHostSessions`: on connect, app activation and a hook from a session Corral doesn't list; no timer): unknown ones attach-only into a folder bound to the host, else the top of its device group, ones closed only here reopen attached without taking the selection, except panes that gave up recovering (until the host reconnects). Closes count as leaving until their reply (`HostManager.leaving`): a `list` answered before them still has the session. ssh gets the
   login shell's PATH and SSH_AUTH_SOCK (the cached one only while it's still a socket).
   `HostDiscovery` offers ~/.ssh/config hosts, Tailscale peers and the private keys in ~/.ssh. Settings ›
   Servers (`ServersPane`) adds and edits them (name, address, port, key: `RemoteHost.sshOptions`, `-i`
   with IdentitiesOnly; targets allowlisted, since Log In types `RemoteHost.loginCommand` into a shell
   session), installs after asking and retries; kit test fixtures set `hosts.connects = false` (no ssh, no
-  Tailscale). Linux hosts (aarch64 for now): `scripts/build-linux.sh [--test]` builds corral-server and
-  corral-hook in a Swift container (Docker, runtime linked in) into `dist/linux-<arch>` and runs
+  Tailscale). Linux hosts (aarch64, x86_64): `scripts/build-linux.sh [--test]` builds corral-server and
+  corral-hook in a Swift container (Docker, runtime linked in; the image pinned per platform by manifest
+  digest, run with `--pull=never`) into `dist/linux-<arch>` and runs
   CorralServerTests there; bundle.sh copies them to `Contents/Resources/linux-<arch>`, and
   `HostInstaller.Probe.platform` picks the build. Platform differences live in `Platform.swift` (`Sys`,
-  `Spawn`, `ExitWatch`: Linux has no process sources, so it polls 4×/s; no SO_NOSIGPIPE, so the process
+  `Spawn`, `ExitWatch`: Linux has no process sources, so a pidfd (raw syscall in the `CorralSys` C target,
+  any glibc), polling 4×/s only on kernels before 5.3; no SO_NOSIGPIPE, so the process
   ignores SIGPIPE; no CLOEXEC_DEFAULT, so spawns close fds past stdio). App-only CorralCore files are
   `#if canImport(Darwin)`. Ghostty's terminfo gets letter dirs (`x/` → `78/`) for Linux ncurses.
-  `LiveHostTests` (CORRAL_LIVE_HOST, CORRAL_LIVE_KEY) install on a real host and work a session there. Close a dispatch source's fd only via `SourceFD`. The app starts the server detached (`ServerLauncher`, setsid, reaped by an exit
+  `LiveHostTests` (CORRAL_LIVE_HOST, CORRAL_LIVE_KEY) install on a real host and work a session there,
+  in a sandboxed HOME (`RemoteHost.sandboxHome`: HOME and CORRAL_SUPPORT_DIR moved, XDG cleared; the
+  server takes its socket from the passwd home otherwise) and check the user's install and servers are
+  unchanged. Live tests never send `quit` or open a connection to the host's default socket: on
+  2026-12-04 one did and ended the user's server there. Bench-socket tests disconnect before stopping
+  their server (a connection restarts it). Close a dispatch source's fd only via `SourceFD`. The app starts the server detached (`ServerLauncher`, setsid, reaped by an exit
   source), once per run if it fails (`serverStartFailed`); it quits 60 s after its last session and
   client. Same-uid is the socket's trust boundary (as tmux). Panes (⌘D) stay in the app.
   Private spec: ~/Documents/Dev/corral-private/server-spec.md (phases: SSH servers, iOS).
@@ -194,7 +212,10 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   PATH or fallback dirs, or config folder; refreshed on app activation and when Settings opens). Hooks
   are offered by the stricter `agentPresent` (config folder: the agent has run here). New-session items
   stay in the menu, hidden and disabled (`MainWindowController.validateMenuItem`); `ShortcutStore.register`
-  runs before they are hidden, so Settings › Shortcuts lists them greyed out.
+  runs before they are hidden, so Settings › Shortcuts lists them greyed out. With a server saved every agent is offered
+  (`offeredAgents`: it may run there). A new-session item starts where `AgentDefaults.host`/`askWhere` say
+  (Settings › Shortcuts, beside each one): this Mac, a server, or New Session… (`LaunchPickerController`,
+  agents × places, typed filter) narrowed to that agent; an agent only on servers asks too.
 - Claude session ids: new Claude sessions run `claude --session-id <uuid>` and save it at once, so they
   resume without hooks. Restoring or reopening one whose conversation was never written starts fresh
   under the same id (`relaunch`). At start the index opens before restoring, and id-less Claude records
@@ -204,7 +225,7 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
 - Background commands: a Claude turn end (Stop, or the idle notice) while the agent process still has
   children started from Claude's shell snapshot (`ProcessInspector.claudeBackgroundShells`: the Bash tool's
   background commands; foreground ones end before the turn) is held: the session reads working
-  ("Background command"), nothing is announced, the exits are watched with kqueue (`ProcessExitWatch`, no
+  ("Background command"), nothing is announced, the exits are watched with kqueue (`ExitWatch`, no
   polling). Any other hook ends the hold; when the commands are gone and Claude stays quiet for
   `backgroundGrace` the held end applies.
   A session attached to a Claude background job (`bgJobId`) runs its scripts in Claude's daemon, out
@@ -225,6 +246,8 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   lost hook or control socket when Corral becomes active. The bench runs with no control path or
   skill home: it once took the running app's `control.sock`, and the CLI then claimed control was off.
   The CLI tells "off" from "on but unreachable" by reading `settings.control` in state.json.
+- Home folder: read `HOME` first. macOS's `homeDirectoryForCurrentUser` ignores it, so code reached by
+  tests that set HOME (host hooks, installs) wrote this Mac's real ~/.claude/settings.json once.
 - Test UserDefaults suites are temp-file paths (`scratchSuite`): a named suite leaves an empty plist
   in ~/Library/Preferences even after `removePersistentDomain`.
 - corral-hook is C on purpose: Claude runs hooks synchronously (and `async: true` would let
@@ -297,6 +320,12 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
 - libghostty C strings in action callbacks are only valid during the callback; copy them in
   `GhosttyRuntime.map`.
 - Workspace (tree/records) is a value type; mutate through `Workspace` methods so tests cover it.
+- `SessionManager` spans `SessionManager.swift` (state, lifecycle, status), `+Servers` (session server
+  here and on hosts) and `+Cards` (split panes, side by side). Stored state stays in the class; what the
+  extensions touch is internal, so only those three files may assign `workspace`, `live`, `panes`
+  (`security-check.sh` fails otherwise). Socket listeners go through `UnixListener` (the only `accept`;
+  each caller says blocking or not, since BSD sockets inherit O_NONBLOCK on accept and Linux's don't),
+  child processes through `Spawn.run`, exit watches through `ExitWatch`, alerts through `NSAlert(_:_:buttons:)` (`Presenter.alert` adds arrow keys and Esc: `AlertKeys`).
 - Shortcuts: the main menu is the single source. Never hardcode a key in a hint; read it with
   `KeyHint` and refresh on `.corralShortcutsChanged` (`ShortcutStore` rewrites the menu's key
   equivalents when the user customizes them). New menu items are customizable automatically; standard
@@ -311,10 +340,31 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   app-start `restore` puts them back once (`LiveStatus.resumedFrom`, then clears the record), and the
   resume's SessionStart keeps them instead of going idle; any later hook ends it. Reopening from
   Closed doesn't use them.
+- Conversations found outside Corral: a saved server's Claude and PI transcripts are copied to
+  `hosts/<id>/` beside the relay sockets (`HostMirrorSync`: server requests `transcripts`, `read`,
+  `forget` over `TranscriptFiles`, paths two plain parts under the agent's folder, symlinks out refused;
+  appended parts only, a rewritten file again whole; one pass per host, on connect, activation and its
+  hooks; off in kit fixtures, since a `via` host lists this Mac's own). Indexed with `sessions.host`
+  (PI keyed by its path there, so `searchKey` matches). Those and this Mac's own that no record names
+  join Closed once quiet for `foundQuiet` (`addFoundConversations`, `Workspace.foundUntil` per device: a
+  forgotten one comes back only when used again). A removed server's sessions open as "Continue here"
+  (`continueHere`: a local agent with the handover). Removing a server can forget its sessions here
+  (`forgetHost`) and delete the copied conversations there (`deleteConversations`), each a checkbox.
+  A removed server keeps its name (`AppSettings.formerHosts`, "Box (removed)", `serverName`) while
+  anything listed is its (`dropUnusedFormerHosts`); its sidebar groups offer "Remove from This Mac…".
+  Tests that let a server list files run it with `env -i HOME=<temp>`.
+- Closed sessions: kept all by default; Settings › General › Closed sessions to keep (`KeepClosed`:
+  last N or last N days) forgets the rest like "Remove from List" (record and last-screen index entry;
+  transcripts stay). Applied at launch, after each close and on a change (Settings asks when that forgets any).
 - Agent input reaches the terminal two ways (`SessionManager.spawn`): zsh gets it as the terminal's
   command (`AgentLaunch.command`, argv, quoted by `shellQuote`); other login shells get it typed in at
-  the first prompt (`LaunchSpec.initialInput`, Ghostty's initial input), so text in it must hold no
-  control characters (`Handover.clean`).
+  the first prompt (`LaunchSpec.initialInput`, Ghostty's initial input) via `AgentLaunch.typed`: POSIX
+  shells (`AgentLaunch.posixShells`) get the command itself when it is printable ASCII, else (and fish,
+  csh/tcsh, nu) a short line running `$CORRAL_INPUT` through `sh` (passed in the environment, never
+  parsed by that shell) that unsets it afterwards. Any other shell gets nothing typed: the terminal runs
+  `AgentLaunch.viaSh` (the agent, then that shell).
+  `remoteCommand` does the same per login shell on hosts. `AgentLaunchTests.promptsSurviveEveryShell`
+  runs real shells.
 - Cards: `paneLayouts[holder]` leaves are the holder, other sessions shown side by side, and shell
   panes. Change layouts only through `SessionManager.setLayout` (keeps `layoutOwnerOf` and the saved
   `Workspace.splits` in step). One level: showing a session beside another merges it into that card;
@@ -348,6 +398,13 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   name every turn: no change. Indexes from before the column get it filled once
   (`TranscriptIndexer.backfillAgentNames`, meta flag `agent_names`) before the first refresh, so that
   first sync sees names given earlier.
+- Device groups: once a server is saved (`Workspace.devices`: this Mac, saved servers, removed ones still
+  holding open items) the sidebar's top level is one header per device (`.device`), and Closed splits the
+  same way (`.closedDevice`), also with no server left while a removed one's closed sessions remain. The tree stays one list; `displayTree` orders it by device, and drops map group
+  indexes to tree indexes (`treeIndex`/`groupIndex`). A folder's device is its `host`: `move`, `addSession`
+  and `reopen` never put an item in another device's folder, and `keepDevicesApart` moves strays to the top
+  level (`adopt` at launch: a Mac folder holding only one server's sessions becomes that server's). Folded
+  devices: `AppSettings.collapsedDevices` (Cmd+1…9 skip them); folded ones inside Closed: UserDefaults.
 - Sidebar rows: AppKit slides row views on every incremental outline change (insert, remove,
   `moveItem`, expand/collapse), whatever the animation context says, and a slide needs a display to
   finish. One that stalls (displays asleep, window hidden) or gets cut short leaves row views between

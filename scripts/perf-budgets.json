@@ -38,5 +38,12 @@
   "server_idle_cpu":           {"stat": "p50", "max": 1.0},
   "server_restart_keeps_sessions": {"stat": "p50", "equals": 1, "_why": "8 server sessions stay open, in place, through Settings › Restart"},
   "server_end_keeps_sessions": {"stat": "p50", "equals": 1, "_why": "turning the setting off (End and Continue) keeps all 8 open, in place, in the app"},
-  "server_hook_delivery":      {"stat": "p50", "max": 50, "_why": "hook → server → subscription → app; -1 = never arrived"}
+  "server_hook_delivery":      {"stat": "p50", "max": 50, "_why": "hook → server → subscription → app; -1 = never arrived"},
+  "mirror_found_closed":       {"stat": "p50", "equals": 1, "_why": "all 250 conversations of a via host copied, indexed and in Closed"},
+  "mirror_first_pass":         {"stat": "p50", "max": 20000, "_measured": 2728, "_why": "250 files, 13.5 MB: list, copy, index, Closed"},
+  "mirror_copy_rate":          {"stat": "p50", "min": 1, "_measured": 4.96},
+  "host_request_during_copy":  {"stat": "p95", "max": 50, "_measured": 0.19, "_why": "the link a server's sessions type over stays free while copying"},
+  "mirror_noop_pass":          {"stat": "p50", "max": 500, "_measured": 8.9},
+  "mirror_delta_pass":         {"stat": "p50", "max": 1000, "_measured": 14.9},
+  "mirror_memory_delta":       {"stat": "p50", "max": 40, "_measured": 1.0}
 }

@@ -318,3 +318,91 @@ final class EdgeFadeView: NSView {
         Motion.quiet { gradient.frame = bounds }
     }
 }
+
+/// Text button on a card or the chrome: a soft fill instead of a bezel, brighter on hover and press, drawn the
+/// same whether or not its window is key. `prominent`: the one main action (accent); `destructive`: the one that
+/// removes something.
+final class QuietButton: NSButton {
+    enum Kind { case plain, prominent, destructive }
+    var kind: Kind { didSet { refresh() } }
+    var surface: Surface = .card { didSet { refresh() } }
+    private var hovered = false
+    private var tracking: NSTrackingArea?
+
+    init(title: String, kind: Kind = .plain, target: AnyObject? = nil, action: Selector? = nil) {
+        self.kind = kind
+        super.init(frame: NSRect(x: 0, y: 0, width: 60, height: 24))
+        self.title = title
+        self.target = target
+        self.action = action
+        isBordered = false
+        bezelStyle = .regularSquare
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        layer?.cornerCurve = .continuous
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        refresh()
+        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged), name: .corralThemeDidChange, object: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    override var title: String { didSet { refresh() } }
+    override var isEnabled: Bool { didSet { refresh() } }
+    override var isHighlighted: Bool { didSet { needsDisplay = true } }
+
+    @objc private func themeChanged() { MainActor.assumeIsolated { refresh() } }
+
+    private func refresh() {
+        let t = Theme.tokens
+        let text: NSColor = switch kind {
+        case .plain: Theme.ramp(surface).primary.withAlphaComponent(0.88)
+        case .prominent: t.onAccent
+        case .destructive: t.status.error.text
+        }
+        attributedTitle = NSAttributedString(string: title, attributes: [
+            .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
+            .foregroundColor: text.withAlphaComponent(text.alphaComponent * (isEnabled ? 1 : 0.45)),
+        ])
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let s = attributedTitle.size()
+        return NSSize(width: ceil(s.width) + 22, height: 24)
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        let t = Theme.tokens
+        let r = Theme.ramp(surface)
+        let lift = !isEnabled ? 0.0 : isHighlighted ? 2 : hovered ? 1 : 0
+        let fill: RGB = switch kind {
+        case .plain: ColorMath.mix(RGB(r.surface), RGB(r.primary), 0.10 + 0.05 * lift)
+        case .prominent: ColorMath.mix(RGB(t.accent), t.isChromeDark ? RGB(1, 1, 1) : RGB(0, 0, 0), 0.07 * lift)
+        case .destructive: ColorMath.mix(RGB(r.surface), RGB(t.status.error.text), 0.12 + 0.06 * lift)
+        }
+        layer?.backgroundColor = fill.color.withAlphaComponent(isEnabled ? 1 : 0.5).cgColor
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let t = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+                               owner: self, userInfo: nil)
+        addTrackingArea(t)
+        tracking = t
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        hovered = false
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+}

@@ -19,11 +19,6 @@ struct HostConnectionTests {
         HostConnection(host: RemoteHost(name: "test", target: "test", via: via), delays: delays, helloTimeout: helloTimeout)
     }
 
-    func eventually(_ timeout: TimeInterval = 10, _ condition: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(20)) }
-        return condition()
-    }
 
     func ask(_ c: HostConnection, _ m: [String: Any]) async -> [String: Any]? {
         await withCheckedContinuation { done in c.request(m) { done.resume(returning: $0) } }

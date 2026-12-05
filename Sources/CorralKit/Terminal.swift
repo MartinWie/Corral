@@ -79,6 +79,10 @@ public enum GhosttyDefaults {
     # Written by Corral on every launch; put your own overrides in ~/.config/corral/ghostty.
     keybind = super+k=unbind
     keybind = super+shift+t=unbind
+    # Programs may set the clipboard (OSC 52: copying from vim or tmux over ssh). Reading it asks, and a
+    # paste that could run commands asks first, so text a program put there can't run unseen.
+    clipboard-read = ask
+    clipboard-paste-protection = true
 
     """
 
@@ -209,7 +213,7 @@ public enum GhosttyDefaults {
             }
             return file.path
         } catch {
-            NSLog("Corral: can't write Ghostty \(name): \(error)")
+            Diag.log("Corral: can't write Ghostty \(name): \(error)")
             return nil
         }
     }

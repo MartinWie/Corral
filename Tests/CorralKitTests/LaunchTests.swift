@@ -27,6 +27,19 @@ struct LaunchTests {
         #expect(f.manager.workspace.sessions[id]?.agentRunning == true)
     }
 
+    /// A shell with its own quoting rules (pwsh: `'x'\''; calc; #'` runs calc) gets nothing typed: sh runs
+    /// the command, then the shell.
+    @Test func unknownShellsGetNothingTyped() throws {
+        let f = Fixture { $0.loginShell = "/usr/local/bin/pwsh" }
+        defer { f.cleanup() }
+        f.manager.newSession(agent: .opencode, cwd: f.dir.path)
+        let t = try #require(f.terminal(f.selected))
+        #expect(t.launch.initialInput == nil)
+        #expect(t.launch.command == "/bin/sh -c 'opencode; exec /usr/local/bin/pwsh -l'")
+        #expect(!AgentLaunch.typable(shell: "/usr/bin/xonsh") && AgentLaunch.typable(shell: "/bin/ksh"))
+        #expect(AgentLaunch.remoteCommand(input: "x").contains("*) sh -c \"$CORRAL_INPUT\" ;;"))
+    }
+
     @Test func otherShellsKeepTheTypedFallback() throws {
         let f = Fixture { $0.loginShell = "/opt/homebrew/bin/fish" }
         defer { f.cleanup() }
@@ -34,7 +47,11 @@ struct LaunchTests {
         let id = try #require(f.selected)
         let t = try #require(f.terminal(id))
         #expect(t.launch.command == nil)
-        #expect(t.launch.initialInput == "opencode")
+        #expect(t.launch.initialInput == "sh -c \"$CORRAL_INPUT\"; set -e CORRAL_INPUT" && t.launch.env["CORRAL_INPUT"] == "opencode")
+        #expect(AgentLaunch.typed(input: "claude 'a b'", shell: "/bin/bash") == ("claude 'a b'", [:]))
+        #expect(AgentLaunch.typed(input: "claude 'a\u{15}b'", shell: "/bin/bash").env.count == 1)
+        // High bytes go through the variable too (Meta keys in a non-UTF-8 readline).
+        #expect(AgentLaunch.typed(input: "claude 'größe'", shell: "/bin/bash").env.count == 1)
         #expect(t.launch.agentInput == "opencode")
         #expect(f.manager.launchKind(id) == nil)
         #expect(f.manager.status(id)?.agent == .shell)

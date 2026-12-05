@@ -15,10 +15,6 @@ enum ChildProcess {
         var err: Data
     }
 
-    // <spawn.h> flags Swift doesn't import.
-    private static let cloexecDefault = Spawn.cloexecDefault, setSigDefault = Spawn.setSigDefault,
-                       setSigMask = Spawn.setSigMask, setPGroup: Int16 = 0x0002
-
     static func run(_ bin: String, _ args: [String], environment: [String: String]? = nil,
                     errors: Errors = .discard, timeout: TimeInterval) throws -> Output {
         let out = try pipe()
@@ -29,40 +25,23 @@ enum ChildProcess {
             throw error
         }
 
-        var attr = Spawn.attr()
-        posix_spawnattr_init(&attr)
-        defer { posix_spawnattr_destroy(&attr) }
-        // Its own process group: a timeout takes along what it started (an nvm shim's node).
-        posix_spawnattr_setflags(&attr, cloexecDefault | setSigDefault | setSigMask | setPGroup)
-        posix_spawnattr_setpgroup(&attr, 0)
-        var none = sigset_t(), all = sigset_t()
-        sigemptyset(&none)
-        sigfillset(&all)
-        posix_spawnattr_setsigmask(&attr, &none)
-        posix_spawnattr_setsigdefault(&attr, &all)
-        var files = Spawn.files()
-        posix_spawn_file_actions_init(&files)
-        defer { posix_spawn_file_actions_destroy(&files) }
-        posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0)
-        posix_spawn_file_actions_adddup2(&files, out.write, 1)
-        switch errors {
-        case .discard: posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0)
-        case .merge: posix_spawn_file_actions_adddup2(&files, out.write, 2)
-        case .separate: posix_spawn_file_actions_adddup2(&files, err!.write, 2)
+        let stderr: Spawn.Stdio = switch errors {
+        case .discard: .null
+        case .merge: .fd(out.write)
+        case .separate: .fd(err!.write)
         }
-        let argv = ([bin] + args).map { strdup($0) } + [nil]
-        let envp = (environment ?? ProcessInfo.processInfo.environment).map { strdup("\($0.key)=\($0.value)") } + [nil]
-        defer { (argv + envp).forEach { free($0) } }
-        var pid: pid_t = 0
-        Spawn.closeInherited(&files)
-        let rc = posix_spawn(&pid, bin, &files, &attr, argv, envp)
+        let spawned = Result {
+            try Spawn.run(bin, args, env: environment ?? ProcessInfo.processInfo.environment,
+                          stdio: (.null, .fd(out.write), stderr), ownGroup: true)
+        }
         // The child has its copies; ours would keep the pipes from ever ending.
         close(out.write)
         if let err { close(err.write) }
-        guard rc == 0 else {
+        let pid: pid_t
+        do { pid = try spawned.get() } catch {
             close(out.read)
             if let err { close(err.read) }
-            throw POSIXError(POSIXErrorCode(rawValue: rc) ?? .EIO)
+            throw error
         }
 
         // A reader per pipe while it runs: a full pipe (64 KB) would block the command.

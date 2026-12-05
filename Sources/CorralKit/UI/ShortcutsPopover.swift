@@ -125,6 +125,8 @@ final class ShortcutsView: NSView {
             column.alignment = .leading
             column.spacing = 6
             column.widthAnchor.constraint(equalToConstant: Self.columnWidth).isActive = true
+            // The shorter column keeps its height: stretched, its grids spread their rows apart.
+            column.setHuggingPriority(.required, for: .vertical)
             for (i, section) in group.enumerated() {
                 addSection(section, to: column, last: i == group.count - 1)
             }
@@ -178,6 +180,7 @@ final class ShortcutsView: NSView {
         grid.column(at: 1).xPlacement = .trailing
         for row in 0..<grid.numberOfRows { grid.row(at: row).yPlacement = .center }
         grid.translatesAutoresizingMaskIntoConstraints = false
+        grid.setContentHuggingPriority(.required, for: .vertical)
         stack.addArrangedSubview(grid)
         grid.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         if !last { stack.setCustomSpacing(14, after: grid) }

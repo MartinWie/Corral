@@ -20,6 +20,10 @@ import Foundation
 ///   process group, the agent it is, Claude's background shells under it (asked for)
 ///   watch {pids} → watching, then gone {pid} once each has ended
 ///   ls {path, hidden?} → ls {path, home, dirs, truncated?}: the directories in path (relative to home)
+///   transcripts → transcripts {claude, pi, files: [{agent, path, size, modified, inode}], truncated}: the
+///   agents' conversation files (paths relative to their folder), newest first
+///   read {agent, path, offset, length} → read {data (base64), size, inode}: part of one of them
+///   forget {files: [{agent, path}]} → forgot {count}: deletes them
 ///   subscribe → subscribed, then the hooks held so far (hook {line, held}) and every new one (hook {line})
 ///   unsubscribe → unsubscribed: hooks are held again (the app quitting); every hook sent before comes first
 ///   quit → quitting: ends every session and the server (Settings › Restart)
@@ -38,9 +42,7 @@ public final class SessionServer {
     private var heldBytes = 0
     public var maxHeldHooks = 4 << 20
     var heldHooks: [Data] { Array(held[heldHead...]) }
-    private var listenFD: Int32 = -1
-    private var bound: UnixSocket.Bound?
-    private var acceptSource: DispatchSourceRead?
+    private let listener: UnixListener
     private(set) var sessions: [UUID: Session] = [:]
     private var clients: [ObjectIdentifier: Client] = [:]
     /// Closed sessions whose process hasn't ended yet.
@@ -78,7 +80,9 @@ public final class SessionServer {
     /// LANG for sessions it sets up when its own environment has none (an SSH login often doesn't).
     public lazy var locale: String? = SessionServer.systemLocale()
     /// What this server does beyond the first protocol (`hello`), for clients that need it.
-    static let features = ["terminal", "watch", "ls"]
+    static let features = ["terminal", "watch", "ls", "transcripts"]
+    /// The agents' conversation files it hands out (`transcripts`, `read`, `forget`).
+    public var transcripts = TranscriptFiles.standard()
     static let maxListing = 5000
     /// One listing at a time: a hung mount holds this queue, not a thread per request.
     private let listing = DispatchQueue(label: "corral.server.ls")
@@ -92,17 +96,15 @@ public final class SessionServer {
 
     public init(path: String, hookPath: String? = nil) {
         self.path = path
+        listener = UnixListener(path: path)
         self.hookPath = hookPath
     }
 
     public func start() throws {
-        (listenFD, bound) = try UnixSocket.listen(at: path)
-        let src = DispatchSource.makeReadSource(fileDescriptor: listenFD, queue: queue)
-        let fd = listenFD
-        src.setEventHandler { [weak self] in self?.acceptAll() }
-        src.setCancelHandler { close(fd) }
-        src.resume()
-        acceptSource = src
+        try listener.start(queue: queue, nonBlocking: true) { [weak self] fd in
+            guard let self else { _ = close(fd); return }
+            self.accepted(fd)
+        }
         if let hookPath {
             let hooks = EventServer(linesAt: hookPath) { [weak self] lines in
                 // Parsed here, on the socket's own queue, not the one that pumps the terminals.
@@ -120,9 +122,7 @@ public final class SessionServer {
 
     private func shutdown() {
         // Unreachable first: a client that notices it going must not find it still answering.
-        acceptSource?.cancel()
-        acceptSource = nil
-        UnixSocket.remove(path, bound)
+        listener.stop()
         hooks?.stop()
         hooks = nil
         idleWork?.cancel()
@@ -136,38 +136,30 @@ public final class SessionServer {
 
     // MARK: Clients
 
-    private func acceptAll() {
-        while true {
-            let fd = accept(listenFD, nil, nil)
-            if fd < 0 { return }
-            guard Sys.peerUID(fd) == getuid() else { close(fd); continue }
-            Sys.noSigPipe(socket: fd)
-            _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
-            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
-            let client = Client(fd: fd, queue: queue, maxBacklog: maxBacklog, maxReplies: maxReplies)
-            client.onFrame = { [weak self, weak client] frame in
-                guard let self, let client else { return }
-                self.handle(frame, from: client)
-            }
-            client.onFellBehind = { [weak self, weak client] ids in
-                guard let self, let client else { return }
-                for id in ids where client.attached.contains(id) {
-                    if let s = self.sessions[id] { self.snapshot(s, to: client) }
-                }
-            }
-            client.onClose = { [weak self, weak client] in
-                guard let self, let client else { return }
-                self.clients[ObjectIdentifier(client)] = nil
-                // Hooks it never got are held again for the next app, unless another one listens.
-                if !client.unsentHooks.isEmpty, !self.clients.values.contains(where: \.subscribed) {
-                    self.requeue(client.unsentHooks)
-                }
-                self.scheduleIdleCheck()
-            }
-            clients[ObjectIdentifier(client)] = client
-            idleWork?.cancel()
-            client.start()
+    private func accepted(_ fd: Int32) {
+        let client = Client(fd: fd, queue: queue, maxBacklog: maxBacklog, maxReplies: maxReplies)
+        client.onFrame = { [weak self, weak client] frame in
+            guard let self, let client else { return }
+            self.handle(frame, from: client)
         }
+        client.onFellBehind = { [weak self, weak client] ids in
+            guard let self, let client else { return }
+            for id in ids where client.attached.contains(id) {
+                if let s = self.sessions[id] { self.snapshot(s, to: client) }
+            }
+        }
+        client.onClose = { [weak self, weak client] in
+            guard let self, let client else { return }
+            self.clients[ObjectIdentifier(client)] = nil
+            // Hooks it never got are held again for the next app, unless another one listens.
+            if !client.unsentHooks.isEmpty, !self.clients.values.contains(where: \.subscribed) {
+                self.requeue(client.unsentHooks)
+            }
+            self.scheduleIdleCheck()
+        }
+        clients[ObjectIdentifier(client)] = client
+        idleWork?.cancel()
+        client.start()
     }
 
     private func handle(_ frame: ServerWire.Frame, from client: Client) {
@@ -197,7 +189,8 @@ public final class SessionServer {
             reply(["t": "hello", "version": ServerWire.version, "server": "corral-server", "pid": Int(getpid()),
                    "instance": instance, "sessions": sessions.count, "memory": Self.footprintMB(), "os": Self.os,
                    "home": home, "shell": loginShell, "features": Self.features,
-                   "build": manifest?.build ?? NSNull(), "app": manifest?.version ?? NSNull()])
+                   "build": manifest?.build ?? NSNull(), "app": manifest?.version ?? NSNull(),
+                   "logoutEnds": Logind.logoutEndsServer(user: NSUserName()) ?? NSNull()])
         case "subscribe":
             client.subscribed = true
             reply(["t": "subscribed"])
@@ -243,14 +236,16 @@ public final class SessionServer {
                                     cwd: cwd, cols: cols, rows: rows, queue: queue)
                 s.onOutput = { [weak self, weak s] data, seq in
                     guard let self, let s else { return }
-                    let frame = ServerWire.output(session: s.id, seq: seq, bytes: data)
+                    // Built once, and only when a client shows the session.
+                    var frame: Data?
                     for c in self.clients.values where c.attached.contains(s.id) {
                         // A snapshot waiting for a boundary goes now if this output reached one (it
                         // holds this output).
                         if c.waiting.contains(s.id) {
                             if s.atBoundary { self.sendSnapshot(s, to: c) }
                         } else {
-                            c.send(frame, output: s.id)
+                            if frame == nil { frame = ServerWire.output(session: s.id, seq: seq, bytes: data) }
+                            c.send(frame!, output: s.id)
                         }
                     }
                 }
@@ -258,7 +253,7 @@ public final class SessionServer {
                     guard let self, let s, self.sessions[s.id] === s else { return }
                     self.sessions[s.id] = nil
                     let note = ServerWire.json(["t": "exited", "session": s.id.uuidString, "code": Int(code)])
-                    for c in self.clients.values { c.forget(s.id); c.send(note) }
+                    for c in self.clients.values { c.forget(s.id); c.send(note, after: s.id) }
                     self.scheduleIdleCheck()
                 }
                 sessions[sid] = s
@@ -311,8 +306,10 @@ public final class SessionServer {
             }
             reply(answer)
         case "watch":
-            reply(["t": "watching"])
-            for pid in (m["pids"] as? [Int] ?? []).compactMap(pid_t.init(exactly:)) where pid > 0 { client.watch(pid) }
+            let pids = (m["pids"] as? [Int] ?? []).compactMap(pid_t.init(exactly:)).filter { $0 > 0 }
+            // Over the client's limit: named, so it doesn't wait for a gone that never comes.
+            let refused = pids.filter { !client.watch($0) }
+            reply(refused.isEmpty ? ["t": "watching"] : ["t": "watching", "refused": refused.map(Int.init)])
         case "ls":
             let path = TerminalEnvironment.resolve(m["path"] as? String ?? "~", home: self.home)
             let hidden = m["hidden"] as? Bool == true, home = self.home
@@ -334,8 +331,38 @@ public final class SessionServer {
                     client.send(ServerWire.json(o))
                 }
             }
+        case "transcripts", "read", "forget":
+            let files = transcripts
+            listing.async { [weak self, weak client] in
+                var o = Self.transcriptReply(m, files) ?? ["t": "error", "error": "no such transcript"]
+                o["id"] = id
+                self?.queue.async { client?.send(ServerWire.json(o)) }
+            }
         default:
             fail("unknown message")
+        }
+    }
+
+    /// Off the terminals' queue: file reads may be slow.
+    static func transcriptReply(_ m: [String: Any], _ files: TranscriptFiles) -> [String: Any]? {
+        switch m["t"] as? String {
+        case "transcripts":
+            let (entries, truncated) = files.list()
+            return ["t": "transcripts", "claude": files.claude, "pi": files.pi, "files": entries.map(\.wire), "truncated": truncated]
+        case "read":
+            guard let agent = m["agent"] as? String, let path = m["path"] as? String,
+                  let offset = (m["offset"] as? NSNumber)?.int64Value,
+                  let r = files.read(agent: agent, rel: path, offset: offset,
+                                     length: (m["length"] as? NSNumber)?.intValue ?? TranscriptFiles.maxRead) else { return nil }
+            return ["t": "read", "data": r.data.base64EncodedString(), "size": r.size, "inode": r.inode]
+        case "forget":
+            let list = (m["files"] as? [[String: Any]] ?? []).compactMap { f -> (agent: String, rel: String)? in
+                guard let a = f["agent"] as? String, let p = f["path"] as? String else { return nil }
+                return (a, p)
+            }
+            return ["t": "forgot", "count": files.remove(list)]
+        default:
+            return nil
         }
     }
 
@@ -370,7 +397,7 @@ public final class SessionServer {
             self.scheduleIdleCheck()
         }
         let note = ServerWire.json(["t": "exited", "session": s.id.uuidString, "code": 128 + Int(SIGHUP)])
-        for c in clients.values { c.forget(s.id); c.send(note) }
+        for c in clients.values { c.forget(s.id); c.send(note, after: s.id) }
         s.terminate()
     }
 
@@ -515,6 +542,11 @@ final class Session {
     private var exitSource: ExitWatch?
     private var writeSource: DispatchSourceWrite?
     private var pendingInput = Data()
+    /// Written so far of `pendingInput` (compacted once it's all out: no memmove per partial write).
+    private var inputHead = 0
+    /// Over the cap: input is dropped until what waits got through (no paste with a hole in the middle).
+    private var droppingInput = false
+    var pendingInputBytes: Int { pendingInput.count - inputHead }
     private var exitStatus: Int32?
     private var masterOpen = true
 
@@ -557,9 +589,14 @@ final class Session {
         exitSource = ExitWatch(pid: pid, queue: queue) { [weak self] in self?.reap() }
     }
 
-    private func readAvailable() {
+    /// `drain`: everything left (it exited), not a few reads per wakeup.
+    private func readAvailable(drain: Bool = false) {
         var buffer = [UInt8](repeating: 0, count: 65536)
+        var reads = 0
         while masterOpen {
+            // A few reads per wakeup: the source fires again, and other work (typed keys) gets a turn.
+            reads += 1
+            if !drain, reads > ServerWire.readsPerWakeup { return }
             let n = Sys.read(master, &buffer, buffer.count)
             if n > 0 {
                 let data = Data(buffer[0..<n])
@@ -577,16 +614,31 @@ final class Session {
         }
     }
 
+    /// Input a program that doesn't read can hold here; more is dropped (a paste into a hung program).
+    static let maxPendingInput = 4 << 20
+
     func input(_ bytes: Data) {
         guard masterOpen else { return }
+        // Ctrl-C typed meanwhile: what is unsent of the paste goes, the interrupt gets through.
+        if inputHead < pendingInput.count, bytes.count <= 16, bytes.contains(0x03) {
+            pendingInput.removeAll()
+            inputHead = 0
+            droppingInput = false
+        }
+        if droppingInput || pendingInputBytes + bytes.count > Self.maxPendingInput { return droppingInput = true }
+        // The written half goes before more is added (amortized: each byte moves at most once more).
+        if inputHead > 0, inputHead * 2 >= pendingInput.count {
+            pendingInput.removeSubrange(0..<inputHead)
+            inputHead = 0
+        }
         pendingInput.append(bytes)
         flushInput()
     }
 
     private func flushInput() {
-        while masterOpen, !pendingInput.isEmpty {
-            let n = pendingInput.withUnsafeBytes { Sys.write(master, $0.baseAddress, $0.count) }
-            if n > 0 { pendingInput.removeFirst(n); continue }
+        while masterOpen, inputHead < pendingInput.count {
+            let n = pendingInput.withUnsafeBytes { Sys.write(master, $0.baseAddress! + inputHead, $0.count - inputHead) }
+            if n > 0 { inputHead += n; continue }
             if n < 0, errno == EINTR { continue }
             if n < 0, errno == EAGAIN {
                 // The program isn't reading its input yet: wait until the terminal takes more.
@@ -599,8 +651,11 @@ final class Session {
                 }
                 return
             }
-            pendingInput.removeAll()
+            break
         }
+        pendingInput.removeAll()
+        inputHead = 0
+        droppingInput = false
         writeSource?.cancel()
         writeSource = nil
     }
@@ -635,7 +690,17 @@ final class Session {
         exitSource?.cancel()
         exitSource = nil
         // What it printed last is still in the terminal: read it before the session goes.
-        readAvailable()
+        readAvailable(drain: true)
+        #if os(Linux)
+        // Linux hands the pty's output over asynchronously: wait for its end (EIO once nothing holds the
+        // terminal), briefly, as a child left in the background may keep it open.
+        let deadline = Date().addingTimeInterval(0.1)
+        while masterOpen, case let left = deadline.timeIntervalSinceNow, left > 0 {
+            var p = pollfd(fd: master, events: Int16(POLLIN), revents: 0)
+            guard poll(&p, 1, Int32(left * 1000) + 1) > 0 else { break }
+            readAvailable(drain: true)
+        }
+        #endif
         closeMaster()
         onExit(exitStatus ?? -1)
     }
@@ -662,19 +727,32 @@ final class Client {
     private var decoder = ServerWire.Decoder()
     private var readSource: DispatchSourceRead?
     private var writeSource: DispatchSourceWrite?
-    private struct Pending {
+    fileprivate struct Pending {
         let data: Data
         /// Output of this session (nil: a control message).
         let session: UUID?
         let snapshot: Bool
         /// The hook line this frame carries (put back in the server's held hooks if never sent).
         var hook: Data? = nil
+        /// A control message about this session: it must not pass the session's output (`exited`).
+        var after: UUID? = nil
+        /// Queued behind the urgent frames (its session prints a lot).
+        var bulk = false
         var live: Bool { session != nil && !snapshot }
     }
-    /// Frames not written yet, from `head` on; `sent` bytes of the first are out already.
-    private var pending: [Pending] = []
-    private var head = 0
+    /// Frames not written yet, in two lanes: `urgent` (control and sessions with little unsent) goes
+    /// first, then the `bulk` of sessions printing a lot, so a key's echo doesn't wait behind another
+    /// session's flood. A session's frames keep their order: once some of it is bulk, the rest follows
+    /// there. `current` is being written, `sent` bytes of it are out; each lane is read from its head.
+    private var current: Pending?
     private var sent = 0
+    private var urgent = Lane()
+    private var bulk = Lane()
+    /// Unsent bytes per session in each lane.
+    private var urgentBytes: [UUID: Int] = [:]
+    private var bulkBytes: [UUID: Int] = [:]
+    /// A session with more than this unsent in the urgent lane goes to the bulk one.
+    static let urgentShare = 64 << 10
     private var liveBytes = 0
     private var controlBytes = 0
     var attached: Set<UUID> = []
@@ -690,6 +768,8 @@ final class Client {
     private let maxReplies: Int
     /// Processes it asked about (`watch`), until they end or it goes.
     private var watches: [pid_t: ExitWatch] = [:]
+    /// An app watches a few agents and their background commands per session.
+    static let maxWatches = 1024
 
     init(fd: Int32, queue: DispatchQueue, maxBacklog: Int, maxReplies: Int) {
         self.fd = fd
@@ -709,7 +789,10 @@ final class Client {
 
     private func readAvailable() {
         var buffer = [UInt8](repeating: 0, count: 65536)
+        var reads = 0
         while open {
+            reads += 1
+            if reads > ServerWire.readsPerWakeup { return }
             let n = Sys.read(fd, &buffer, buffer.count)
             if n > 0 {
                 do {
@@ -728,6 +811,11 @@ final class Client {
     /// A control message.
     func send(_ data: Data) {
         enqueue(Pending(data: data, session: nil, snapshot: false))
+    }
+
+    /// A control message about `session` (its end): sent after what is queued of its output.
+    func send(_ data: Data, after session: UUID) {
+        enqueue(Pending(data: data, session: nil, snapshot: false, after: session))
     }
 
     /// A hook for a subscribed app.
@@ -768,14 +856,20 @@ final class Client {
 
     private func enqueue(_ p: Pending) {
         guard open else { return }
-        pending.append(p)
+        var p = p
+        if let s = p.after, bulkBytes[s] != nil {
+            p.bulk = true
+        } else if let s = p.session, bulkBytes[s] != nil || urgentBytes[s, default: 0] + p.data.count > Self.urgentShare {
+            p.bulk = true
+        }
+        if p.bulk { bulk.append(p) } else { urgent.append(p) }
         count(p, +1)
         // Reading slower than its sessions print (`yes`, a stalled pane): live output goes instead of
         // piling up here, and each session concerned is sent anew as a snapshot (one at a time: a newer
         // one replaces what is unsent of the last).
         if liveBytes > maxBacklog {
             var dropped: Set<UUID> = []
-            for f in pending[head...] where f.live { if let s = f.session { dropped.insert(s) } }
+            for f in queued where f.live { if let s = f.session { dropped.insert(s) } }
             prune(\.live)
             onFellBehind(dropped)
         }
@@ -787,30 +881,37 @@ final class Client {
 
     private func count(_ p: Pending, _ sign: Int) {
         if p.live { liveBytes += sign * p.data.count } else if p.session == nil { controlBytes += sign * p.data.count }
+        guard let s = p.session else { return }
+        let n = sign * p.data.count
+        if p.bulk {
+            bulkBytes[s, default: 0] += n
+            if bulkBytes[s]! <= 0 { bulkBytes[s] = nil }
+        } else {
+            urgentBytes[s, default: 0] += n
+            if urgentBytes[s]! <= 0 { urgentBytes[s] = nil }
+        }
     }
+
+    /// Everything unsent, in the order it goes out.
+    private var queued: [Pending] { (current.map { [$0] } ?? []) + urgent.unsent + bulk.unsent }
 
     /// Drops unsent frames matching `drop` (a frame partly out stays: the stream must stay whole).
     private func prune(_ drop: (Pending) -> Bool) {
-        let kept = pending[head...].enumerated().filter { i, f in (i == 0 && sent > 0) || !drop(f) }.map(\.element)
-        pending = Array(kept)
-        head = 0
-        liveBytes = 0
-        controlBytes = 0
-        for p in pending { count(p, +1) }
+        if let c = current, sent == 0, drop(c) { count(c, -1); current = nil }
+        for f in urgent.remove(drop) + bulk.remove(drop) { count(f, -1) }
     }
 
     private func flush() {
-        while open, head < pending.count {
-            let frame = pending[head]
+        while open {
+            if current == nil { current = urgent.next() ?? bulk.next() }
+            guard let frame = current else { break }
             let n = frame.data.withUnsafeBytes { Sys.write(fd, $0.baseAddress! + sent, $0.count - sent) }
             if n > 0 {
                 sent += n
                 if sent == frame.data.count {
                     count(frame, -1)
                     sent = 0
-                    head += 1
-                    if head == pending.count { pending.removeAll(keepingCapacity: true); head = 0 }
-                    else if head >= 256 { pending.removeFirst(head); head = 0 }
+                    current = nil
                 }
                 continue
             }
@@ -831,12 +932,14 @@ final class Client {
         writeSource = nil
     }
 
-    /// Pushes gone {pid} once `pid` has ended, at once if it already has.
-    func watch(_ pid: pid_t) {
-        guard open, watches[pid] == nil else { return }
+    /// Pushes gone {pid} once `pid` has ended (at once if it already has: ExitWatch fires for those too).
+    /// False when over `maxWatches`.
+    @discardableResult
+    func watch(_ pid: pid_t) -> Bool {
+        guard open, watches[pid] == nil else { return true }
+        guard watches.count < Self.maxWatches else { return false }
         watches[pid] = ExitWatch(pid: pid, queue: queue) { [weak self] in self?.gone(pid) }
-        // Gone before the source was armed: it never fires.
-        if kill(pid, 0) != 0, errno == ESRCH { gone(pid) }
+        return true
     }
 
     private func gone(_ pid: pid_t) {
@@ -855,9 +958,41 @@ final class Client {
         readSource?.cancel()
         readSource = nil
         socket.release()
-        unsentHooks = pending[head...].compactMap(\.hook)
-        pending = []
+        unsentHooks = queued.compactMap(\.hook)
+        current = nil
+        urgent = Lane()
+        bulk = Lane()
         onClose()
+    }
+}
+
+/// A FIFO of frames read from a head index: taking one is O(1), the taken ones are dropped in batches.
+private struct Lane {
+    private var items: [Client.Pending] = []
+    private var head = 0
+
+    var unsent: ArraySlice<Client.Pending> { items[head...] }
+
+    mutating func append(_ p: Client.Pending) { items.append(p) }
+
+    mutating func next() -> Client.Pending? {
+        guard head < items.count else { return nil }
+        let p = items[head]
+        head += 1
+        if head == items.count { items.removeAll(keepingCapacity: true); head = 0 }
+        else if head >= 256, head * 2 >= items.count { items.removeFirst(head); head = 0 }
+        return p
+    }
+
+    /// Takes out the unsent frames matching `drop` and returns them.
+    mutating func remove(_ drop: (Client.Pending) -> Bool) -> [Client.Pending] {
+        var removed: [Client.Pending] = []
+        var kept: [Client.Pending] = []
+        for p in items[head...] { if drop(p) { removed.append(p) } else { kept.append(p) } }
+        guard !removed.isEmpty else { return [] }
+        items = kept
+        head = 0
+        return removed
     }
 }
 

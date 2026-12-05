@@ -6,6 +6,8 @@ import Foundation
 public enum ServerWire {
     /// Raised by both sides on `hello`; a client talks to a server of the same major.
     public static let version = 1
+    /// Reads a socket's handler does before it yields (its source fires again).
+    public static let readsPerWakeup = 4
 
     /// The server's hook socket next to its socket (`server.sock` → `server-hooks.sock`): what its
     /// sessions get as CORRAL_SOCKET, so their hooks reach it also while no app runs.
@@ -52,12 +54,17 @@ public enum ServerWire {
         return frame(.json, body)
     }
 
+    /// Written into one buffer: this runs for every read of every session's terminal.
     public static func output(session: UUID, seq: UInt64, bytes: Data) -> Data {
-        var payload = uuidBytes(session)
+        var out = Data(capacity: 5 + 24 + bytes.count)
+        var length = UInt32(1 + 24 + bytes.count).bigEndian
+        withUnsafeBytes(of: &length) { out.append(contentsOf: $0) }
+        out.append(Kind.output.rawValue)
+        out.append(uuidBytes(session))
         var s = seq.bigEndian
-        withUnsafeBytes(of: &s) { payload.append(contentsOf: $0) }
-        payload.append(bytes)
-        return frame(.output, payload)
+        withUnsafeBytes(of: &s) { out.append(contentsOf: $0) }
+        out.append(bytes)
+        return out
     }
 
     public static func input(session: UUID, bytes: Data) -> Data {
@@ -100,14 +107,16 @@ public enum ServerWire {
         public mutating func feed(_ data: Data) throws -> [Frame] {
             buffer.append(data)
             var frames: [Frame] = []
-            while buffer.count >= 4 {
-                let length = buffer.prefix(4).reduce(0) { $0 << 8 | Int($1) }
+            // Read through with an offset, drop what was read once: removing frame by frame moved the rest each time.
+            var at = buffer.startIndex
+            defer { if at > buffer.startIndex { buffer = at == buffer.endIndex ? Data() : Data(buffer[at...]) } }
+            while buffer.endIndex - at >= 4 {
+                let length = buffer[at..<(at + 4)].reduce(0) { $0 << 8 | Int($1) }
                 guard length >= 1, length <= ServerWire.maxFrame + 1 else { throw WireError(message: "bad frame length \(length)") }
-                guard buffer.count >= 4 + length else { break }
-                let start = buffer.startIndex
-                guard let kind = Kind(rawValue: buffer[start + 4]) else { throw WireError(message: "unknown frame kind") }
-                frames.append(Frame(kind: kind, payload: Data(buffer[(start + 5)..<(start + 4 + length)])))
-                buffer.removeSubrange(start..<(start + 4 + length))
+                guard buffer.endIndex - at >= 4 + length else { break }
+                guard let kind = Kind(rawValue: buffer[at + 4]) else { throw WireError(message: "unknown frame kind") }
+                frames.append(Frame(kind: kind, payload: Data(buffer[(at + 5)..<(at + 4 + length)])))
+                at += 4 + length
             }
             return frames
         }

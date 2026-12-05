@@ -182,13 +182,17 @@ when Corral isn't running it starts it with `open -g`.
 - `approve` / `deny` type 1 / Esc into a Claude permission prompt, like the notification buttons, and
   Return / Esc into OpenCode's (its "Allow once" is preselected). A session may approve, type into and
   close only the sessions it started and theirs, unless **Let sessions steer any session** is on;
-  commands from outside any session always may. The caller is read from the environment, so this
-  keeps sessions out of each other's way; it is not a lock.
+  commands from outside any session always may. The caller is read from the environment
+  (`CORRAL_SESSION`), so this keeps sessions out of each other's way; it is not a security boundary: any
+  process of the user can set that variable, or leave it out and count as a script. The boundary is the
+  socket itself (0600, same-uid peers only) and the Settings switch that turns control on.
 - A session started by another open one shows "↳" before its name in the sidebar. A turn's end nobody
   waited for is kept with the session (`SessionRecord.unreported`), so the next `wait` reports it even
   after Corral restarted.
   `send` types a prompt (several lines as one paste) and presses Return a moment later; `--raw` only
-  types. `output` is the turn's closing message (the Stop hook's, else the transcript's end) or the
+  types, keys included, so into a shell session it is the same as running commands there: control is
+  shell access for whoever may use the socket. Without `--raw`, text starting with "!" isn't sent to
+  Claude (its shell escape) and control characters are dropped. `output` is the turn's closing message (the Stop hook's, else the transcript's end) or the
   terminal's screen.
 - Callbacks. An agent runs `wait` as a background command and reads the printed event. A script reads
   the exit status of `wait` / `spawn --wait` (0 done, 3 done but reported as failed, 10 needs
@@ -202,11 +206,27 @@ when Corral isn't running it starts it with `open -g`.
   from outside with a reload. A spawn without `--folder` is always grouped (`spawnFolder`): into the
   caller's own folder ("<title> · agents", `Folder.owner`, made right below the caller and reused while it
   exists), or "Automated" for callers outside Corral. Both are `auto`, like every folder the command makes: `pruneAutoFolders` removes them (and empty `auto` parents) once their last session closes or moves out.
+- Server conversations: Corral copies each saved server's Claude and PI conversations to this Mac in
+  the background (only what was added since the last pass) and indexes them, so search finds them and
+  Closed lists them with that server's sessions. Conversations Corral never opened, here or there, join
+  Closed too, under Settings › General › Closed sessions to keep. Once a server is removed its sessions
+  open as "Continue here": a new session on this Mac told what the old one was about. Removing a server
+  can also forget its sessions here and delete its conversations there (two checkboxes).
+- Servers: `spawn --host NAME` (a saved server by name, any case, else its ssh target) starts the
+  session there; `--cwd` is a path on it (absolute or `~/…`, checked with the server's own `ls`;
+  default its home), and the agent isn't checked against this Mac. A spawn into a folder that runs on
+  a server goes there too unless `--cwd` was given (the CLI marks its own directory `cwdDefault`). The
+  server must be connected; `--trust` counts only the user's own sessions on that server. Sessions
+  carry `host` (its name) in `list`/`status`; `list --host` filters. `hosts` lists servers (state, OS,
+  open sessions, update state); `hosts retry` connects now; `hosts restart` restarts a server (its
+  sessions restart, agents resume): from a session only with control over all sessions, and never the
+  server the caller runs on.
 - Folder trust: Claude asks whether to trust a folder it hasn't worked in before any hook runs. After
   a fresh Claude start shows, the screen is looked at twice (1 s and 3 s later, `checkTrustPrompt`);
   with the question up the session reads "needs input: Trust this folder?", `approve` answers yes
   (moves to "Yes" when the pointer isn't on it, then Return), `deny` no, and a session started with
-  `spawn --trust` answers yes by itself.
+  `spawn --trust` answers yes by itself. `--trust` is refused unless the folder is one a session the
+  user opened (not a spawned one) works in, so a session can't have Claude trust a folder it picked.
 - Corral drops an agent session's variables (`CLAUDECODE`, `CLAUDE_CODE_CHILD_SESSION`, …) from its
   own environment at start (`CorralCLI.leaveAgentSession`), and the command starts the app without
   them. Started from an agent's shell with them, every Claude in Corral took itself for a child of

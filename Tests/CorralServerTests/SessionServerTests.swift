@@ -86,6 +86,24 @@ struct SessionServerTests {
         (c.waitReply(c.request(["t": "text", "session": session.uuidString]))?["text"] as? String) ?? ""
     }
 
+    /// A session that printed a lot ends: its exit note comes after all of its output (the bulk lane keeps
+    /// it behind), while a quiet session's echo isn't held behind that output.
+    @Test func exitFollowsAFloodedSessionsOutput() throws {
+        let s = try server()
+        defer { s.stop() }
+        let c = try TestClient(path: s.path)
+        let id = try spawnShell(c)
+        _ = c.waitReply(c.request(["t": "attach", "session": id.uuidString]))
+        c.send(ServerWire.input(session: id, bytes: Data("head -c 3000000 /dev/zero | tr '\\0' y; echo EN''D; exit\n".utf8)))
+        // Not reading meanwhile: its output piles up at the server when it exits.
+        Thread.sleep(forTimeInterval: 1.5)
+        #expect(c.until(timeout: 20) { _ in !c.pushed("exited").isEmpty })
+        let exited = try #require(c.frames.lastIndex { $0.kind == .json && ServerWire.parseJSON($0.payload)?["t"] as? String == "exited" })
+        let last = try #require(c.frames.lastIndex { $0.kind == .output })
+        #expect(exited > last)
+        #expect(c.output(id).contains("END"))
+    }
+
     @Test func helloAndListAnswer() throws {
         let s = try server()
         defer { s.stop() }
@@ -371,7 +389,10 @@ struct SessionServerTests {
         usleep(500_000)
         stalled = nil  // never read most of them, and goes
         let deadline2 = Date().addingTimeInterval(5)
-        while s2.sync({ s2.heldHooks.isEmpty }), Date() < deadline2 { usleep(20_000) }
+        // All of them, also those still on their way when it went (slow under emulation).
+        while s2.sync({ s2.heldHooks.last.map { String(decoding: $0, as: UTF8.self).contains("Big19") } != true }), Date() < deadline2 {
+            usleep(20_000)
+        }
         let requeued = s2.sync { s2.heldHooks.map { String(decoding: $0, as: UTF8.self) } }
         #expect(!requeued.isEmpty && requeued.last?.contains("Big19") == true)
     }
@@ -394,6 +415,29 @@ struct SessionServerTests {
     }
 
     /// Settings › Restart: quit ends every session and the server, its sockets first.
+    /// Input for a program that never reads stays bounded.
+    @Test func unreadInputIsCapped() throws {
+        let queue = DispatchQueue(label: "test.input")
+        // Raw: a canonical tty discards a line too long instead of backing up.
+        let s = try Session(id: UUID(), path: "/bin/sh", args: ["-c", "stty raw -echo; echo ready; sleep 30"],
+                            env: ["PATH": "/usr/bin:/bin"], cwd: "/tmp", cols: 80, rows: 24, queue: queue)
+        queue.sync { s.start() }
+        defer { queue.sync { s.terminate() } }
+        // "ready" printed: stty ran (it may come before any handler could be set).
+        let deadline = Date().addingTimeInterval(5)
+        while queue.sync(execute: { s.seq < 5 }), Date() < deadline { usleep(10_000) }
+        let chunk = Data(repeating: 0x61, count: 1 << 20)
+        queue.sync { for _ in 0..<8 { s.input(chunk) } }
+        let held = queue.sync { s.pendingInputBytes }
+        #expect(held > 0 && held <= Session.maxPendingInput)
+        // Dropping goes on until what waits got through: no paste with a hole in the middle.
+        queue.sync { s.input(Data("x".utf8)) }
+        #expect(queue.sync { s.pendingInputBytes } == held)
+        // Ctrl-C drops the rest of the paste and goes through.
+        queue.sync { s.input(Data([0x03])) }
+        #expect(queue.sync { s.pendingInputBytes } <= 1)
+    }
+
     @Test func quitEndsTheServer() throws {
         let s = try server()
         var quit = false

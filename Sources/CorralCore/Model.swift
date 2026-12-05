@@ -169,6 +169,11 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     /// Runs in the session server (`corral-server`), not in the app: survives Corral quitting, and the
     /// next launch attaches to it instead of resuming.
     public var serverHosted: Bool?
+    /// Runs on that host (`AppSettings.hosts`) through its server; nil: this Mac. `cwd` is a path there.
+    public var host: UUID?
+    /// The host's server it was last seen running in (`HostInfo.instance`): another one there means
+    /// the session ended with the old one (a crash, a reboot) instead of exiting.
+    public var hostInstance: String?
     /// True while the agent process was running; decides whether restore resumes it.
     public var agentRunning: Bool
     public var createdAt: Date
@@ -257,6 +262,8 @@ public struct Folder: Codable, Identifiable, Equatable, Sendable {
     /// A folder `--folder` named for its owner: theirs (placed below them), but not where their
     /// spawns without a folder go (`spawnFolder`).
     public var named: Bool?
+    /// New sessions in it start on that host (`AppSettings.hosts`).
+    public var host: UUID?
 
     public init(id: UUID = UUID(), name: String, expanded: Bool = true, directory: String? = nil) {
         self.id = id
@@ -272,13 +279,19 @@ public struct AgentDefaults: Codable, Equatable, Sendable {
     public var directory: String?
     /// Sidebar folder new sessions are placed in.
     public var folder: UUID?
+    /// The saved server its shortcut starts it on (nil: this Mac).
+    public var host: UUID?
+    /// Its shortcut asks where (New Session…, narrowed to the agent).
+    public var askWhere: Bool?
 
-    public init(directory: String? = nil, folder: UUID? = nil) {
+    public init(directory: String? = nil, folder: UUID? = nil, host: UUID? = nil, askWhere: Bool? = nil) {
         self.directory = directory
         self.folder = folder
+        self.host = host
+        self.askWhere = askWhere
     }
 
-    public var isEmpty: Bool { directory == nil && folder == nil }
+    public var isEmpty: Bool { directory == nil && folder == nil && host == nil && askWhere != true }
 }
 
 /// Sidebar order: sessions and (nestable) folders.
@@ -300,7 +313,8 @@ public indirect enum TreeItem: Codable, Equatable, Sendable {
 
 public func shellQuote(_ s: String) -> String {
     let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./:=@%+,")
-    if !s.isEmpty, s.unicodeScalars.allSatisfy({ safe.contains($0) }) { return s }
+    // zsh expands a word starting with `=` (`=cmd` is cmd's path).
+    if !s.isEmpty, !s.hasPrefix("="), s.unicodeScalars.allSatisfy({ safe.contains($0) }) { return s }
     return "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
 

@@ -28,7 +28,6 @@ struct ServerModeTests {
 
     func fixture(_ server: FakeServer, start: Bool = true, more: @escaping (inout ManagerEnvironment) -> Void = { _ in }) -> Fixture {
         Fixture(start: start) {
-            more(&$0)
             $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server"
             $0.serverSocket = "/tmp/support/server.sock"
             $0.ensureServer = { _, _ in
@@ -54,6 +53,7 @@ struct ServerModeTests {
                 default: return ["t": "ok"]
                 }
             }
+            more(&$0)
         }
     }
 
@@ -87,10 +87,42 @@ struct ServerModeTests {
         let shell = try #require(f.selected)
         #expect(f.terminal(shell)?.launch.command?.hasSuffix("--spawn -- '/bin/zsh -l'") == true)
         // The app's agent detection asks the server: its pane's foreground process is the attach client.
-        #expect(f.manager.foregroundPid(shell, try #require(f.manager.live[shell])) == 4242)
+        var pid: pid_t = 0
+        f.manager.agentPid(shell, try #require(f.manager.live[shell])) { pid = $0 }
+        #expect(pid == 4242)
         // Closing ends it in the server, not only the pane.
         f.manager.close(shell)
         #expect(server.closed(shell))
+    }
+
+    /// A server session's turn end waits for the server to name its agent, off the main thread: hooks
+    /// coming meanwhile wait too and apply in order once it answers.
+    @Test func hooksWaitForTheServersAnswerInOrder() throws {
+        let server = FakeServer()
+        var later: [() -> Void] = []
+        let f = fixture(server) {
+            $0.backgroundShells = { _ in [] }
+            $0.serverAsync = { work, done in later.append { done(work()) } }
+        }
+        defer { f.cleanup() }
+        f.manager.setKeepSessionsRunning(true)
+        f.manager.newSession(agent: .claude, cwd: f.dir.path)
+        let id = try #require(f.selected)
+        func hook(_ event: String) { f.manager.handleHook(HookWire.Message(surface: id, event: HookEvent(agent: .claude, event: event))) }
+        hook("UserPromptSubmit")
+        #expect(f.manager.live[id]?.status.activity == .working)
+        func answer() { let now = later; later = []; now.forEach { $0() } }
+        answer()
+        hook("Stop")
+        hook("UserPromptSubmit")
+        // Nothing applied before the answer: the Stop isn't overtaken by the next prompt.
+        #expect(f.manager.live[id]?.status.activity == .working && !later.isEmpty)
+        answer()
+        #expect(f.manager.live[id]?.status.activity == .working)
+        hook("Stop")
+        #expect(f.manager.live[id]?.status.activity == .working)
+        answer()
+        #expect(f.manager.live[id]?.status.activity == .done)
     }
 
     /// A server session's pane ended (its client was dropped, the server quit): the session isn't

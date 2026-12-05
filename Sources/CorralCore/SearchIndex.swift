@@ -44,6 +44,11 @@ public struct SearchHit: Equatable, Sendable {
     public var matchCount: Int = 0
     /// When the session started (its first indexed message).
     public var created: Date?
+    /// The saved host a Corral session ran on (set by the app, not the index): its name, for display.
+    public var server: String?
+    public var hostId: UUID?
+    /// The host a copied conversation came from (`HostMirror`), set by the index.
+    public var origin: UUID?
 
     public var corralSessionId: UUID? {
         key.hasPrefix("corral:") ? UUID(uuidString: sessionId) : nil
@@ -83,13 +88,16 @@ public final class SearchIndex {
             CREATE TABLE IF NOT EXISTS sessions(
                 key TEXT PRIMARY KEY, agent TEXT, session_id TEXT, cwd TEXT,
                 title_custom TEXT, title_ai TEXT, first_prompt TEXT,
-                created REAL, updated REAL, title_agent TEXT);
+                created REAL, updated REAL, title_agent TEXT, host TEXT, indexed REAL);
             CREATE TABLE IF NOT EXISTS doc_map(id INTEGER PRIMARY KEY, session_key TEXT NOT NULL, role TEXT, ts REAL);
             CREATE INDEX IF NOT EXISTS doc_map_session ON doc_map(session_key, role);
             CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(text, tokenize='unicode61 remove_diacritics 2');
             """)
-            var hasAgentTitle = false
-            try db.prepare("PRAGMA table_info(sessions)").rows { if $0.string(1) == "title_agent" { hasAgentTitle = true } }
+            var columns: Set<String> = []
+            try db.prepare("PRAGMA table_info(sessions)").rows { if let c = $0.string(1) { columns.insert(c) } }
+            let hasAgentTitle = columns.contains("title_agent")
+            if !columns.contains("host") { try db.exec("ALTER TABLE sessions ADD COLUMN host TEXT") }
+            if !columns.contains("indexed") { try db.exec("ALTER TABLE sessions ADD COLUMN indexed REAL") }
             if !hasAgentTitle {
                 try db.transaction {
                     try db.exec("ALTER TABLE sessions ADD COLUMN title_agent TEXT")
@@ -108,7 +116,7 @@ public final class SearchIndex {
                 try TranscriptIndexer.backfillAgentNames(db: db)
                 try db.exec("DELETE FROM meta WHERE k = 'agent_names'")
             } catch {
-                NSLog("Corral index: agent names: \(error)")
+                Diag.log("Corral index: agent names: \(error)")
             }
         }
         try readQueue.sync {
@@ -163,7 +171,7 @@ public final class SearchIndex {
                 self.lastError = nil
             } catch {
                 self.lastError = "\(error)"
-                NSLog("Corral index: \(error)")
+                Diag.log("Corral index: \(error)")
             }
             DispatchQueue.main.async {
                 completion?()
@@ -172,15 +180,92 @@ public final class SearchIndex {
         }
     }
 
+    /// Indexes a host's copied conversations (`HostMirror`), marked as `host`'s; PI's under their path there.
+    public func refreshMirror(claude: URL, pi: URL, piRemote: String?, host: UUID, completion: (() -> Void)? = nil) {
+        queue.async { [weak self] in
+            guard let self, let db = self.db else { return DispatchQueue.main.async { completion?() } }
+            do {
+                try TranscriptIndexer.indexClaude(db: db, root: claude, chunkSize: self.chunkSize, host: host.uuidString)
+                if let piRemote {
+                    try TranscriptIndexer.indexPi(db: db, root: pi, chunkSize: self.chunkSize, host: host.uuidString, remoteRoot: piRemote)
+                }
+            } catch {
+                Diag.log("Corral index mirror: \(error)")
+            }
+            DispatchQueue.main.async {
+                completion?()
+                self.onIndexed?()
+            }
+        }
+    }
+
+    /// A watermark kept as a `Date` comes back a little off: what lies this close to it counts as seen.
+    public static let foundSlack = 0.0001
+
+    /// Agent conversations of `host` (nil: this Mac's) indexed after `after`, with when each was
+    /// indexed: candidates for Closed. On the writer queue, so after the refresh that queued it.
+    /// Completion on main; nil when the index can't be read.
+    public func conversations(host: UUID?, indexedAfter after: Double?, completion: @escaping ([(hit: SearchHit, indexed: Double)]?) -> Void) {
+        let lower = (after ?? -1) + Self.foundSlack
+        queue.async { [weak self] in
+            var out: [(SearchHit, Double)] = []
+            let ok = (try? self?.db?.prepare("""
+            SELECT key, agent, session_id, cwd, title_custom, title_ai, first_prompt, updated, created, host,
+                   COALESCE(indexed, updated, 0) AS at FROM sessions
+            WHERE key NOT LIKE 'corral:%' AND agent IN ('claude', 'pi', 'opencode') AND \(host == nil ? "host IS NULL" : "host = ?")
+              AND at > ? ORDER BY updated
+            """).bindAll(host.map { [$0.uuidString, lower] as [Any?] } ?? [lower]).rows { out.append((Self.hit(from: $0), $0.double(10))) }) != nil
+            DispatchQueue.main.async { completion(ok ? out.map { (hit: $0.0, indexed: $0.1) } : nil) }
+        }
+    }
+
+    /// One indexed session by key; completion on main.
+    public func lookup(key: String, completion: @escaping (SearchHit?) -> Void) {
+        readQueue.async { [weak self] in
+            var hit: SearchHit?
+            try? self?.readDB?.prepare("SELECT key, agent, session_id, cwd, title_custom, title_ai, first_prompt, updated, created, host FROM sessions WHERE key = ?")
+                .bind(key).rows { hit = Self.hit(from: $0) }
+            DispatchQueue.main.async { completion(hit) }
+        }
+    }
+
+    /// Takes a host's copied conversations out of search (and their read offsets).
+    public func removeHost(_ host: UUID) {
+        queue.async { [weak self] in
+            guard let db = self?.db else { return }
+            do {
+                try db.transaction {
+                    var keys: [String] = []
+                    try db.prepare("SELECT key FROM sessions WHERE host = ?").bind(host.uuidString).rows { if let k = $0.string(0) { keys.append(k) } }
+                    for key in keys {
+                        try Self.deleteDocs(db: db, key: key)
+                        try db.cached("DELETE FROM sources WHERE session_key = ?").bind(key).run()
+                    }
+                    try db.prepare("DELETE FROM sessions WHERE host = ?").bind(host.uuidString).run()
+                }
+            } catch {
+                Diag.log("Corral index remove host: \(error)")
+            }
+        }
+    }
+
     /// Stores the final scrollback of a closed shell session so it stays searchable.
-    public func addScrollback(session: UUID, title: String, cwd: String, text: String, created: Date, closed: Date) {
+    /// `onlyIfMissing`: leaves an entry already there (a backfill must not replace a final screen).
+    public func addScrollback(session: UUID, title: String, cwd: String, text: String, created: Date, closed: Date,
+                              agent: AgentKind = .shell, onlyIfMissing: Bool = false) {
         queue.async { [weak self] in
             guard let db = self?.db else { return }
             let key = "corral:\(session.uuidString)"
+            if onlyIfMissing {
+                var exists = false
+                // A failed lookup isn't "missing": it would replace a saved final screen.
+                do { try db.prepare("SELECT 1 FROM sessions WHERE key = ?").bind(key).rows { _ in exists = true } } catch { return }
+                if exists { return }
+            }
             do {
                 try db.transaction {
                     try Self.deleteDocs(db: db, key: key)
-                    try Self.upsertSession(db: db, key: key, agent: .shell, sessionId: session.uuidString, cwd: cwd,
+                    try Self.upsertSession(db: db, key: key, agent: agent, sessionId: session.uuidString, cwd: cwd,
                                            custom: title, ai: nil, firstPrompt: nil,
                                            created: created.timeIntervalSince1970, updated: closed.timeIntervalSince1970)
                     try Self.insertDoc(db: db, key: key, role: "title", ts: closed.timeIntervalSince1970, text: title)
@@ -189,7 +274,7 @@ public final class SearchIndex {
                     }
                 }
             } catch {
-                NSLog("Corral index scrollback: \(error)")
+                Diag.log("Corral index scrollback: \(error)")
             }
         }
     }
@@ -217,10 +302,16 @@ public final class SearchIndex {
             var names: [String: String]? = nil
             if let db = self?.readDB, !keys.isEmpty {
                 var found: [String: String] = [:]
-                let placeholders = Array(repeating: "?", count: keys.count).joined(separator: ",")
-                let ok: ()? = try? db.prepare("SELECT key, COALESCE(title_agent, '') FROM sessions WHERE key IN (\(placeholders))")
-                    .bindAll(Array(keys)).rows { row in if let key = row.string(0) { found[key] = row.string(1) ?? "" } }
-                if ok != nil { names = found }
+                var ok = true
+                // SQLite takes at most 32766 variables a statement.
+                let all = Array(keys)
+                for start in stride(from: 0, to: all.count, by: 1000) where ok {
+                    let chunk = Array(all[start..<min(start + 1000, all.count)])
+                    let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                    ok = (try? db.prepare("SELECT key, COALESCE(title_agent, '') FROM sessions WHERE key IN (\(placeholders))")
+                        .bindAll(chunk).rows { row in if let key = row.string(0) { found[key] = row.string(1) ?? "" } }) != nil
+                }
+                if ok { names = found }
             }
             DispatchQueue.main.async { completion(names) }
         }
@@ -258,6 +349,8 @@ public final class SearchIndex {
         // docs must not crowd out the rest. bm25 ordering has already found every match, so walking
         // the rest for the counts is cheap (a second MATCH to count would not be).
         var order: [String] = []
+        // Sessions whose title or name holds every term: what someone typing a name is after.
+        var titled = Set<String>()
         var picked: [String: [Int64]] = [:]
         var counts: [String: Int] = [:]
         var proseIds = Set<Int64>()
@@ -266,19 +359,21 @@ public final class SearchIndex {
         WHERE docs MATCH ? ORDER BY bm25(docs)
         """).bind(match).scan({ row in
             guard let key = row.string(0) else { return true }
+            let role = row.string(2) ?? ""
+            if role == "title" || role == "name" { titled.insert(key) } else { counts[key, default: 0] += 1 }
             if picked[key] == nil {
-                guard order.count < limit else { return true }
+                // Past the limit only for title matches (they go first below), at most `limit` more.
+                let title = role == "title" || role == "name"
+                guard order.count < limit || (title && order.count < 2 * limit) else { return true }
                 order.append(key)
                 picked[key] = []
             }
-            let role = row.string(2) ?? ""
             let prose = role == "user" || role == "assistant"
             let kept = picked[key]!.filter { proseIds.contains($0) == prose }.count
             if kept < 2 {
                 picked[key]!.append(row.int(1))
                 if prose { proseIds.insert(row.int(1)) }
             }
-            if role != "title" && role != "name" { counts[key, default: 0] += 1 }
             return true
         })
         // Phase 2: fetch the picked docs by rowid (no second MATCH) and cut snippets here.
@@ -305,6 +400,10 @@ public final class SearchIndex {
             grouped[key] = Self.distinct(ordered.compactMap { snippets[$0] }, limit: 3)
         }
         let meta = try sessionMeta(db: db, keys: order)
+        // Title matches first, the latest on top; then the rest by relevance (bm25), within `limit`.
+        let first = order.filter(titled.contains)
+            .sorted { (meta[$0]?.updated ?? .distantPast) > (meta[$1]?.updated ?? .distantPast) }.prefix(limit)
+        order = Array(first) + order.filter { !titled.contains($0) }.prefix(max(0, limit - first.count))
         return order.compactMap { key in
             guard var hit = meta[key] else { return nil }
             hit.snippets = grouped[key] ?? []
@@ -363,7 +462,7 @@ public final class SearchIndex {
         guard let db = readDB, !title.isEmpty else { return nil }
         var found: [(String, String)] = []
         try db.prepare("""
-        SELECT session_id, cwd FROM sessions WHERE agent = 'claude' AND (title_custom = ? OR title_ai = ?) LIMIT 2
+        SELECT session_id, cwd FROM sessions WHERE agent = 'claude' AND key NOT LIKE 'corral:%' AND host IS NULL AND (title_custom = ? OR title_ai = ?) LIMIT 2
         """).bind(title, title).rows { row in found.append((row.string(0) ?? "", row.string(1) ?? "")) }
         guard found.count == 1, !found[0].0.isEmpty else { return nil }
         return found[0]
@@ -418,7 +517,7 @@ public final class SearchIndex {
 
     private func recent(db: SQLiteDB, limit: Int) throws -> [SearchHit] {
         var hits: [SearchHit] = []
-        try db.prepare("SELECT key, agent, session_id, cwd, title_custom, title_ai, first_prompt, updated, created FROM sessions ORDER BY updated DESC LIMIT ?")
+        try db.prepare("SELECT key, agent, session_id, cwd, title_custom, title_ai, first_prompt, updated, created, host FROM sessions ORDER BY updated DESC LIMIT ?")
             .bind(limit).rows { hits.append(Self.hit(from: $0)) }
         return hits
     }
@@ -427,7 +526,7 @@ public final class SearchIndex {
         guard !keys.isEmpty else { return [:] }
         var out: [String: SearchHit] = [:]
         let placeholders = Array(repeating: "?", count: keys.count).joined(separator: ",")
-        try db.prepare("SELECT key, agent, session_id, cwd, title_custom, title_ai, first_prompt, updated, created FROM sessions WHERE key IN (\(placeholders))")
+        try db.prepare("SELECT key, agent, session_id, cwd, title_custom, title_ai, first_prompt, updated, created, host FROM sessions WHERE key IN (\(placeholders))")
             .bindAll(keys).rows { row in
                 let hit = Self.hit(from: row)
                 out[hit.key] = hit
@@ -443,6 +542,7 @@ public final class SearchIndex {
                             title: String(title.prefix(200)),
                             updated: updated > 0 ? Date(timeIntervalSince1970: updated) : nil, snippets: [])
         hit.created = created > 0 ? Date(timeIntervalSince1970: created) : nil
+        hit.origin = row.string(9).flatMap(UUID.init(uuidString:))
         return hit
     }
 
@@ -620,11 +720,13 @@ public final class SearchIndex {
 
     static func upsertSession(db: SQLiteDB, key: String, agent: AgentKind, sessionId: String, cwd: String?,
                               custom: String?, agentName: String? = nil, ai: String?, firstPrompt: String?,
-                              created: Double?, updated: Double?) throws {
+                              created: Double?, updated: Double?, host: String? = nil) throws {
         try db.cached("""
-        INSERT INTO sessions(key, agent, session_id, cwd, title_custom, title_agent, title_ai, first_prompt, created, updated)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO sessions(key, agent, session_id, cwd, title_custom, title_agent, title_ai, first_prompt, created, updated, host, indexed)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(key) DO UPDATE SET
+            host = COALESCE(excluded.host, sessions.host),
+            indexed = excluded.indexed,
             cwd = COALESCE(sessions.cwd, excluded.cwd),
             title_custom = COALESCE(excluded.title_custom, sessions.title_custom),
             title_agent = COALESCE(excluded.title_agent, sessions.title_agent),
@@ -632,7 +734,8 @@ public final class SearchIndex {
             first_prompt = COALESCE(sessions.first_prompt, excluded.first_prompt),
             created = MIN(COALESCE(sessions.created, excluded.created), COALESCE(excluded.created, sessions.created)),
             updated = MAX(COALESCE(sessions.updated, 0), COALESCE(excluded.updated, 0))
-        """).bind(key, agent.rawValue, sessionId, cwd, custom, agentName, ai, firstPrompt.map { String($0.prefix(200)) }, created, updated).run()
+        """).bind(key, agent.rawValue, sessionId, cwd, custom, agentName, ai, firstPrompt.map { String($0.prefix(200)) }, created, updated, host,
+               Date().timeIntervalSince1970).run()
     }
 
     static func chunks(of text: String, size: Int) -> [String] {

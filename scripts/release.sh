@@ -65,14 +65,30 @@ staple() {
 DIST=${CORRAL_DIST:-dist}
 export CORRAL_DIST=$DIST
 mkdir -p "$DIST"
+scripts/security-check.sh
 if [[ "${CORRAL_SKIP_TESTS:-}" != 1 ]]; then
-    scripts/test.sh >"$DIST/release-tests.log" 2>&1 || { echo "Tests failed: $DIST/release-tests.log" >&2; exit 1; }
+    # Tests with the coverage gate (CorralCore + CorralKit >= 90%).
+    scripts/coverage.sh >"$DIST/release-tests.log" 2>&1 || { tail -30 "$DIST/release-tests.log" >&2; echo "Tests failed: $DIST/release-tests.log" >&2; exit 1; }
+    # The Linux servers hosts install, built fresh; the server tests run on both architectures.
+    for arch in aarch64 x86_64; do
+        ARCH=$arch scripts/build-linux.sh --test >"$DIST/release-linux-$arch.log" 2>&1 \
+            || { tail -30 "$DIST/release-linux-$arch.log" >&2; echo "Linux $arch failed: $DIST/release-linux-$arch.log" >&2; exit 1; }
+    done
+    # A real host's use cases: install, start, type, reconnect. Opt-in (needs a host to install onto).
+    if [[ -n "${CORRAL_LIVE_HOST:-}" ]]; then
+        scripts/test.sh --filter LiveHostTests >"$DIST/release-live.log" 2>&1 \
+            || { tail -30 "$DIST/release-live.log" >&2; echo "Live host tests failed: $DIST/release-live.log" >&2; exit 1; }
+    else
+        echo "warning: CORRAL_LIVE_HOST unset, live host tests skipped" >&2
+    fi
 fi
 # Developer ID, hardened runtime, timestamp; leak-scanned before signing.
 scripts/bundle.sh --release
 APP=$DIST/Corral.app
 IDENTITY=$(codesign -dvv "$APP" 2>&1 | sed -n 's/^Authority=\(Developer ID Application: .*\)$/\1/p')
 [[ -n "$IDENTITY" ]] || { echo "$APP isn't signed with a Developer ID." >&2; exit 1; }
+# Entitlements, hardened runtime, update settings and the Linux builds of what ships.
+scripts/security-check.sh "$APP"
 
 # Performance gate before notarizing: budget tests, then the release build itself headless against
 # scripts/perf-budgets.json and the last release's numbers (launch, memory, idle CPU, frames, loops).
@@ -153,6 +169,9 @@ print(f"""<?xml version="1.0" encoding="utf-8"?>
 </rss>""")
 PY
 scripts/leak-scan.py --skip-xattrs "$DIST/appcast.xml"
+# Signed last (the signature is embedded and covers the whole feed): the app requires it (SURequireSignedFeed).
+"$SPARKLE_BIN/sign_update" --account corral --disable-signing-warning "$DIST/appcast.xml"
+"$SPARKLE_BIN/sign_update" --account corral --verify "$DIST/appcast.xml"
 
 gh release create "$TAG" "$DMG" "$ZIP" "$DIST/appcast.xml" -R "$REPO" --target "$(git rev-parse HEAD)" \
     --title "Corral $VERSION" --notes-file "$NOTES"

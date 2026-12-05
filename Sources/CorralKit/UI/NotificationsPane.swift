@@ -6,7 +6,7 @@ import CorralCore
 final class NotificationsPane: NSObject {
     let manager: SessionManager
     private(set) var page: SettingsPage!
-    let testButton = NSButton(title: "Send Test", target: nil, action: nil)
+    let testButton = QuietButton(title: "Send Test", target: nil, action: nil)
     private(set) var switches: [NotificationKind: NSSwitch] = [:]
     private(set) var sounds: [NotificationKind: GhostButton] = [:]
     private(set) var rows: [NotificationKind: SettingsRow] = [:]
@@ -18,7 +18,7 @@ final class NotificationsPane: NSObject {
     private(set) var notice: SettingsList!
     private(set) var noticeRow: SettingsRow!
     let noticeIcon = NSImageView()
-    let noticeButton = NSButton(title: "", target: nil, action: nil)
+    let noticeButton = QuietButton(title: "", target: nil, action: nil)
     /// Last permission read from macOS; nil until the first read (or without a bundle).
     private(set) var permission: Notifier.Permission?
 

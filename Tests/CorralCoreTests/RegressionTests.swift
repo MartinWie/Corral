@@ -163,11 +163,6 @@ struct PlacementTests {
 }
 
 struct SettingsMergeSafetyTests {
-    func tempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
 
     @Test func unreadableSettingsAreNotReplaced() throws {
         let dir = try tempDir()

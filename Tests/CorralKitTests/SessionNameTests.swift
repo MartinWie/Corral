@@ -74,7 +74,7 @@ struct SessionNameTests {
 
     /// A resume that found no conversation ("No conversation found with session ID") leaves nothing
     /// to reopen: closed, it is gone; older such entries go at launch.
-    @Test func sessionsWithoutAConversationDoNotLandInClosed() throws {
+    @Test func sessionsWithoutAConversationDoNotLandInClosed() async throws {
         let f = Fixture()
         defer { f.cleanup() }
         let m = f.manager!
@@ -94,6 +94,8 @@ struct SessionNameTests {
         m.saveNow(wait: true)
         try FileManager.default.removeItem(at: f.env.roots.claudeProjects.appendingPathComponent("-test-project/real.jsonl"))
         f.makeManager()
+        // Listed off the main thread.
+        await waitUntil { f.manager.workspace.closedSessions.map(\.id) == [oc] }
         #expect(f.manager.workspace.closedSessions.map(\.id) == [oc])
     }
 
@@ -116,6 +118,28 @@ struct SessionNameTests {
         #expect(m.workspace.sessions[job]?.closedAt != nil)
         #expect(m.missingTranscript(m.workspace.sessions[job]!) == false)
         #expect(m.missingTranscript(m.workspace.sessions[job]!, claude: .some(nil)) == false)
+    }
+
+    /// Found with one stat in the folder Claude names after the directory, else in any folder (moved).
+    @Test func transcriptsAreFoundWhereClaudeKeepsThem() throws {
+        #expect(SessionManager.claudeProjectFolder("/Users/me/My Repo/app.v2_x") == "-Users-me-My-Repo-app-v2-x")
+        #expect(SessionManager.claudeProjectFolder("/tmp/größe") == "-tmp-gr--e")
+        #expect(SessionManager.claudeProjectFolder("/a/🐑b") == "-a---b")
+        let f = Fixture()
+        defer { f.cleanup() }
+        let m = f.manager!
+        let root = f.env.roots.claudeProjects, fm = FileManager.default
+        let r = SessionRecord(cwd: "/work/site", agent: .claude, agentSessionId: "abc")
+        #expect(m.missingTranscript(r) == false)  // no projects folder: nothing may be called missing
+        let own = root.appendingPathComponent("-work-site"), other = root.appendingPathComponent("-old-place")
+        try fm.createDirectory(at: own, withIntermediateDirectories: true)
+        try fm.createDirectory(at: other, withIntermediateDirectories: true)
+        #expect(m.missingTranscript(r) == true)
+        fm.createFile(atPath: other.appendingPathComponent("abc.jsonl").path, contents: Data())
+        #expect(m.missingTranscript(r) == false)
+        try fm.removeItem(at: other)
+        fm.createFile(atPath: own.appendingPathComponent("abc.jsonl").path, contents: Data())
+        #expect(m.missingTranscript(r) == false)
     }
 
     /// Only sessions that ran an agent land in Closed; plain terminals are gone when closed.

@@ -123,7 +123,7 @@ public enum HostDiscovery {
         let app = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
         let path = (environment["PATH"] ?? "").split(separator: ":").map { String($0) + "/tailscale" }
         guard let cli = ([app] + path).first(where: FileManager.default.isExecutableFile(atPath:)) else { return nil }
-        let r = await Subprocess.run([cli, "status", "--json"], environment: environment, timeout: 5)
+        let r = await Subprocess.run([cli, "status", "--json"], environment: environment, timeout: 5, limit: 64 << 20)
         return r.status == 0 && !r.timedOut ? r.out : nil
     }
 }

@@ -62,55 +62,32 @@ public final class ControlServer {
     public static let maxRequest = 1 << 20
     static let requestDeadline: TimeInterval = 10
 
-    public let path: String
-    private var fd: Int32 = -1
-    private var bound: UnixSocket.Bound?
-    private var source: DispatchSourceRead?
+    public var path: String { listener.path }
+    private let listener: UnixListener
     private let queue = DispatchQueue(label: "corral.control")
     private let handler: ([String: Any], Connection) -> Void
 
     /// `handler` runs on the main queue and must end in `reply` (now or later).
     public init(path: String = CorralPaths.control.path, handler: @escaping ([String: Any], Connection) -> Void) {
-        self.path = path
+        listener = UnixListener(path: path)
         self.handler = handler
     }
 
     deinit { stop() }
 
     public func start() throws {
-        (fd, bound) = try UnixSocket.listen(at: path)
-        let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-        let listenFD = fd
-        src.setEventHandler { [weak self] in self?.acceptPending() }
-        src.setCancelHandler { close(listenFD) }
-        src.resume()
-        source = src
-    }
-
-    public func stop() {
-        if let source { source.cancel() } else if fd >= 0 { close(fd) }
-        source = nil
-        fd = -1
-        UnixSocket.remove(path, bound)
-        bound = nil
-    }
-
-    /// Listening, and `path` still leads here (not removed or taken over by another process).
-    public var isReachable: Bool { fd >= 0 && UnixSocket.isBound(path, bound) }
-
-    private func acceptPending() {
-        while true {
-            let client = accept(fd, nil, nil)
-            if client < 0 { return }
-            // Only this user's processes (the socket is 0600 as well).
-            guard Sys.peerUID(client) == getuid() else { close(client); continue }
-            Sys.noSigPipe(socket: client)
+        try listener.start(queue: queue, nonBlocking: true) { [weak self] client in
+            guard let self else { _ = close(client); return }
             var tv = timeval(tv_sec: 2, tv_usec: 0)
             setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-            _ = fcntl(client, F_SETFL, fcntl(client, F_GETFL) | O_NONBLOCK)
-            serve(Connection(fd: client, queue: queue))
+            self.serve(Connection(fd: client, queue: self.queue))
         }
     }
+
+    public func stop() { listener.stop() }
+
+    /// Listening, and `path` still leads here (not removed or taken over by another process).
+    public var isReachable: Bool { listener.isReachable }
 
     private func serve(_ c: Connection) {
         let src = DispatchSource.makeReadSource(fileDescriptor: c.fd, queue: queue)
@@ -168,8 +145,10 @@ public enum UnixSocket {
     /// is replaced; one another process still listens on is not: unlinking it would cut that process
     /// off for good (a bench run once took the running app's control socket this way).
     public static func listen(at path: String) throws -> (fd: Int32, bound: Bound) {
+        // A folder made here is the user's alone: nobody else can reach the socket before its chmod.
         try FileManager.default.createDirectory(
-            atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
         if answers(path) { throw POSIXError(.EADDRINUSE) }
         unlink(path)
         let fd = socket(AF_UNIX, Sys.stream, 0)
@@ -228,7 +207,7 @@ public enum UnixSocket {
 
     /// All of `data`, false when the other side stops taking it.
     @discardableResult
-    static func write(_ data: Data, to fd: Int32) -> Bool {
+    public static func write(_ data: Data, to fd: Int32) -> Bool {
         data.withUnsafeBytes { raw in
             var off = 0
             while off < raw.count {

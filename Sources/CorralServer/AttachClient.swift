@@ -1,7 +1,7 @@
 import CorralCore
 import Foundation
 
-/// `corral-server attach --session ID [--socket PATH] [--terminal [--cwd DIR]] [--spawn -- COMMAND]`: what a
+/// `corral-server attach --session ID [--socket PATH] [--wait] [--terminal [--cwd DIR]] [--spawn -- COMMAND]`: what a
 /// terminal pane in the app runs for a session the server owns. With `--spawn` a session not there yet is
 /// started first, running COMMAND (through /bin/sh) in this process's directory and environment, which are
 /// what Ghostty set up for the pane: TERM, terminfo, shell integration, the login environment. With
@@ -9,15 +9,24 @@ import Foundation
 /// shell, or COMMAND, in DIR (default: home). Its own tty goes raw; keyboard bytes go to the session, the session's output
 /// (a snapshot first, then live) comes back to the tty, and the window size follows the pane (SIGWINCH).
 /// Ghostty in the app sees every byte the session prints, so its actions (title, pwd, prompt marks,
-/// notifications) keep working.
+/// notifications) keep working. With `--wait` (a host's relay, bound once the app connects to it) a socket
+/// not there yet is waited for.
 ///
 /// Exit status: the session's own when it ends, 2 when the server isn't there (or speaks another
 /// version), 3 when it has no such session, 4 when the server went away mid-session. The app doesn't
 /// rely on these (a session can end with any of them): it asks the server what became of the session.
 public enum AttachClient {
     public static func run(socketPath: String, session: UUID, spawn command: String? = nil, terminal: Bool = false,
-                           cwd: String? = nil) -> Int32 {
-        guard let sock = UnixSocket.connect(socketPath) else { return 2 }
+                           cwd: String? = nil, wait: Bool = false) -> Int32 {
+        var connected = UnixSocket.connect(socketPath)
+        var tries = 0
+        while wait, connected == nil {
+            if tries == 4 { FileHandle.standardOutput.write(Data("Waiting for Corral's connection to the host…\r\n".utf8)) }
+            tries += 1
+            usleep(250_000)
+            connected = UnixSocket.connect(socketPath)
+        }
+        guard let sock = connected else { return 2 }
 
         // Raw tty, restored however this ends.
         var saved = termios()
@@ -122,7 +131,7 @@ public enum AttachClient {
                         guard let m = ServerWire.parseJSON(frame.payload) else { continue }
                         let type = m["t"] as? String, id = m["id"] as? Int
                         if type == "exited", m["session"] as? String == session.uuidString {
-                            return Int32(m["code"] as? Int ?? 0)
+                            return Int32(clamping: m["code"] as? Int ?? 0)
                         }
                         if type == "hello", id == 1, let version = m["version"] as? Int, version != ServerWire.version {
                             report("the running server speaks version \(version), this client \(ServerWire.version)")

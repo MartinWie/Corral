@@ -1,0 +1,991 @@
+import AppKit
+import CorralCore
+
+/// The session server here and on remote hosts: launch, recovery, restarts, host sessions in the sidebar.
+extension SessionManager {
+    /// Asked once at launch. Sessions running there without an open record (their close never got
+    /// through) are ended: nothing could show them again, and they would keep the server running. So
+    /// are all of a server speaking another wire version (an update left it running): they resume.
+    func liveServerSessions() -> Set<UUID> {
+        guard let socket = env.serverSocket,
+              workspace.settings.keepSessionsRunning || workspace.sessions.values.contains(where: { $0.serverHosted == true })
+                || FileManager.default.fileExists(atPath: socket),
+              let list = serverSessions(socket) else { return [] }
+        guard list.version == ServerWire.version else {
+            // Off now, but a server answered: its sessions are another version's, or lost closes.
+            if !list.alive.isEmpty { askServer(["t": "close", "sessions": list.alive.map(\.uuidString)]) }
+            return []
+        }
+        launchInstance = list.instance
+        let orphans = list.alive.filter { id in workspace.sessions[id].map { $0.closedAt != nil || $0.serverHosted != true } ?? true }
+        if !orphans.isEmpty { askServer(["t": "close", "sessions": orphans.map(\.uuidString)]) }
+        return list.alive.subtracting(orphans)
+    }
+
+    /// What the server runs; nil when none answers.
+    private func serverSessions(_ socket: String) -> (alive: Set<UUID>, instance: String?, version: Int?)? {
+        Self.sessionList(env.serverRequest(socket, ["t": "list"]))
+    }
+
+    private static func sessionList(_ reply: [String: Any]?) -> (alive: Set<UUID>, instance: String?, version: Int?)? {
+        guard let reply, let sessions = reply["sessions"] as? [[String: Any]] else { return nil }
+        let alive = Set(sessions.compactMap { s in (s["alive"] as? Bool) == true ? (s["session"] as? String).flatMap(UUID.init) : nil })
+        return (alive, reply["instance"] as? String, reply["version"] as? Int)
+    }
+
+    /// A request answered off the main thread: the server may be busy sending a long snapshot.
+    private func askServer(_ message: [String: Any], done: @escaping ([String: Any]?) -> Void = { _ in }) {
+        guard let socket = env.serverSocket else { return done(nil) }
+        let request = env.serverRequest
+        nonisolated(unsafe) let m = message
+        env.serverAsync({ request(socket, m) }, done)
+    }
+
+    func startServer(_ binary: String, _ socket: String) -> String? {
+        // Connected already: no handshake on the main thread for every new session.
+        if let sub = subscription, sub.isOpen, !sub.instance.isEmpty { return sub.instance }
+        if let instance = env.ensureServer(binary, socket) {
+            ensureSubscribed(instance: instance)
+            return instance
+        }
+        Diag.log("Corral: no usable session server, sessions run in the app")
+        serverStartFailed = true
+        return nil
+    }
+
+    /// New sessions go to the server: the setting is on, it is bundled, and the login shell is zsh (the
+    /// pane's command can only stand in for what the direct launch runs).
+    var usesServer: Bool {
+        workspace.settings.keepSessionsRunning && !serverStartFailed && env.serverBinary != nil && env.serverSocket != nil
+            && AgentLaunch.supportsDirect(shell: env.loginShell)
+    }
+
+    /// The terminal's foreground process: a server session's own (its pane's is the attach client), asked
+    /// off the main thread.
+    func agentPid(_ id: UUID, _ ls: LiveSession, _ done: @escaping (pid_t) -> Void) {
+        guard workspace.sessions[id]?.serverHosted == true else { return done(ls.terminal.foregroundPid) }
+        askServer(["t": "foreground", "session": id.uuidString]) { done(pid_t($0?["pid"] as? Int ?? 0)) }
+    }
+
+    /// When a server session's pane ends, the session may still run there: its client was dropped, or
+    /// the server quit or crashed. Attach again or resume; false when it ended (closes as usual). Bounded:
+    /// a pane that keeps ending closes after `serverRecoveryLimit` tries in 30 s.
+    /// The server is asked off the main thread; the ended pane stays until it answers.
+    func recoverServerPane(_ id: UUID, _ terminal: TerminalSurface) -> Bool {
+        guard !terminating, let record = workspace.sessions[id], record.serverHosted == true,
+              env.serverSocket != nil, allowRecovery(id) else { return false }
+        askServer(["t": "list"]) { [weak self, weak terminal] reply in
+            guard let self, !self.terminating, let terminal, let ls = self.live[id], ls.terminal === terminal,
+                  let record = self.workspace.sessions[id] else { return }
+            let list = Self.sessionList(reply)
+            // Answered by the instance it runs in: still there (attach again) or ended (close).
+            if let list, list.instance != nil, list.instance == self.serverInstanceOf[id] {
+                guard list.alive.contains(id) else {
+                    self.apply(.processExited, to: id)
+                    return self.close(id)
+                }
+                let status = ls.status
+                self.spawn(record, input: nil, resuming: true, attachOnly: true).status = status
+            } else {
+                // Its server is gone (crashed, quit, or replaced by another), the session with it: resume,
+                // as at launch.
+                let previous = ls.status
+                self.resumeAgain(record, showing: previous)
+            }
+            self.paneReplaced(id)
+        }
+        return true
+    }
+
+    /// A host's pane ended: its session may still run there (the connection was replaced, the pane was
+    /// dropped). Attached again while it runs; started (or its agent resumed) when the host can't say or
+    /// it ended with its agent running: the host only starts a session it doesn't have. Gives up like
+    /// `recoverServerPane`, closing it here only: a local hiccup never ends a session on its host.
+    func recoverRemotePane(_ id: UUID, _ terminal: TerminalSurface) -> Bool {
+        guard !terminating, let host = workspace.sessions[id]?.host else { return false }
+        guard workspace.settings.hosts.contains(where: { $0.id == host }), allowRecovery(id) else {
+            if workspace.settings.hosts.contains(where: { $0.id == host }) { hostGaveUp.insert(id) }
+            close(id, endingOnHost: false)
+            return true
+        }
+        recoverRemotePane(id, terminal, on: host, retried: false)
+        return true
+    }
+
+    func recoverRemotePane(_ id: UUID, _ terminal: TerminalSurface, on host: UUID, retried: Bool) {
+        hosts.request(host, ["t": "list"]) { [weak self] reply in
+            guard let self, !self.terminating, let ls = self.live[id], ls.terminal === terminal,
+                  let record = self.workspace.sessions[id] else { return }
+            let alive = (reply?["sessions"] as? [[String: Any]])?.contains {
+                $0["session"] as? String == id.uuidString && $0["alive"] as? Bool == true
+            }
+            // No answer: a shell may just have exited; ask once more before starting it again.
+            if alive == nil, !record.agentRunning, !retried {
+                DispatchQueue.main.asyncAfter(deadline: .now() + self.remoteRetryDelay) { [weak self] in
+                    guard let self, self.live[id]?.terminal === terminal else { return }
+                    self.recoverRemotePane(id, terminal, on: host, retried: true)
+                }
+                return
+            }
+            let previous = ls.status
+            if self.restartedAgents.remove(id) != nil, alive != true, record.agent != .shell {
+                self.workspace.sessions[id]?.agentRunning = true
+                let record = self.workspace.sessions[id] ?? record
+                self.resumeAgain(record, showing: previous)
+            } else if alive == true {
+                self.noteInstance(id, on: host)
+                self.spawn(record, input: nil, resuming: true, attachOnly: true).status = previous
+            } else if alive == nil || record.agentRunning {
+                self.resumeAgain(record, showing: previous)
+            } else if self.lostWithServer(record) {
+                // It went with the host's old server: a shell where it was (an agent that had already
+                // exited isn't started again, as after any shell exit).
+                if let cwd = previous.cwd, !cwd.isEmpty { self.workspace.sessions[id]?.cwd = cwd }
+                self.spawn(self.workspace.sessions[id] ?? record, input: nil, resuming: false)
+                self.scheduleSave()
+            } else {
+                self.apply(.processExited, to: id)
+                self.close(id, endingOnHost: false)
+                return
+            }
+            self.paneReplaced(id)
+        }
+    }
+
+    /// Records the host's current server as `id`'s, or none while it's out of reach: a stale one would
+    /// make a shell that exits look lost with a server.
+    func noteInstance(_ id: UUID, on host: UUID) {
+        var now: String?
+        if case .connected(let info) = hosts.state(host) { now = info.instance }
+        guard workspace.sessions[id] != nil, workspace.sessions[id]?.hostInstance != now else { return }
+        workspace.sessions[id]?.hostInstance = now
+        scheduleSave()
+    }
+
+    /// The host runs another server than the one `record` was seen in.
+    private func lostWithServer(_ record: SessionRecord) -> Bool {
+        guard let host = record.host, let seen = record.hostInstance, case .connected(let info) = hosts.state(host) else { return false }
+        return info.instance != seen
+    }
+
+    /// Which of the host's server its open sessions run in, for `lostWithServer`.
+    /// What runs on `host` comes into the sidebar: each session there that Corral doesn't list (another
+    /// Mac started it, or it's from before) is listed and attached, one closed here but still running
+    /// there is reopened. Records which server the open ones run in (`lostWithServer`).
+    /// `once`: skipped while an earlier one waits (hooks of an unlisted session come in bursts).
+    func syncHostSessions(_ host: UUID, once: Bool = false) {
+        guard case .connected(let info) = hosts.state(host), !(once && hostSyncing.contains(host)) else { return }
+        if once { hostSyncing.insert(host) }
+        let instance = info.instance
+        hosts.request(host, ["t": "list"]) { [weak self] reply in
+            if once { self?.hostSyncing.remove(host) }
+            guard let self, !self.terminating, case .connected(let now) = self.hosts.state(host), now.instance == instance,
+                  let listed = reply?["sessions"] as? [[String: Any]] else { return }
+            // Replies come in order: a close sent before this answer still counts as leaving.
+            let closing = self.hosts.leaving(host)
+            var changed = false, added = false
+            // Each listed one becomes a terminal here: a host (or a broken one) can't flood the app with them.
+            for s in listed.prefix(64) where s["alive"] as? Bool == true {
+                guard let id = (s["session"] as? String).flatMap(UUID.init(uuidString:)), !closing.contains(id) else { continue }
+                if let r = self.workspace.sessions[id] {
+                    guard r.host == host else { continue }
+                    if r.closedAt != nil {
+                        guard !self.hostGaveUp.contains(id) else { continue }
+                        self.workspace.reopen(id)
+                        guard let reopened = self.workspace.sessions[id] else { continue }
+                        self.noteInstance(id, on: host)
+                        self.spawn(reopened, input: nil, resuming: true, attachOnly: true)
+                        self.detectForeground(id)
+                        changed = true
+                        added = true
+                    } else if self.live[id] != nil, r.hostInstance != instance {
+                        self.workspace.sessions[id]?.hostInstance = instance
+                        changed = true
+                    }
+                } else {
+                    self.adoptHostSession(id, on: host, cwd: s["cwd"] as? String ?? "", command: s["command"] as? String ?? "")
+                    added = true
+                }
+            }
+            if changed { self.scheduleSave() }
+            if added { self.emit(.structure) }
+        }
+    }
+
+    /// Lists a session found running on `host` and attaches to it, in a folder bound to the host, else
+    /// at the top level of its device group.
+    private func adoptHostSession(_ id: UUID, on host: UUID, cwd: String, command: String) {
+        let folder = hostFolder(host)
+        var record = SessionRecord(id: id, cwd: cwd, agent: Self.agent(running: command))
+        record.host = host
+        workspace.addSession(record, in: folder, at: nil)
+        noteInstance(id, on: host)
+        spawn(record, input: nil, resuming: true, attachOnly: true)
+        detectForeground(id)
+        scheduleSave()
+    }
+
+    /// The first folder bound to `host` in sidebar order, top level first.
+    private func hostFolder(_ host: UUID) -> UUID? {
+        func folders(_ items: [TreeItem]) -> [UUID] {
+            items.flatMap { item -> [UUID] in
+                guard case .folder(let id, let c) = item else { return [] }
+                return [id] + folders(c)
+            }
+        }
+        let top = workspace.children(of: nil).compactMap { item -> UUID? in
+            if case .folder(let id, _) = item { return id }
+            return nil
+        }
+        return (top + folders(workspace.children(of: nil))).first { workspace.folders[$0]?.host == host }
+    }
+
+    /// The agent a host session was started with, from its command (the host's foreground check corrects it).
+    static func agent(running command: String) -> AgentKind {
+        let words = command.split(whereSeparator: { " '\";|&".contains($0) }).map { $0.split(separator: "/").last.map(String.init) ?? "" }
+        return [AgentKind.claude, .opencode, .pi].first { kind in kind.launchCommand.map { words.contains($0) } ?? false } ?? .shell
+    }
+
+    /// At most `serverRecoveryLimit` recoveries of a session's pane in `recoveryWindow`.
+    private func allowRecovery(_ id: UUID) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        let recent = (serverRecoveries[id] ?? []).filter { now - $0 < recoveryWindow }
+        guard recent.count < Self.serverRecoveryLimit else {
+            serverRecoveries[id] = nil
+            return false
+        }
+        serverRecoveries[id] = recent + [now]
+        return true
+    }
+
+    private func paneReplaced(_ id: UUID) {
+        emit(.structure)
+        if let owner = layoutOwnerOf[id] { emit(.panes(owner)) }
+        if workspace.selected == id { select(id) }
+    }
+
+    static let serverRecoveryLimit = 3
+    static let keptResumed: Set<Activity> = [.done, .error]
+    static let keptAttached: Set<Activity> = [.done, .error, .working, .needsInput]
+
+    /// The server's sessions send their hooks to it (`serverPane`); they come here through this
+    /// connection, first the ones held while no app was connected. One per server run: `instance`
+    /// (when known) replaces a connection to an earlier run.
+    func ensureSubscribed(instance: String? = nil) {
+        if let sub = subscription, sub.isOpen, instance == nil || sub.instance == instance { return }
+        subscription?.close()
+        guard let socket = env.serverSocket else { return }
+        subscription = env.serverSubscribe(socket) { [weak self] message, held in
+            guard let self else { return }
+            self.handleHook(message, held: held)
+        }
+        // Dropped by a server that still runs: back after a moment (a gone one answers nothing).
+        subscription?.onClose = { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                guard let self, !self.terminating else { return }
+                self.ensureSubscribed()
+            }
+        }
+    }
+
+    /// Starts `record` again (its agent resumed, a shell fresh), keeping what it showed.
+    func resumeAgain(_ record: SessionRecord, showing previous: LiveStatus) {
+        let (input, resuming) = relaunch(record, input: record.restoreInput)
+        carryOver(previous, to: spawn(record, input: input, resuming: resuming))
+    }
+
+    /// A resume (no attach) shows how the session's last turn ended and whether it was looked at, as
+    /// after a relaunch.
+    private func carryOver(_ previous: LiveStatus, to ls: LiveSession) {
+        ls.status.unread = previous.unread
+        guard previous.agent != .shell, Self.keptResumed.contains(previous.activity) else { return }
+        ls.status.activity = previous.activity
+        ls.status.resumedFrom = previous.activity
+    }
+
+    /// A session whose processes end with the app: the server's sessions and Claude's background jobs
+    /// (the pane only views one) keep running.
+    func endsWithApp(_ id: UUID) -> Bool {
+        guard let r = workspace.sessions[id] else { return false }
+        return r.serverHosted != true && r.bgJobId == nil && r.host == nil
+    }
+
+    /// Working or waiting agents that quitting stops.
+    var busyStoppedByQuit: Int {
+        live.filter { id, ls in (ls.status.activity == .working || ls.status.activity == .needsInput) && endsWithApp(id) }.count
+    }
+
+    /// What Settings shows: the server's session count and memory; nil when none runs.
+    func serverState(_ done: @escaping ((sessions: Int, memoryMB: Double)?) -> Void) {
+        askServer(["t": "hello", "version": ServerWire.version]) { hello in
+            done(hello.map { ($0["sessions"] as? Int ?? 0, $0["memory"] as? Double ?? 0) })
+        }
+    }
+
+    /// Settings › Restart: the server ends with its sessions; their panes resume them (in a new one
+    /// while the setting is on).
+    func restartServer(done: @escaping () -> Void = {}) {
+        askServer(["t": "quit"]) { _ in done() }
+    }
+
+    /// The setting turned off and the user chose to end them: the server's sessions end and continue
+    /// in the app (agents resumed from their conversation, shells fresh).
+    func endServerSessions() {
+        let hosted = serverSessionsLive
+        guard !hosted.isEmpty, !usesServer else { return }
+        // Panes first: an attach client that exits on its own (its session ended) queues a child-exited
+        // message, which closed replacement panes reusing its surface's address (fixed in Ghostty too).
+        for id in hosted { live[id]?.terminal.destroy() }
+        askServer(["t": "close", "sessions": hosted.map(\.uuidString)])
+        for id in hosted {
+            guard let record = workspace.sessions[id], let previous = live[id]?.status else { continue }
+            serverInstanceOf[id] = nil
+            resumeAgain(record, showing: previous)
+        }
+        emit(.structure)
+        for owner in Set(hosted.compactMap { layoutOwnerOf[$0] }) { emit(.panes(owner)) }
+        if let sel = workspace.selected, hosted.contains(sel) { select(sel) }
+    }
+
+    func setKeepSessionsRunning(_ on: Bool) {
+        guard workspace.settings.keepSessionsRunning != on else { return }
+        serverStartFailed = false
+        workspace.settings.keepSessionsRunning = on
+        scheduleSave()
+        emit(.settings)
+    }
+
+    /// What a pane runs for a session in the server: the attach client, starting `command` there first
+    /// unless the session already runs. Ghostty doesn't see zsh in this command, so its zsh integration
+    /// (what its own spawn sets for a zsh command) comes along in the environment.
+    func serverPane(_ spec: inout LaunchSpec, session: UUID, command: String?) {
+        guard let binary = env.serverBinary, let socket = env.serverSocket else { return }
+        var pane = "\(shellQuote(binary)) attach --socket \(shellQuote(socket)) --session \(session.uuidString)"
+        if let command { pane += " --spawn -- " + shellQuote(command) }
+        spec.command = pane
+        spec.initialInput = nil
+        // Its hooks go to the server, which holds them while Corral is closed.
+        spec.env["CORRAL_SOCKET"] = ServerWire.hookPath(forSocket: socket)
+        let process = ProcessInfo.processInfo.environment
+        if let resources = process["GHOSTTY_RESOURCES_DIR"] {
+            if let old = process["ZDOTDIR"] { spec.env["GHOSTTY_ZSH_ZDOTDIR"] = old }
+            spec.env["ZDOTDIR"] = resources + "/shell-integration/zsh"
+        }
+    }
+
+    /// A host's session: the pane attaches through the host's relay (`HostManager`), and unless it only
+    /// attaches, the host starts the session if it isn't there yet, with its own terminal environment,
+    /// in the session's directory there (home when none) and its hooks going to its server.
+    func remotePane(_ spec: inout LaunchSpec, host: UUID, record: SessionRecord, resuming: Bool, attachOnly: Bool) {
+        spec.initialInput = nil
+        spec.env = [:]
+        guard let binary = env.serverBinary else {
+            spec.command = "printf '%s\\n' 'This build of Corral runs outside its app and can'\\''t reach hosts.'; exec cat >/dev/null"
+            return
+        }
+        // Wanted there: a close still waiting for the host must not end it.
+        hosts.cancelClose(record.id, on: host)
+        var pane = "\(shellQuote(binary)) attach --socket \(shellQuote(hosts.relayPath(host))) --session \(record.id.uuidString) --wait"
+        if !attachOnly {
+            pane += " --terminal"
+            let dir = record.launchDirectory(resuming: resuming)
+            if !dir.isEmpty { pane += " --cwd " + shellQuote(dir) }
+            if let command = spec.command { pane += " --spawn -- " + shellQuote(command) }
+        }
+        spec.command = pane
+    }
+
+    /// Starts queued sessions: agent resumes while fewer than `restoreConcurrency` are launching,
+    /// plain shells (cheap, nothing to replay) right away.
+    func pumpRestores() {
+        var i = 0
+        while i < pendingRestore.count {
+            let id = pendingRestore[i]
+            // One still running in the server only attaches: nothing to replay, nothing to wait for.
+            let resumes = workspace.sessions[id]?.restoreInput != nil && AgentLaunch.supportsDirect(shell: env.loginShell)
+                && !serverAlive.contains(id)
+            if !resumes || launchingCount < env.restoreConcurrency {
+                // Leaves the queue, with any partners on its card (also ones before `i`): rescan.
+                restore(id)
+                i = 0
+            } else {
+                i += 1
+            }
+        }
+    }
+
+    func restore(_ id: UUID) {
+        pendingRestore.removeAll { $0 == id }
+        guard live[id] == nil, let record = workspace.sessions[id], record.closedAt == nil else { return }
+        // Still running in the server: the pane attaches, nothing resumes or replays.
+        let attach = record.serverHosted == true && serverAlive.remove(id) != nil
+        let (input, resuming) = attach ? (nil, true) : relaunch(record, input: record.restoreInput)
+        let ls = spawn(record, input: input, resuming: resuming, attachOnly: attach)
+        // What it showed when Corral quit (finished, failed, waiting), until it does something new.
+        if resuming, let last = record.lastActivity, (attach ? Self.keptAttached : Self.keptResumed).contains(last) {
+            ls.status.activity = last
+            ls.status.resumedFrom = last
+            ls.status.unread = record.lastUnread == true
+        }
+        // Used once: a crash later must not bring back this quit's state (a clean quit saves anew).
+        if record.lastActivity != nil || record.lastUnread != nil {
+            workspace.sessions[id]?.lastActivity = nil
+            workspace.sessions[id]?.lastUnread = nil
+            scheduleSave()
+        }
+        // Into the window now (hidden, at its real size): replaying at a default size would redraw
+        // the whole transcript again when it is first shown.
+        emit(.structure)
+        // Sessions sharing a card start together, so the card never shows with a hole.
+        if let owner = layoutOwnerOf[id], let layout = paneLayouts[owner] {
+            for other in layout.leaves where live[other] == nil && isPendingRestore(other) { restore(other) }
+            emit(.panes(owner))
+        }
+    }
+
+    /// Bounded probe, the one exception to "no polling": libghostty's Metal renderer has no output
+    /// callback, so a launching terminal's screen is checked every `launchProbeInterval`, only while
+    /// some session is launching, each for at most `launchProbeCap`. One-shot, re-armed per tick.
+    func scheduleLaunchProbe() {
+        guard !launchProbeScheduled, !terminating, live.values.contains(where: { $0.launch != nil }) else { return }
+        launchProbeScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + env.launchProbeInterval) { [weak self] in
+            guard let self else { return }
+            self.launchProbeScheduled = false
+            self.probeLaunches()
+        }
+    }
+
+    /// Fresh starts show on their first output. Resumes and attaches replay a transcript (drawn top
+    /// to bottom, slowly when several start together): their cover stays until the screen has been
+    /// unchanged for `launchSettleTicks` probes, so the finished screen appears at once.
+    func probeLaunches(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard !terminating else { return }
+        for (id, ls) in live {
+            guard let l = ls.launch else { continue }
+            let replays = l.kind != .starting
+            if now - l.started >= (replays ? env.launchResumeCap : env.launchProbeCap) { launchReady(id); continue }
+            let screen = ls.terminal.viewportText()
+            guard Self.hasVisibleText(screen) else { continue }
+            guard replays else { launchReady(id); continue }
+            let h = screen.hashValue
+            ls.launch?.stableTicks = h == l.lastScreen ? l.stableTicks + 1 : 0
+            ls.launch?.lastScreen = h
+            if (ls.launch?.stableTicks ?? 0) >= env.launchSettleTicks { launchReady(id) }
+        }
+        scheduleLaunchProbe()
+    }
+
+    /// Claude sessions saved without their conversation's id (started before the status hooks were
+    /// installed, or `claude` typed by hand without them) get it back from the conversation that has
+    /// the session's title, when exactly one has it and no other session holds that id. They resume.
+    func recoverSessionIds() {
+        var held = Set(workspace.sessions.values.compactMap(\.agentSessionId))
+        for id in workspace.openSessionsInOrder {
+            guard var r = workspace.sessions[id], r.agent == .claude, r.agentSessionId == nil, r.bgJobId == nil, r.host == nil else { continue }
+            let titles = [r.customName, r.autoTitle].compactMap { $0 }
+            guard let found = titles.lazy.compactMap(index.claudeSession(titled:)).first,
+                  !held.contains(found.sessionId) else { continue }
+            r.agentSessionId = found.sessionId
+            r.agentCwd = found.cwd.isEmpty ? r.cwd : found.cwd
+            r.agentRunning = true
+            workspace.sessions[id] = r
+            held.insert(found.sessionId)
+            scheduleSave()
+        }
+    }
+
+    /// Names given inside the agents (Claude's /rename, PI's session name) follow into the sidebar: the
+    /// rename lands in the transcript, FSEvents re-index it, this runs after every refresh.
+    func syncAgentNames(completion: (() -> Void)? = nil) {
+        var ids: [String: [UUID]] = [:]
+        for (id, r) in workspace.sessions where r.agent == .claude || r.agent == .pi {
+            if let key = r.searchKey { ids[key, default: []].append(id) }
+        }
+        guard !ids.isEmpty else { completion?(); return }
+        index.agentNames(keys: Set(ids.keys)) { [weak self] names in
+            guard let self, let names else { completion?(); return }
+            var changed = false
+            for (key, name) in names {
+                // A record may have moved to another conversation meanwhile.
+                for id in ids[key] ?? [] where self.workspace.sessions[id]?.searchKey == key {
+                    if self.workspace.setAgentName(name, for: id) { changed = true }
+                }
+            }
+            if changed {
+                self.emit(.structure)
+                self.scheduleSave()
+            }
+            completion?()
+        }
+    }
+
+    /// What a restored or reopened session runs: its resume command, or for a Claude session that never
+    /// wrote its conversation (opened, nothing typed) a fresh start under the same id, since resuming
+    /// it would only print "No conversation found".
+    func relaunch(_ record: SessionRecord, input: String?) -> (input: String?, resuming: Bool) {
+        if input != nil, record.bgJobId == nil, let sid = record.agentSessionId, missingTranscript(record),
+           let fresh = record.agent.startCommand(sessionId: sid, model: record.model) {
+            return (fresh, false)
+        }
+        return (input, input != nil)
+    }
+
+    static func hasVisibleText(_ text: String) -> Bool {
+        text.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+    }
+
+    /// `model`: nil starts on the agent's standard tier from Settings (if any). `prompt` and `extra`
+    /// go on the agent's command line. `parent` (`corral spawn` from a session) puts the new one right
+    /// below it. Returns the new session's id.
+    @discardableResult
+    func newSession(agent: AgentKind, cwd: String? = nil, folder: UUID?? = nil, title: String = "",
+                    input: String? = nil, agentSessionId: String? = nil, bgJobId: String? = nil,
+                    model: String? = nil, prompt: String? = nil, extra: [String] = [], parent: UUID? = nil,
+                    name: String? = nil, spawned: Bool = false, select: Bool = true, host: UUID?? = nil) -> UUID {
+        let placed = workspace.placement(for: agent, folder: folder, cwd: cwd,
+                                         currentDirectory: currentDirectory, home: NSHomeDirectory())
+        var targetFolder = placed.folder, index = placed.index
+        var dir = placed.directory
+        if folder == nil, let parent, workspace.contains(parent) {
+            targetFolder = workspace.parent(of: parent) ?? nil
+            index = workspace.children(of: targetFolder).firstIndex { $0.id == parent }.map { $0 + 1 }
+        }
+        // On a host: asked for (`.some(nil)`: this Mac), or the folder's. A path given with a folder's host
+        // is this Mac's (a search hit, a caller's directory): the session starts in its home there.
+        let explicit = host.flatMap { $0 }
+        let wanted: UUID? = host ?? targetFolder.flatMap { workspace.folders[$0]?.host }
+        // A build without the server binary can't reach hosts.
+        let host = env.serverBinary == nil ? nil : wanted.flatMap { h in workspace.settings.hosts.contains { $0.id == h } ? h : nil }
+        if let host { dir = explicit == host ? cwd ?? "" : "" }
+        let resuming = agentSessionId != nil
+        var input = input, agentSessionId = agentSessionId
+        let model = input == nil ? model ?? workspace.settings.model(for: agent, named: nil) : nil
+        if input == nil, agentSessionId == nil {
+            // A fresh Claude session gets its id now, so it resumes after a relaunch even without hooks.
+            let sid = agent == .claude ? UUID().uuidString.lowercased() : nil
+            input = agent.startInput(sessionId: sid, model: model, prompt: prompt, extra: extra)
+            agentSessionId = sid
+        }
+        var record = SessionRecord(cwd: dir, agent: agent, title: title, agentSessionId: agentSessionId)
+        record.bgJobId = bgJobId
+        record.model = model
+        record.parent = parent
+        record.host = host
+        if spawned { record.spawned = true }
+        if let name, !name.isEmpty { record.customName = name }
+        if agentSessionId != nil { record.agentCwd = dir }
+        workspace.addSession(record, in: targetFolder, at: index)
+        spawn(record, input: input ?? agent.launchCommand, resuming: resuming)
+        emit(.structure)
+        if select { self.select(record.id) } else { scheduleSave() }
+        return record.id
+    }
+
+    /// A session opened, reopened or shown on a host with an older server: asks once per run to copy the
+    /// bundled one there, unless the user skipped this build for that host.
+    static func updateNote(_ name: String) -> String {
+        "Updating restarts its server, so sessions on \(name) restart too: agents resume, shells reopen in their folder."
+    }
+
+    /// Restarts `host`'s server onto its installed build; its sessions end there and come back, agents
+    /// resumed.
+    func restartHostServer(_ host: UUID) {
+        for (id, r) in workspace.sessions where r.host == host && r.agentRunning && r.agent != .shell && live[id] != nil {
+            restartedAgents.insert(id)
+        }
+        hosts.restartServer(host)
+    }
+
+    /// Copies the bundled server to `server` and restarts onto it.
+    @MainActor
+    func updateServer(on server: RemoteHost, probe: HostInstaller.Probe? = nil) async -> Result<Void, HostInstaller.Failure> {
+        let result = if let probe { await hosts.installServer(on: server, probe: probe) } else { await hosts.installServer(on: server) }
+        if case .success = result { restartHostServer(server.id) }
+        return result
+    }
+
+    func offerServerUpdate(_ host: UUID) {
+        guard hosts.behind(host), !hosts.awaitsRestart(host), !hosts.askedToUpdate.contains(host),
+              !hosts.installing.contains(host), let build = hosts.bundledBuild,
+              workspace.settings.skippedServerBuilds[host.uuidString] != build,
+              let server = workspace.settings.hosts.first(where: { $0.id == host }) else { return }
+        hosts.askedToUpdate.insert(host)
+        ui?.choose(title: "Update Corral's server on \(server.name)?",
+                   message: Self.updateNote(server.name),
+                   buttons: ["Update", "Not Now", "Skip This Version"]) { [weak self] answer in
+            guard let self else { return }
+            if answer == 2 {
+                self.workspace.settings.skippedServerBuilds[host.uuidString] = build
+                self.scheduleSave()
+            }
+            guard answer == 0 else { return }
+            self.emit(.hosts)
+            Task { @MainActor [weak self] in
+                guard let self, case .failure(let f) = await self.updateServer(on: server) else {
+                    self?.emit(.hosts)
+                    return
+                }
+                self.ui?.confirm(title: "Couldn't update \(server.name)", message: ServersPane.describe(f), button: "OK") { _ in }
+            }
+        }
+    }
+
+    var currentDirectory: String? {
+        guard let sel = workspace.selected, workspace.sessions[sel]?.host == nil else { return nil }
+        return live[sel]?.status.cwd ?? workspace.sessions[sel]?.cwd
+    }
+
+    func requestClose(_ id: UUID) {
+        guard let ls = live[id] else {
+            if isPendingRestore(id) { close(id) }
+            return
+        }
+        let busy = ls.status.activity == .working || ls.status.activity == .needsInput
+        // Shells on a card shared with other sessions stay with them.
+        let paneBusy = sideBySide(id).count == 1 && panes.values.contains { $0.owner == id && $0.terminal.needsConfirmQuit }
+        guard busy || ls.terminal.needsConfirmQuit || paneBusy else { close(id); return }
+        let name = workspace.sessions[id]?.displayTitle ?? "this session"
+        ui?.confirm(title: "Close “\(name)”?",
+                    message: "A process is still running. It stays searchable and can be reopened from Closed.",
+                    button: "Close") { [weak self] ok in
+            if ok { self?.close(id) }
+        }
+    }
+
+    /// `endingOnHost` false: a host's session is closed here only (it already ended there, or can't be reached).
+    func close(_ id: UUID, endingOnHost: Bool = true) {
+        controlClosed(id)
+        pendingRestore.removeAll { $0 == id }
+        backgroundHolds[id] = nil
+        serverRecoveries[id] = nil
+        serverInstanceOf[id] = nil
+        restartedAgents.remove(id)
+        hooksWaiting[id] = nil
+        if let ls = live[id] {
+            syncRecord(id, from: ls.status)
+            // Plain shells vanish on close (below); agent sessions keep their final screen searchable (a host's
+            // also with a conversation id: its transcript is on the host, out of the index's reach).
+            if let record = workspace.sessions[id], record.agent != .shell, record.agentSessionId == nil || record.host != nil {
+                let text = ls.terminal.screenText()
+                if Self.hasVisibleText(text) {
+                    index.addScrollback(session: id, title: record.displayTitle, cwd: record.cwd, text: text,
+                                        created: record.createdAt, closed: Date(), agent: record.agent)
+                }
+            }
+            if workspace.sessions[id]?.serverHosted == true {
+                // Its process runs in the server: end it there (the pane alone would only detach).
+                askServer(["t": "close", "session": id.uuidString])
+            }
+            if endingOnHost, let host = workspace.sessions[id]?.host { hosts.close(id, on: host) }
+            ls.terminal.destroy()
+            ls.terminal.view.removeFromSuperview()
+            live[id] = nil
+        }
+        let partners = sideBySide(id).filter { $0 != id }
+        // Also one still waiting to be restored can be on a saved shared card.
+        closePanes(of: id)
+        // Also for one still waiting to be restored: its last run's notification may be up.
+        removeNotification(id)
+        let order = workspace.openSessionsInOrder
+        let wasSelected = workspace.selected == id
+        // Only sessions that ran an agent go to Closed; a plain terminal is simply gone, and so is a
+        // session whose conversation doesn't exist (a resume that found nothing).
+        let folder = workspace.parent(of: id) ?? nil
+        if let r = workspace.sessions[id], r.agent == .shell || missingTranscript(r) {
+            workspace.forget(id)
+        } else {
+            workspace.close(id)
+            pruneClosed()
+        }
+        pruneAutoFolders(from: folder)
+        emit(.structure)
+        if wasSelected, let partner = partners.first(where: { live[$0] != nil }) {
+            // Stay on the card.
+            select(partner)
+        } else if wasSelected, let i = order.firstIndex(of: id) {
+            let remaining = order.filter { $0 != id }
+            select(remaining.isEmpty ? nil : remaining[min(i, remaining.count - 1)])
+        }
+        updateBadge()
+        scheduleSave()
+    }
+
+    func reopen(_ id: UUID, folder: UUID?? = nil, at index: Int? = nil) {
+        guard let record = workspace.sessions[id], record.closedAt != nil else {
+            if live[id] != nil { select(id) }
+            return
+        }
+        // Its server was removed from Settings: nowhere to run (a host added again is a new one); its
+        // conversation goes on here.
+        if let host = record.host, !workspace.settings.hosts.contains(where: { $0.id == host }) { return continueHere(record) }
+        workspace.reopen(id, in: folder, at: index)
+        guard let reopened = workspace.sessions[id] else { return }
+        let (input, resuming) = relaunch(reopened, input: reopened.reopenInput)
+        spawn(reopened, input: input, resuming: resuming)
+        emit(.structure)
+        select(id)
+    }
+
+    /// Undo-close: only for something closed moments ago, never a days-old session.
+    @discardableResult
+    func reopenLastClosed(within window: TimeInterval? = nil) -> Bool {
+        guard let last = workspace.closedSessions.first else { return false }
+        if let window, let closed = last.closedAt, Date().timeIntervalSince(closed) > window { return false }
+        reopen(last.id)
+        return true
+    }
+
+    func forget(_ id: UUID) {
+        guard live[id] == nil else { return }
+        workspace.forget(id)
+        index.removeSession(key: "corral:\(id.uuidString)")
+        dropUnusedFormerHosts()
+        emit(.structure)
+        scheduleSave()
+    }
+
+    func forgetAllClosed() { forgetClosed(workspace.closedSessions.map(\.id)) }
+
+    /// Closed sessions past what Settings › General keeps (at launch, after a close, on a change).
+    func pruneClosed(now: Date = Date()) { forgetClosed(workspace.pastKeeping(workspace.settings.keepClosed, now: now)) }
+
+    private func forgetClosed(_ ids: [UUID]) {
+        guard !ids.isEmpty else { return }
+        for id in ids where live[id] == nil {
+            workspace.forget(id)
+            index.removeSession(key: "corral:\(id.uuidString)")
+        }
+        dropUnusedFormerHosts()
+        emit(.structure)
+        scheduleSave()
+    }
+
+    /// A server's name for display: a removed one's as it was ("Box (removed)").
+    func serverName(_ host: UUID) -> String {
+        if let h = workspace.settings.hosts.first(where: { $0.id == host }) { return h.name }
+        return workspace.settings.formerHosts[host.uuidString].map { "\($0) (removed)" } ?? HostManager.removedName
+    }
+
+    /// Removed servers' names go once nothing listed is theirs.
+    func dropUnusedFormerHosts() {
+        guard !workspace.settings.formerHosts.isEmpty else { return }
+        var used = Set(workspace.sessions.values.compactMap { $0.host?.uuidString })
+        used.formUnion(workspace.folders.values.compactMap { $0.host?.uuidString })
+        let saved = Set(workspace.settings.hosts.map(\.id.uuidString))
+        workspace.settings.formerHosts = workspace.settings.formerHosts.filter { used.contains($0.key) && !saved.contains($0.key) }
+    }
+
+    func setKeepClosed(_ keep: KeepClosed) {
+        guard workspace.settings.keepClosed != keep else { return }
+        workspace.settings.keepClosed = keep
+        scheduleSave()
+        pruneClosed()
+        emit(.settings)
+    }
+
+    /// Opens a search result: focus it if open, reopen if closed, otherwise resume it in a new session.
+    func open(hit: SearchHit) {
+        // A copy of a removed server's conversation: on here.
+        if let origin = hit.origin, !workspace.settings.hosts.contains(where: { $0.id == origin }), hit.corralSessionId == nil {
+            if let r = workspace.sessions.values.first(where: { $0.searchKey == hit.key }) { return continueHere(r) }
+            return continueHere(hit)
+        }
+        if let corral = hit.corralSessionId {
+            if workspace.sessions[corral] == nil {
+                // Its record is gone: a shell where it was (its id is Corral's, nothing an agent can resume).
+                newSession(agent: .shell, cwd: hit.cwd.isEmpty ? nil : hit.cwd, title: hit.title)
+            } else if live[corral] != nil { select(corral) } else { reopen(corral) }
+            return
+        }
+        if let match = workspace.sessions.values
+            .filter({ $0.agentSessionId == hit.sessionId && $0.agent == hit.agent })
+            .sorted(by: { ($0.closedAt == nil ? 1 : 0, $0.lastActiveAt) > ($1.closedAt == nil ? 1 : 0, $1.lastActiveAt) })
+            .first {
+            if live[match.id] != nil { select(match.id) } else { reopen(match.id) }
+            return
+        }
+        // hit.cwd is the transcript's own directory, which is where resume must run (on its host for a copy).
+        newSession(agent: hit.agent, cwd: hit.cwd.isEmpty ? nil : hit.cwd, title: hit.title,
+                   input: hit.agent.resumeCommand(sessionId: hit.sessionId), agentSessionId: hit.sessionId,
+                   host: hit.origin == nil ? nil : .some(hit.origin))
+    }
+
+    /// A removed server's session, continued in an agent on this Mac with what search has of it (its
+    /// conversation copied here, else its last screen). A plain shell has nothing to go on.
+    func continueHere(_ record: SessionRecord) {
+        guard record.agent != .shell else { return NSSound.beep() }
+        let keys = [record.searchKey, "corral:\(record.id.uuidString)"].compactMap { $0 }
+        func next(_ i: Int) {
+            guard i < keys.count else { return NSSound.beep() }
+            index.lookup(key: keys[i]) { [weak self] hit in
+                guard let self else { return }
+                guard var hit else { return next(i + 1) }
+                if hit.agent == .shell { hit.agent = record.agent }
+                if hit.title.isEmpty || hit.title == "Untitled" { hit.title = record.displayTitle }
+                self.continueHere(hit)
+            }
+        }
+        next(0)
+    }
+
+    /// In its own agent when this Mac has it; otherwise the user picks one of those it has.
+    func continueHere(_ hit: SearchHit) {
+        if installedAgents.contains(hit.agent) { return continueElsewhere(hit, in: hit.agent) }
+        let agents = [AgentKind.claude, .opencode, .pi].filter(installedAgents.contains)
+        guard !agents.isEmpty, let ui else { return NSSound.beep() }
+        ui.choose(title: "Continue in another agent?",
+                  message: "\(hit.agent.displayName) isn't installed on this Mac. A new session in the agent you pick is told what this one was about.",
+                  buttons: agents.map { "Continue in \($0.displayName)" } + ["Cancel"]) { [weak self] i in
+            guard let i, i < agents.count else { return }
+            self?.continueElsewhere(hit, in: agents[i])
+        }
+    }
+
+    /// Conversations found outside Corral (on this Mac, or copied from `host`) join Closed, as if
+    /// closed when last active; `KeepClosed` applies as to any. Each is looked at once it's indexed
+    /// (`foundUntil`: one forgotten comes back only when used again). One active in the last
+    /// `foundQuiet` seconds waits (a session starting in Corral may not have told its id yet), and so
+    /// is one in a folder where a session of that agent runs without an id (it may be that one's).
+    func addFoundConversations(on host: UUID?) {
+        guard !terminating else { return }
+        let key = host?.uuidString ?? "mac"
+        index.conversations(host: host, indexedAfter: workspace.foundUntil[key]?.timeIntervalSince1970) { [weak self] all in
+            guard let self, !self.terminating, let all else { return }
+            // Another look may have answered first (and its additions been forgotten since).
+            let seen = self.workspace.foundUntil[key]?.timeIntervalSince1970 ?? -1
+            let rows = all.filter { $0.indexed > seen + SearchIndex.foundSlack }
+            guard !rows.isEmpty else { return }
+            if let host, !self.workspace.settings.hosts.contains(where: { $0.id == host }) { return }
+            let quiet = Date().addingTimeInterval(-self.foundQuiet)
+            let known = Set(self.workspace.sessions.values.compactMap(\.searchKey))
+            let unnamed = Set(self.workspace.sessions.values.filter { $0.closedAt == nil && $0.agentSessionId == nil && $0.host == host }
+                .map { "\($0.agent.rawValue) \($0.agentCwd ?? $0.cwd)" })
+            var found: [SessionRecord] = [], waiting: [Double] = []
+            for (hit, _) in rows where !known.contains(hit.key) && !hit.sessionId.isEmpty
+                && !unnamed.contains("\(hit.agent.rawValue) \(hit.cwd)") {
+                let last = hit.updated ?? quiet
+                guard last <= quiet else { continue }
+                var r = SessionRecord(cwd: hit.cwd, agent: hit.agent, title: hit.title == "Untitled" ? "" : hit.title,
+                                      agentSessionId: hit.sessionId, now: hit.created ?? last)
+                r.agentRunning = false
+                r.agentCwd = hit.cwd.isEmpty ? nil : hit.cwd
+                r.host = host
+                r.lastActiveAt = last
+                r.closedAt = last
+                found.append(r)
+            }
+            for (hit, at) in rows where (hit.updated ?? .distantPast) > quiet && !known.contains(hit.key) { waiting.append(at) }
+            // Up to the first one still waiting: it's looked at again once quiet.
+            let mark = waiting.min().map { $0 - 0.001 } ?? rows.map(\.indexed).max() ?? 0
+            self.workspace.foundUntil[key] = Date(timeIntervalSince1970: mark)
+            if !waiting.isEmpty, self.foundRecheck.insert(key).inserted {
+                DispatchQueue.main.asyncAfter(deadline: .now() + self.foundQuiet + 1) { [weak self] in
+                    self?.foundRecheck.remove(key)
+                    self?.addFoundConversations(on: host)
+                }
+            }
+            self.workspace.addFound(found)
+            if !found.isEmpty {
+                self.pruneClosed()
+                self.syncAgentNames()
+                self.emit(.structure)
+            }
+            self.scheduleSave()
+        }
+    }
+
+    /// A removed server's sessions leave this Mac: their records, search entries and copies.
+    func forgetHost(_ host: UUID) {
+        let ids = workspace.sessions.values.filter { $0.host == host && live[$0.id] == nil }.map(\.id)
+        for id in ids {
+            workspace.forget(id)
+            index.removeSession(key: "corral:\(id.uuidString)")
+        }
+        workspace.foundUntil[host.uuidString] = nil
+        dropUnusedFormerHosts()
+        index.removeHost(host)
+        mirrors.delete(host)
+        emit(.structure)
+        scheduleSave()
+    }
+
+    /// Deletes the agents' conversations on `host` (what its server lists); how many went, nil when it
+    /// couldn't ask or didn't answer (some may have gone).
+    func deleteConversations(on host: UUID, rounds: Int = 10, deleted: Int = 0, _ done: @escaping (Int?) -> Void) {
+        hosts.request(host, ["t": "transcripts"]) { [weak self] reply in
+            guard let self, reply?["t"] as? String == "transcripts" else { return done(nil) }
+            let files = (reply?["files"] as? [[String: Any]] ?? []).compactMap(TranscriptFiles.Entry.init(wire:))
+            guard !files.isEmpty else { return done(deleted) }
+            self.hosts.request(host, ["t": "forget", "files": files.map { ["agent": $0.agent, "path": $0.path] }], timeout: 120) { r in
+                guard r?["t"] as? String == "forgot" else { return done(nil) }
+                let count = deleted + (r?["count"] as? Int ?? 0)
+                // A listing stops at `TranscriptFiles.maxFiles`: the rest next.
+                guard reply?["truncated"] as? Bool == true, rounds > 1 else { return done(count) }
+                self.deleteConversations(on: host, rounds: rounds - 1, deleted: count, done)
+            }
+        }
+    }
+
+    /// Search › details › Continue in: a new `agent` session, on `host` (nil: this Mac) in the old one's
+    /// directory when it is there, opened with what the index knows about it (how it began, its latest
+    /// messages, where its record is).
+    func continueElsewhere(_ hit: SearchHit, in agent: AgentKind, on host: UUID? = nil, done: ((UUID) -> Void)? = nil) {
+        index.handover(for: hit, roots: env.roots) { [weak self] handover in
+            guard let self else { return }
+            var handover = handover
+            let cwd: String?
+            if host != nil {
+                cwd = hit.cwd.isEmpty ? nil : hit.cwd
+                // Its record there, not the copy here.
+                handover.source = switch hit.agent {
+                case .pi where hit.sessionId.hasPrefix("/"): "\(hit.sessionId) (JSON lines, one message per line)"
+                case .claude where hit.corralSessionId == nil: "~/.claude/projects/*/\(hit.sessionId).jsonl (JSON lines, one message per line)"
+                default: nil
+                }
+            } else {
+                cwd = hit.server != nil || hit.cwd.isEmpty || !FileManager.default.fileExists(atPath: hit.cwd) ? nil : hit.cwd
+            }
+            let title = hit.title.isEmpty ? "" : "\(hit.title) (from \(hit.agent.displayName))"
+            let id = self.newSession(agent: agent, cwd: cwd, title: title, prompt: handover.prompt(for: hit), host: .some(host))
+            done?(id)
+        }
+    }
+
+    /// Where a search result can go on: in each other agent on its server (while saved), and in each
+    /// agent installed on this Mac (its own too for a server's, unless the result opens here already).
+    func continuationAgents(for hit: SearchHit) -> [SearchPreviewView.Continuation] {
+        let all: [AgentKind] = [.claude, .opencode, .pi]
+        var out: [SearchPreviewView.Continuation] = []
+        if let host = hit.hostId { out += all.filter { $0 != hit.agent }.map { .init(agent: $0, host: host) } }
+        let ownHere = hit.server != nil && hit.hostId != nil
+        out += all.filter { ($0 != hit.agent || ownHere) && installedAgents.contains($0) }.map { .init(agent: $0, host: nil) }
+        return out
+    }
+
+    /// Background › End Job: sessions attached to it close, then Claude stops it and takes it off its
+    /// list (the conversation stays). Claude's refusal (unsaved work in its worktree) is shown as is.
+    func endBackgroundJob(_ job: String) {
+        // Also one still waiting to be restored: it would attach, fail and resume the job anew.
+        for (id, r) in workspace.sessions where r.bgJobId == job && r.closedAt == nil { close(id) }
+        endingJobs.insert(job)
+        emit(.background)
+        BackgroundAgents.end(id: job, binary: env.claudeBinary) { [weak self] complaint in
+            guard let self else { return }
+            if let complaint { self.env.alert("Couldn't remove the background job", complaint) }
+            self.reloadBackground { [weak self] in
+                self?.endingJobs.remove(job)
+                self?.emit(.background)
+            }
+        }
+    }
+
+    func attach(_ agent: BackgroundAgent) {
+        if let existing = live.values.first(where: { workspace.sessions[$0.id]?.bgJobId == agent.id }) {
+            select(existing.id)
+            return
+        }
+        newSession(agent: .claude, cwd: agent.cwd, title: agent.name, input: agent.attachCommand,
+                   agentSessionId: agent.sessionId, bgJobId: agent.id)
+    }
+}

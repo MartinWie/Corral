@@ -97,36 +97,13 @@ enum Motion {
         CATransaction.commit()
     }
 
-    private static var lastTransition: [UUID: CFTimeInterval] = [:]
     private static var lastSwitch: CFTimeInterval = 0
-
-    /// True when the previous transition for `id` was < 250 ms ago (records now).
-    static func flapping(_ id: UUID) -> Bool {
-        let now = CACurrentMediaTime()
-        defer { lastTransition[id] = now }
-        guard let last = lastTransition[id] else { return false }
-        return now - last < 0.25
-    }
 
     /// False when the previous session switch was < 150 ms ago, so key repeat never fades (records now).
     static func switchFadeAllowed() -> Bool {
         let now = CACurrentMediaTime()
         defer { lastSwitch = now }
         return now - lastSwitch >= 0.15
-    }
-
-    /// Presentation-only scale about the layer's visual center (backing layers anchor at 0,0).
-    static func centeredScale(_ layer: CALayer, from: CGFloat, to: CGFloat = 1) -> CAAnimation {
-        let b = layer.bounds
-        let ax = layer.anchorPoint.x * b.width, ay = layer.anchorPoint.y * b.height
-        let cx = b.midX - ax, cy = b.midY - ay
-        func t(_ s: CGFloat) -> CATransform3D {
-            var m = CATransform3DMakeTranslation(cx, cy, 0)
-            m = CATransform3DScale(m, s, s, 1)
-            return CATransform3DTranslate(m, -cx, -cy, 0)
-        }
-        let a = spring("transform", from: NSValue(caTransform3D: t(from)), to: NSValue(caTransform3D: t(to)))
-        return a
     }
 
     /// M2 page entrance (terminal ↔ placeholder ↔ launch cover): rise 8 pt over 0.22 s; under

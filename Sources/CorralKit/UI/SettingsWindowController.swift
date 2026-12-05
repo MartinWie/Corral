@@ -3,13 +3,14 @@ import CorralCore
 
 /// The Settings pages, in nav order.
 enum SettingsPane: String, CaseIterable {
-    case general, notifications, agents, shortcuts, terminal
+    case general, notifications, agents, servers, shortcuts, terminal
 
     var title: String {
         switch self {
         case .general: return "General"
         case .notifications: return "Notifications"
         case .agents: return "Agents"
+        case .servers: return "Servers"
         case .shortcuts: return "Shortcuts"
         case .terminal: return "Terminal"
         }
@@ -20,6 +21,7 @@ enum SettingsPane: String, CaseIterable {
         case .general: return "gearshape"
         case .notifications: return "bell.badge"
         case .agents: return "sparkles"
+        case .servers: return "server.rack"
         case .shortcuts: return "keyboard"
         case .terminal: return "terminal"
         }
@@ -30,6 +32,7 @@ enum SettingsPane: String, CaseIterable {
         case .general: return "How Corral behaves while your agents work."
         case .notifications: return "What Corral tells you about while you're elsewhere. Click a notification to go to its session."
         case .agents: return "Where new sessions start, which folder they join, and the hooks that report their status."
+        case .servers: return "Macs and Linux machines Corral reaches over SSH, with your ssh config and keys. Their sessions show in the sidebar."
         case .shortcuts: return ShortcutSettingsView.introText
         case .terminal: return "Corral's terminals run on Ghostty and use your Ghostty config."
         }
@@ -38,7 +41,7 @@ enum SettingsPane: String, CaseIterable {
 
 /// Settings (⌘,): a nav column on chrome and the selected page on a card, like the main window.
 /// General (keep awake, search index), Notifications (which events, sounds), Agents (start directory, sidebar folder, status hooks per agent
-/// kind), Shortcuts (customize every menu command), Terminal (Ghostty config, login shell).
+/// kind), Servers (remote hosts), Shortcuts (customize every menu command), Terminal (Ghostty config, login shell).
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     let manager: SessionManager
     let shortcuts: ShortcutStore?
@@ -55,15 +58,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     let keepDisplaySwitch = NSSwitch()
     private(set) var keepDisplayRow: SettingsRow!
     private(set) var searchRow: SettingsRow!
-    let rebuildButton = NSButton(title: "Rebuild Now", target: nil, action: nil)
-    let importButton = NSButton(title: "Import…", target: nil, action: #selector(AppDelegate.importFromTracker(_:)))
+    let rebuildButton = QuietButton(title: "Rebuild Now", target: nil, action: nil)
+    let importButton = QuietButton(title: "Import…", target: nil, action: #selector(AppDelegate.importFromTracker(_:)))
     let updater: AppUpdater?
     let autoUpdateSwitch = NSSwitch()
-    let checkNowButton = NSButton(title: "Check Now", target: nil, action: nil)
+    let checkNowButton = QuietButton(title: "Check Now", target: nil, action: nil)
     private(set) var updatesRow: SettingsRow?
     let diagnosticsSwitch = NSSwitch()
     let keepRunningSwitch = NSSwitch()
-    let restartServerButton = NSButton(title: "Restart", target: nil, action: nil)
+    let restartServerButton = QuietButton(title: "Restart", target: nil, action: nil)
     private(set) var serverRow: SettingsRow?
     /// Info.plist the version row reads (tests inject one).
     var appInfo: () -> [String: Any] = { Bundle.main.infoDictionary ?? [:] }
@@ -100,12 +103,26 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     let quietSwitch = NSSwitch()
     static let tidyChoices: [(title: String, minutes: Int)] = [("Never", 0), ("After 5 minutes", 5), ("After 30 minutes", 30),
                                                                ("After 2 hours", 120)]
+    /// Closed sessions kept (Settings › General); a value set some other way is listed too.
+    let keepClosedPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    static let keepClosedChoices: [KeepClosed] = [.all, .last(100), .last(250), .last(1000), .days(7), .days(30), .days(90), .days(365)]
+    private var keepClosedShown: [KeepClosed] = []
+
+    static func title(_ keep: KeepClosed) -> String {
+        switch keep {
+        case .all: return "All"
+        case .last(let n): return "The last \(n)"
+        case .days(let n): return n == 1 ? "From the last day" : "From the last \(n) days"
+        }
+    }
+
     private var folderIds: [UUID?] = []
     /// Folder list the popup menus were built from; menus are rebuilt only when it changes.
     private var folderSignature: [String]?
 
     // Notifications
     private(set) var notifications: NotificationsPane!
+    private(set) var servers: ServersPane!
 
     // Shortcuts
     private(set) var shortcutsView: ShortcutSettingsView?
@@ -114,9 +131,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private(set) var configRow: SettingsRow!
     private(set) var overridesRow: SettingsRow!
     private(set) var reloadRow: SettingsRow!
-    let configButton = NSButton(title: "Open", target: nil, action: nil)
-    let overridesButton = NSButton(title: "Open", target: nil, action: nil)
-    let reloadButton = NSButton(title: "Reload", target: nil, action: nil)
+    let configButton = QuietButton(title: "Open", target: nil, action: nil)
+    let overridesButton = QuietButton(title: "Open", target: nil, action: nil)
+    let reloadButton = QuietButton(title: "Reload", target: nil, action: nil)
     let shellLabel = NSTextField(labelWithString: "")
     /// Ghostty's main config file (the terminal engine reports it); "" when there is none.
     var ghosttyConfigPath: () -> String
@@ -144,7 +161,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     static let skillCaption = "Teaches agents the corral command and links it at ~/.local/bin/corral. Installing turns "
         + "the command on."
     static let controlAllCaption = "Off: a session can approve, type into and close only the sessions it started. "
-        + "Your own scripts can always."
+        + "Your own scripts can always. This keeps agents out of each other's way; it doesn't stop a program of yours."
     static let quietCaption = "Sessions started through corral notify you only when one fails, or has waited for an "
         + "answer for five minutes."
     static let spawnNoteCaption = "The text below goes at the end of the prompt of every session corral spawn starts."
@@ -205,12 +222,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         manager.observe { [weak self] change in
             guard let self else { return }
             switch change {
-            case .structure: self.refresh()
+            case .structure:
+                self.refresh()
+                if self.window?.isVisible == true { self.servers.refresh() }
             case .integrations: self.refreshIntegrations()
             case .settings:
                 self.refreshKeepAwake()
+                self.refreshKeepClosed()
                 self.refreshDiagnostics()
                 self.notifications.refresh()
+                if self.window?.isVisible == true { self.servers.refresh() }
+            case .hosts:
+                self.servers.refresh()
+                self.rebuildShortcutsIfServersChanged()
+                self.refresh()
             case .status, .background:
                 if self.window?.isVisible == true { self.refreshKeepAwake() }
             default: break
@@ -255,6 +280,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         notifications = NotificationsPane(manager: manager)
         pages[.notifications] = notifications.page
         pages[.agents] = buildAgents()
+        servers = ServersPane(manager: manager)
+        pages[.servers] = servers.page
         if let shortcuts { pages[.shortcuts] = buildShortcuts(shortcuts) }
         pages[.terminal] = buildTerminal()
         for (p, page) in pages {
@@ -277,9 +304,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private func button(_ b: NSButton, _ action: Selector, target: AnyObject? = nil, chain: Bool = false) {
         b.target = chain ? nil : (target ?? self)
         b.action = action
-        b.controlSize = .small
-        b.font = Self.smallFont
-        b.bezelStyle = .push
         b.setContentHuggingPriority(.required, for: .horizontal)
         b.setContentCompressionResistancePriority(.required, for: .horizontal)
     }
@@ -310,6 +334,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let serverRow = SettingsRow(title: "Server", caption: Self.serverCaption(nil), accessory: restartServerButton)
         self.serverRow = serverRow
         page.addSection("Background sessions", SettingsList([keepRunning, serverRow]))
+
+        keepClosedPopup.target = self
+        keepClosedPopup.action = #selector(keepClosedChanged(_:))
+        keepClosedPopup.controlSize = .small
+        keepClosedPopup.font = Self.smallFont
+        keepClosedPopup.setAccessibilityLabel("Closed sessions to keep")
+        keepClosedPopup.widthAnchor.constraint(equalToConstant: Self.popupWidth).isActive = true
+        let keepClosed = SettingsRow(title: "Closed sessions to keep", caption: Self.keepClosedCaption, accessory: keepClosedPopup)
+        page.addSection("Closed sessions", SettingsList([keepClosed]))
+        refreshKeepClosed()
 
         button(rebuildButton, #selector(rebuildIndex(_:)))
         searchRow = SettingsRow(title: "Search index", caption: Self.searchCaption(), accessory: rebuildButton)
@@ -352,7 +386,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             tiles[agent] = tile
             var accessory: NSView?
             if agent != .shell {
-                let install = NSButton(title: "Install Hooks", target: nil, action: nil)
+                let install = QuietButton(title: "Install Hooks", target: nil, action: nil)
                 button(install, #selector(installIntegration(_:)))
                 install.tag = i
                 install.setAccessibilityLabel("Install \(agent.displayName) status hooks")
@@ -361,7 +395,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 check.symbolConfiguration = .init(pointSize: 12, weight: .semibold)
                 let label = NSTextField(labelWithString: "Status hooks on")
                 label.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-                let remove = NSButton(title: "Remove", target: nil, action: nil)
+                let remove = QuietButton(title: "Remove", kind: .destructive)
                 button(remove, #selector(removeIntegration(_:)))
                 remove.tag = i
                 remove.setAccessibilityLabel("Remove \(agent.displayName) status hooks")
@@ -393,7 +427,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             clear.tag = i
             clear.toolTip = "Clear"
             clear.setAccessibilityLabel("Clear \(agent.displayName) start directory")
-            let choose = NSButton(title: "Choose…", target: nil, action: nil)
+            let choose = QuietButton(title: "Choose…", target: nil, action: nil)
             button(choose, #selector(chooseDirectory(_:)))
             choose.tag = i
             choose.setAccessibilityLabel("Choose \(agent.displayName) start directory")
@@ -438,7 +472,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let control = SettingsRow(title: "Let agents and scripts control Corral", caption: Self.controlCaption,
                                   accessory: controlSwitch)
         let buttons = AgentSkill.Target.allCases.enumerated().map { i, target -> NSButton in
-            let b = NSButton(title: target.title, target: nil, action: nil)
+            let b = QuietButton(title: target.title, target: nil, action: nil)
             button(b, #selector(installSkill(_:)))
             b.tag = i
             b.imagePosition = .imageLeading
@@ -557,12 +591,53 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func buildShortcuts(_ store: ShortcutStore) -> SettingsPage {
-        let view = ShortcutSettingsView(store: store)
+        let m = manager
+        let places = ShortcutSettingsView.Places(
+            servers: m.workspace.settings.hosts.map { ($0.id, $0.name) },
+            current: { agent in
+                let d = m.workspace.defaults(for: agent)
+                if d.askWhere == true { return .ask }
+                return d.host.map { .server($0) } ?? .thisMac
+            },
+            set: { agent, place in
+                var d = m.workspace.defaults(for: agent)
+                switch place {
+                case .thisMac: (d.host, d.askWhere) = (nil, nil)
+                case .server(let id): (d.host, d.askWhere) = (id, nil)
+                case .ask: (d.host, d.askWhere) = (nil, true)
+                }
+                m.setAgentDefaults(d, for: agent)
+            })
+        let view = ShortcutSettingsView(store: store, places: places)
         shortcutsView = view
+        shortcutServers = Self.serverKey(m.workspace.settings.hosts)
         let page = SettingsPage(title: SettingsPane.shortcuts.title, subtitle: SettingsPane.shortcuts.subtitle,
                                 accessory: view.restoreButton)
         page.add(view, after: 0)
         return page
+    }
+
+    /// The servers the Shortcuts page's choices were built with (id and name).
+    private var shortcutServers: [String] = []
+
+    private static func serverKey(_ hosts: [RemoteHost]) -> [String] { hosts.map { "\($0.id) \($0.name)" } }
+
+    /// Servers added, renamed or removed: the page's choices are built again in place.
+    private func rebuildShortcutsIfServersChanged() {
+        guard let shortcuts, let old = pages[.shortcuts], Self.serverKey(manager.workspace.settings.hosts) != shortcutServers,
+              let card = old.superview else { return }
+        let page = buildShortcuts(shortcuts)
+        page.isHidden = old.isHidden
+        card.addSubview(page)
+        NSLayoutConstraint.activate([
+            page.topAnchor.constraint(equalTo: card.topAnchor, constant: 1),
+            page.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -1),
+            page.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 1),
+            page.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -1),
+        ])
+        old.removeFromSuperview()
+        pages[.shortcuts] = page
+        applyTheme(animated: false)
     }
 
     private func buildTerminal() -> SettingsPage {
@@ -600,6 +675,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window?.makeFirstResponder(nil)
         if new == .terminal { refreshTerminal() }
         if new == .notifications { notifications.refreshPermission() }
+        if new == .servers { servers.refresh(); servers.loadSuggestions() }
         if animated, Motion.shouldAnimate(next), let layer = next.layer {
             layer.add(Motion.basic("opacity", from: 0, to: 1, duration: Motion.base), forKey: "in")
             if Motion.full {
@@ -619,6 +695,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         notifications.refreshPermission()
         applyTheme(animated: false)
         if let pane { show(pane, animated: false) }
+        if self.pane == .servers { servers.loadSuggestions() }
         placeWindow()
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
@@ -643,6 +720,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     /// Back from System Settings: notifications may have been allowed or turned off there.
     func windowDidBecomeKey(_ notification: Notification) {
         if pane == .notifications { notifications.refreshPermission() }
+        if pane == .servers { servers.refresh() }
     }
 
     /// Runs on every `.structure` emit, also while the window is closed: menus are rebuilt only when the folder
@@ -759,7 +837,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             button.isEnabled = manager.env.skillHome != nil
             button.setAccessibilityLabel(on ? "Update the \(target.title) skill" : "Install the \(target.title) skill")
         }
-        shortcutsView?.setUnavailable(Set(AgentKind.allCases.filter { !manager.installedAgents.contains($0) }
+        shortcutsView?.setUnavailable(Set(AgentKind.allCases.filter { !manager.offeredAgents.contains($0) }
             .map { NSStringFromSelector($0.newSessionAction) }))
     }
 
@@ -861,6 +939,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         for row in allRows { row.applyColors() }
         shellLabel.textColor = r.secondary
         notifications.applyTheme()
+        servers.applyTheme()
         shortcutsView?.applyTheme()
         root.needsDisplay = true
         card.needsDisplay = true
@@ -892,11 +971,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         manager.setKeepSessionsRunning(on)
         if on {
             guard manager.usesServer, manager.live.keys.contains(where: manager.endsWithApp) else { return }
-            let alert = NSAlert()
-            alert.messageText = "Restart Corral?"
-            alert.informativeText = "Open sessions move to the background: agents resume their conversation, shells start fresh."
-            alert.addButton(withTitle: "Restart")
-            alert.addButton(withTitle: "Later")
+            let alert = NSAlert("Restart Corral?", "Open sessions move to the background: agents resume their conversation, shells start fresh.", buttons: ["Restart", "Later"])
             Presenter.alert(alert, window) { [weak self] response in
                 if response == .alertFirstButtonReturn { self?.restartApp() }
             }
@@ -905,12 +980,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let n = manager.serverSessionsLive.count
         guard !on, n > 0 else { return }
         // Off is for sessions started from now on; the ones already in the server are asked about.
-        let alert = NSAlert()
-        alert.messageText = "\(n) session\(n == 1 ? " runs" : "s run") in the background"
-        alert.informativeText = "Keep \(n == 1 ? "it" : "them") running until closed, or end "
-            + "\(n == 1 ? "it" : "them") now and continue in Corral: agents resume their conversation, shells start fresh."
-        alert.addButton(withTitle: "Keep Running")
-        alert.addButton(withTitle: "End and Continue in Corral")
+        let it = n == 1 ? "it" : "them"
+        let alert = NSAlert("\(n) session\(n == 1 ? " runs" : "s run") in the background",
+                            "Keep \(it) running until closed, or end \(it) now and continue in Corral: agents resume their "
+                                + "conversation, shells start fresh.", buttons: ["Keep Running", "End and Continue in Corral"])
         Presenter.alert(alert, window) { [weak self] response in
             guard response == .alertSecondButtonReturn else { return }
             self?.manager.endServerSessions()
@@ -932,12 +1005,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         guard n > 0 else { return restart() }
-        let alert = NSAlert()
-        alert.messageText = "Restart the background server?"
-        alert.informativeText = "Its \(n) session\(n == 1 ? " ends" : "s end"): agents resume their conversation, "
-            + "shells start fresh."
-        alert.addButton(withTitle: "Restart")
-        alert.addButton(withTitle: "Cancel")
+        let alert = NSAlert("Restart the background server?", "Its \(n) session\(n == 1 ? " ends" : "s end"): agents resume "
+            + "their conversation, shells start fresh.", buttons: ["Restart", "Cancel"])
         Presenter.alert(alert, window) { response in
             if response == .alertFirstButtonReturn { restart() }
         }
@@ -979,6 +1048,36 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     @objc func controlAllChanged(_ sender: NSSwitch) {
         manager.setControlAll(sender.state == .on)
+    }
+
+    static let keepClosedCaption = "Older ones leave the Closed list and their last screen leaves search. "
+        + "Agent conversations stay on disk and in search."
+
+    func refreshKeepClosed() {
+        let current = manager.workspace.settings.keepClosed
+        let shown = Self.keepClosedChoices.contains(current) ? Self.keepClosedChoices : Self.keepClosedChoices + [current]
+        if shown != keepClosedShown {
+            keepClosedShown = shown
+            keepClosedPopup.removeAllItems()
+            keepClosedPopup.addItems(withTitles: shown.map(Self.title))
+        }
+        if let i = shown.firstIndex(of: current), keepClosedPopup.indexOfSelectedItem != i { keepClosedPopup.selectItem(at: i) }
+    }
+
+    /// Asks first when the choice forgets closed sessions now.
+    @objc func keepClosedChanged(_ sender: NSPopUpButton) {
+        guard keepClosedShown.indices.contains(sender.indexOfSelectedItem) else { return }
+        let keep = keepClosedShown[sender.indexOfSelectedItem]
+        let n = manager.workspace.pastKeeping(keep).count
+        guard n > 0 else { return manager.setKeepClosed(keep) }
+        let alert = NSAlert(n == 1 ? "Forget 1 closed session?" : "Forget \(n) closed sessions?",
+                            "They leave the Closed list and their last screen leaves search. Agent conversations stay on disk and in search.",
+                            buttons: ["Forget", "Cancel"])
+        Presenter.alert(alert, window) { [weak self] answer in
+            guard let self else { return }
+            if answer == .alertFirstButtonReturn { self.manager.setKeepClosed(keep) }
+            self.refreshKeepClosed()
+        }
     }
 
     @objc func tidyChanged(_ sender: NSPopUpButton) {
@@ -1045,11 +1144,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     @objc func removeIntegration(_ sender: NSButton) {
         let kind = agent(sender)
         guard kind != .shell else { return }
-        let alert = NSAlert()
-        alert.messageText = "Remove the \(kind.displayName) status hooks?"
-        alert.informativeText = Self.removeText(kind)
-        alert.addButton(withTitle: "Remove")
-        alert.addButton(withTitle: "Cancel")
+        let alert = NSAlert("Remove the \(kind.displayName) status hooks?", Self.removeText(kind), buttons: ["Remove", "Cancel"])
         Presenter.alert(alert, window) { [weak self] answer in
             guard answer == .alertFirstButtonReturn, let self else { return }
             let paths = self.manager.env.integrationPaths

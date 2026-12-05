@@ -10,8 +10,7 @@ final class HostRelay {
     private let name: String
     /// Output a pane may have waiting before it's dropped for a fresh snapshot (the server's own limit).
     private let maxQueued: Int
-    private var bound: UnixSocket.Bound?
-    private var acceptSource: DispatchSourceRead?
+    private let listener: UnixListener
     private var panes: [ObjectIdentifier: Pane] = [:]
     /// Pane requests by their id on the connection (ids only grow: they order the re-sends).
     private var requests: [Int: Request] = [:]
@@ -31,30 +30,27 @@ final class HostRelay {
         var sent: Bool
         /// A resize waiting to go: a newer one for the session replaces it.
         var resizes: UUID?
+        /// The snapshot asked for after the pane fell behind: any answer ends the wait.
+        var catchesUp: UUID? = nil
     }
 
     init(path: String, queue: DispatchQueue, name: String, maxQueued: Int = 16 << 20) {
         self.path = path
+        listener = UnixListener(path: path)
         self.queue = queue
         self.name = name
         self.maxQueued = maxQueued
     }
 
     func start() throws {
-        let (fd, bound) = try UnixSocket.listen(at: path)
-        self.bound = bound
-        let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-        src.setEventHandler { [weak self] in self?.acceptAll(fd) }
-        src.setCancelHandler { close(fd) }
-        src.resume()
-        acceptSource = src
+        try listener.start(queue: queue, nonBlocking: true) { [weak self] fd in
+            guard let self else { _ = close(fd); return }
+            self.accepted(fd)
+        }
     }
 
     func stop() {
-        acceptSource?.cancel()
-        acceptSource = nil
-        UnixSocket.remove(path, bound)
-        bound = nil
+        listener.stop()
         online = false
         notice = nil
         let all = panes.values
@@ -130,6 +126,7 @@ final class HostRelay {
             guard let m else { return false }
             if let id = m["id"] as? Int, let r = requests.removeValue(forKey: id) {
                 guard let p = panes[r.pane] else { return true }
+                if let s = r.catchesUp { p.catchingUp.remove(s) }
                 if m["t"] as? String == "attached", let s = (m["session"] as? String).flatMap(UUID.init(uuidString:)), p.attached.contains(s) {
                     p.confirmed.insert(s)
                 }
@@ -152,32 +149,27 @@ final class HostRelay {
 
     private func deliver(_ data: Data, to p: Pane) {
         guard p.send(data, output: true) else { return }
-        // It fell behind: what it missed comes as a snapshot.
-        for session in p.attached { forward(["t": "attach", "session": session.uuidString], id: p.attachIds[session] ?? NSNull(), from: p) }
+        // It fell behind: what it missed comes as a snapshot (one asked for at a time: a pane that keeps
+        // falling behind doesn't pile up snapshots).
+        for session in p.attached where p.catchingUp.insert(session).inserted {
+            forward(["t": "attach", "session": session.uuidString], id: p.attachIds[session] ?? NSNull(), from: p, catchesUp: session)
+        }
     }
 
     // MARK: Panes
 
-    private func acceptAll(_ listenFD: Int32) {
-        while true {
-            let fd = accept(listenFD, nil, nil)
-            if fd < 0 { return }
-            guard Sys.peerUID(fd) == getuid() else { close(fd); continue }
-            Sys.noSigPipe(socket: fd)
-            _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
-            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
-            let p = Pane(fd: fd, queue: queue, maxQueued: maxQueued)
-            p.onFrame = { [weak self, weak p] frame in
-                guard let self, let p else { return }
-                self.fromPane(frame, p)
-            }
-            p.onClose = { [weak self, weak p] in
-                guard let self, let p else { return }
-                self.gone(p)
-            }
-            panes[ObjectIdentifier(p)] = p
-            p.start()
+    private func accepted(_ fd: Int32) {
+        let p = Pane(fd: fd, queue: queue, maxQueued: maxQueued)
+        p.onFrame = { [weak self, weak p] frame in
+            guard let self, let p else { return }
+            self.fromPane(frame, p)
         }
+        p.onClose = { [weak self, weak p] in
+            guard let self, let p else { return }
+            self.gone(p)
+        }
+        panes[ObjectIdentifier(p)] = p
+        p.start()
     }
 
     /// Only what a pane does: the connection is shared, so no `quit`, `close` or `unsubscribe`, and a
@@ -220,7 +212,7 @@ final class HostRelay {
         }
     }
 
-    private func forward(_ m: [String: Any], id original: Any, from p: Pane, resizes: UUID? = nil) {
+    private func forward(_ m: [String: Any], id original: Any, from p: Pane, resizes: UUID? = nil, catchesUp: UUID? = nil) {
         let pane = ObjectIdentifier(p)
         if !online, let resizes, let old = requests.first(where: { !$0.value.sent && $0.value.pane == pane && $0.value.resizes == resizes }) {
             var out = m
@@ -233,7 +225,7 @@ final class HostRelay {
         var out = m
         out["id"] = id
         let data = ServerWire.json(out)
-        requests[id] = Request(pane: pane, id: original, data: data, sent: online, resizes: resizes)
+        requests[id] = Request(pane: pane, id: original, data: data, sent: online, resizes: resizes, catchesUp: catchesUp)
         if online { send(data) }
     }
 
@@ -266,6 +258,8 @@ final class HostRelay {
         var attached: Set<UUID> = []
         var confirmed: Set<UUID> = []
         var attachIds: [UUID: Any] = [:]
+        /// Sessions whose snapshot it asked for after falling behind, until the host answers.
+        var catchingUp: Set<UUID> = []
         var onFrame: (ServerWire.Frame) -> Void = { _ in }
         var onClose: () -> Void = {}
 
@@ -286,12 +280,16 @@ final class HostRelay {
         func forget(_ session: UUID) {
             attached.remove(session)
             confirmed.remove(session)
+            catchingUp.remove(session)
             attachIds[session] = nil
         }
 
         private func readAvailable() {
             var buffer = [UInt8](repeating: 0, count: 65536)
+            var reads = 0
             while open {
+                reads += 1
+                if reads > ServerWire.readsPerWakeup { return }
                 let n = read(socket.fd, &buffer, buffer.count)
                 if n > 0 {
                     guard let frames = try? decoder.feed(Data(buffer[0..<n])) else { return close() }
@@ -330,7 +328,7 @@ final class HostRelay {
                     if head == frames.count {
                         frames.removeAll(keepingCapacity: true)
                         head = 0
-                    } else if head >= 256 {
+                    } else if head >= 256, head * 2 >= frames.count {
                         frames.removeFirst(head)
                         head = 0
                     }

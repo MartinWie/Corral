@@ -110,6 +110,7 @@ extension SessionManager {
         if let model = r.model { s["model"] = model }
         if let parent = r.parent { s["parent"] = parent.uuidString.lowercased() }
         if let folder = workspace.parent(of: id) ?? nil { s["folder"] = folderPath(folder) }
+        if let host = r.host { s["host"] = workspace.settings.hosts.first { $0.id == host }?.name ?? "removed server" }
         return s
     }
 
@@ -159,7 +160,8 @@ extension SessionManager {
             control.results[msg.surface] = nil
             control.reports[msg.surface] = nil
         }
-        if let path = e.transcriptPath { control.transcripts[msg.surface] = path }
+        // A host's path is on the host, and a host mustn't choose what the app reads here.
+        if let path = e.transcriptPath, workspace.sessions[msg.surface]?.host == nil { control.transcripts[msg.surface] = path }
         if e.event == "PermissionRequest" { control.requests[msg.surface] = e.toolInput }
         if e.event == "Stop" { control.results[msg.surface] = e.lastMessage }
     }
@@ -336,12 +338,8 @@ extension SessionManager {
     /// The session's Claude transcript: where its hooks said, else found by conversation id.
     func transcriptPath(_ id: UUID) -> String? {
         if let path = control.transcripts[id] { return path }
-        guard let r = workspace.sessions[id], r.agent == .claude, let sid = r.agentSessionId else { return nil }
-        let root = env.roots.claudeProjects
-        let fm = FileManager.default
-        return (try? fm.contentsOfDirectory(atPath: root.path))?.lazy
-            .map { root.appendingPathComponent($0).appendingPathComponent("\(sid).jsonl").path }
-            .first { fm.fileExists(atPath: $0) }
+        guard let r = workspace.sessions[id], r.host == nil, r.agent == .claude, let sid = r.agentSessionId else { return nil }
+        return Self.claudeTranscript(sid, dir: r.agentCwd ?? r.cwd, root: env.roots.claudeProjects)
     }
 
     private func watches(_ waiter: ControlState.Waiter, _ id: UUID) -> Bool { inScope(waiter.scope, id) }
@@ -401,49 +399,110 @@ extension SessionManager {
             guard let agent = (request["agent"] as? String).flatMap(AgentKind.init(rawValue:)), agent != .shell else {
                 return fail("Unknown agent. Use claude, opencode or pi.")
             }
-            guard installedAgents.contains(agent) else { return fail("\(agent.displayName) isn't installed on this Mac.") }
-            let cwd = request["cwd"] as? String
-            var isDir: ObjCBool = false
-            if let cwd, !FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir) || !isDir.boolValue {
-                return fail("No such directory: \(cwd)")
-            }
             let extra = request["extra"] as? [String] ?? []
             // A guard rail, not a boundary: a session asked for through here keeps its permission prompts.
-            if extra.contains(where: { $0.lowercased().contains("dangerously") || $0.lowercased().contains("bypasspermissions") }) {
+            if extra.contains(where: Self.loosens)
+                || !Self.permissionModes(extra).allSatisfy({ ["plan", "default"].contains($0.lowercased()) }) {
                 return fail("Sessions started through corral keep their permission prompts.")
             }
             let prompt = Self.spawnPrompt(request["prompt"] as? String, settings: workspace.settings)
             if let prompt, prompt.utf8.count > Self.maxPrompt {
                 return fail("The prompt is too long for a command line. Put it in a file and tell the session to read it.")
             }
-            let folder: UUID
-            if let path = request["folder"] as? String {
-                guard let id = resolveFolder(path, create: true, for: caller) else { return fail("--folder needs a name, like Monitoring/Disk.") }
-                folder = id
-            } else {
-                folder = spawnFolder(for: caller)
+            var host: RemoteHost?
+            if let raw = request["host"] as? String {
+                switch resolveHost(raw) {
+                case .success(let h): host = h
+                case .failure(let error): return fail(error.message)
+                }
             }
-            var note: String?
-            if !integrations.installed(agent) {
-                note = "\(agent.displayName)'s status hooks aren't installed, so Corral can't tell when this session needs "
-                    + "you or is done. Install them in Corral › Settings › Agents."
+            var cwd = request["cwd"] as? String
+            // A folder that runs on a server takes the session there, unless a directory here was asked for.
+            let folderPath = request["folder"] as? String
+            if host == nil, request["cwdDefault"] as? Bool == true, let folderPath,
+               let existing = resolveFolder(folderPath, create: false), let id = workspace.folders[existing]?.host,
+               let h = workspace.settings.hosts.first(where: { $0.id == id }) {
+                host = h
+                cwd = nil
             }
-            let named = request["model"] as? String
-            let id = newSession(agent: agent, cwd: cwd, folder: folder, model: workspace.settings.model(for: agent, named: named),
-                                prompt: prompt, extra: extra,
-                                parent: caller, name: request["name"] as? String, spawned: true,
-                                select: request["focus"] as? Bool == true)
-            controlPublish(id)
-            if request["trust"] as? Bool == true { control.trusted.insert(id) }
-            var answer = controlReport(id)
-            answer["screen"] = nil
-            if let note { answer["note"] = note }
-            reply(answer)
+            if host == nil {
+                guard installedAgents.contains(agent) else { return fail("\(agent.displayName) isn't installed on this Mac.") }
+                var isDir: ObjCBool = false
+                if let cwd, !FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir) || !isDir.boolValue {
+                    return fail("No such directory: \(cwd)")
+                }
+            }
+            if let folderPath, folderPath.split(separator: "/").allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+                return fail("--folder needs a name, like Monitoring/Disk.")
+            }
+            // Runs once everything is checked (on a server: after its answer), so a refusal leaves no folder
+            // behind, and anything that changed meanwhile is checked again.
+            let start: (String?) -> Void = { [weak self] dir in
+                guard let self else { return }
+                func refuse(_ message: String) { reply(["ok": false, "error": message]) }
+                guard !self.terminating, self.workspace.settings.control else { return refuse(Self.controlOff) }
+                if let host, !self.workspace.settings.hosts.contains(where: { $0.id == host.id }) {
+                    return refuse("\(host.name) was removed from Settings › Servers.")
+                }
+                if let caller, self.live[caller] == nil { return refuse("The session that asked has closed.") }
+                // Trust only where the user already works: a spawned session can't vouch for a folder it picked.
+                if request["trust"] as? Bool == true {
+                    let place = dir ?? self.workspace.placement(for: agent, folder: .none, cwd: nil,
+                                                                currentDirectory: self.currentDirectory, home: NSHomeDirectory()).directory
+                    guard self.userWorks(in: place, on: host?.id) else {
+                        return refuse("--trust works only in a folder you have a session open in yourself.")
+                    }
+                }
+                let folder = folderPath.flatMap { self.resolveFolder($0, create: true, for: caller) } ?? self.spawnFolder(for: caller)
+                var note: String?
+                if host == nil, !self.integrations.installed(agent) {
+                    note = "\(agent.displayName)'s status hooks aren't installed, so Corral can't tell when this session needs "
+                        + "you or is done. Install them in Corral › Settings › Agents."
+                }
+                let named = request["model"] as? String
+                let id = self.newSession(agent: agent, cwd: dir, folder: folder,
+                                         model: self.workspace.settings.model(for: agent, named: named),
+                                         prompt: prompt, extra: extra, parent: caller, name: request["name"] as? String,
+                                         spawned: true, select: request["focus"] as? Bool == true,
+                                         host: .some(host?.id))
+                self.controlPublish(id)
+                if request["trust"] as? Bool == true { self.control.trusted.insert(id) }
+                var answer = self.controlReport(id)
+                answer["screen"] = nil
+                if let note { answer["note"] = note }
+                reply(answer)
+            }
+            guard let host else {
+                start(cwd)
+                return nil
+            }
+            // On a server: it must be up, and the directory must be there (its own check, `ls`).
+            guard case .connected = hosts.state(host.id) else {
+                return fail("\(host.name) isn't connected: \(ServersPane.status(hosts.state(host.id))) See corral hosts.")
+            }
+            hosts.request(host.id, ["t": "ls", "path": cwd ?? "~"]) { answer in
+                guard let answer else { return reply(["ok": false, "error": "\(host.name) didn't answer. See corral hosts."]) }
+                guard answer["t"] as? String == "ls", let path = answer["path"] as? String, path.hasPrefix("/") else {
+                    return reply(["ok": false, "error": "No such directory on \(host.name): \(cwd ?? "~")"])
+                }
+                start(path)
+            }
         case "list":
             let mine = request["mine"] as? Bool == true
             if mine, caller == nil { return fail("--mine works inside a Corral session.") }
-            let ids = workspace.openSessionsInOrder.filter { !mine || workspace.sessions[$0]?.parent == caller }
+            var on: UUID?
+            if let raw = request["host"] as? String {
+                switch resolveHost(raw) {
+                case .success(let h): on = h.id
+                case .failure(let error): return fail(error.message)
+                }
+            }
+            let ids = workspace.openSessionsInOrder.filter {
+                (!mine || workspace.sessions[$0]?.parent == caller) && (on == nil || workspace.sessions[$0]?.host == on)
+            }
             reply(["ok": true, "sessions": ids.compactMap(controlSession)])
+        case "hosts":
+            return hostsCommand(request, caller: caller, reply: reply)
         case "status":
             guard let target else { return fail("Which session?") }
             reply(controlReport(target))
@@ -466,6 +525,10 @@ extension SessionManager {
             let raw = request["raw"] as? Bool == true
             if !raw, controlState(target) == "needs_permission" {
                 return fail("That session waits on a permission prompt: approve or deny it first.")
+            }
+            // Claude runs a line starting with "!" in its shell, without asking.
+            if !raw, ls.status.agent == .claude, Self.messageText(text).trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!") {
+                return fail("Text starting with ! would run as a shell command in Claude. Use --raw if that is meant.")
             }
             guard typeText(text, into: target, submit: !raw) else { return fail("The terminal didn't take the text.") }
             // No state with it: the session only moves on once it has read what was typed.
@@ -644,6 +707,86 @@ extension SessionManager {
 
     struct ControlError: Error { let message: String }
 
+    /// A saved server by name (any case), else by its ssh target.
+    func resolveHost(_ raw: String) -> Result<RemoteHost, ControlError> {
+        let hosts = workspace.settings.hosts
+        let named = hosts.filter { $0.name.caseInsensitiveCompare(raw) == .orderedSame }
+        let matches = named.isEmpty ? hosts.filter { $0.target == raw } : named
+        guard let host = matches.first else {
+            let names = hosts.map(\.name).joined(separator: ", ")
+            return .failure(.init(message: "No server named \(raw)." + (names.isEmpty ? " Add one in Corral › Settings › Servers." : " There are: \(names).")))
+        }
+        guard matches.count == 1 else { return .failure(.init(message: "\(matches.count) servers are called \(raw): rename one in Settings › Servers.")) }
+        return .success(host)
+    }
+
+    /// `hosts`: every server with its state; `retry` connects now; `restart` restarts its server
+    /// (every session there restarts, so only from outside a session or with control over all of them).
+    private func hostsCommand(_ request: [String: Any], caller: UUID?, reply: @escaping ([String: Any]) -> Void) -> (() -> Void)? {
+        func fail(_ message: String) -> (() -> Void)? {
+            reply(["ok": false, "error": message])
+            return nil
+        }
+        guard let action = request["action"] as? String else {
+            let counts = openSessionsPerHost()
+            reply(["ok": true, "hosts": workspace.settings.hosts.map { controlHost($0, sessions: counts[$0.id] ?? 0) }])
+            return nil
+        }
+        let host: RemoteHost
+        switch resolveHost(request["host"] as? String ?? "") {
+        case .success(let h): host = h
+        case .failure(let error): return fail(error.message)
+        }
+        switch action {
+        case "retry":
+            hosts.retry(host.id)
+        case "restart":
+            if caller != nil, !workspace.settings.controlAll {
+                return fail("Restarting a server restarts every session there. Run it outside Corral, or allow control of all sessions in Settings › Agents.")
+            }
+            if let caller, workspace.sessions[caller]?.host == host.id {
+                return fail("This session runs on \(host.name): restarting its server would restart it too.")
+            }
+            guard case .connected = hosts.state(host.id) else {
+                return fail("\(host.name) isn't connected: \(ServersPane.status(hosts.state(host.id)))")
+            }
+            restartHostServer(host.id)
+        default:
+            return fail("Unknown action \(action). Use retry or restart.")
+        }
+        reply(["ok": true, "hosts": [controlHost(host, sessions: openSessionsPerHost()[host.id] ?? 0)]])
+        return nil
+    }
+
+    /// Open sessions per server (every one running there is in the sidebar, `syncHostSessions`).
+    func openSessionsPerHost() -> [UUID: Int] {
+        var counts: [UUID: Int] = [:]
+        for id in workspace.openSessionsInOrder {
+            if let host = workspace.sessions[id]?.host { counts[host, default: 0] += 1 }
+        }
+        return counts
+    }
+
+    func controlHost(_ host: RemoteHost, sessions: Int) -> [String: Any] {
+        let state = hosts.state(host.id)
+        var h: [String: Any] = ["name": host.name, "target": host.target, "sessions": sessions]
+        switch state {
+        case .connecting: h["state"] = "connecting"
+        case .connected(let info):
+            h["state"] = "connected"
+            if let os = ["darwin": "macOS", "linux": "Linux"][info.os] { h["os"] = os }
+            if let build = info.build { h["build"] = build }
+            if info.logoutEnds { h["detail"] = "sessions end when you log out there" }
+            if hosts.awaitsRestart(host.id) { h["awaitsRestart"] = true } else if hosts.behind(host.id) { h["behind"] = true }
+        case .offline(let why): h["state"] = "offline"; h["detail"] = why
+        case .needsLogin(let why): h["state"] = "needs_login"; h["detail"] = why
+        case .needsInstall: h["state"] = "needs_install"
+        case .needsUpdate: h["state"] = "needs_update"
+        case .stopped: h["state"] = "stopped"
+        }
+        return h
+    }
+
     /// An open session by id or unique id prefix.
     func resolveSession(_ raw: String) -> Result<UUID, ControlError> {
         let wanted = raw.lowercased()
@@ -743,17 +886,53 @@ extension SessionManager {
         return out
     }
 
+    /// Arguments that would drop or widen a spawned agent's permission prompts, lowercased: options (`--…`)
+    /// from the start, so `--disallowedTools` stays allowed; values anywhere.
+    static let loosening = ["dangerously", "bypasspermissions", "acceptedits", "--allowedtools", "--allowed-tools",
+                            "--settings", "--mcp-config", "--permission-prompt-tool", "--add-dir", "--plugin-dir",
+                            "--agents", "dontask"]
+
+    static func loosens(_ arg: String) -> Bool {
+        let a = arg.lowercased()
+        return loosening.contains { $0.hasPrefix("--") ? a.hasPrefix($0) : a.contains($0) }
+    }
+
+    /// Values given to `--permission-mode` (as the next argument or after `=`); a missing one reads "".
+    static func permissionModes(_ args: [String]) -> [String] {
+        args.enumerated().compactMap { i, arg in
+            if arg == "--permission-mode" { return i + 1 < args.count ? args[i + 1] : "" }
+            return arg.hasPrefix("--permission-mode=") ? String(arg.dropFirst("--permission-mode=".count)) : nil
+        }
+    }
+
+    /// A session the user opened (not spawned) is open in that folder, on `host` (nil: this Mac).
+    /// An empty path never matches: it would stand for the app's own directory (`/`).
+    func userWorks(in cwd: String, on host: UUID? = nil) -> Bool {
+        guard cwd.hasPrefix("/") else { return false }
+        let want = URL(fileURLWithPath: cwd).standardizedFileURL.path
+        return workspace.sessions.values.contains { r in
+            r.closedAt == nil && r.host == host && r.spawned != true
+                && [r.cwd, r.agentCwd].contains { $0.map { $0.hasPrefix("/") && URL(fileURLWithPath: $0).standardizedFileURL.path == want } == true }
+        }
+    }
+
     /// Pause between a typed prompt and its Return, so the agent doesn't read both as one paste.
     static var submitDelay: TimeInterval = 0.15
 
     /// Types into the session's terminal as the user would; with `submit`, Return follows.
+    /// A message, not keys: no escapes or other control characters (an end-of-paste of its own would let
+    /// the rest through as keys), lines and tabs kept.
+    static func messageText(_ text: String) -> String {
+        String(text.unicodeScalars.filter { $0 == "\n" || $0 == "\t" || !CharacterSet.controlCharacters.contains($0) })
+    }
+
     @discardableResult
     func typeText(_ text: String, into id: UUID, submit: Bool) -> Bool {
         guard let ls = live[id] else { return false }
+        let text = submit ? Self.messageText(text) : text
         // Several lines go in as one paste, or each newline would submit.
-        let lines = text.contains("\n") || text.contains("\r")
-        // (Without an end-of-paste of its own, which would let the rest through as keys.)
-        let payload = lines && submit ? "\u{1b}[200~\(text.replacingOccurrences(of: "\u{1b}[201~", with: ""))\u{1b}[201~" : text
+        let lines = text.contains("\n")
+        let payload = lines && submit ? "\u{1b}[200~\(text)\u{1b}[201~" : text
         guard ls.terminal.perform(binding: Self.textBinding(payload)) else { return false }
         guard submit else { return true }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.submitDelay) { [weak self] in

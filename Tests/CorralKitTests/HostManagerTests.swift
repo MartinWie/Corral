@@ -21,12 +21,6 @@ struct HostManagerTests {
         }
     }
 
-    /// Long: with every suite running, other tests hold the main queue (where states arrive) for 30 s.
-    func eventually(_ timeout: TimeInterval = 60, _ condition: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(20)) }
-        return condition()
-    }
 
     func instance(_ m: HostManager, _ id: UUID) -> String? {
         if case .connected(let info) = m.state(id) { return info.instance }

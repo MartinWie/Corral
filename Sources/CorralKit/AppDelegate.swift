@@ -100,9 +100,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         let menu = buildMenu()
         GhosttyDefaults.unbinds = shortcuts.ghosttyUnbinds
         guard let terminals = makeTerminals() else {
-            let alert = NSAlert()
-            alert.messageText = "libghostty failed to start"
-            alert.informativeText = "Check the Ghostty config for errors (Console.app, process Corral)."
+            let alert = NSAlert("libghostty failed to start", "Check the Ghostty config for errors (Console.app, process Corral).")
             _ = runAlert(alert)
             if terminateOnFailure { NSApp.terminate(nil) }
             return
@@ -117,7 +115,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         mainMenu = menu
         showInstalledAgents(in: menu)
         manager.observe { [weak self, weak menu] change in
-            if case .integrations = change, let self, let menu { self.showInstalledAgents(in: menu) }
+            // Agents installed here, or servers added or removed (they offer every agent).
+            switch change {
+            case .integrations, .hosts: if let self, let menu { self.showInstalledAgents(in: menu) }
+            default: break
+            }
         }
         if manager.env.notifications {
             UNUserNotificationCenter.current().delegate = self
@@ -158,7 +160,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
     /// shortcut for one survives until the agent is installed. Runs after `ShortcutStore.register`,
     /// which leaves out items hidden at that point: Settings › Shortcuts keeps listing these, greyed.
     func showInstalledAgents(in menu: NSMenu) {
-        let installed = manager?.installedAgents ?? Set(AgentKind.allCases)
+        let installed = manager?.offeredAgents ?? Set(AgentKind.allCases)
         for item in menu.items.flatMap({ $0.submenu?.items ?? [] }) {
             if let agent = AgentKind.startedBy(item.action) { item.isHidden = !installed.contains(agent) }
         }
@@ -182,11 +184,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         guard bench == nil, let manager else { return .terminateNow }
         let busy = manager.busyStoppedByQuit
         guard busy > 0 else { return .terminateNow }
-        let alert = NSAlert()
-        alert.messageText = "Quit Corral?"
-        alert.informativeText = "\(busy) agent session\(busy == 1 ? " is" : "s are") busy. They are resumed when Corral starts again."
-        alert.addButton(withTitle: "Quit")
-        alert.addButton(withTitle: "Cancel")
+        let alert = NSAlert("Quit Corral?", "\(busy) agent session\(busy == 1 ? " is" : "s are") busy. They are resumed when Corral starts again.", buttons: ["Quit", "Cancel"])
         guard runAlert(alert) == .alertFirstButtonReturn else {
             relaunchOnQuit = false
             return .terminateCancel
@@ -240,16 +238,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
                                          pi: !missing.contains(.pi))
         let plan = [AgentKind.claude, .opencode, .pi].filter(missing.contains)
         guard !plan.isEmpty else {
-            let done = NSAlert()
-            done.messageText = "All agent integrations are installed."
+            let done = NSAlert("All agent integrations are installed.")
             _ = runAlert(done)
             return
         }
-        let alert = NSAlert()
-        alert.messageText = "Install status hooks?"
-        alert.informativeText = Self.integrationText(plan)
-        alert.addButton(withTitle: "Install")
-        alert.addButton(withTitle: "Cancel")
+        let alert = NSAlert("Install status hooks?", Self.integrationText(plan), buttons: ["Install", "Cancel"])
         guard runAlert(alert) == .alertFirstButtonReturn else { return }
         var errors: [String] = []
         do { if !status.claude { _ = try Integrations.installClaude(settingsURL: paths.claudeSettings) } } catch { errors.append("Claude: \(error.localizedDescription)") }
@@ -258,9 +251,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         for agent in plan { manager.setHooksRemoved(agent, false) }
         manager.refreshIntegrations()
         if !errors.isEmpty {
-            let e = NSAlert()
-            e.messageText = "Some integrations failed"
-            e.informativeText = errors.joined(separator: "\n")
+            let e = NSAlert("Some integrations failed", errors.joined(separator: "\n"))
             _ = runAlert(e)
         }
     }
@@ -320,6 +311,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
             item("New Claude Session", #selector(MainWindowController.newClaude(_:)), "c", [.command, .control]),
             item("New OpenCode Session", #selector(MainWindowController.newOpenCode(_:)), "o", [.command, .control]),
             item("New PI Session", #selector(MainWindowController.newPi(_:)), "p", [.command, .control]),
+            item("New Session…", #selector(MainWindowController.newSessionPicker(_:)), "n", [.command, .option]),
             item("New Session in Directory…", #selector(MainWindowController.newInDirectory(_:)), "t", [.command, .option]),
             item("New Folder", #selector(MainWindowController.newFolder(_:)), "n", [.command, .shift]),
             .separator(),
@@ -390,9 +382,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
     /// Takes over sessions from the Ghostty restore tracker (`claude-sessions`).
     @objc func importFromTracker(_ sender: Any?) {
         guard let binary = manager.env.trackerBinary else {
-            let a = NSAlert()
-            a.messageText = "claude-sessions not found"
-            a.informativeText = "Expected ~/.local/bin/claude-sessions."
+            let a = NSAlert("claude-sessions not found", "Expected ~/.local/bin/claude-sessions.")
             _ = runAlert(a)
             return
         }
@@ -400,15 +390,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
             guard let self else { return }
             switch result {
             case .failure(let error):
-                let a = NSAlert()
-                a.messageText = "Couldn't read claude-sessions"
-                a.informativeText = error.localizedDescription
+                let a = NSAlert("Couldn't read claude-sessions", error.localizedDescription)
                 _ = self.runAlert(a)
             case .success(let rows):
                 let plan = TrackerImport.plan(rows, known: self.manager.knownAgentSessionIds)
-                let a = NSAlert()
-                a.messageText = plan.isEmpty ? "Nothing to take over yet" : "Take over \(plan.actions.count) session\(plan.actions.count == 1 ? "" : "s") from Ghostty?"
-                a.informativeText = TrackerImport.summary(plan)
+                let a = NSAlert(plan.isEmpty ? "Nothing to take over yet" : "Take over \(plan.actions.count) session\(plan.actions.count == 1 ? "" : "s") from Ghostty?", TrackerImport.summary(plan))
                 if plan.isEmpty {
                     _ = self.runAlert(a)
                     return
@@ -419,9 +405,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
                 let ids = self.manager.importTracked(plan)
                 TrackerCLI.forget(binary: binary, ids: ids) { result in
                     if case .failure(let error) = result {
-                        let f = NSAlert()
-                        f.messageText = "Imported, but claude-sessions still lists them"
-                        f.informativeText = "Run `claude-sessions forget \(ids.joined(separator: " "))` so Ghostty won't reopen them.\n\n\(error.localizedDescription)"
+                        let f = NSAlert("Imported, but claude-sessions still lists them", "Run `claude-sessions forget \(ids.joined(separator: " "))` so Ghostty won't reopen them.\n\n\(error.localizedDescription)")
                         _ = self.runAlert(f)
                     }
                 }

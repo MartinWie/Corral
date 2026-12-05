@@ -7,9 +7,40 @@ import Foundation
 /// replies still on their way are lost.
 /// Exit status: 0 when stdin ends, 2 when no server answers or starts, 4 when the server went away.
 public enum StdioBridge {
+    /// Where logout ends a session's processes (`Logind`) and the user's systemd manager lingers, the
+    /// server runs under that manager instead of this ssh session, so its sessions outlive the login.
+    static func startUnderUserManager(binary: String, socket: String) -> Bool {
+        #if os(Linux)
+        let user = ProcessInfo.processInfo.environment["USER"] ?? NSUserName()
+        guard Logind.killsAtLogout(Logind.config(), user: user), Logind.lingers(user),
+              FileManager.default.isExecutableFile(atPath: "/usr/bin/systemd-run") else { return false }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/systemd-run")
+        p.arguments = ["--user", "--quiet", "--collect", "--unit", "corral-server-\(UInt32.random(in: 0...UInt32.max))",
+                       binary, "--socket", socket]
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return false }
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else { return false }
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if UnixSocket.answers(socket) { return true }
+            usleep(20_000)
+        }
+        return false
+        #else
+        return false
+        #endif
+    }
+
     public static func run(socketPath: String, binary: String?) -> Int32 {
         if !UnixSocket.answers(socketPath) {
-            guard let binary, ServerLauncher.ensureRunning(binary: binary, socket: socketPath) != nil else { return 2 }
+            guard let binary else { return 2 }
+            if !startUnderUserManager(binary: binary, socket: socketPath) {
+                guard ServerLauncher.ensureRunning(binary: binary, socket: socketPath) != nil else { return 2 }
+            }
         }
         guard let sock = UnixSocket.connect(socketPath) else { return 2 }
         signal(SIGPIPE, SIG_IGN)

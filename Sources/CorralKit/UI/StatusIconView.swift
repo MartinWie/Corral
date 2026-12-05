@@ -243,9 +243,7 @@ final class StatusIconView: NSView {
         apply(StatusVisual(activity: activity, unread: unread, agent: agent), session: nil, animated: false)
     }
 
-    /// The flapping rule is kept per icon rather than in the shared `Motion.flapping(session)`: a session can
-    /// show in two icons at once (sidebar row and preview tile), and its row may consult `Motion.flapping` for
-    /// the wash, so a shared record would make every second consumer of one update read as a flap.
+    /// Per icon: a session can show in two icons at once (sidebar row and preview tile).
     private func transitionAllowed(session: UUID?, animated: Bool) -> Bool {
         guard animated, Motion.enabled, forceOnScreen || Motion.shouldAnimate(self),
               let session, session == lastSession else { return false }
@@ -648,7 +646,7 @@ final class StatusIconView: NSView {
             case .opencode: box = CGSize(width: 11, height: 8)
             case .pi: box = CGSize(width: 10, height: 9)
             }
-            return .init(symbol: cachedAgentSymbol(agent), size: 11, weight: .medium, box: box)
+            return .init(symbol: GlyphCache.agentSymbol(agent), size: 11, weight: .medium, box: box)
         case .working, .doneUnread:
             return nil
         }
@@ -666,19 +664,9 @@ final class StatusIconView: NSView {
         }
     }
 
-    private static var agentSymbols: [AgentKind: String] = [:]
-
-    /// `GlyphCache.agentSymbol` probes the symbol catalog for "pi"; resolve each agent once.
-    private static func cachedAgentSymbol(_ agent: AgentKind) -> String {
-        if let s = agentSymbols[agent] { return s }
-        let s = GlyphCache.agentSymbol(agent)
-        agentSymbols[agent] = s
-        return s
-    }
-
     // MARK: Static helpers (other views)
 
-    static func agentSymbol(_ agent: AgentKind) -> String { cachedAgentSymbol(agent) }
+    static func agentSymbol(_ agent: AgentKind) -> String { GlyphCache.agentSymbol(agent) }
 
     /// Symbol, themed color and accessibility label for a state, for views that draw a single image.
     static func style(activity: Activity, unread: Bool, agent: AgentKind) -> (String, NSColor, String) {

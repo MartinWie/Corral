@@ -86,7 +86,9 @@ let package = Package(
     // Updates (app target only), so core tests resolve no packages.
     dependencies: hasGhostty && isMac ? [.package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.0")] : [],
     targets: [
-        .target(name: "CorralCore", linkerSettings: [.linkedLibrary("sqlite3", .when(platforms: [.macOS]))]),
+        // C: the pidfd syscall for Linux hosts whose glibc lacks the wrapper.
+        .target(name: "CorralSys"),
+        .target(name: "CorralCore", dependencies: ["CorralSys"], linkerSettings: [.linkedLibrary("sqlite3", .when(platforms: [.macOS]))]),
         // Plain C: Claude Code runs it synchronously on every hook, so startup must be ~1 ms.
         .executableTarget(name: "corral-hook", cSettings: [.unsafeFlags(["-O2"])]),
     ] + (isMac ? macTargets : []) + (hasGhostty && isMac ? appTargets : []) + (hasVT ? serverTargets : []),

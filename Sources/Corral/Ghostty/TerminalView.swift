@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import IOSurface
+import CorralCore
 import CorralKit
 import GhosttyKit
 
@@ -213,13 +214,26 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
     /// its old frame: a blank pane. So draw synchronously (presented on the spot) once layout settled,
     /// again once the render thread caught up with output from while hidden, and twice more for a
     /// screen that is still coming back.
-    private func scheduleShowDraws(check: Bool = true) {
+    private func scheduleShowDraws(check: Bool = true, reason: String = "shown") {
         let gen = showGen
-        for delay in [0.0, 0.25, 1, 3] {
+        let delays = [0.0, 0.25, 1, 3]
+        // Diagnostics: what each draw showed, logged when any looked blank (a blank pane that fills in
+        // by itself never reaches `healIfBlank`).
+        var steps: [String] = []
+        var blank = false
+        for delay in delays {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self, self.showGen == gen else { return }
                     self.drawIfShown()
+                    guard self.runtime?.actionHandler?.diagnostics == true else { return }
+                    let empty = self.layer?.contents.flatMap { $0 as? IOSurface }.map(Self.isUniform) ?? true
+                    let text = self.viewportText().contains { !$0.isWhitespace }
+                    blank = blank || empty
+                    steps.append("\(delay)s frame \(empty ? "empty" : "drawn") text \(text ? "yes" : "none")")
+                    if delay == delays.last, blank {
+                        Diag.log(String(format: "Corral render: %@ blank at first after %@: %@", self.sessionId.uuidString, reason, steps.joined(separator: "; ")))
+                    }
                 }
             }
         }
@@ -274,7 +288,8 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
         if isHiddenOrHasHiddenAncestor { problems.append("view hidden") }
         if bounds.width <= 0 || bounds.height <= 0 { problems.append("zero size view") }
         guard let layer else { return problems + ["no layer"] }
-        if String(describing: type(of: layer)) != "IOSurfaceLayer" { problems.append("layer \(type(of: layer))") }
+        // `className`, not `type(of:)`: the typing probe's KVO subclasses the layer.
+        if layer.className != "IOSurfaceLayer" { problems.append("layer \(layer.className)") }
         if layer.isHidden { problems.append("layer hidden") }
         if layer.opacity < 0.99 || (layer.presentation()?.opacity ?? 1) < 0.99 { problems.append("faded") }
         if let frame = layer.contents.flatMap({ $0 as? IOSurface }) {
@@ -318,7 +333,7 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
             frame = host.bounds
         }
         if runtime?.actionHandler?.diagnostics == true {
-            NSLog("Corral render: %@ blank (%@), redrawing", sessionId.uuidString, problems.joined(separator: ", "))
+            Diag.log(String(format: "Corral render: %@ blank (%@), redrawing", sessionId.uuidString, problems.joined(separator: ", ")))
         }
         layer?.removeAllAnimations()
         CATransaction.begin()
@@ -328,11 +343,65 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
         CATransaction.commit()
         ghostty_surface_set_occlusion(surface, false)
         ghostty_surface_set_occlusion(surface, true)
-        scheduleShowDraws(check: false)
+        scheduleShowDraws(check: false, reason: "repair")
+    }
+
+    // MARK: Typing latency (diagnostics)
+
+    /// Keys pressed (the event's time) and handed to Ghostty, each waiting for the first frame whose text
+    /// differs from when it was pressed (the program's echo; Ghostty also draws on its own right after a key).
+    private var pendingKeys: [(pressed: TimeInterval, handled: TimeInterval, text: String)] = []
+    private var typingSamples: [(queue: Double, frame: Double)] = []
+    private var typingSummary: String?
+    private var contentsObservation: NSKeyValueObservation?
+    private weak var observedLayer: CALayer?
+    private static let typingBatch = 20
+
+    private func typingKey(_ event: NSEvent) {
+        if let layer, layer !== observedLayer {
+            observedLayer = layer
+            contentsObservation = layer.observe(\.contents, options: []) { [weak self] _, _ in
+                let at = ProcessInfo.processInfo.systemUptime
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.typingFrame(at: at) } }
+            }
+        }
+        // Reading the screen here delays the key slightly, so the numbers err low.
+        if pendingKeys.count >= 32 { pendingKeys.removeFirst() }
+        pendingKeys.append((event.timestamp, ProcessInfo.processInfo.systemUptime, viewportText()))
+    }
+
+    private func stopTypingProbe() {
+        contentsObservation = nil
+        observedLayer = nil
+        pendingKeys.removeAll()
+        typingSamples.removeAll()
+    }
+
+    private func typingFrame(at now: TimeInterval) {
+        // A key that changed nothing on screen within a second: whatever changes later is unrelated.
+        pendingKeys.removeAll { now - $0.pressed >= 1 }
+        guard !pendingKeys.isEmpty else { return }
+        let text = viewportText()
+        let echoed = pendingKeys.filter { now > $0.handled && $0.text != text }
+        guard !echoed.isEmpty else { return }
+        pendingKeys.removeAll { now > $0.handled && $0.text != text }
+        typingSamples += echoed.map { (($0.handled - $0.pressed) * 1000, (now - $0.pressed) * 1000) }
+        typingSummary = summarizeTyping()
+        guard typingSamples.count >= Self.typingBatch else { return }
+        Diag.log("Corral typing: \(sessionId.uuidString) \(typingSummary ?? "")")
+        typingSamples.removeAll()
+    }
+
+    private func summarizeTyping() -> String {
+        func pct(_ v: [Double], _ p: Double) -> Int { Int(v.sorted()[min(v.count - 1, Int(Double(v.count) * p))].rounded()) }
+        let queue = typingSamples.map(\.queue), frame = typingSamples.map(\.frame)
+        return "key to echo on screen p50 \(pct(frame, 0.5)) ms, p90 \(pct(frame, 0.9)) ms, max \(pct(frame, 1)) ms; "
+            + "waiting for the main thread p50 \(pct(queue, 0.5)) ms, max \(pct(queue, 1)) ms (\(typingSamples.count) keys)"
     }
 
     func renderReport() -> [String: Any] {
         var r: [String: Any] = ["shown": shown, "draws_since_shown": draws, "problems": renderProblems().joined(separator: ", ")]
+        if let typingSummary { r["typing"] = typingSummary }
         if let shownAt { r["shown_seconds_ago"] = Int(-shownAt.timeIntervalSinceNow) }
         if let lastDraw { r["last_draw_seconds_ago"] = Int(-lastDraw.timeIntervalSinceNow) }
         if let skipped { r["last_skip"] = skipped }
@@ -345,7 +414,7 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
             r["window"] = "visible=\(window.isVisible) occluded=\(!window.occlusionState.contains(.visible)) key=\(window.isKeyWindow) scale=\(window.backingScaleFactor)"
         }
         if let layer {
-            var l = "\(type(of: layer)) \(Int(layer.bounds.width))x\(Int(layer.bounds.height))@\(layer.contentsScale) opacity=\(layer.opacity)"
+            var l = "\(layer.className) \(Int(layer.bounds.width))x\(Int(layer.bounds.height))@\(layer.contentsScale) opacity=\(layer.opacity)"
             l += " presented_opacity=\(layer.presentation()?.opacity ?? -1) hidden=\(layer.isHidden) animations=\(layer.animationKeys() ?? [])"
             if let frame = layer.contents.flatMap({ $0 as? IOSurface }) { l += " frame=\(frame.width)x\(frame.height)" } else { l += " frame=none" }
             r["layer"] = l
@@ -362,7 +431,7 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
         guard shown else { return }
         showGen &+= 1
         healed = false
-        scheduleShowDraws()
+        scheduleShowDraws(reason: "app activation")
     }
 
     /// Types text as if pasted (used for drag and drop of paths).
@@ -381,9 +450,9 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
         // show, cause unknown). With diagnostics on, Console gets who did it.
         if shown, newSize.width <= 0 || newSize.height <= 0, frame.width > 0,
            runtime?.actionHandler?.diagnostics == true {
-            NSLog("Corral render: %@ view set to %@ while shown (superview %@), from:\n%@", sessionId.uuidString,
+            Diag.log(String(format: "Corral render: %@ view set to %@ while shown (superview %@), from:\n%@", sessionId.uuidString,
                   NSStringFromSize(newSize), superview.map { "\(type(of: $0)) \(NSStringFromSize($0.bounds.size))" } ?? "none",
-                  Thread.callStackSymbols.prefix(14).joined(separator: "\n"))
+                  Thread.callStackSymbols.prefix(14).joined(separator: "\n")))
         }
         super.setFrameSize(newSize)
         contentSize = newSize
@@ -592,6 +661,7 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
     // MARK: Keyboard
 
     override func keyDown(with event: NSEvent) {
+        if runtime?.actionHandler?.diagnostics == true { typingKey(event) } else if contentsObservation != nil { stopTypingProbe() }
         guard let surface else {
             interpretKeyEvents([event])
             return

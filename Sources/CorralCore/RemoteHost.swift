@@ -1,4 +1,14 @@
 import Foundation
+import Synchronization
+
+/// The ssh processes this app started for password hosts, by pid: askpass answers only their children.
+/// Added right after launch, removed when they end.
+public enum AskpassPids {
+    private static let pids = Mutex<[pid_t: UUID]>([:])
+    public static func add(_ pid: pid_t, host: UUID) { pids.withLock { $0[pid] = host } }
+    public static func remove(_ pid: pid_t) { _ = pids.withLock { $0.removeValue(forKey: pid) } }
+    public static func host(of pid: pid_t) -> UUID? { pids.withLock { $0[pid] } }
+}
 
 /// Another machine whose session server Corral uses, reached over SSH.
 public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
@@ -12,14 +22,49 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
     /// Private key to log in with (only that one); nil leaves it to the ssh config and agent.
     public var identityFile: String?
     public var port: Int?
+    /// Logs in with a password the app keeps (Keychain) and hands ssh through `SSH_ASKPASS`.
+    public var password: Bool?
+    /// Tests on a real host: every remote command runs with HOME at this folder under the login's home
+    /// (XDG locations cleared), so install, socket and hooks stay out of the user's own. Never saved.
+    public var sandboxHome: String?
 
-    public init(id: UUID = UUID(), name: String, target: String, via: String? = nil, identityFile: String? = nil, port: Int? = nil) {
+    private enum CodingKeys: String, CodingKey { case id, name, target, via, identityFile, port, password }
+
+    public init(id: UUID = UUID(), name: String, target: String, via: String? = nil, identityFile: String? = nil, port: Int? = nil,
+                password: Bool? = nil) {
         self.id = id
         self.name = name
         self.target = target
         self.via = via
         self.identityFile = identityFile
         self.port = port
+        self.password = password
+    }
+
+    public var usesPassword: Bool { password == true }
+
+    /// The host askpass may answer for: a password host Corral's own ssh reaches (never `via`).
+    public var askpassHost: UUID? { usesPassword && (via ?? "").isEmpty ? id : nil }
+
+    /// `user@host` split (no user: ssh's own default or the config's).
+    public var user: String? { target.lastIndex(of: "@").map { String(target[..<$0]) } }
+    public var hostname: String { target.lastIndex(of: "@").map { String(target[target.index(after: $0)...]) } ?? target }
+
+    /// What ssh needs to get a password from the app: `askpass` (the app's binary) asks it at `socket`.
+    public func askpassEnvironment(askpass: String, socket: String) -> [String: String] {
+        guard askpassHost != nil else { return [:] }
+        return ["SSH_ASKPASS": askpass, "SSH_ASKPASS_REQUIRE": "force", Self.askpassSocketVariable: socket]
+    }
+
+    public static let askpassSocketVariable = "CORRAL_ASKPASS_SOCKET"
+
+    /// Where ssh goes: `target port` (what a saved password is kept for).
+    public var binding: String { "\(target) \(port ?? 22)" }
+
+    /// Which ssh prompts get the saved password: a login password, never a passphrase or a host key question.
+    public static func askpassAnswers(_ prompt: String) -> Bool {
+        let p = prompt.lowercased()
+        return p.contains("password") && !p.contains("passphrase") && !p.contains("yes/no")
     }
 
     /// Same connection, whatever the name.
@@ -39,7 +84,7 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
 
     /// Typed into a terminal to log in by hand (a password, a passphrase, a new host key).
     public var loginCommand: String {
-        var words = ["ssh"]
+        var words = usesPassword ? ["ssh", "-F", "/dev/null"] : ["ssh"]
         if let identityFile, !identityFile.isEmpty { words += ["-i", shellQuote(identityFile), "-o", "IdentitiesOnly=yes"] }
         if let port { words += ["-p", String(port)] }
         return (words + ["--", shellQuote(target)]).joined(separator: " ")
@@ -65,9 +110,22 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
     /// System ssh (the user's config, agent, ProxyJump, Tailscale SSH), never prompting (a prompt is the
     /// "Log in" case), no pty (the stream is binary), probing a dead link within ~45 s. A master the
     /// user opened is used, never started: a persisting one would hold this process's pipes open.
+    /// A password host asks once, through askpass (BatchMode would turn passwords off), without the
+    /// user's ssh config (which could send the connection, and the password, elsewhere) and only to a
+    /// known host key (a new one goes through Log In).
     private func ssh(_ remote: String) -> [String] {
-        ["/usr/bin/ssh", "-T", "-e", "none", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ControlMaster=no",
-         "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"] + sshOptions + ["--", target, remote]
+        var remote = remote
+        if let sandboxHome {
+            // The server finds its socket from the passwd home, not HOME: CORRAL_SUPPORT_DIR moves it too.
+            remote = "HOME=\"$HOME\"/\(shellQuote(sandboxHome)); export HOME; unset XDG_STATE_HOME XDG_RUNTIME_DIR XDG_DATA_HOME "
+                + "XDG_CONFIG_HOME; CORRAL_SUPPORT_DIR=\"$HOME/.local/state/corral\"; export CORRAL_SUPPORT_DIR; "
+                + "mkdir -p \"$CORRAL_SUPPORT_DIR\" && cd \"$HOME\" && " + remote
+        }
+        let prompts = usesPassword
+            ? ["-F", "/dev/null", "-o", "BatchMode=no", "-o", "NumberOfPasswordPrompts=1", "-o", "StrictHostKeyChecking=yes"]
+            : ["-o", "BatchMode=yes"]
+        return ["/usr/bin/ssh", "-T", "-e", "none"] + prompts + ["-o", "ConnectTimeout=10", "-o", "ControlMaster=no",
+                "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"] + sshOptions + ["--", target, remote]
     }
 }
 
@@ -117,6 +175,8 @@ public struct HostInfo: Equatable, Sendable {
     /// The Corral build and version it came with, when known.
     public var build: Int?
     public var app: String?
+    /// Logging out of the host ends its sessions (Linux: logind's KillUserProcesses without linger).
+    public var logoutEnds = false
 
     public init?(hello m: [String: Any]) {
         guard let instance = m["instance"] as? String else { return nil }
@@ -128,5 +188,6 @@ public struct HostInfo: Equatable, Sendable {
         memory = m["memory"] as? Double ?? 0
         build = m["build"] as? Int
         app = m["app"] as? String
+        logoutEnds = m["logoutEnds"] as? Bool ?? false
     }
 }

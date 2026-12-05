@@ -154,7 +154,7 @@ struct SnapshotTests {
             let now = Date()
             p.preview.show(p.shown[0], place: .outside, detail: SearchDetail(
                 created: now.addingTimeInterval(-3 * 86_400), updated: now.addingTimeInterval(-900), total: 7, prompts: 14, replies: 31),
-                searched: true, continueIn: [.claude, .pi])
+                searched: true, continueIn: [.init(agent: .claude), .init(agent: .pi)])
             RunLoop.main.run(until: Date().addingTimeInterval(0.2))
             Self.render(p.window!.contentView!, to: out.appendingPathComponent("search-details-\(name).png"))
         }

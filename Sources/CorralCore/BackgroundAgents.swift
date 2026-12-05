@@ -93,7 +93,7 @@ public enum BackgroundAgents {
             do {
                 agents = parse(try run(bin, ["agents", "--json"], environment).output, jobsDir: jobsDir)
             } catch {
-                NSLog("Corral: claude agents failed: \(error)")
+                Diag.log("Corral: claude agents failed: \(error)")
             }
             DispatchQueue.main.async { completion(agents) }
         }

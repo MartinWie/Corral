@@ -22,7 +22,8 @@ struct RemoteHostTests {
 
     @Test func whatAProbeFinds() {
         let linux = HostInstaller.parse(Data("Welcome!\ncorral-probe\nLinux\nx86_64\n0\n".utf8))
-        #expect(linux == HostInstaller.Probe(os: "linux", arch: "x86_64", installed: nil) && linux?.supported == false)
+        #expect(linux == HostInstaller.Probe(os: "linux", arch: "x86_64", installed: nil) && linux?.platform == "linux-x86_64")
+        #expect(HostInstaller.parse(Data("corral-probe\nLinux\nriscv64\n0\n".utf8))?.supported == false)
         let mac = HostInstaller.parse(Data("corral-probe\nDarwin\narm64\n1\n{\"build\":3,\"version\":\"0.3\"}".utf8))
         #expect(mac?.installed == InstallManifest(build: 3, version: "0.3") && mac?.supported == true)
         // A shell running under Rosetta still says x86_64.

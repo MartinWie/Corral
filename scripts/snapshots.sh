@@ -11,7 +11,7 @@ swift build --product corral-hook >/dev/null
 if ! CORRAL_SNAPSHOTS="$(cd "$OUT" && pwd)" swift test -Xswiftc -plugin-path \
         -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing \
         --filter '(?i)snapshot|gallery' >"$LOG" 2>&1; then
-    grep -E '✘|error:' "$LOG" | head -20 >&2
+    grep -E '✘|error:' "$LOG" | sed -n 1,20p >&2
     echo "snapshot run failed, full log: $LOG" >&2
     exit 1
 fi

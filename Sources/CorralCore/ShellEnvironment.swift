@@ -103,36 +103,9 @@ public enum ShellEnvironment {
         return parse(data)
     }
 
-    // <spawn.h> flags Swift doesn't import.
-    private static let setsid = Spawn.setsid, cloexecDefault = Spawn.cloexecDefault, setSigDefault = Spawn.setSigDefault,
-                       setSigMask = Spawn.setSigMask
-
-    /// posix_spawn in a new session, every inherited descriptor closed but stdio (on /dev/null), all
-    /// signals unblocked and at their defaults (a GCD worker thread blocks most of them).
+    /// In a new session (an interactive zsh with a controlling tty stops on SIGTTOU), stdio on /dev/null.
     private static func spawn(_ path: String, _ args: [String], _ env: [String: String]) -> pid_t? {
-        var attr = Spawn.attr()
-        posix_spawnattr_init(&attr)
-        defer { posix_spawnattr_destroy(&attr) }
-        posix_spawnattr_setflags(&attr, setsid | cloexecDefault | setSigDefault | setSigMask)
-        var none = sigset_t()
-        sigemptyset(&none)
-        posix_spawnattr_setsigmask(&attr, &none)
-        var all = sigset_t()
-        sigfillset(&all)
-        posix_spawnattr_setsigdefault(&attr, &all)
-        var files = Spawn.files()
-        posix_spawn_file_actions_init(&files)
-        defer { posix_spawn_file_actions_destroy(&files) }
-        posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0)
-        posix_spawn_file_actions_addopen(&files, 1, "/dev/null", O_WRONLY, 0)
-        posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0)
-        let argv = ([path] + args).map { strdup($0) } + [nil]
-        let envp = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
-        defer { (argv + envp).forEach { free($0) } }
-        var pid: pid_t = 0
-        Spawn.closeInherited(&files)
-        guard posix_spawn(&pid, path, &files, &attr, argv, envp) == 0 else { return nil }
-        return pid
+        try? Spawn.run(path, args, env: env, newSession: true)
     }
 
     /// The exit status, or nil when out of time (or killed by a signal). The shell leads its own process

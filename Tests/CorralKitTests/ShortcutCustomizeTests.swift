@@ -112,6 +112,7 @@ struct ShortcutCustomizeTests {
         #expect(KeyHint.keyName("\u{7f}") == "⌫")
         #expect(KeyHint.keyName("ß") == "ß" && KeyHint.keyName("ä") == "Ä")
         #expect(KeyHint.modifierGlyphs([.command, .shift, .control, .option]) == ["⌃", "⌥", "⇧", "⌘"])
+        #expect(KeyHint.format("e", [.function]) == "fn E")
     }
 
     // MARK: Store
@@ -462,6 +463,27 @@ struct ShortcutCustomizeTests {
     }
 
     // MARK: Window
+
+    /// With servers saved, each new-session command picks where it starts: this Mac, a server, or ask.
+    @Test(.ownsGlobals) func newSessionCommandsPickTheirPlace() throws {
+        let s = Setup()
+        defer { s.cleanup() }
+        let server = UUID()
+        var chosen: [AgentKind: ShortcutSettingsView.Place] = [:]
+        let places = ShortcutSettingsView.Places(servers: [(server, "Hetzner")], current: { _ in .thisMac },
+                                                 set: { chosen[$0] = $1 })
+        let c = ShortcutSettingsView(store: s.store, places: places)
+        let pi = try #require(c.placePopups[.pi])
+        #expect(pi.itemTitles.filter { !$0.isEmpty } == ["This Mac", "Hetzner", "Ask Each Time"])
+        pi.selectItem(withTitle: "Hetzner")
+        c.placeChosen(pi)
+        pi.selectItem(withTitle: "Ask Each Time")
+        let claude = try #require(c.placePopups[.claude])
+        claude.selectItem(withTitle: "Ask Each Time")
+        c.placeChosen(claude)
+        #expect(chosen == [.pi: .server(server), .claude: .ask])
+        #expect(ShortcutSettingsView(store: s.store).placePopups.isEmpty)
+    }
 
     @Test(.ownsGlobals) func pageListsEveryCommandAndFollowsTheStore() throws {
         let s = Setup()

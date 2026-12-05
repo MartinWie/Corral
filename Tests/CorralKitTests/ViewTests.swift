@@ -573,4 +573,26 @@ struct ViewTests {
         #expect(FolderRowView.ping().repeatCount == .infinity)
         #expect(FolderRowView.staticHalo().isRemovedOnCompletion == false)
     }
+
+    /// Arrows walk an alert's buttons as shown, Return's button follows, Esc stays on Cancel.
+    @Test func alertsTakeArrows() {
+        let alert = NSAlert("Continue in another agent?", "", buttons: ["Continue in Claude Code", "Continue in OpenCode", "Cancel"])
+        alert.layout()
+        let keys = AlertKeys(alert)
+        let order = keys.order
+        let cancel = alert.buttons[2]
+        #expect(order.count == 3 && keys.cancel === cancel && keys.selected === alert.buttons[0])
+        let start = order.firstIndex { $0 === alert.buttons[0] }!
+        for i in start + 1 ..< order.count {
+            #expect(keys.handle(125))
+            #expect(keys.selected === order[i])
+        }
+        #expect(keys.handle(125) && keys.selected === order.last)
+        for _ in order { #expect(keys.handle(126)) }
+        #expect(keys.selected === order.first)
+        #expect(alert.buttons.filter { $0.keyEquivalent == "\r" }.count == 1)
+        #expect(keys.selected === cancel || cancel.keyEquivalent == "\u{1b}")
+        // Not a key it takes; no Cancel: Esc left to AppKit.
+        #expect(!keys.handle(0) && !AlertKeys(NSAlert("A", buttons: ["OK"])).handle(53))
+    }
 }

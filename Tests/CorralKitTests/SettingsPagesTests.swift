@@ -36,7 +36,7 @@ struct SettingsPagesTests {
         #expect(w.card.frame.maxX == window.contentView!.bounds.maxX - SettingsWindowController.cardInset)
         #expect(w.nav.items.map(\.pane) == SettingsPane.allCases)
         #expect(w.nav.items.allSatisfy { !$0.isHidden })
-        #expect(w.pages.count == 5 && w.pane == .general)
+        #expect(w.pages.count == 6 && w.pane == .general)
         #expect(w.pages[.general]?.isHidden == false)
         #expect(w.pages.filter { !$0.value.isHidden }.count == 1)
         #expect(w.nav.items.first?.selected == true && w.nav.items.first?.accessibilityValue() as? String == "selected")
@@ -150,7 +150,7 @@ struct SettingsPagesTests {
         let f = Fixture { $0.trackerBinary = nil }
         defer { f.cleanup() }
         let w = SettingsWindowController(manager: f.manager)
-        #expect(w.pages[.general]?.lists.count == 4)
+        #expect(w.pages[.general]?.lists.count == 5)
         #expect(w.diagnosticsSwitch.state == .off)
         w.diagnosticsSwitch.state = .on
         w.diagnosticsChanged(w.diagnosticsSwitch)
@@ -162,7 +162,7 @@ struct SettingsPagesTests {
         let g = Fixture { $0.trackerBinary = "/usr/bin/true" }
         defer { g.cleanup() }
         let t = SettingsWindowController(manager: g.manager)
-        #expect(t.pages[.general]?.lists.count == 5)
+        #expect(t.pages[.general]?.lists.count == 6)
         #expect(t.importButton.action == #selector(AppDelegate.importFromTracker(_:)) && t.importButton.target == nil)
     }
 
@@ -234,8 +234,8 @@ struct SettingsPagesTests {
             let row = try #require(list.rows.first as? SettingsRow)
             #expect(row.titleLabel.textColor == r.primary && row.captionLabel.textColor == r.secondary)
             let general = try #require(w.pages[.general])
-            #expect(general.sectionLabels.map(\.1) == ["Power", "Background sessions", "Search", "Troubleshooting"]
-                || general.sectionLabels.map(\.1) == ["Power", "Background sessions", "Search", "Sessions", "Troubleshooting"])
+            #expect(general.sectionLabels.map(\.1) == ["Power", "Background sessions", "Closed sessions", "Search", "Troubleshooting"]
+                || general.sectionLabels.map(\.1) == ["Power", "Background sessions", "Closed sessions", "Search", "Sessions", "Troubleshooting"])
         }
         NotificationCenter.default.post(name: .corralThemeDidChange, object: nil)
         // "system" follows macOS: no forced appearance on the window.

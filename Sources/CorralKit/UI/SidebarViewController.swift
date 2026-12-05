@@ -9,6 +9,10 @@ final class SidebarNode: NSObject {
         case background(String)
         case closedHeader
         case closed(UUID)
+        /// Open sessions of one device (nil: this Mac), shown once a server is saved.
+        case device(UUID?)
+        /// Closed sessions of one device, inside Closed.
+        case closedDevice(UUID?)
     }
 
     let kind: Kind
@@ -16,7 +20,12 @@ final class SidebarNode: NSObject {
 
     init(_ kind: Kind) { self.kind = kind }
 
-    var isHeader: Bool { kind == .backgroundHeader || kind == .closedHeader }
+    var isHeader: Bool {
+        switch kind {
+        case .backgroundHeader, .closedHeader, .device, .closedDevice: return true
+        default: return false
+        }
+    }
 }
 
 extension SidebarNode.Kind {
@@ -30,7 +39,7 @@ extension SidebarNode.Kind {
     /// Folders and section headers: nodes with a child list.
     var isContainer: Bool {
         switch self {
-        case .folder, .backgroundHeader, .closedHeader: return true
+        case .folder, .backgroundHeader, .closedHeader, .device, .closedDevice: return true
         default: return false
         }
     }
@@ -200,7 +209,12 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             case .integrations: self.updateBanner(animated: true)
             case .reveal(let id): self.reveal(id)
             case .panes: self.refreshCompanions()
-            case .appearance, .settings, .hosts: break
+            case .hosts:
+                // Their rows say whether the host is reachable.
+                for (id, r) in self.manager.workspace.sessions where r.host != nil && r.closedAt == nil { self.reloadStatus(id) }
+                // Closed ones name their server.
+                self.reconfigureVisibleRows(animated: false)
+            case .appearance, .settings: break
             }
         }
         reload()
@@ -301,7 +315,17 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     /// (always with `forceFull`).
     func reload(forceFull: Bool = false) {
         let ws = manager.workspace
-        var top = ws.tree.map(build)
+        let devices = ws.devices
+        var top: [SidebarNode]
+        if let devices {
+            top = devices.map { d in
+                let g = node(.device(d))
+                g.children = ws.tree.filter { ws.device($0) == d }.map(build)
+                return g
+            }
+        } else {
+            top = ws.tree.map(build)
+        }
         let bg = manager.unattachedBackground
         if !bg.isEmpty {
             let h = node(.backgroundHeader)
@@ -311,7 +335,21 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         let closed = ws.recentlyClosed(limit: Self.closedLimit)
         if !closed.isEmpty {
             let h = node(.closedHeader)
-            h.children = closed.map { node(.closed($0.id)) }
+            // Split by device while any of them is a server's, also one removed since.
+            if let devices = devices ?? (closed.contains { $0.host != nil } ? [nil] : nil) {
+                // Removed servers' closed sessions too, after the rest.
+                var gone: [UUID?] = []
+                for r in closed where !devices.contains(r.host) && !gone.contains(r.host) { gone.append(r.host) }
+                h.children = (devices + gone).compactMap { d in
+                    let list = closed.filter { $0.host == d }
+                    guard !list.isEmpty else { return nil }
+                    let g = node(.closedDevice(d))
+                    g.children = list.map { node(.closed($0.id)) }
+                    return g
+                }
+            } else {
+                h.children = closed.map { node(.closed($0.id)) }
+            }
             top.append(h)
         }
         roots = top
@@ -510,14 +548,17 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
 
     /// Reloads when rows or row views are out of step with the model. Also run when Corral comes back
     /// to the front and when the displays wake.
+    /// Swapped in tests: the real mouse would make them depend on whoever uses the Mac meanwhile.
+    var mouseIsDown: () -> Bool = { NSEvent.pressedMouseButtons != 0 }
+
     @objc func healIfNeeded() {
         let rows = rowsMatchModel(), views = rowViewsInPlace()
         guard loaded, !(rows && views) else { return }
         // Never under the user's hands: a drag shifts and hides rows on purpose.
-        if NSEvent.pressedMouseButtons != 0 { return scheduleSettleCheck() }
+        if mouseIsDown() { return scheduleSettleCheck() }
         if manager.diagnostics {
-            NSLog("Corral sidebar: out of step with the model (rows match: %@, row views and heights: %@), reloading",
-                  rows ? "yes" : "no", views ? "yes" : "no")
+            Diag.log(String(format: "Corral sidebar: out of step with the model (rows match: %@, row views and heights: %@), reloading",
+                  rows ? "yes" : "no", views ? "yes" : "no"))
         }
         heals += 1
         reload(forceFull: true)
@@ -582,6 +623,20 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
                 if !UserDefaults.standard.bool(forKey: "sidebar.background.collapsed") { outline.expandItem(n) }
             case .closedHeader:
                 if UserDefaults.standard.bool(forKey: "sidebar.closed.expanded") { outline.expandItem(n) }
+                expand(n.children)
+            case .device(let d):
+                if manager.workspace.settings.collapsedDevices.contains(Workspace.deviceKey(d)) {
+                    if outline.isItemExpanded(n) { outline.collapseItem(n) }
+                } else {
+                    outline.expandItem(n)
+                }
+                expand(n.children)
+            case .closedDevice(let d):
+                if Self.closedCollapsed.contains(Workspace.deviceKey(d)) {
+                    if outline.isItemExpanded(n) { outline.collapseItem(n) }
+                } else {
+                    outline.expandItem(n)
+                }
             default: break
             }
         }
@@ -664,6 +719,9 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
 
     static let childMark = "↳ "
 
+    /// A server's name on a Closed row, short enough to leave the title room.
+    static func shortServer(_ name: String) -> String { name.count > 14 ? name.prefix(13) + "…" : name }
+
     func sessionModel(_ id: UUID) -> SessionRowModel? {
         guard let record = manager.workspace.sessions[id] else { return nil }
         let s = manager.status(id) ?? LiveStatus()
@@ -671,7 +729,12 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         // Started by another open session (`corral spawn`): marked as its offshoot.
         let child = record.parent.map { manager.workspace.sessions[$0]?.closedAt == nil && manager.workspace.sessions[$0] != nil } ?? false
         return .make(title: (child ? Self.childMark : "") + displayTitle(record, s), status: s, agent: agent, cwd: s.cwd ?? record.cwd,
-                     launching: manager.launchKind(id) ?? (manager.isPendingRestore(id) ? .resuming : nil))
+                     launching: manager.launchKind(id) ?? (manager.isPendingRestore(id) ? .resuming : nil),
+                     host: record.host.flatMap { h in manager.workspace.settings.hosts.first { $0.id == h } }.map { h in
+                         let online: Bool
+                         if case .connected = manager.hosts.state(h.id) { online = true } else { online = false }
+                         return (h.name, online)
+                     })
     }
 
     private func folderModel(_ n: SidebarNode) -> FolderRowModel {
@@ -714,7 +777,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         switch n.kind {
         case .session: return .session
         case .folder: return .folder
-        case .backgroundHeader, .closedHeader: return .header
+        case .backgroundHeader, .closedHeader, .device, .closedDevice: return .header
         case .background, .closed: return .compact
         }
     }
@@ -747,8 +810,11 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         (item as? SidebarNode)?.kind.isContainer ?? false
     }
 
+    /// Top-level sections only: a device inside Closed is indented like its rows.
     func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool {
-        (item as? SidebarNode)?.isHeader ?? false
+        guard let n = item as? SidebarNode else { return false }
+        if case .closedDevice = n.kind { return false }
+        return n.isHeader
     }
 
     /// Tests: a height for some rows other than their kind's (to leave a stale one in AppKit's cache).
@@ -760,7 +826,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         switch n.kind {
         case .session: return 38
         case .folder: return 28
-        case .backgroundHeader, .closedHeader: return 30
+        case .backgroundHeader, .closedHeader, .device: return 30
+        case .closedDevice: return 26
         case .background, .closed: return 26
         }
     }
@@ -803,7 +870,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         switch n.kind {
         case .session: cell = reuse(SessionRowView.self, outlineView)
         case .folder: cell = reuse(FolderRowView.self, outlineView)
-        case .backgroundHeader, .closedHeader: cell = reuse(SectionHeaderView.self, outlineView)
+        case .backgroundHeader, .closedHeader, .device, .closedDevice: cell = reuse(SectionHeaderView.self, outlineView)
         case .background, .closed: cell = reuse(CompactRowView.self, outlineView)
         }
         // Rows scrolling in configure without animation.
@@ -836,6 +903,12 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         case .closedHeader:
             (view as? SectionHeaderView)?.configure(title: "Closed", count: ws.closedCount, noun: "session",
                                                     expanded: outline.isItemExpanded(n), animated: animated)
+        case .device(let d):
+            (view as? SectionHeaderView)?.configure(title: deviceName(d), count: sessionCount(n.children), noun: "session",
+                                                    expanded: outline.isItemExpanded(n), animated: animated)
+        case .closedDevice(let d):
+            (view as? SectionHeaderView)?.configure(title: deviceName(d), count: n.children.count, noun: "session",
+                                                    expanded: outline.isItemExpanded(n), animated: animated)
         case .background(let job):
             guard let cell = view as? CompactRowView, let a = manager.background.first(where: { $0.id == job }) else { return }
             cell.configure(CompactRowModel(title: a.name, trailing: a.state, activity: a.activity,
@@ -845,10 +918,14 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             cell.toolTip = tip.isEmpty ? nil : tip
         case .closed(let id):
             guard let cell = view as? CompactRowView, let r = ws.sessions[id] else { return }
+            // A host's: its server named before the time, as open rows name it in their path.
+            let server = r.host.map { h in
+                Self.shortServer(ws.settings.hosts.first { $0.id == h }?.name ?? ws.settings.formerHosts[h.uuidString] ?? HostManager.removedName)
+            }
             cell.configure(CompactRowModel(title: r.displayTitle, trailing: r.closedAt.map { RelativeTime.short(since: $0) } ?? "",
-                                           activity: .idle, unread: false, agent: r.agent, style: .closed, closedAt: r.closedAt),
+                                           activity: .idle, unread: false, agent: r.agent, style: .closed, closedAt: r.closedAt, server: server),
                            session: id, animated: false)
-            cell.toolTip = RelativeTime.abbreviatePath(r.cwd)
+            cell.toolTip = server.map { "\($0) · " + (r.cwd.isEmpty ? "~" : r.cwd) } ?? RelativeTime.abbreviatePath(r.cwd)
             if cell.reopenButton.action != #selector(reopenRowClicked(_:)) {
                 cell.reopenButton.target = self
                 cell.reopenButton.action = #selector(reopenRowClicked(_:))
@@ -856,6 +933,24 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         }
         // Both ways: a reused cell may still carry the pause from before it went to the pool.
         if let c = view as? SidebarCell { c.setLoopsPaused(loopsPaused) }
+    }
+
+    func deviceName(_ d: UUID?) -> String {
+        guard let d else { return "This Mac" }
+        return manager.serverName(d)
+    }
+
+    private func sessionCount(_ list: [SidebarNode]) -> Int {
+        list.reduce(0) { n, c in
+            if case .session = c.kind { return n + 1 }
+            return n + sessionCount(c.children)
+        }
+    }
+
+    /// Devices folded inside Closed (this Mac's state, like Closed's own).
+    static var closedCollapsed: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "sidebar.closed.collapsedDevices") ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: "sidebar.closed.collapsedDevices") }
     }
 
     private func reuse<T: NSTableCellView>(_ type: T.Type, _ ov: NSOutlineView, id: String? = nil) -> T {
@@ -950,9 +1045,13 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         refreshEdgeChips(animated: false)
         guard var row = above ? chipTargets.above : chipTargets.below,
               var n = outline.item(atRow: row) as? SidebarNode else { return }
-        if n.isHeader {
-            toggle(n, animated: false)
-            guard let child = n.children.first(where: { waiting.contains($0.kind) }),
+        // Folded sections and devices open, down to the waiting row or the folded folder holding it.
+        while n.kind.isContainer, !waiting.contains(n.kind) {
+            if !outline.isItemExpanded(n) {
+                if case .folder = n.kind { break }
+                toggle(n, animated: false)
+            }
+            guard let child = n.children.first(where: { contains(waiting: $0) }),
                   case let r = outline.row(forItem: child), r >= 0 else { return }
             (row, n) = (r, child)
         }
@@ -965,6 +1064,10 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         default: break
         }
         refreshEdgeChips(animated: true)
+    }
+
+    private func contains(waiting n: SidebarNode) -> Bool {
+        waiting.contains(n.kind) || (n.kind.isContainer && n.children.contains { contains(waiting: $0) })
     }
 
     private func scrollToCenter(_ row: Int) {
@@ -1140,7 +1243,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     func handleClick(row: Int) {
         guard row >= 0, let n = outline.item(atRow: row) as? SidebarNode else { return }
         switch n.kind {
-        case .backgroundHeader, .closedHeader: toggle(n, animated: true)
+        case .backgroundHeader, .closedHeader, .device, .closedDevice: toggle(n, animated: true)
         case .session(let id) where id == manager.workspace.selected: delegate?.sidebarFocusTerminal()
         default: break
         }
@@ -1203,6 +1306,14 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         case .folder(let id): manager.setExpanded(id, expanded)
         case .closedHeader: UserDefaults.standard.set(expanded, forKey: "sidebar.closed.expanded")
         case .backgroundHeader: UserDefaults.standard.set(!expanded, forKey: "sidebar.background.collapsed")
+        case .device(let d): manager.setDeviceCollapsed(d, !expanded)
+        case .closedDevice(let d):
+            let key = Workspace.deviceKey(d)
+            var list = Self.closedCollapsed.filter { $0 != key }
+            if !expanded { list.append(key) }
+            // Only devices still listed: removed servers' keys don't pile up.
+            let known = Set((manager.workspace.devices ?? []).map(Workspace.deviceKey))
+            Self.closedCollapsed = list.filter(known.contains)
         default: break
         }
         let row = outline.row(forItem: n)
@@ -1235,15 +1346,19 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         return (kind, id)
     }
 
-    /// Resolves a proposed drop to (folder, index); nil when it's not a valid place.
+    /// Resolves a proposed drop to (folder, index in the model's tree); nil when it's not a valid place.
     private func destination(item: Any?, index: Int) -> (folder: UUID?, index: Int?)? {
         let treeCount = manager.workspace.tree.count
         guard let n = item as? SidebarNode else {
+            // Between device groups: no place of its own.
+            guard manager.workspace.devices == nil else { return nil }
             return (nil, index == NSOutlineViewDropOnItemIndex ? treeCount : min(index, treeCount))
         }
         switch n.kind {
         case .folder(let id):
             return (id, index == NSOutlineViewDropOnItemIndex ? nil : index)
+        case .device(let d):
+            return (nil, treeIndex(device: d, index == NSOutlineViewDropOnItemIndex ? Int.max : index))
         case .session(let id):
             guard let parent = manager.workspace.parent(of: id) else { return nil }
             let siblings = manager.workspace.children(of: parent)
@@ -1251,6 +1366,36 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             return (parent, i)
         default:
             return nil
+        }
+    }
+
+    /// The tree index of child `index` of device group `d` (past its last: right after that one).
+    func treeIndex(device d: UUID?, _ index: Int) -> Int {
+        let ws = manager.workspace
+        let mine = ws.tree.indices.filter { ws.device(ws.tree[$0]) == d }
+        if index < mine.count { return mine[max(index, 0)] }
+        return mine.last.map { $0 + 1 } ?? ws.tree.count
+    }
+
+    /// Tree index `i` as a child index of device group `d`.
+    func groupIndex(device d: UUID?, _ i: Int) -> Int {
+        let ws = manager.workspace
+        return ws.tree.indices.filter { $0 < i && ws.device(ws.tree[$0]) == d }.count
+    }
+
+    /// The device a dragged item runs on.
+    private func device(of drag: (kind: Character, id: UUID)) -> UUID? {
+        drag.kind == "f" ? manager.workspace.folders[drag.id]?.host : manager.workspace.sessions[drag.id]?.host
+    }
+
+    /// The device a drop lands on: its folder's, else the group or row it was proposed on.
+    private func device(at dest: (folder: UUID?, index: Int?), proposed item: Any?) -> UUID? {
+        if let f = dest.folder { return manager.workspace.folders[f]?.host }
+        switch (item as? SidebarNode)?.kind {
+        case .device(let d)?: return d
+        case .session(let id)?: return manager.workspace.sessions[id]?.host
+        case .folder(let id)?: return manager.workspace.folders[id]?.host
+        default: return nil
         }
     }
 
@@ -1266,7 +1411,12 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         if !outline.isFlipped { fraction = 1 - fraction }
         guard fraction < 1 / 3 || fraction > 2 / 3, let parent = manager.workspace.parent(of: id),
               let i = manager.workspace.children(of: parent).firstIndex(where: { $0.id == id }) else { return nil }
-        return (parent.flatMap { nodes[.folder($0)] }, fraction > 2 / 3 ? i + 1 : i)
+        let at = fraction > 2 / 3 ? i + 1 : i
+        if parent == nil, manager.workspace.devices != nil {
+            let d = manager.workspace.folders[id]?.host
+            return (nodes[.device(d)], groupIndex(device: d, at))
+        }
+        return (parent.flatMap { nodes[.folder($0)] }, at)
     }
 
     func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo,
@@ -1275,6 +1425,9 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         var item = item, index = index
         if drag.kind == "f", let beside = besideFolder(info, dragged: drag.id) { (item, index) = beside }
         guard let dest = destination(item: item, index: index) else { outline.showDrop(.none); return [] }
+        let grouped = manager.workspace.devices != nil
+        // Sessions stay on the device they run on.
+        if grouped, device(at: dest, proposed: item) != device(of: drag) { outline.showDrop(.none); return [] }
         if drag.kind == "f", let target = dest.folder {
             // No folder into itself or its descendants.
             var current: UUID? = target
@@ -1284,9 +1437,15 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             }
         }
         // Retarget so the drop lands where the mark shows.
-        let targetNode: SidebarNode? = dest.folder.flatMap { nodes[.folder($0)] }
-        outlineView.setDropItem(targetNode, dropChildIndex: dest.index ?? NSOutlineViewDropOnItemIndex)
-        outline.showDrop(dropMark(folder: targetNode, index: dest.index))
+        var targetNode: SidebarNode? = dest.folder.flatMap { nodes[.folder($0)] }
+        var shownIndex = dest.index
+        if grouped, dest.folder == nil {
+            let d = device(of: drag)
+            targetNode = nodes[.device(d)]
+            shownIndex = dest.index.map { groupIndex(device: d, $0) }
+        }
+        outlineView.setDropItem(targetNode, dropChildIndex: shownIndex ?? NSOutlineViewDropOnItemIndex)
+        outline.showDrop(dropMark(folder: targetNode, index: shownIndex))
         return .move
     }
 
@@ -1314,7 +1473,10 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         let dest: (folder: UUID?, index: Int?)
         if let n = item as? SidebarNode, case .folder(let id) = n.kind {
             dest = (id, index == NSOutlineViewDropOnItemIndex ? nil : index)
-        } else if item == nil {
+        } else if let n = item as? SidebarNode, case .device(let d) = n.kind {
+            guard d == device(of: drag) else { return false }
+            dest = (nil, treeIndex(device: d, index == NSOutlineViewDropOnItemIndex ? Int.max : index))
+        } else if item == nil, manager.workspace.devices == nil {
             dest = (nil, index == NSOutlineViewDropOnItemIndex ? nil : index)
         } else {
             return false
@@ -1345,7 +1507,9 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         case .session(let id):
             menu.addItem(item("Rename…", #selector(renameClicked(_:)), represented: id))
             menu.addItem(moveToFolderItem(id))
-            menu.addItem(item("Reveal Directory in Finder", #selector(revealClicked(_:)), represented: id))
+            if manager.workspace.sessions[id]?.host == nil {
+                menu.addItem(item("Reveal Directory in Finder", #selector(revealClicked(_:)), represented: id))
+            }
             if let cmd = manager.workspace.sessions[id]?.reopenInput {
                 menu.addItem(item("Copy Resume Command", #selector(copyCommand(_:)), represented: cmd))
             }
@@ -1369,9 +1533,14 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             menu.addItem(item("New Subfolder", #selector(newSubfolder(_:)), represented: id))
             menu.addItem(.separator())
             menu.addItem(item("Rename…", #selector(renameClicked(_:)), represented: id))
-            menu.addItem(item("Set Default Directory…", #selector(setFolderDirectory(_:)), represented: id))
+            // A folder's sessions stay on their device: only an empty one changes where it starts them.
+            if !manager.workspace.settings.hosts.isEmpty, manager.workspace.children(of: id).isEmpty { menu.addItem(runOnItem(id)) }
+            // A directory picked here means nothing on a host.
+            if manager.workspace.folders[id]?.host == nil {
+                menu.addItem(item("Set Default Directory…", #selector(setFolderDirectory(_:)), represented: id))
+            }
             menu.addItem(defaultFolderItem(id))
-            if manager.workspace.folders[id]?.directory != nil {
+            if manager.workspace.folders[id]?.directory != nil, manager.workspace.folders[id]?.host == nil {
                 menu.addItem(item("Clear Default Directory", #selector(clearFolderDirectory(_:)), represented: id))
             }
             menu.addItem(.separator())
@@ -1390,6 +1559,32 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             menu.addItem(item("End Job…", #selector(endJobClicked(_:)), represented: job))
         case .backgroundHeader:
             menu.addItem(item("Refresh", #selector(refreshBackground), represented: nil))
+        case .device(let d):
+            // Only a saved server (or this Mac) can start something.
+            if d == nil || manager.workspace.settings.hosts.contains(where: { $0.id == d }) {
+                menu.addItem(item("New Shell Here", #selector(newShellOnDevice(_:)), represented: d as Any))
+                menu.addItem(item("New Folder", #selector(newFolderOnDevice(_:)), represented: d as Any))
+            } else if let d {
+                menu.addItem(item("Remove from This Mac…", #selector(forgetServerClicked(_:)), represented: d))
+            }
+        case .closedDevice(let d):
+            if let d, !manager.workspace.settings.hosts.contains(where: { $0.id == d }) {
+                menu.addItem(item("Remove from This Mac…", #selector(forgetServerClicked(_:)), represented: d))
+            }
+        }
+    }
+
+    /// A removed server's sessions, search entries and copied conversations leave this Mac, after asking.
+    @objc func forgetServerClicked(_ sender: NSMenuItem) {
+        guard let host = sender.representedObject as? UUID else { return }
+        let count = manager.workspace.sessions.values.filter { $0.host == host && manager.live[$0.id] == nil }.count
+        let a = NSAlert("Remove \(manager.serverName(host))'s sessions from this Mac?",
+                        "\(count) \(count == 1 ? "session" : "sessions"), their search entries and the copied conversations are deleted here. "
+                            + "Nothing changes on the server.",
+                        buttons: ["Remove", "Cancel"])
+        Presenter.alert(a, view.window) { [weak self] r in
+            guard r == .alertFirstButtonReturn else { return }
+            self?.manager.forgetHost(host)
         }
     }
 
@@ -1420,6 +1615,29 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         return mi
     }
 
+    /// Where the folder's new sessions start: this Mac or a saved server.
+    private func runOnItem(_ id: UUID) -> NSMenuItem {
+        let mi = NSMenuItem(title: "New Sessions Run On", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        let current = manager.workspace.folders[id]?.host
+        let mac = item("This Mac", #selector(runOnClicked(_:)), represented: [id, Optional<UUID>.none] as [Any?])
+        mac.state = current == nil ? .on : .off
+        sub.addItem(mac)
+        sub.addItem(.separator())
+        for h in manager.workspace.settings.hosts {
+            let e = item(h.name, #selector(runOnClicked(_:)), represented: [id, h.id] as [Any?])
+            e.state = current == h.id ? .on : .off
+            sub.addItem(e)
+        }
+        mi.submenu = sub
+        return mi
+    }
+
+    @objc func runOnClicked(_ sender: NSMenuItem) {
+        guard let pair = sender.representedObject as? [Any?], let id = pair[0] as? UUID else { return }
+        manager.setFolderHost(id, pair[1] as? UUID)
+    }
+
     @objc func toggleDefaultFolder(_ sender: NSMenuItem) {
         guard let pair = sender.representedObject as? [Any], let id = pair[0] as? UUID,
               let raw = pair[1] as? String, let agent = AgentKind(rawValue: raw) else { return }
@@ -1434,7 +1652,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         let top = item("Top Level", #selector(moveToFolder(_:)), represented: [id, Optional<UUID>.none] as [Any?])
         sub.addItem(top)
         sub.addItem(.separator())
-        for f in manager.workspace.folders.values.sorted(by: { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) {
+        let host = manager.workspace.sessions[id]?.host, grouped = manager.workspace.devices != nil
+        for f in manager.workspace.folders.values.filter({ !grouped || $0.host == host }).sorted(by: { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) {
             sub.addItem(item(f.name, #selector(moveToFolder(_:)), represented: [id, f.id] as [Any?]))
         }
         sub.addItem(.separator())
@@ -1457,8 +1676,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     private func prompt(title: String, value: String, completion: @escaping (String) -> Void) {
-        let alert = NSAlert()
-        alert.messageText = title
+        let alert = NSAlert(title)
         let field = NSTextField(string: value)
         field.frame = NSRect(x: 0, y: 0, width: 280, height: 24)
         alert.accessoryView = field
@@ -1479,7 +1697,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         guard let id = sender.representedObject as? UUID else { return }
         prompt(title: "New Folder", value: "New Folder") { [weak self] name in
             guard let self else { return }
-            let folder = self.manager.newFolder(name: name)
+            let folder = self.manager.newFolder(name: name, host: self.manager.workspace.sessions[id]?.host)
             self.manager.move(id, to: folder, at: nil)
         }
     }
@@ -1528,7 +1746,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     func forgetSelectedClosed() -> Bool {
         guard outline.selectedRow >= 0, let n = outline.item(atRow: outline.selectedRow) as? SidebarNode,
               case .closed(let id) = n.kind else { return false }
-        let list = node(.closedHeader).children
+        let list = node(.closedHeader).children.flatMap { $0.children.isEmpty ? [$0] : $0.children }
         let i = list.firstIndex { $0 === n } ?? 0
         let next = list.indices.contains(i + 1) ? list[i + 1] : (i > 0 ? list[i - 1] : nil)
         manager.forget(id)
@@ -1539,11 +1757,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     @objc func forgetAllClosed() {
-        let alert = NSAlert()
-        alert.messageText = "Remove all closed sessions from the list?"
-        alert.informativeText = "Agent transcripts stay on disk and in search."
-        alert.addButton(withTitle: "Remove")
-        alert.addButton(withTitle: "Cancel")
+        let alert = NSAlert("Remove all closed sessions from the list?", "Agent transcripts stay on disk and in search.", buttons: ["Remove", "Cancel"])
         Presenter.alert(alert, view.window) { [weak self] r in
             if r == .alertFirstButtonReturn { self?.manager.forgetAllClosed() }
         }
@@ -1559,12 +1773,9 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     @objc func endJobClicked(_ sender: NSMenuItem) {
         guard let job = sender.representedObject as? String else { return }
         let name = manager.background.first { $0.id == job }?.name ?? job
-        let alert = NSAlert()
-        alert.messageText = "End the background job “\(name)”?"
-        alert.informativeText = "Claude stops it and removes it from the list. The conversation is kept: "
-            + "claude --resume lists it. A worktree with unsaved changes or unpushed commits stays."
-        alert.addButton(withTitle: "End Job")
-        alert.addButton(withTitle: "Cancel")
+        let alert = NSAlert("End the background job “\(name)”?", "Claude stops it and removes it from the list. The conversation "
+            + "is kept: claude --resume lists it. A worktree with unsaved changes or unpushed commits stays.",
+            buttons: ["End Job", "Cancel"])
         Presenter.alert(alert, view.window) { [weak self] r in
             if r == .alertFirstButtonReturn { self?.manager.endBackgroundJob(job) }
         }
@@ -1578,7 +1789,21 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
 
     @objc func newSubfolder(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID else { return }
-        prompt(title: "New Folder", value: "New Folder") { [weak self] name in self?.manager.newFolder(name: name, in: id) }
+        prompt(title: "New Folder", value: "New Folder") { [weak self] name in
+            self?.manager.newFolder(name: name, in: id, host: self?.manager.workspace.folders[id]?.host)
+        }
+    }
+
+    @objc func newShellOnDevice(_ sender: NSMenuItem) {
+        manager.newSession(agent: .shell, folder: .some(nil), host: .some(sender.representedObject as? UUID))
+    }
+
+    @objc func newFolderOnDevice(_ sender: NSMenuItem) {
+        let host = sender.representedObject as? UUID
+        prompt(title: "New Folder", value: "New Folder") { [weak self] name in
+            guard let self else { return }
+            self.manager.newFolder(name: name, at: self.treeIndex(device: host, Int.max), host: host)
+        }
     }
 
     @objc func newShellInFolder(_ sender: NSMenuItem) {

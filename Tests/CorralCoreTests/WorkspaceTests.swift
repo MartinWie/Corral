@@ -70,6 +70,31 @@ struct WorkspaceTests {
         #expect(ws.sessions[a]?.closedAt == nil)
     }
 
+    @Test func keepingClosedSessions() throws {
+        var ws = Workspace()
+        let now = Date(timeIntervalSince1970: 10_000_000)
+        let ids = (0..<5).map { _ in session(&ws) }
+        // Closed 3, 2, 1 and 0 days ago, in that order (newest first: ids[0]); ids[4] stays open.
+        for i in (0..<4).reversed() { ws.close(ids[i], at: now.addingTimeInterval(-Double(i) * 86_400 - 60)) }
+        #expect(ws.pastKeeping(.all, now: now).isEmpty)
+        #expect(ws.pastKeeping(.last(2), now: now) == [ids[2], ids[3]])
+        #expect(ws.pastKeeping(.last(10), now: now).isEmpty)
+        #expect(ws.pastKeeping(.last(0), now: now) == Array(ids.prefix(4)))
+        #expect(ws.pastKeeping(.days(2), now: now) == [ids[2], ids[3]])
+        #expect(ws.pastKeeping(.days(30), now: now).isEmpty)
+        #expect(!ws.pastKeeping(.last(0), now: now).contains(ids[4]))
+
+        // Saved with the settings; anything unreadable, and older state, keeps all.
+        var settings = AppSettings()
+        #expect(settings.keepClosed == .all)
+        for keep in [KeepClosed.last(250), .days(30), .all] {
+            settings.keepClosed = keep
+            #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings)).keepClosed == keep)
+        }
+        #expect(try JSONDecoder().decode(AppSettings.self, from: Data(#"{"keepClosed":"weekly"}"#.utf8)).keepClosed == .all)
+        #expect(try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8)).keepClosed == .all)
+    }
+
     @Test func closedOrderIsNewestFirstAndSurvivesRoundTrip() throws {
         var ws = Workspace()
         let a = session(&ws), b = session(&ws), c = session(&ws)
@@ -204,4 +229,55 @@ struct WorkspaceTests {
         r.agentSessionId = nil
         #expect(r.reopenInput == "claude attach job1")
     }
+
+    /// Once a server is saved, items group by device and never share a folder across devices.
+    @Test func devicesStayApart() {
+        var ws = Workspace()
+        let local = session(&ws)
+        #expect(ws.devices == nil && ws.displayTree.map(\.id) == [local])
+        let box = UUID()
+        ws.settings.hosts = [RemoteHost(id: box, name: "Box", target: "box")]
+        var remote = SessionRecord(cwd: "/srv")
+        remote.host = box
+        let mac = Folder(name: "Mac")
+        ws.addFolder(mac)
+        // A folder of this Mac doesn't take a server's session: the top level instead.
+        ws.addSession(remote, in: mac.id, at: 0)
+        #expect(ws.parent(of: remote.id) == .some(nil))
+        #expect(ws.devices == [nil, box])
+        #expect(ws.displayTree.map(\.id) == [local, mac.id, remote.id])
+        let crossed = ws.move(remote.id, to: mac.id, at: nil)
+        #expect(!crossed)
+
+        var server = Folder(name: "Srv")
+        server.host = box
+        ws.addFolder(server)
+        let inServer = ws.move(remote.id, to: server.id, at: nil), localIn = ws.move(local, to: server.id, at: nil)
+        #expect(inServer && !localIn)
+        #expect(ws.openSessionsInOrder == [local, remote.id])
+        ws.settings.collapsedDevices = [Workspace.deviceKey(box)]
+        #expect(ws.visibleSessionsInOrder == [local])
+
+        // State from before groups: a server's session in this Mac's folder moves out, after it.
+        ws.tree = [.folder(mac.id, [.session(local), .session(remote.id)]), .folder(server.id, [])]
+        let moved = ws.keepDevicesApart()
+        #expect(moved)
+        #expect(ws.tree == [.folder(mac.id, [.session(local)]), .session(remote.id), .folder(server.id, [])])
+        let again = ws.keepDevicesApart()
+        #expect(!again)
+        // A folder of this Mac holding only a server's sessions becomes that server's.
+        let old = Folder(name: "Old")
+        ws.addFolder(old)
+        ws.tree = [.session(local), .folder(old.id, [.session(remote.id)])]
+        let adopted = ws.keepDevicesApart(adopt: true)
+        #expect(adopted)
+        #expect(ws.folders[old.id]?.host == box && ws.children(of: old.id).map(\.id) == [remote.id])
+
+        // A closed one reopens in its folder only while that folder is on its device.
+        ws.close(remote.id)
+        ws.folders[old.id]?.host = nil
+        ws.reopen(remote.id)
+        #expect(ws.parent(of: remote.id) == .some(nil))
+    }
 }
+

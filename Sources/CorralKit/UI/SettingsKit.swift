@@ -248,7 +248,10 @@ final class SettingsList: NSView {
         }
     }
 
+    private let separatorInset: CGFloat
+
     init(_ rows: [NSView], separatorInset: CGFloat = SettingsRow.padding) {
+        self.separatorInset = separatorInset
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 10
@@ -266,6 +269,13 @@ final class SettingsList: NSView {
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
+        setRows(rows)
+    }
+
+    /// Replaces the rows (lists whose rows come and go, like Settings › Servers).
+    func setRows(_ rows: [NSView]) {
+        for v in stack.arrangedSubviews { v.removeFromSuperview() }
+        separators = []
         for (i, row) in rows.enumerated() {
             if i > 0 {
                 let line = SettingsHairline()
@@ -338,7 +348,7 @@ final class SettingsPage: NSView {
         subtitleLabel.font = NSFont.systemFont(ofSize: 12.5)
         subtitleLabel.isSelectable = false
         header.orientation = .horizontal
-        header.alignment = .firstBaseline
+        header.alignment = .centerY
         header.addArrangedSubview(titleLabel)
         if let accessory {
             header.addArrangedSubview(NSView())

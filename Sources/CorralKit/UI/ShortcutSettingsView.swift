@@ -1,4 +1,5 @@
 import AppKit
+import CorralCore
 
 /// Settings › Shortcuts: every Corral command with its shortcut, grouped like the menu. Click a field
 /// and type; a shortcut another command had moves here (that row flashes and reads "None"). ↺ restores
@@ -11,8 +12,20 @@ final class ShortcutSettingsView: NSView {
         let reset: GhostButton
     }
 
+    /// Where a new-session shortcut starts its agent: this Mac, a saved server, or ask each time.
+    enum Place: Equatable { case thisMac, server(UUID), ask }
+
+    /// The choice beside each new-session shortcut (only with servers saved).
+    struct Places {
+        var servers: [(id: UUID, name: String)]
+        var current: (AgentKind) -> Place
+        var set: (AgentKind, Place) -> Void
+    }
+
     let store: ShortcutStore
-    let restoreButton = NSButton(title: "Restore Defaults", target: nil, action: nil)
+    let places: Places?
+    private(set) var placePopups: [AgentKind: NSPopUpButton] = [:]
+    let restoreButton = QuietButton(title: "Restore Defaults", target: nil, action: nil)
     private(set) var rows: [Row] = []
     private(set) var sectionLabels: [NSTextField] = []
     private var sectionTitles: [String] = []
@@ -25,8 +38,9 @@ final class ShortcutSettingsView: NSView {
     static let introText = "Click a shortcut and type the new keys. ⌫ removes it, esc cancels. "
         + "Taking a shortcut another command uses leaves that one without."
 
-    init(store: ShortcutStore) {
+    init(store: ShortcutStore, places: Places? = nil) {
         self.store = store
+        self.places = places
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         stack.orientation = .vertical
@@ -118,9 +132,18 @@ final class ShortcutSettingsView: NSView {
         reset.toolTip = "Restore the built-in shortcut"
         reset.setAccessibilityLabel("Restore \(action.title) shortcut")
 
-        for v in [name, reset, recorder] as [NSView] {
+        // `[name]  ≥8  [This Mac ▾]─8─[↺]─6─[recorder]` for a new-session command.
+        let popup = placePopup(for: action)
+        for v in ([name, reset, recorder] + (popup.map { [$0] } ?? [])) as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             row.addSubview(v)
+        }
+        if let popup {
+            NSLayoutConstraint.activate([
+                popup.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                popup.trailingAnchor.constraint(equalTo: reset.leadingAnchor, constant: -8),
+                name.trailingAnchor.constraint(lessThanOrEqualTo: popup.leadingAnchor, constant: -8),
+            ])
         }
         NSLayoutConstraint.activate([
             name.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: Self.rowPadding),
@@ -138,6 +161,37 @@ final class ShortcutSettingsView: NSView {
     }
 
     func row(_ id: String) -> Row? { rows.first { $0.id == id } }
+
+    private func placePopup(for action: ShortcutAction) -> NSPopUpButton? {
+        guard let places, !places.servers.isEmpty,
+              let agent = AgentKind.allCases.first(where: { NSStringFromSelector($0.newSessionAction) == action.id }) else { return nil }
+        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+        popup.controlSize = .small
+        popup.font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .small))
+        let choices: [(String, Place)] = [("This Mac", .thisMac)] + places.servers.map { ($0.name, .server($0.id)) }
+            + [("Ask Each Time", .ask)]
+        for (i, (title, place)) in choices.enumerated() {
+            if place == .ask { popup.menu?.addItem(.separator()) }
+            popup.addItem(withTitle: title)
+            popup.lastItem?.tag = i
+        }
+        let current = places.current(agent)
+        if let i = choices.firstIndex(where: { $0.1 == current }) { popup.selectItem(withTag: i) }
+        popup.target = self
+        popup.action = #selector(placeChosen(_:))
+        popup.identifier = NSUserInterfaceItemIdentifier(agent.rawValue)
+        popup.toolTip = "Where \(action.title) starts it"
+        popup.setAccessibilityLabel("Where \(action.title) starts it")
+        placePopups[agent] = popup
+        return popup
+    }
+
+    @objc func placeChosen(_ sender: NSPopUpButton) {
+        guard let places, let agent = sender.identifier.flatMap({ AgentKind(rawValue: $0.rawValue) }) else { return }
+        let i = sender.selectedTag()
+        let place: Place = i == 0 ? .thisMac : i <= places.servers.count ? .server(places.servers[i - 1].id) : .ask
+        places.set(agent, place)
+    }
 
     /// Commands of agents that aren't installed: listed greyed out (their shortcut can still be set).
     private(set) var unavailable: Set<String> = []

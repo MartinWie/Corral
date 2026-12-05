@@ -1,0 +1,695 @@
+import AppKit
+import CorralCore
+
+/// Settings › Servers: the machines Corral reaches over SSH, where each connection stands and what moves
+/// it on (log in, install, retry). Adding offers the hosts in the ssh config and on the tailnet.
+final class ServersPane: NSObject, NSComboBoxDelegate {
+    let manager: SessionManager
+    private(set) var page: SettingsPage!
+    private(set) var list: SettingsList!
+    private(set) var rows: [UUID: HostRow] = [:]
+    private(set) var emptyRow: SettingsRow!
+    private(set) var addRow: SettingsRow!
+    let addField = NSComboBox()
+    let addButton = QuietButton(title: "Add", kind: .prominent)
+    private(set) var suggestions: [HostDiscovery.Suggestion] = []
+    /// What the field lists: suggestions not saved yet, by title.
+    private(set) var offered: [(title: String, suggestion: HostDiscovery.Suggestion)] = []
+    private(set) var installing: Set<UUID> = []
+    /// The Add or Edit sheet while it shows.
+    private(set) var form: HostForm?
+    /// Where the key menu looks.
+    var sshDir = NSHomeDirectory() + "/.ssh"
+    private var loading = false
+    /// Name and address per saved host: the rows are rebuilt when it changes.
+    private var signature: [String]?
+
+    /// Seams for tests.
+    var state: (UUID) -> HostState
+    var discover: @MainActor () async -> [HostDiscovery.Suggestion]
+    var probe: @MainActor (RemoteHost) async -> Result<HostInstaller.Probe, HostInstaller.Failure>
+    var install: @MainActor (RemoteHost, HostInstaller.Probe) async -> Result<Void, HostInstaller.Failure>
+    /// Deletes Corral from the host (`HostInstaller.uninstall`).
+    var uninstall: @MainActor (RemoteHost) async -> Result<Void, HostInstaller.Failure>
+    /// Lets the host's user manager outlive logins (`loginctl enable-linger`).
+    var keepRunning: @MainActor (RemoteHost) async -> Result<Void, HostInstaller.Failure>
+    var passwords: Passwords
+
+    /// Where passwords go (tests keep theirs in memory).
+    struct Passwords {
+        var save: (String, RemoteHost) -> Void
+        /// One saved for the host's current address.
+        var has: (RemoteHost) -> Bool
+        var remove: (UUID) -> Void
+
+        static let keychain = Passwords(save: { HostPasswords.save($0, for: $1) }, has: { HostPasswords.password(for: $0) != nil },
+                                        remove: { HostPasswords.remove($0) })
+
+        /// Never the Keychain (tests).
+        static func memory() -> Passwords {
+            final class Box { var saved: [UUID: String] = [:] }
+            let box = Box()
+            final class Bound { var at: [UUID: String] = [:] }
+            let bound = Bound()
+            return Passwords(save: { box.saved[$1.id] = $0; bound.at[$1.id] = $1.binding },
+                             has: { box.saved[$0.id] != nil && bound.at[$0.id] == $0.binding },
+                             remove: { box.saved[$0] = nil })
+        }
+    }
+
+    /// A session on a host as its server lists it.
+    final class HostRow {
+        let id: UUID
+        let row: SettingsRow
+        let action = QuietButton(title: "", kind: .prominent)
+        let retry = QuietButton(title: "Retry", target: nil, action: nil)
+        let edit = QuietButton(title: "Edit", target: nil, action: nil)
+        let remove: GhostButton
+        var kind: Action?
+
+        init(id: UUID, row: SettingsRow, remove: GhostButton) {
+            self.id = id
+            self.row = row
+            self.remove = remove
+        }
+    }
+
+    enum Action: Equatable {
+        case logIn, install, update, restart, keepRunning
+
+        var title: String {
+            switch self {
+            case .logIn: return "Log In"
+            case .install: return "Install"
+            case .update: return "Update"
+            case .restart: return "Restart Server"
+            case .keepRunning: return "Keep Running"
+            }
+        }
+    }
+
+    static let emptyCaption = "Add a Mac you reach with ssh. Corral asks before it installs its server there."
+    static let addCaption = "A host from your ssh config, user@host, or a machine on your tailnet."
+
+    init(manager: SessionManager) {
+        self.manager = manager
+        // Off in tests (no ssh): nor the Keychain.
+        passwords = manager.hosts.connects ? .keychain : .memory()
+        state = { [unowned manager] in manager.hosts.state($0) }
+        discover = { @MainActor [unowned manager] in
+            guard manager.hosts.connects else { return [] }
+            let env = manager.hosts.environment()
+            return await HostDiscovery.suggestions(environment: env)
+        }
+        probe = { @MainActor [unowned manager] host in await HostInstaller(host: host, environment: manager.hosts.environment(for: host)).probe() }
+        install = { @MainActor [unowned manager] host, probe in await manager.hosts.installServer(on: host, probe: probe) }
+        uninstall = { @MainActor [unowned manager] host in
+            guard manager.hosts.connects else { return .failure(.failed("Not connecting to servers")) }
+            return await HostInstaller(host: host, environment: manager.hosts.environment(for: host)).uninstall()
+        }
+        keepRunning = { @MainActor [unowned manager] host in
+            guard manager.hosts.connects else { return .failure(.failed("Not connecting to servers")) }
+            return await HostInstaller(host: host, environment: manager.hosts.environment(for: host)).enableLinger()
+        }
+        super.init()
+        build()
+        refresh()
+    }
+
+    private func build() {
+        page = SettingsPage(title: SettingsPane.servers.title, subtitle: SettingsPane.servers.subtitle)
+        emptyRow = SettingsRow(title: "No servers yet", caption: Self.emptyCaption)
+        list = SettingsList([emptyRow])
+        page.addSection("Servers", list)
+
+        addField.isEditable = true
+        addField.completes = true
+        addField.numberOfVisibleItems = 12
+        addField.controlSize = .small
+        addField.font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .small))
+        addField.placeholderString = "host or user@host"
+        addField.delegate = self
+        addField.setAccessibilityLabel("Server to add")
+        addField.translatesAutoresizingMaskIntoConstraints = false
+        addField.widthAnchor.constraint(equalToConstant: 220).isActive = true
+        small(addButton, #selector(addClicked(_:)))
+        let accessory = NSStackView(views: [addField, addButton])
+        accessory.orientation = .horizontal
+        accessory.spacing = 8
+        accessory.setHuggingPriority(.required, for: .horizontal)
+        addRow = SettingsRow(title: "Add a server", caption: Self.addCaption, accessory: accessory)
+        page.addSection(nil, SettingsList([addRow]))
+    }
+
+    private func small(_ b: NSButton, _ action: Selector) {
+        b.target = self
+        b.action = action
+        b.setContentHuggingPriority(.required, for: .horizontal)
+        b.setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+
+    // MARK: State
+
+    private var hosts: [RemoteHost] { manager.workspace.settings.hosts }
+
+    private func sessionCounts() -> [UUID: Int] { manager.openSessionsPerHost() }
+
+    /// Rows from the saved hosts, captions and buttons from their connections.
+    func refresh() {
+        let hosts = hosts
+        let sig = hosts.map { "\($0.id) \($0.name) \($0.target)" }
+        if sig != signature {
+            signature = sig
+            var next: [UUID: HostRow] = [:]
+            for host in hosts { next[host.id] = rows[host.id] ?? makeRow(host) }
+            for host in hosts { next[host.id]?.row.titleLabel.stringValue = host.name }
+            rows = next
+            list.setRows(hosts.isEmpty ? [emptyRow] : hosts.compactMap { rows[$0.id]?.row })
+            fillField()
+        }
+        let counts = sessionCounts()
+        for host in hosts {
+            guard let r = rows[host.id] else { continue }
+            let s = state(host.id), busy = installing.contains(host.id) || manager.hosts.installing.contains(host.id)
+            let behind = manager.hosts.behind(host.id), restart = manager.hosts.awaitsRestart(host.id)
+            r.row.caption = host.target + " · " + Self.status(s, installing: busy, sessions: counts[host.id] ?? 0)
+                + (busy ? "" : restart ? " · Updated: restart its server to switch over" : behind ? " · Update available" : "")
+            r.kind = busy ? nil : Self.action(s, host: host, behind: behind, awaitsRestart: restart)
+            r.action.title = r.kind?.title ?? ""
+            r.action.isHidden = r.kind == nil
+            r.action.setAccessibilityLabel("\(r.kind?.title ?? "") \(host.name)")
+            r.retry.isHidden = busy || !Self.retries(s)
+            r.retry.setAccessibilityLabel("Retry \(host.name)")
+            r.remove.setAccessibilityLabel("Remove \(host.name)")
+            r.edit.setAccessibilityLabel("Edit \(host.name)")
+        }
+    }
+
+    private func makeRow(_ host: RemoteHost) -> HostRow {
+        let remove = GhostButton(symbol: "minus.circle", size: 12, frame: NSRect(x: 0, y: 0, width: 20, height: 20),
+                                 target: self, action: #selector(removeClicked(_:)))
+        remove.surface = .card
+        remove.toolTip = "Remove"
+        let accessory = NSStackView()
+        accessory.orientation = .horizontal
+        accessory.spacing = 8
+        accessory.setHuggingPriority(.required, for: .horizontal)
+        let row = SettingsRow(title: host.name, caption: host.target, accessory: accessory)
+        let r = HostRow(id: host.id, row: row, remove: remove)
+        small(r.action, #selector(actionClicked(_:)))
+        small(r.retry, #selector(retryClicked(_:)))
+        small(r.edit, #selector(editClicked(_:)))
+        for v in [r.action, r.retry, r.edit, remove] { accessory.addArrangedSubview(v) }
+        return r
+    }
+
+    /// `sessions`: what runs there now (hello's count is from when it connected).
+    static func status(_ s: HostState, installing: Bool = false, sessions: Int? = nil) -> String {
+        if installing { return "Installing Corral's server…" }
+        switch s {
+        case .connecting: return "Connecting…"
+        case .connected(let info):
+            let os = ["darwin": "macOS", "linux": "Linux"][info.os]
+            let logout = info.logoutEnds ? "sessions end when you log out there" : nil
+            let n = sessions ?? info.sessions
+            return (["Connected", os].compactMap { $0 } + [n == 1 ? "1 session" : "\(n) sessions", logout].compactMap { $0 })
+                .joined(separator: " · ")
+        case .offline(let why): return "Offline: \(sentence(why)) Trying again."
+        case .needsLogin(let why): return "SSH needs you to log in: \(sentence(why))"
+        case .needsInstall: return "Corral's server isn't installed there."
+        case .needsUpdate: return "Corral's server there needs an update."
+        case .stopped: return "Not connected."
+        }
+    }
+
+    /// `behind`: connected to an older server than this app's; `awaitsRestart`: its new files are in place.
+    static func action(_ s: HostState, host: RemoteHost, behind: Bool = false, awaitsRestart: Bool = false) -> Action? {
+        if case .connected = s, awaitsRestart { return .restart }
+        if case .connected = s, behind { return .update }
+        switch s {
+        case .needsLogin: return host.via == nil ? .logIn : nil
+        case .needsInstall: return .install
+        case .needsUpdate: return .update
+        case .connected(let info) where info.logoutEnds: return .keepRunning
+        default: return nil
+        }
+    }
+
+    static func retries(_ s: HostState) -> Bool {
+        switch s {
+        case .offline, .needsLogin: return true
+        default: return false
+        }
+    }
+
+    private static func sentence(_ text: String) -> String {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        return t.hasSuffix(".") ? t : t + "."
+    }
+
+    /// A short name for what was typed: the host of `user@host:port` or `ssh://…`.
+    static func name(for target: String) -> String {
+        var s = Substring(target)
+        if s.hasPrefix("ssh://") { s = s.dropFirst(6) }
+        if let at = s.lastIndex(of: "@") { s = s[s.index(after: at)...] }
+        if s.hasPrefix("["), let end = s.firstIndex(of: "]") { s = s[s.index(after: s.startIndex)..<end] }
+        else if let colon = s.firstIndex(of: ":") { s = s[..<colon] }
+        if s.hasSuffix("/") { s = s.dropLast() }
+        return s.isEmpty ? target : String(s)
+    }
+
+    /// ssh destinations only: Log In types the target at a shell prompt, and a peer names itself on the tailnet.
+    static func isTarget(_ t: String) -> Bool {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._@:%+/[]-")
+        return !t.isEmpty && !t.hasPrefix("-") && t.unicodeScalars.allSatisfy(allowed.contains)
+    }
+
+    /// `name`: instead of the suggestion's own (two peers can share one).
+    static func title(_ s: HostDiscovery.Suggestion, name: String? = nil) -> String {
+        let n = name ?? s.name
+        switch s.source {
+        case .sshConfig: return n
+        case .tailscale: return n + (s.online ? " · Tailscale" : " · Tailscale, offline")
+        }
+    }
+
+    // MARK: Suggestions
+
+    /// Reads the ssh config and the tailnet again (each time the page shows: either may have changed).
+    func loadSuggestions() {
+        guard !loading else { return }
+        loading = true
+        Task { @MainActor [weak self] in
+            guard let found = await self?.discover(), let self else { return }
+            self.loading = false
+            self.suggestions = found
+            self.fillField()
+        }
+    }
+
+    private func fillField() {
+        let saved = Set(hosts.map { $0.target.lowercased() })
+        let fresh = suggestions.filter { !saved.contains($0.target.lowercased()) && Self.isTarget($0.target) }
+        let counts = Dictionary(fresh.map { (Self.title($0), 1) }, uniquingKeysWith: +)
+        offered = fresh.map { s in (counts[Self.title(s), default: 0] > 1 ? Self.title(s, name: s.target) : Self.title(s), s) }
+        addField.removeAllItems()
+        addField.addItems(withObjectValues: offered.map(\.title))
+    }
+
+    // MARK: Actions
+
+    /// Return in the field adds; picking from its list only fills it in.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard control === addField, selector == #selector(NSResponder.insertNewline(_:)) else { return false }
+        addClicked(control)
+        return true
+    }
+
+    @objc func addClicked(_ sender: Any?) {
+        let text = addField.stringValue.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return }
+        let draft: RemoteHost
+        if let s = offered.first(where: { $0.title == text })?.suggestion {
+            draft = RemoteHost(name: s.name, target: s.target)
+        } else {
+            draft = RemoteHost(name: Self.isTarget(text) ? Self.name(for: text) : "", target: text)
+        }
+        edit(draft, new: true)
+    }
+
+    @objc func editClicked(_ sender: NSButton) {
+        guard let host = host(for: sender, { $0.edit }) else { return }
+        edit(host, new: false)
+    }
+
+    /// The sheet with name, address, port and key; saves when they make an ssh destination.
+    private func edit(_ draft: RemoteHost, new: Bool) {
+        guard form == nil else { return }
+        let f = HostForm(host: draft, keys: HostDiscovery.privateKeys(in: sshDir), hasPassword: !new && passwords.has(draft))
+        form = f
+        let a = NSAlert(new ? "Add a server" : "Edit \(draft.name)",
+                        "Corral signs in with your ssh. Leave the user empty and keep “ssh config and agent” to use your ssh setup.",
+                        buttons: [new ? "Add" : "Save", "Cancel"])
+        a.accessoryView = f.view
+        Presenter.alert(a, closed ? nil : page.window) { [weak self] r in
+            guard let self else { return }
+            self.form = nil
+            guard r == .alertFirstButtonReturn else { return }
+            switch f.host(draft) {
+            case .failure(let e):
+                self.alert("Couldn't save the server", e.why)
+            case .success(let (host, password)):
+                if self.hosts.contains(where: { $0.id != host.id && $0.target.lowercased() == host.target.lowercased() && $0.port == host.port }) {
+                    return self.alert("\(host.target) is already a server", "")
+                }
+                // Before the connection starts: ssh asks for it at once.
+                if let password { self.passwords.save(password, host) }
+                else if !host.usesPassword { self.passwords.remove(host.id) }
+                if new {
+                    self.addField.stringValue = ""
+                    self.manager.setHosts(self.hosts + [host])
+                } else {
+                    self.manager.setHosts(self.hosts.map { $0.id == host.id ? host : $0 })
+                    // A new password for the same address: no reconnect from the change itself.
+                    if password != nil { self.manager.hosts.retry(host.id) }
+                }
+            }
+        }
+    }
+
+    private func host(for sender: NSView, _ match: (HostRow) -> NSView) -> RemoteHost? {
+        guard let id = rows.values.first(where: { match($0) === sender })?.id else { return nil }
+        return hosts.first { $0.id == id }
+    }
+
+    @objc func actionClicked(_ sender: NSButton) {
+        guard let host = host(for: sender, { $0.action }), let kind = rows[host.id]?.kind else { return }
+        switch kind {
+        case .logIn: logIn(host)
+        case .install, .update: installOn(host, update: kind == .update)
+        case .restart: askRestart(host)
+        case .keepRunning: askKeepRunning(host)
+        }
+    }
+
+    /// The updated server takes over: the old one ends with its sessions (agents resume, shells start
+    /// again where they were).
+    private func askRestart(_ host: RemoteHost) {
+        let a = NSAlert("Restart Corral's server on \(host.name)?")
+        var sessions = ""
+        if case .connected = state(host.id), let n = sessionCounts()[host.id], n > 0 {
+            sessions = n == 1 ? "Its session there ends: " : "Its \(n) sessions there end: "
+        }
+        a.informativeText = sessions + (sessions.isEmpty ? "" : "agents resume and shells start again in their directory. ")
+            + "It comes back on the updated build."
+        a.addButton(withTitle: "Restart")
+        a.addButton(withTitle: "Cancel")
+        Presenter.alert(a, closed ? nil : page.window) { [weak self] r in
+            guard r == .alertFirstButtonReturn, let self, self.saved(host) else { return }
+            self.manager.restartHostServer(host.id)
+        }
+    }
+
+    @objc func retryClicked(_ sender: NSButton) {
+        guard let host = host(for: sender, { $0.retry }) else { return }
+        manager.hosts.retry(host.id)
+    }
+
+    @objc func removeClicked(_ sender: NSButton) {
+        guard let host = host(for: sender, { $0.remove }) else { return }
+        let a = NSAlert("Remove \(host.name)?", "Corral stops connecting to it, and its sessions there end. Uninstall also deletes "
+            + "Corral's server, hooks and sockets there.",
+            buttons: ["Remove", "Uninstall and Remove", "Cancel"])
+        let here = NSButton(checkboxWithTitle: "Remove its sessions from this Mac (Closed, search, copies)", target: nil, action: nil)
+        let there = NSButton(checkboxWithTitle: "Delete its Claude and PI conversations on \(host.name)", target: nil, action: nil)
+        if case .connected = manager.hosts.state(host.id) {} else { there.isEnabled = false }
+        let box = NSStackView(views: [here, there])
+        box.orientation = .vertical
+        box.alignment = .leading
+        box.frame.size = box.fittingSize
+        a.accessoryView = box
+        Presenter.alert(a, page.window) { [weak self] r in
+            guard let self, r == .alertFirstButtonReturn || r == .alertSecondButtonReturn else { return }
+            let uninstall = r == .alertSecondButtonReturn, purge = here.state == .on
+            let remove = { [weak self] in
+                guard let self else { return }
+                if uninstall { self.uninstallFrom(host, purge: purge) } else { self.forget(host, purge: purge) }
+            }
+            guard there.state == .on, there.isEnabled else { return remove() }
+            self.manager.deleteConversations(on: host.id) { [weak self] count in
+                guard count == nil else { return remove() }
+                self?.alert("Couldn't delete the conversations on \(host.name)",
+                            "\(host.name) didn't confirm it, so some may be left. The server stays in the list.")
+            }
+        }
+    }
+
+    private func forget(_ host: RemoteHost, purge: Bool = false) {
+        manager.setHosts(hosts.filter { $0.id != host.id })
+        passwords.remove(host.id)
+        if purge { manager.forgetHost(host.id) }
+    }
+
+    /// Uninstalled while still saved (a password host's ssh needs it), removed once done; kept on failure.
+    private func uninstallFrom(_ host: RemoteHost, purge: Bool = false) {
+        guard !installing.contains(host.id) else { return }
+        installing.insert(host.id)
+        refresh()
+        Task { @MainActor [weak self] in
+            guard let result = await self?.uninstall(host), let self else { return }
+            self.installing.remove(host.id)
+            switch result {
+            case .success: self.forget(host, purge: purge)
+            case .failure(let f):
+                self.refresh()
+                self.alert("Couldn't uninstall from \(host.name)", Self.describe(f))
+            }
+        }
+    }
+
+    private func askKeepRunning(_ host: RemoteHost) {
+        let a = NSAlert("Keep sessions on \(host.name) running after you log out?", "\(host.name) ends a user's processes at logout. "
+            + "Corral runs “loginctl enable-linger” there so your systemd user manager stays, and starts its server under it "
+            + "from then on. Sessions running now still end at logout.", buttons: ["Keep Running", "Cancel"])
+        Presenter.alert(a, closed ? nil : page.window) { [weak self] r in
+            guard r == .alertFirstButtonReturn, let self else { return }
+            Task { @MainActor [weak self] in
+                guard let result = await self?.keepRunning(host), let self else { return }
+                if case .failure(let f) = result { self.alert("Couldn't change \(host.name)", Self.describe(f)) }
+            }
+        }
+    }
+
+    static func describe(_ f: HostInstaller.Failure) -> String {
+        switch f {
+        case .unreachable(.needsLogin(let why)): return "SSH needs you to log in: \(sentence(why))"
+        case .unreachable(.offline(let why)): return sentence(why)
+        case .unreachable(let s): return status(s)
+        case .failed(let why): return sentence(why)
+        }
+    }
+
+    /// ssh in a terminal session: there the user can answer what Corral's connection can't (a password, a
+    /// passphrase, a new host key), then Retry.
+    private func logIn(_ host: RemoteHost) {
+        guard Self.isTarget(host.target) else { return }
+        _ = manager.newSession(agent: .shell, input: host.loginCommand, name: "Log in to \(host.name)", host: .some(nil))
+        manager.ui?.window?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Checks what the host is, asks, copies the server there, then connects again.
+    private func installOn(_ host: RemoteHost, update: Bool) {
+        guard !installing.contains(host.id), !manager.hosts.installing.contains(host.id) else { return }
+        installing.insert(host.id)
+        refresh()
+        Task { @MainActor [weak self] in
+            guard let probed = await self?.probe(host), let self else { return }
+            guard self.saved(host) else { return self.finish(host, nil) }
+            switch probed {
+            case .failure(let f):
+                self.finish(host, f)
+            case .success(let p) where !p.supported:
+                self.finish(host, .failed("Its server runs on Apple silicon Macs and 64-bit Linux (ARM and Intel) for now. \(host.name) is \(p.os) on \(p.arch)."))
+            case .success(let p):
+                let a = NSAlert(update ? "Update Corral's server on \(host.name)?" : "Install Corral's server on \(host.name)?",
+                                update ? SessionManager.updateNote(host.name)
+                                    : "Corral copies its server and hooks to \(host.name), where they run as your user.",
+                                buttons: [update ? "Update" : "Install", "Cancel"])
+                // Settings closed meanwhile: nobody to ask.
+                guard !self.closed else { return self.finish(host, nil) }
+                Presenter.alert(a, self.page.window) { [weak self] r in
+                    guard let self else { return }
+                    guard r == .alertFirstButtonReturn, self.saved(host) else { return self.finish(host, nil) }
+                    Task { @MainActor [weak self] in
+                        guard let result = await self?.install(host, p), let self else { return }
+                        switch result {
+                        case .success:
+                            if update { self.manager.restartHostServer(host.id) } else { self.manager.hosts.retry(host.id) }
+                            self.finish(host, nil)
+                        case .failure(let f):
+                            self.finish(host, f)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func finish(_ host: RemoteHost, _ failure: HostInstaller.Failure?) {
+        installing.remove(host.id)
+        refresh()
+        switch failure {
+        case nil: break
+        case .unreachable(.needsLogin(let why))?: alert("Couldn't reach \(host.name)", "SSH needs you to log in: \(Self.sentence(why))")
+        case .unreachable(.offline(let why))?: alert("Couldn't reach \(host.name)", Self.sentence(why))
+        case .unreachable(let s)?: alert("Couldn't reach \(host.name)", Self.status(s))
+        case .failed(let why)?: alert("Couldn't install Corral's server on \(host.name)", Self.sentence(why))
+        }
+    }
+
+    /// Still saved at the same address (it may be removed or changed while the host answers).
+    private func saved(_ host: RemoteHost) -> Bool {
+        hosts.contains { $0.id == host.id && $0.target == host.target && $0.via == host.via }
+    }
+
+    /// The Settings window exists but is closed.
+    private var closed: Bool { page.window.map { !$0.isVisible } ?? false }
+
+    /// On the Settings window, or app-modal while it's closed.
+    private func alert(_ title: String, _ text: String) {
+        let a = NSAlert(title, text)
+        Presenter.alert(a, closed ? nil : page.window) { _ in }
+    }
+
+    /// Rows shown are recolored with the window's; these may be off screen.
+    func applyTheme() {
+        for r in rows.values {
+            r.remove.surface = .card
+        }
+        emptyRow.applyColors()
+    }
+}
+
+/// Add and Edit's fields: name, host, user, port, and how ssh signs in (its config and agent, a key file,
+/// or a password Corral keeps in the Keychain).
+final class HostForm: NSObject {
+    let name = NSTextField()
+    let hostname = NSTextField()
+    let user = NSTextField()
+    let port = NSTextField()
+    let auth = NSPopUpButton(frame: .zero, pullsDown: false)
+    let key = NSPopUpButton(frame: .zero, pullsDown: false)
+    let password = NSSecureTextField()
+    private(set) var view: NSView!
+    private var grid: NSGridView!
+    /// A password is saved for this host: an empty field keeps it.
+    private let hasPassword: Bool
+    static let sshKeys = "ssh config and agent"
+    static let keyFile = "Key file"
+    static let passwordAuth = "Password"
+    static let choose = "Choose…"
+
+    enum Auth: Int { case ssh, key, password }
+
+    init(host: RemoteHost, keys: [String], hasPassword: Bool) {
+        self.hasPassword = hasPassword
+        super.init()
+        name.stringValue = host.name
+        name.placeholderString = "Name in Corral"
+        hostname.stringValue = host.hostname
+        hostname.placeholderString = "example.com, an IP, or a Host from ~/.ssh/config"
+        user.stringValue = host.user ?? ""
+        user.placeholderString = "From ssh config"
+        port.stringValue = host.port.map(String.init) ?? ""
+        port.placeholderString = "22"
+        auth.addItems(withTitles: [Self.sshKeys, Self.keyFile, Self.passwordAuth])
+        auth.selectItem(at: host.usesPassword ? Auth.password.rawValue : host.identityFile != nil ? Auth.key.rawValue : Auth.ssh.rawValue)
+        auth.target = self
+        auth.action = #selector(authChosen(_:))
+        for path in keys { addKey(path) }
+        if let current = host.identityFile, !keys.contains(current) { addKey(current) }
+        key.addItem(withTitle: Self.choose)
+        if let current = host.identityFile, let i = key.itemArray.firstIndex(where: { $0.representedObject as? String == current }) {
+            key.selectItem(at: i)
+        }
+        key.target = self
+        key.action = #selector(keyChosen(_:))
+        password.placeholderString = hasPassword ? "Saved in the Keychain" : "Kept in the Keychain"
+        for (field, label) in [(name, "Name"), (hostname, "Host"), (user, "User"), (port, "Port"), (password, "Password")] {
+            field.setAccessibilityLabel(label)
+        }
+        auth.setAccessibilityLabel("Sign in with")
+        key.setAccessibilityLabel("Key")
+        grid = NSGridView(views: [
+            [NSTextField(labelWithString: "Name:"), name],
+            [NSTextField(labelWithString: "Host:"), hostname],
+            [NSTextField(labelWithString: "User:"), user],
+            [NSTextField(labelWithString: "Port:"), port],
+            [NSTextField(labelWithString: "Sign in with:"), auth],
+            [NSTextField(labelWithString: "Key:"), key],
+            [NSTextField(labelWithString: "Password:"), password],
+        ])
+        grid.column(at: 0).xPlacement = .trailing
+        grid.rowAlignment = .firstBaseline
+        grid.rowSpacing = 8
+        grid.columnSpacing = 8
+        for f in [name, hostname, auth, key, password] as [NSView] { f.widthAnchor.constraint(equalToConstant: 260).isActive = true }
+        user.widthAnchor.constraint(equalToConstant: 160).isActive = true
+        port.widthAnchor.constraint(equalToConstant: 70).isActive = true
+        view = grid
+        showAuth()
+    }
+
+    var chosenAuth: Auth { Auth(rawValue: auth.indexOfSelectedItem) ?? .ssh }
+
+    /// Only the key or password row of the chosen way; the sheet keeps its size (no jump).
+    private func showAuth() {
+        grid.row(at: 5).isHidden = chosenAuth != .key
+        grid.row(at: 6).isHidden = chosenAuth != .password
+        grid.frame = NSRect(origin: .zero, size: grid.fittingSize)
+    }
+
+    @objc func authChosen(_ sender: NSPopUpButton) {
+        showAuth()
+        view.window?.makeFirstResponder(chosenAuth == .password ? password : chosenAuth == .key ? key : auth)
+    }
+
+    /// Before Choose…, the shown path abbreviated with `~`.
+    private func addKey(_ path: String) {
+        let i = key.itemArray.last?.title == Self.choose ? key.numberOfItems - 1 : key.numberOfItems
+        key.insertItem(withTitle: (path as NSString).abbreviatingWithTildeInPath, at: i)
+        key.item(at: i)?.representedObject = path
+    }
+
+    @objc func keyChosen(_ sender: NSPopUpButton) {
+        guard sender.titleOfSelectedItem == Self.choose else { return }
+        sender.selectItem(at: 0)
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.showsHiddenFiles = true
+        panel.directoryURL = URL(fileURLWithPath: NSHomeDirectory() + "/.ssh")
+        panel.prompt = "Use Key"
+        Presenter.openPanel(panel, nil) { [weak self] url in
+            guard let self, let path = url?.path else { return }
+            if !self.key.itemArray.contains(where: { $0.representedObject as? String == path }) { self.addKey(path) }
+            if let i = self.key.itemArray.firstIndex(where: { $0.representedObject as? String == path }) { self.key.selectItem(at: i) }
+        }
+    }
+
+    /// `draft` with the fields applied, or why they don't make a server.
+    struct Invalid: Error { let why: String }
+
+    /// The host, and a password typed for it (nil: none typed, keep what's saved).
+    func host(_ draft: RemoteHost) -> Result<(host: RemoteHost, password: String?), Invalid> {
+        let h = hostname.stringValue.trimmingCharacters(in: .whitespaces)
+        let u = user.stringValue.trimmingCharacters(in: .whitespaces)
+        let target = u.isEmpty ? h : u + "@" + h
+        guard !h.isEmpty, !h.contains("@"), !u.contains("@"), ServersPane.isTarget(target) else {
+            return .failure(Invalid(why: "“\(h)” isn't a host ssh can reach. Use a name, an IP address, or a Host from your ssh config."))
+        }
+        let portText = port.stringValue.trimmingCharacters(in: .whitespaces)
+        var p: Int?
+        if !portText.isEmpty {
+            guard let n = Int(portText), (1...65535).contains(n) else { return .failure(Invalid(why: "The port is a number from 1 to 65535.")) }
+            p = n == 22 ? nil : n
+        }
+        var out = draft
+        out.target = target
+        out.port = p
+        out.identityFile = chosenAuth == .key ? key.selectedItem?.representedObject as? String : nil
+        out.password = chosenAuth == .password ? true : nil
+        if chosenAuth == .key, out.identityFile == nil { return .failure(Invalid(why: "Choose the key file to sign in with.")) }
+        let typed = password.stringValue
+        if chosenAuth == .password, typed.isEmpty {
+            guard hasPassword, draft.usesPassword else { return .failure(Invalid(why: "Type the password to sign in with.")) }
+            // It's kept for one address only.
+            guard out.binding == draft.binding else {
+                return .failure(Invalid(why: "Type the password again: it was saved for \(draft.target)\(draft.port.map { " port \($0)" } ?? "")."))
+            }
+        }
+        let given = name.stringValue.trimmingCharacters(in: .whitespaces)
+        out.name = given.isEmpty ? h : given
+        return .success((out, chosenAuth == .password && !typed.isEmpty ? typed : nil))
+    }
+}

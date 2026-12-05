@@ -10,7 +10,7 @@ LOG=$(mktemp -t corral-cov)
 swift build --product corral-hook >/dev/null
 if ! swift test --enable-code-coverage -Xswiftc -plugin-path \
         -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing >"$LOG" 2>&1; then
-    grep -E 'error:|✘' "$LOG" | head -30 >&2
+    grep -E 'error:|✘' "$LOG" | sed -n 1,30p >&2
     echo "tests failed, full log: $LOG" >&2
     exit 1
 fi

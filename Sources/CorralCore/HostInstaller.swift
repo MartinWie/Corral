@@ -45,11 +45,12 @@ public struct HostInstaller: Sendable {
             self.installed = installed
         }
 
-        /// The server build this host runs: `darwin-arm64` (the app's own) or `linux-aarch64` (x86_64 builds, but isn't bundled or tested yet); nil for none.
+        /// The server build this host runs: `darwin-arm64` (the app's own), `linux-aarch64` or `linux-x86_64`; nil for none.
         public var platform: String? {
             switch (os, arch) {
             case ("darwin", "arm64"): return "darwin-arm64"
             case ("linux", "aarch64"), ("linux", "arm64"): return "linux-aarch64"
+        case ("linux", "x86_64"), ("linux", "amd64"): return "linux-x86_64"
             default: return nil
             }
         }
@@ -100,7 +101,7 @@ public struct HostInstaller: Sendable {
     /// Scripts stay on one line without backslashes: csh can't quote a newline, fish reads `\` in quotes.
     public func probe(timeout: TimeInterval = 30) async -> Result<Probe, Failure> {
         let script = "echo \(Self.probeMarker); uname -s; uname -m; sysctl -n hw.optional.arm64 2>/dev/null || echo 0; cat \(Self.dir)/bin/VERSION 2>/dev/null; true"
-        let r = await Subprocess.run(host.command(running: script), environment: environment, timeout: timeout)
+        let r = await Subprocess.run(host.command(running: script), environment: environment, timeout: timeout, askpass: host.askpassHost)
         guard r.status == 0, !r.timedOut else { return .failure(Self.failure(r)) }
         guard let probe = Self.parse(r.out) else { return .failure(.failed("The host's shell answered something Corral doesn't understand")) }
         return .success(probe)
@@ -139,14 +140,44 @@ public struct HostInstaller: Sendable {
             "[ -x \"$t/bin/corral-server\" ] && [ -f \"$t/bin/VERSION\" ] && [ -d \"$t/share\" ] || { echo 'Corral sent an incomplete package' >&2; exit 1; }",
             "for x in share bin; do rm -rf \"$d/$x.old\"; if [ -e \"$d/$x\" ]; then mv \"$d/$x\" \"$d/$x.old\"; fi; mv \"$t/$x\" \"$d/$x\"; done",
             "rm -rf \"$d/bin.old\" \"$d/share.old\"",
+            // Claude's hooks there (agreed with the install), kept up by each connection.
+            "touch \"$d/hooks\"", "\"$d/bin/corral-server\" hooks install >/dev/null 2>&1 || true",
         ].joined(separator: "; ")
         // Links followed; no owners, flags, ACLs or Mac metadata (AppleDouble files, warnings on Linux).
         let pack = ["/usr/bin/tar", "-c", "-z", "-L", "--uid", "0", "--gid", "0", "--uname", "", "--gname", "",
                     "--no-xattrs", "--no-mac-metadata", "--no-fflags", "--no-acls", "-f", "-", "-C", staging.path, "."]
         var tarEnv = environment
         tarEnv["COPYFILE_DISABLE"] = "1"
-        let r = await Subprocess.run(host.command(running: script), environment: environment, timeout: timeout, input: (pack, tarEnv))
+        let r = await Subprocess.run(host.command(running: script), environment: environment, timeout: timeout, input: (pack, tarEnv), askpass: host.askpassHost)
         guard r.status == 0, !r.timedOut, r.inputFailure == nil else { return .failure(Self.failure(r)) }
+        return .success(())
+    }
+
+    /// Takes Corral off the host: stops servers started from the install (their sessions end), then
+    /// deletes the install. On Linux also Corral's agent hooks and its socket folders when empty. A Mac
+    /// host keeps both: a Corral app there shares them (and its server runs from the app, not the install).
+    public func uninstall(timeout: TimeInterval = 60) async -> Result<Void, Failure> {
+        let script = [
+            "d=\(Self.dir)",
+            // First: a connection starting meanwhile would add the hooks again while the marker is there.
+            "rm -f \"$d/hooks\"",
+            "if [ \"$(uname -s)\" = Linux ] && [ -x \"$d/bin/corral-server\" ]; then \"$d/bin/corral-server\" hooks remove >/dev/null 2>&1 || true; fi",
+            // Also the resolved path: a server started through a symlinked ~/.local runs under that one.
+            "r=$(cd \"$d\" 2>/dev/null && pwd -P || echo \"$d\")",
+            "for g in TERM KILL; do pkill -$g -f \"^$d/bin/corral-server( |$)\" 2>/dev/null; pkill -$g -f \"^$r/bin/corral-server( |$)\" 2>/dev/null; [ $g = TERM ] && sleep 1; done",
+            "rm -rf \"$d\"",
+            "if [ \"$(uname -s)\" = Linux ]; then for s in \"${XDG_STATE_HOME:-$HOME/.local/state}/corral\" \"$HOME/Library/Application Support/Corral\"; do rm -f \"$s/server.sock\" \"$s/server-hooks.sock\"; rmdir \"$s\" 2>/dev/null; done; rmdir \"$HOME/Library/Application Support\" \"$HOME/Library\" 2>/dev/null; fi",
+            "true",
+        ].joined(separator: "; ")
+        let r = await Subprocess.run(host.command(running: script), environment: environment, timeout: timeout, askpass: host.askpassHost)
+        guard r.status == 0, !r.timedOut else { return .failure(Self.failure(r)) }
+        return .success(())
+    }
+
+    /// The user's systemd manager outlives their logins (logind's linger), so a server under it keeps its sessions.
+    public func enableLinger(timeout: TimeInterval = 30) async -> Result<Void, Failure> {
+        let r = await Subprocess.run(host.command(running: "loginctl enable-linger"), environment: environment, timeout: timeout, askpass: host.askpassHost)
+        guard r.status == 0, !r.timedOut else { return .failure(Self.failure(r)) }
         return .success(())
     }
 

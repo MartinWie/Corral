@@ -12,13 +12,15 @@ enum Subprocess {
     }
 
     /// `argv`, its stdin from `input`'s stdout when given; killed after `timeout` or when the task is cancelled.
+    /// `askpass`: the password host this ssh is for (`AskpassPids`). Keeps the first `limit` bytes of stdout.
     static func run(_ argv: [String], environment: [String: String], timeout: TimeInterval,
-                    input: (argv: [String], environment: [String: String])? = nil) async -> Result {
+                    input: (argv: [String], environment: [String: String])? = nil, askpass: UUID? = nil,
+                    limit: Int = 1 << 20) async -> Result {
         let running = Running()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { done in
                 DispatchQueue.global().async {
-                    done.resume(returning: runBlocking(argv, environment: environment, timeout: timeout, input: input, running))
+                    done.resume(returning: runBlocking(argv, environment: environment, timeout: timeout, input: input, askpass: askpass, limit: limit, running))
                 }
             }
         } onCancel: {
@@ -27,7 +29,8 @@ enum Subprocess {
     }
 
     private static func runBlocking(_ argv: [String], environment: [String: String], timeout: TimeInterval,
-                                    input: (argv: [String], environment: [String: String])?, _ running: Running) -> Result {
+                                    input: (argv: [String], environment: [String: String])?, askpass: UUID?, limit: Int,
+                                    _ running: Running) -> Result {
         func process(_ argv: [String], _ env: [String: String]) -> Process {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: argv[0])
@@ -57,6 +60,7 @@ enum Subprocess {
                 running.stop()
                 return Result(status: -1, err: Data("Cancelled".utf8))
             }
+            if let askpass { AskpassPids.add(p.processIdentifier, host: askpass) }
         } catch {
             running.stop()
             return Result(status: -1, err: Data("Can't run \(argv[0]): \(error.localizedDescription)".utf8))
@@ -69,15 +73,16 @@ enum Subprocess {
         for (pipe, box) in [(err, errData), (feederErr, feederData)] where pipe !== feederErr || feeder != nil {
             group.enter()
             DispatchQueue.global().async {
-                box.data = pipe.fileHandleForReading.readDataToEndOfFile()
+                box.data = Self.read(pipe.fileHandleForReading)
                 try? pipe.fileHandleForReading.close()
                 group.leave()
             }
         }
-        let outData = out.fileHandleForReading.readDataToEndOfFile()
+        let outData = Self.read(out.fileHandleForReading, limit: limit)
         try? out.fileHandleForReading.close()
         group.wait()
         p.waitUntilExit()
+        if askpass != nil { AskpassPids.remove(p.processIdentifier) }
         feeder?.waitUntilExit()
         expiry.cancel()
         var r = Result(status: p.terminationStatus, out: outData, err: errData.data, timedOut: running.timedOut)
@@ -85,6 +90,15 @@ enum Subprocess {
             r.inputFailure = HostState.lastLine(String(decoding: feederData.data, as: UTF8.self)) ?? "status \(feeder.terminationStatus)"
         }
         return r
+    }
+
+    /// Everything until EOF, keeping the first `limit` bytes: the other end may be a host's shell.
+    static func read(_ handle: FileHandle, limit: Int = 1 << 20) -> Data {
+        var data = Data()
+        while let chunk = try? handle.read(upToCount: 64 << 10), !chunk.isEmpty {
+            if data.count < limit { data.append(chunk.prefix(limit - data.count)) }
+        }
+        return data
     }
 
     /// One run's processes, for its timeout and cancellation: launched under the lock, so a stop

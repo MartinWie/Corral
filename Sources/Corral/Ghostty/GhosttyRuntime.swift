@@ -172,7 +172,7 @@ final class GhosttyRuntime: TerminalFactory {
         let count = ghostty_config_diagnostics_count(cfg)
         for i in 0..<count {
             let diag = ghostty_config_get_diagnostic(cfg, i)
-            if let msg = diag.message { NSLog("Ghostty config: \(String(cString: msg))") }
+            if let msg = diag.message { Diag.log("Ghostty config: \(String(cString: msg))") }
         }
         return cfg
     }

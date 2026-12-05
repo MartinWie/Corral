@@ -85,6 +85,13 @@ final class FakeUI: SessionUI {
         completion(confirmAnswer)
     }
 
+    var choices: [String] = []
+    var chooseAnswer: Int?
+    func choose(title: String, message: String, buttons: [String], completion: @escaping (Int?) -> Void) {
+        choices.append(title)
+        completion(chooseAnswer)
+    }
+
     func showSessionSearch() { searches += 1 }
     func toggleFullscreen() { fullscreens += 1 }
     func findAction(_ action: TerminalAction, terminal: TerminalSurface) { finds.append(action) }
@@ -162,6 +169,7 @@ final class Fixture {
         env.agentInstalled = { _, _ in true }
         // No real process tree: tests that need background commands set their own.
         env.backgroundShells = { _ in [] }
+        env.backgroundWork = { work, done in done(work()) }
         env.alert = { title, _ in fx.alerts.append(title) }
         env.setBadge = { fx.badges.append($0) }
         env.terminate = { fx.terminated += 1 }
@@ -186,6 +194,9 @@ final class Fixture {
     func makeManager() {
         manager = SessionManager(terminals: factory, env: env)
         manager.ui = ui
+        // No ssh, no Tailscale, no copies of a host's conversations (a `via` host's are this Mac's).
+        manager.hosts.connects = false
+        manager.mirrors.enabled = false
     }
 
     func cleanup() {
@@ -198,11 +209,12 @@ final class Fixture {
     func terminal(_ id: UUID?) -> FakeTerminal? { id.flatMap { factory.terminal($0) } }
 }
 
-/// Runs the main queue until `condition` holds or the timeout passes.
+/// Runs the main queue until `condition` holds or `timeout` worth of 10 ms turns passed. Counted in turns,
+/// not wall time: another suite holding the main actor (a big autorelease pool draining) mustn't use it up.
 @MainActor
 func waitUntil(timeout: Double = 10, _ condition: () -> Bool) async {
-    let deadline = Date().addingTimeInterval(timeout)
-    while !condition() && Date() < deadline {
+    for _ in 0..<Int(timeout * 100) {
+        if condition() { return }
         try? await Task.sleep(for: .milliseconds(10))
     }
 }
@@ -293,4 +305,13 @@ struct OwnsGlobals: TestTrait, SuiteTrait, TestScoping {
 extension Trait where Self == OwnsGlobals {
     /// Not on a test inside a suite that has it (the turn isn't reentrant).
     static var ownsGlobals: Self { Self() }
+}
+
+/// Polls `condition` (wall time) until it holds or `timeout` passes. Long by default: with every suite
+/// running, other tests can hold the main queue for 30 s.
+@MainActor
+func eventually(_ timeout: TimeInterval = 60, _ condition: () -> Bool) async -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(20)) }
+    return condition()
 }

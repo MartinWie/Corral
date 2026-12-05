@@ -3,10 +3,8 @@ import Foundation
 /// Unix domain socket that receives newline-delimited JSON from agent hooks.
 /// Event-driven via DispatchSource; each client writes one or more lines and closes.
 public final class EventServer {
-    public let path: String
-    private var fd: Int32 = -1
-    private var bound: UnixSocket.Bound?
-    private var source: DispatchSourceRead?
+    public var path: String { listener.path }
+    private let listener: UnixListener
     /// Serial: hook events must reach the reducer in the order they were sent (PostToolUse → Stop).
     private let queue = DispatchQueue(label: "corral.events")
     private let deliver: ([Data]) -> Void
@@ -22,54 +20,41 @@ public final class EventServer {
 
     /// Each connection's lines as sent (the session server passes them on), on the socket's queue.
     public init(linesAt path: String, lines: @escaping ([Data]) -> Void) {
-        self.path = path
+        listener = UnixListener(path: path)
         self.deliver = lines
     }
 
     deinit { stop() }
 
+    /// How long one connection may take to send its lines.
+    static let timeout: UInt64 = 2_000_000_000
+
     public func start() throws {
-        (fd, bound) = try UnixSocket.listen(at: path)
-        let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-        let listenFD = fd
-        src.setEventHandler { [weak self] in self?.acceptPending() }
-        src.setCancelHandler { close(listenFD) }
-        src.resume()
-        source = src
+        try listener.start(queue: queue, nonBlocking: false) { [weak self] client in
+            guard let self else { _ = close(client); return }
+            self.serve(client)
+        }
     }
 
-    public func stop() {
-        if let source {
-            source.cancel()  // closes the fd in its cancel handler
-        } else if fd >= 0 {
-            close(fd)
-        }
-        source = nil
-        fd = -1
-        UnixSocket.remove(path, bound)
-        bound = nil
-    }
+    public func stop() { listener.stop() }
 
     /// Listening, and `path` still leads here (not removed or taken over by another process).
-    public var isReachable: Bool { fd >= 0 && UnixSocket.isBound(path, bound) }
-
-    private func acceptPending() {
-        while true {
-            let client = accept(fd, nil, nil)
-            if client < 0 { return }
-            serve(client)
-        }
-    }
+    public var isReachable: Bool { listener.isReachable }
 
     private func serve(_ client: Int32) {
         defer { close(client) }
-        // Blocking read with a timeout so a stuck client can't pin a thread.
-        _ = fcntl(client, F_SETFL, fcntl(client, F_GETFL) & ~O_NONBLOCK)
-        var tv = timeval(tv_sec: 2, tv_usec: 0)
-        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        // Connections are served one at a time: each gets 2 s in all, so a client trickling bytes
+        // can't hold up the hooks behind it.
+        let deadline = DispatchTime.now().uptimeNanoseconds + Self.timeout
         var data = Data()
         var buf = [UInt8](repeating: 0, count: 16 * 1024)
         while data.count < 4 * 1024 * 1024 {
+            let now = DispatchTime.now().uptimeNanoseconds
+            // Under 1 µs left would round to a zero timeout, which means none.
+            guard now + 1000 < deadline else { break }
+            let left = deadline - now
+            var tv = timeval(tv_sec: Int(left / 1_000_000_000), tv_usec: .init((left % 1_000_000_000) / 1000))
+            setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
             let n = read(client, &buf, buf.count)
             if n <= 0 { break }
             data.append(buf, count: n)

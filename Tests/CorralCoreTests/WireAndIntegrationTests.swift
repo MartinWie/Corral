@@ -81,6 +81,28 @@ struct WireTests {
         #expect(HookWire.decode(line: Data(#"{"surface":"\#(UUID().uuidString)","agent":"vim","event":"Stop"}"#.utf8)) == nil)
     }
 
+    @Test func aTricklingClientDoesNotHoldUpTheNext() async throws {
+        let path = NSTemporaryDirectory() + "c-\(UInt32.random(in: 0...UInt32.max)).sock"
+        let got = Locked<[Data]>([])
+        let server = EventServer(linesAt: path) { lines in got.withLock { $0 += lines } }
+        try server.start()
+        defer { server.stop() }
+        // One byte every 300 ms for 6 s: the connection is cut after 2 s, what it sent so far delivered.
+        let slow = try #require(UnixSocket.connect(path))
+        defer { close(slow) }
+        let trickle = Task.detached {
+            for _ in 0..<20 { _ = UnixSocket.write(Data("x".utf8), to: slow); try? await Task.sleep(for: .milliseconds(300)) }
+        }
+        defer { trickle.cancel() }
+        try await Task.sleep(for: .milliseconds(100))
+        let start = Date()
+        #expect(EventClient.send(Data("fast\n".utf8), to: path))
+        while !got.withLock({ $0.contains(Data("fast".utf8)) }), Date().timeIntervalSince(start) < 5 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(got.withLock { $0.contains(Data("fast".utf8)) } && Date().timeIntervalSince(start) < 3)
+    }
+
     @Test func socketRoundTrip() async throws {
         let path = NSTemporaryDirectory() + "c-\(UInt32.random(in: 0...UInt32.max)).sock"
         let surface = UUID()
@@ -107,11 +129,6 @@ struct WireTests {
 }
 
 struct IntegrationTests {
-    func tempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
 
     @Test func claudeHooksMergeKeepsExistingAndIsIdempotent() throws {
         let dir = try tempDir()

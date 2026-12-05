@@ -1,6 +1,7 @@
 #if canImport(Darwin)
 import Darwin
 #else
+import CorralSys
 import Glibc
 #endif
 import Dispatch
@@ -101,6 +102,46 @@ public enum Spawn {
     }
     public static let setSigDefault: Int16 = 0x04
     public static let setSigMask: Int16 = 0x08
+    public static let setPGroup: Int16 = 0x02
+
+    /// Where a child's stdin, stdout or stderr goes.
+    public enum Stdio { case null, fd(Int32) }
+
+    /// posix_spawn with no descriptors inherited but `stdio`, all signals unblocked and at their
+    /// defaults (a GCD worker thread blocks most of them). `newSession`: setsid (detached, no
+    /// controlling terminal); `ownGroup`: leads its own process group (a timeout kills what it started).
+    public static func run(_ path: String, _ args: [String], env: [String: String],
+                           stdio: (Stdio, Stdio, Stdio) = (.null, .null, .null),
+                           newSession: Bool = false, ownGroup: Bool = false) throws -> pid_t {
+        var attr = attr()
+        posix_spawnattr_init(&attr)
+        defer { posix_spawnattr_destroy(&attr) }
+        posix_spawnattr_setflags(&attr, cloexecDefault | setSigDefault | setSigMask
+            | (newSession ? setsid : 0) | (ownGroup ? setPGroup : 0))
+        if ownGroup { posix_spawnattr_setpgroup(&attr, 0) }
+        var none = sigset_t(), all = sigset_t()
+        sigemptyset(&none)
+        sigfillset(&all)
+        posix_spawnattr_setsigmask(&attr, &none)
+        posix_spawnattr_setsigdefault(&attr, &all)
+        var files = files()
+        posix_spawn_file_actions_init(&files)
+        defer { posix_spawn_file_actions_destroy(&files) }
+        for (target, io) in [(Int32(0), stdio.0), (1, stdio.1), (2, stdio.2)] {
+            switch io {
+            case .null: posix_spawn_file_actions_addopen(&files, target, "/dev/null", target == 0 ? O_RDONLY : O_WRONLY, 0)
+            case .fd(let fd): posix_spawn_file_actions_adddup2(&files, fd, target)
+            }
+        }
+        closeInherited(&files)
+        let argv = ([path] + args).map { strdup($0) } + [nil]
+        let envp = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer { (argv + envp).forEach { free($0) } }
+        var pid: pid_t = 0
+        let rc = posix_spawn(&pid, path, &files, &attr, argv, envp)
+        guard rc == 0 else { throw POSIXError(POSIXErrorCode(rawValue: rc) ?? .EIO) }
+        return pid
+    }
 }
 
 /// Calls `handler` on `queue` once `pid` has ended. macOS: a process source. Linux has none: a child is
@@ -109,21 +150,35 @@ public final class ExitWatch {
     #if canImport(Darwin)
     private let source: DispatchSourceProcess
 
+    /// Also fires for a process gone before the source existed (libdispatch reports ESRCH as an exit).
     public init(pid: pid_t, queue: DispatchQueue, handler: @escaping () -> Void) {
         source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
         source.setEventHandler(handler: handler)
         source.resume()
     }
     #else
-    private let source: DispatchSourceTimer
+    private let source: DispatchSourceProtocol
 
+    /// A pidfd turns readable when its process ends (Linux 5.3); else (older kernel) a poll 4 times a second.
     public init(pid: pid_t, queue: DispatchQueue, handler: @escaping () -> Void) {
-        source = DispatchSource.makeTimerSource(queue: queue)
-        source.schedule(deadline: .now() + 0.25, repeating: 0.25, leeway: .milliseconds(50))
-        source.setEventHandler { [source] in
-            guard Self.ended(pid) else { return }
-            source.cancel()
-            handler()
+        if case let fd = corral_pidfd_open(pid), fd >= 0 {
+            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+            let s = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+            s.setEventHandler { [s] in
+                s.cancel()
+                handler()
+            }
+            s.setCancelHandler { close(fd) }
+            source = s
+        } else {
+            let s = DispatchSource.makeTimerSource(queue: queue)
+            s.schedule(deadline: .now() + 0.25, repeating: 0.25, leeway: .milliseconds(50))
+            s.setEventHandler { [s] in
+                guard Self.ended(pid) else { return }
+                s.cancel()
+                handler()
+            }
+            source = s
         }
         source.resume()
     }

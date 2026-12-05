@@ -288,6 +288,8 @@ struct SettingsTests {
             _ = try Integrations.installClaude(settingsURL: f.env.integrationPaths.claudeSettings)
             m.refreshIntegrations()
             m.setKeepAwake(true)
+            m.setHosts([RemoteHost(name: "Build box", target: "dev@build.example.net"),
+                        RemoteHost(name: "Raspberry Pi", target: "pi@garden.local", port: 2222)])
             m.newSession(agent: .claude, cwd: f.dir.path)
             m.apply(.hook(HookEvent(agent: .claude, event: "UserPromptSubmit")), to: m.workspace.selected!)
             let suite = scratchSuite("corral-gallery")
@@ -305,6 +307,8 @@ struct SettingsTests {
             window.ignoresMouseEvents = true
             window.orderFrontRegardless()
             defer { window.orderOut(nil) }
+            // Tall enough for every page's last row.
+            window.setContentSize(NSSize(width: window.contentLayoutRect.width, height: 1500))
             for pane in SettingsPane.allCases {
                 w.show(pane, animated: false)
                 w.refreshTerminal()

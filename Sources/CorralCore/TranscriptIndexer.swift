@@ -10,7 +10,8 @@ enum TranscriptIndexer {
 
     /// `changed`: paths FSEvents reported. Transcripts among them are read alone; anything that
     /// may hide others (the root or a project folder itself) walks every project.
-    static func indexClaude(db: SQLiteDB, root: URL, changed: [String]? = nil, chunkSize: Int = 4 << 20) throws {
+    /// `host`: a host's copied conversations (`HostMirror`), marked as its.
+    static func indexClaude(db: SQLiteDB, root: URL, changed: [String]? = nil, chunkSize: Int = 4 << 20, host: String? = nil) throws {
         let fm = FileManager.default
         let files: [URL]
         if let changed, !changed.isEmpty, let only = claudeTranscripts(in: changed, root: root) {
@@ -22,7 +23,7 @@ enum TranscriptIndexer {
         for file in files where file.pathExtension == "jsonl" {
             let sid = file.deletingPathExtension().lastPathComponent
             try autoreleasepool {
-                try indexJSONL(db: db, file: file, key: "claude:\(sid)", chunkSize: chunkSize) { lines, state in
+                try indexJSONL(db: db, file: file, key: "claude:\(sid)", chunkSize: chunkSize, host: host) { lines, state in
                     try parseClaude(db: db, lines: lines, key: "claude:\(sid)", sessionId: sid, state: &state)
                 }
             }
@@ -134,14 +135,16 @@ enum TranscriptIndexer {
 
     // MARK: PI (~/.pi/agent/sessions/<cwd>/<ts>_<id>.jsonl)
 
-    static func indexPi(db: SQLiteDB, root: URL, chunkSize: Int = 4 << 20) throws {
+    /// `remoteRoot`: the host's folder these were copied from; the session is its file there.
+    static func indexPi(db: SQLiteDB, root: URL, chunkSize: Int = 4 << 20, host: String? = nil, remoteRoot: String? = nil) throws {
         let fm = FileManager.default
         guard let dirs = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
         for dir in dirs {
             guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
             for file in files where file.pathExtension == "jsonl" {
-                let key = "pi:\(file.path)"
-                try indexJSONL(db: db, file: file, key: key, chunkSize: chunkSize) { lines, state in
+                let path = remoteRoot.map { "\($0)/\(dir.lastPathComponent)/\(file.lastPathComponent)" } ?? file.path
+                let key = "pi:\(path)"
+                try indexJSONL(db: db, file: file, key: key, chunkSize: chunkSize, host: host) { lines, state in
                     try parsePi(db: db, lines: lines, key: key, state: &state)
                 }
             }
@@ -182,7 +185,7 @@ enum TranscriptIndexer {
     // MARK: Shared JSONL plumbing
 
     /// Reads new complete lines of `file` since the stored offset and hands them to `parse`.
-    static func indexJSONL(db: SQLiteDB, file: URL, key: String, chunkSize: Int,
+    static func indexJSONL(db: SQLiteDB, file: URL, key: String, chunkSize: Int, host: String? = nil,
                            parse: ([Data], inout ParseState) throws -> Void) throws {
         var st = stat()
         guard stat(file.path, &st) == 0 else { return }
@@ -205,7 +208,7 @@ enum TranscriptIndexer {
 
         var state = ParseState()
         let isAgent = key.hasPrefix("claude:") ? AgentKind.claude : .pi
-        let sessionId = key.hasPrefix("claude:") ? String(key.dropFirst("claude:".count)) : file.path
+        let sessionId = key.hasPrefix("claude:") ? String(key.dropFirst("claude:".count)) : String(key.dropFirst("pi:".count))
         var consumed: Int64 = 0
         try db.transaction {
             if rewritten || offset == 0 { try SearchIndex.deleteDocs(db: db, key: key) }
@@ -232,7 +235,7 @@ enum TranscriptIndexer {
             try SearchIndex.upsertSession(db: db, key: key, agent: isAgent, sessionId: sessionId, cwd: state.cwd,
                                           custom: state.custom, agentName: state.renamed, ai: state.ai,
                                           firstPrompt: state.firstPrompt,
-                                          created: state.created, updated: state.updated)
+                                          created: state.created, updated: state.updated, host: host)
             try db.cached("INSERT INTO sources(path, session_key, offset, inode) VALUES (?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET offset = excluded.offset, inode = excluded.inode")
                 .bind(file.path, key, offset + consumed, inode).run()
         }

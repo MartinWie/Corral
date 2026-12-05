@@ -4,10 +4,15 @@ import AppKit
 enum Presenter {
     /// Shows `alert` as a sheet on `window` (modal without a window); reports the button.
     static var alert: (NSAlert, NSWindow?, @escaping (NSApplication.ModalResponse) -> Void) -> Void = { alert, window, done in
+        let keys = AlertKeys(alert)
         if let window {
-            alert.beginSheetModal(for: window, completionHandler: done)
+            alert.beginSheetModal(for: window) { keys.stop(); done($0) }
+            keys.start()
         } else {
-            done(alert.runModal())
+            keys.start()
+            let r = alert.runModal()
+            keys.stop()
+            done(r)
         }
     }
 
@@ -38,5 +43,75 @@ enum Presenter {
             panel.isAccessoryViewDisclosed = true
         }
         openPanel(panel, window, done)
+    }
+}
+
+public extension NSAlert {
+    /// An alert with its title, text and buttons (the first is the default; none gives AppKit's OK).
+    convenience init(_ title: String, _ text: String = "", buttons: [String] = []) {
+        self.init()
+        messageText = title
+        informativeText = text
+        buttons.forEach { addButton(withTitle: $0) }
+    }
+}
+
+/// Arrow keys move an alert's default button (Return presses it) and Esc presses Cancel: on its own
+/// NSAlert moves only with Tab, and only under Full Keyboard Access.
+final class AlertKeys {
+    let alert: NSAlert
+    let cancel: NSButton?
+    private var monitor: Any?
+
+    init(_ alert: NSAlert) {
+        self.alert = alert
+        cancel = alert.buttons.first { $0.keyEquivalent == "\u{1b}" }
+    }
+
+    func start() {
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            guard let self, e.window === self.alert.window, !(e.window?.firstResponder is NSText),
+                  e.modifierFlags.intersection([.command, .option, .control]).isEmpty, self.handle(e.keyCode) else { return e }
+            return nil
+        }
+    }
+
+    func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+
+    /// Buttons as shown: top to bottom, left to right (side by side, AppKit puts the first on the right).
+    var order: [NSButton] {
+        alert.buttons.enumerated().sorted { a, b in
+            let fa = a.element.frame, fb = b.element.frame
+            if fa.midY != fb.midY { return fa.midY > fb.midY }
+            if fa.midX != fb.midX { return fa.midX < fb.midX }
+            return a.offset < b.offset
+        }.map(\.element)
+    }
+
+    var selected: NSButton? { alert.buttons.first { $0.keyEquivalent == "\r" } }
+
+    /// True when the key was taken.
+    func handle(_ key: UInt16) -> Bool {
+        switch key {
+        case 125, 124: move(1)  // down, right
+        case 126, 123: move(-1) // up, left
+        case 53:
+            guard let cancel else { return false }
+            cancel.performClick(nil)
+        default: return false
+        }
+        return true
+    }
+
+    private func move(_ step: Int) {
+        let order = order
+        guard order.count > 1 else { return }
+        let at = selected.flatMap { s in order.firstIndex { $0 === s } } ?? -step
+        let next = order[min(max(at + step, 0), order.count - 1)]
+        for b in alert.buttons { b.keyEquivalent = b === next ? "\r" : (b === cancel ? "\u{1b}" : "") }
+        if alert.window.firstResponder is NSButton { alert.window.makeFirstResponder(next) }
     }
 }

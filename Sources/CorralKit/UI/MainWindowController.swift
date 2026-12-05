@@ -126,7 +126,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
             case .integrations:
                 self.container.placeholder.showAgents(self.manager.installedAgents)
                 self.toolbarDelegate.showInstalledAgents()
-            case .settings, .reveal, .hosts:
+            case .hosts:
+                // Servers offer every agent; the picker's places and statuses follow.
+                self.toolbarDelegate.showInstalledAgents()
+                if self.launchPickerLoaded { self.launchPicker.refresh() }
+            case .settings, .reveal:
                 break
             case .panes(let id):
                 self.container.panesChanged(id)
@@ -317,12 +321,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     // MARK: SessionUI
 
     func confirm(title: String, message: String, button: String, completion: @escaping (Bool) -> Void) {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = message
-        alert.addButton(withTitle: button)
-        alert.addButton(withTitle: "Cancel")
+        let alert = NSAlert(title, message, buttons: [button, "Cancel"])
         Presenter.alert(alert, window) { completion($0 == .alertFirstButtonReturn) }
+    }
+
+    func choose(title: String, message: String, buttons: [String], completion: @escaping (Int?) -> Void) {
+        let alert = NSAlert(title, message)
+        for b in buttons { alert.addButton(withTitle: b) }
+        Presenter.alert(alert, window) { r in
+            let i = r.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            completion(i >= 0 && i < buttons.count ? i : nil)
+        }
     }
 
     func showSessionSearch() { searchPanel.present(over: window) }
@@ -378,10 +387,41 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
         sidebar.selectedFolder.map { .some($0) }
     }
 
-    @objc func newShell(_ sender: Any?) { manager.newSession(agent: .shell, folder: targetFolder) }
-    @objc func newClaude(_ sender: Any?) { manager.newSession(agent: .claude, folder: targetFolder) }
-    @objc func newOpenCode(_ sender: Any?) { manager.newSession(agent: .opencode, folder: targetFolder) }
-    @objc func newPi(_ sender: Any?) { manager.newSession(agent: .pi, folder: targetFolder) }
+    @objc func newShell(_ sender: Any?) { startNew(.shell) }
+    @objc func newClaude(_ sender: Any?) { startNew(.claude) }
+    @objc func newOpenCode(_ sender: Any?) { startNew(.opencode) }
+    @objc func newPi(_ sender: Any?) { startNew(.pi) }
+    @objc func newSessionPicker(_ sender: Any?) { showLaunchPicker(agent: nil) }
+
+    private var launchPickerLoaded = false
+    lazy var launchPicker: LaunchPickerController = {
+        launchPickerLoaded = true
+        let p = LaunchPickerController(manager: manager)
+        p.onChoose = { [weak self] o in
+            guard let self else { return }
+            self.manager.newSession(agent: o.agent, folder: self.targetFolder, host: .some(o.host))
+        }
+        return p
+    }()
+
+    func showLaunchPicker(agent: AgentKind?) { launchPicker.present(over: window, agent: agent) }
+
+    /// A new-session item: where its settings say (Settings › Shortcuts), asking when set to or when the
+    /// agent runs only on servers.
+    func startNew(_ agent: AgentKind) {
+        let d = manager.workspace.defaults(for: agent), servers = manager.workspace.settings.hosts
+        if d.askWhere == true, !servers.isEmpty { return showLaunchPicker(agent: agent) }
+        if let h = d.host, servers.contains(where: { $0.id == h }) {
+            manager.newSession(agent: agent, folder: targetFolder, host: .some(h))
+        } else if manager.installedAgents.contains(agent) || targetFolder?.flatMap({ manager.workspace.folders[$0]?.host }) != nil {
+            // This Mac, unless the folder it lands in belongs to a server.
+            manager.newSession(agent: agent, folder: targetFolder)
+        } else if !servers.isEmpty {
+            showLaunchPicker(agent: agent)
+        } else {
+            NSSound.beep()
+        }
+    }
 
     @objc func newInDirectory(_ sender: Any?) {
         let agents = AgentKind.allCases.filter(manager.installedAgents.contains)
@@ -645,7 +685,7 @@ final class ToolbarDelegate: NSObject, NSToolbarDelegate {
 
     /// New-session entries only for installed agents.
     func showInstalledAgents() {
-        let installed = owner?.manager.installedAgents ?? [.shell]
+        let installed = owner?.manager.offeredAgents ?? [.shell]
         for item in [newMenu, overflowMenu].compactMap({ $0 }).flatMap(\.items) {
             if let agent = AgentKind.startedBy(item.action) { item.isHidden = !installed.contains(agent) }
         }
@@ -697,6 +737,6 @@ extension MainWindowController: NSMenuItemValidation {
     /// Agents that aren't installed can't be started, also not through their (hidden) items' shortcuts.
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         guard let agent = AgentKind.startedBy(item.action) else { return true }
-        return manager.installedAgents.contains(agent)
+        return manager.offeredAgents.contains(agent)
     }
 }

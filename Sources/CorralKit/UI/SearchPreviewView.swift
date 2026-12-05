@@ -27,9 +27,15 @@ final class SearchPreviewView: NSView {
     /// The chosen action changed (the footer names it).
     var onSelect: (() -> Void)?
 
+    /// An agent to continue in, and where: a saved server, or nil for this Mac.
+    struct Continuation: Equatable {
+        var agent: AgentKind
+        var host: UUID?
+    }
+
     enum Action: Equatable {
         case open
-        case continueIn(AgentKind)
+        case continueIn(Continuation)
         case newTerminal
         case reveal
         case copyId
@@ -98,7 +104,7 @@ final class SearchPreviewView: NSView {
 
     /// Fills the view for `hit`; `detail` nil leaves the numbers the index has to count as "–" (it
     /// answers right after). `searched`: a query is typed (its matches are counted).
-    func show(_ hit: SearchHit, place: SearchPlace, detail: SearchDetail?, searched: Bool, continueIn: [AgentKind] = [],
+    func show(_ hit: SearchHit, place: SearchPlace, detail: SearchDetail?, searched: Bool, continueIn: [Continuation] = [],
               now: Date = Date()) {
         let r = Theme.ramp(.elevated)
         let sameHit = hitKey == hit.key
@@ -212,7 +218,10 @@ final class SearchPreviewView: NSView {
     /// The context line's facts, as (key, value): agent, directory, session id.
     static func factList(_ hit: SearchHit, detail: SearchDetail?, now: Date) -> [(String, String)] {
         var rows: [(String, String)] = [("Agent", hit.agent.displayName)]
-        if !hit.cwd.isEmpty { rows.append(("Directory", SearchHitCell.abbreviateHome(hit.cwd))) }
+        if let server = hit.server {
+            rows.append(("Server", server))
+            rows.append(("Directory", hit.cwd.isEmpty ? "~" : hit.cwd))
+        } else if !hit.cwd.isEmpty { rows.append(("Directory", SearchHitCell.abbreviateHome(hit.cwd))) }
         if !hit.sessionId.isEmpty { rows.append(("Session", hit.sessionId)) }
         return rows
     }
@@ -230,25 +239,38 @@ final class SearchPreviewView: NSView {
     }
 
     /// What can be done with the session, the usual first (↩ in the list does the same).
-    static func itemList(_ hit: SearchHit, place: SearchPlace, continueIn: [AgentKind]) -> [Item] {
-        let open: (String, String) = switch place {
+    /// A server's session says where each runs: on it, or on this Mac.
+    static func itemList(_ hit: SearchHit, place: SearchPlace, continueIn: [Continuation]) -> [Item] {
+        let there = hit.server.map { " on \($0)" } ?? ""
+        var open: (String, String) = switch place {
         case .open: ("Show session", "It's open in Corral")
-        case .closed: ("Reopen session", "Back from Closed, where it left off")
-        case .outside: ("Resume session", "Picks up the conversation in a new session")
+        case .closed: ("Reopen session\(there)", "Back from Closed, where it left off")
+        case .outside: ("Resume session\(there)", "Picks up the conversation in a new session")
+        }
+        if let server = hit.server, hit.hostId == nil, place != .open {
+            open = ("Continue on this Mac", "\(server) is gone: a new session here, told what this one was about")
         }
         var items = [Item(action: .open, title: open.0, detail: open.1, symbol: place == .outside ? "play.circle" : "arrow.up.forward.circle", key: nil)]
-        for (i, agent) in continueIn.enumerated() {
-            items.append(Item(action: .continueIn(agent), title: "Continue in \(agent.displayName)",
-                              detail: "A new session here, told what this one was about", symbol: "arrow.triangle.branch",
+        for (i, c) in continueIn.enumerated() {
+            let place = c.host == nil ? "this Mac" : hit.server ?? "its server"
+            items.append(Item(action: .continueIn(c), title: "Continue in \(c.agent.displayName)" + (hit.server == nil ? "" : " on \(place)"),
+                              detail: "A new session on \(place), told what this one was about", symbol: "arrow.triangle.branch",
                               key: i < 9 ? "⌘\(i + 1)" : nil))
         }
         var isDir: ObjCBool = false
-        if !hit.cwd.isEmpty, FileManager.default.fileExists(atPath: hit.cwd, isDirectory: &isDir), isDir.boolValue {
+        if let server = hit.server {
+            // Its directory is on the server: a terminal there, nothing to show in Finder.
+            if hit.hostId != nil {
+                items.append(Item(action: .newTerminal, title: "New terminal on \(server)", detail: hit.cwd.isEmpty ? "~" : hit.cwd,
+                                  symbol: "terminal", key: nil))
+            }
+        } else if !hit.cwd.isEmpty, FileManager.default.fileExists(atPath: hit.cwd, isDirectory: &isDir), isDir.boolValue {
             let dir = SearchHitCell.abbreviateHome(hit.cwd)
             items.append(Item(action: .newTerminal, title: "New terminal here", detail: dir, symbol: "terminal", key: nil))
             items.append(Item(action: .reveal, title: "Show in Finder", detail: dir, symbol: "folder", key: nil))
         }
-        if hit.agent != .shell, !hit.sessionId.isEmpty {
+        // Corral's own id isn't one the agent knows.
+        if hit.agent != .shell, !hit.sessionId.isEmpty, hit.corralSessionId == nil {
             items.append(Item(action: .copyId, title: "Copy session ID", detail: hit.sessionId, symbol: "doc.on.doc", key: nil))
         }
         return items

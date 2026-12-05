@@ -32,8 +32,6 @@ public enum ServerClient {
 /// Starts the session server when none answers: detached (own session, stdio on /dev/null), so it
 /// outlives the app; it quits by itself once it has nothing to do.
 public enum ServerLauncher {
-    // <spawn.h> flags Swift doesn't import.
-    private static let setsid = Spawn.setsid, cloexecDefault = Spawn.cloexecDefault
     private static let reapers = Mutex<[pid_t: ExitWatch]>([:])
 
     /// The instance of the server answering at `socket` (started now if none does); nil when none
@@ -41,22 +39,8 @@ public enum ServerLauncher {
     @discardableResult
     public static func ensureRunning(binary: String, socket: String, wait: TimeInterval = 3) -> String? {
         if UnixSocket.answers(socket) { return usable(socket) }
-        var attr = Spawn.attr()
-        posix_spawnattr_init(&attr)
-        defer { posix_spawnattr_destroy(&attr) }
-        posix_spawnattr_setflags(&attr, setsid | cloexecDefault)
-        var files = Spawn.files()
-        posix_spawn_file_actions_init(&files)
-        defer { posix_spawn_file_actions_destroy(&files) }
-        posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0)
-        posix_spawn_file_actions_addopen(&files, 1, "/dev/null", O_WRONLY, 0)
-        posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0)
-        let argv = [binary, "--socket", socket].map { strdup($0) } + [nil]
-        let envp = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
-        defer { (argv + envp).forEach { free($0) } }
-        var pid: pid_t = 0
-        Spawn.closeInherited(&files)
-        guard posix_spawn(&pid, binary, &files, &attr, argv, envp) == 0 else { return nil }
+        guard let pid = try? Spawn.run(binary, ["--socket", socket], env: ProcessInfo.processInfo.environment, newSession: true)
+        else { return nil }
         // Reaped if it ends while the app runs (no zombie); after the app quits launchd adopts it.
         // Stored under the lock it's armed in: an early exit can't clear it before it's there.
         reapers.withLock {

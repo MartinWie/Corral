@@ -4,7 +4,15 @@ import Foundation
 public enum ProcessInspector {
     #if os(Linux)
     public static func executablePath(pid: pid_t) -> String? {
-        try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\(pid)/exe")
+        guard let exe = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\(pid)/exe") else { return nil }
+        // Under an emulator (Rosetta, qemu-user) exe is the emulator: the program is its argv[0].
+        if Self.isEmulator(exe), let program = arguments(pid: pid).first, !program.isEmpty { return program }
+        return exe
+    }
+
+    static func isEmulator(_ path: String) -> Bool {
+        let leaf = (path as NSString).lastPathComponent
+        return leaf == "rosetta" || leaf.hasPrefix("qemu-")
     }
 
     public static func arguments(pid: pid_t) -> [String] {

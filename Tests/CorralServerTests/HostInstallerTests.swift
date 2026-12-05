@@ -15,6 +15,9 @@ struct HostInstallerTests {
         var environment: [String: String] {
             var e = ProcessInfo.processInfo.environment
             e["HOME"] = url.path
+            // The installer adds Claude hooks: never to this Mac's own config.
+            e["CLAUDE_CONFIG_DIR"] = nil
+            e["XDG_STATE_HOME"] = nil
             return e
         }
         var install: URL { url.appendingPathComponent(".local/share/corral") }
@@ -29,11 +32,6 @@ struct HostInstallerTests {
                          manifest: InstallManifest(build: build, version: "9.\(build)"))
     }
 
-    func eventually(_ timeout: TimeInterval = 10, _ condition: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(20)) }
-        return condition()
-    }
 
     @Test(.enabled(if: RemoteReadyTests.resources != nil)) func installsThenUpdatesUnderARunningServer() async throws {
         let home = try Home()
@@ -65,9 +63,15 @@ struct HostInstallerTests {
         // Updating while it runs: swapped in whole, nothing left over, the running server carries on.
         try await installer.install(payload(build: 8)).get()
         #expect(try await installer.probe().get().installed?.build == 8)
-        #expect(try fm.contentsOfDirectory(atPath: home.install.path).sorted() == ["bin", "share"])
+        #expect(try fm.contentsOfDirectory(atPath: home.install.path).sorted() == ["bin", "hooks", "share"])
         let list = await withCheckedContinuation { done in c.request(["t": "list"]) { done.resume(returning: $0) } }
         #expect(list?["t"] as? String == "list")
+
+        // Uninstall stops the install's server (its sessions go) and deletes the install; a Mac keeps the rest.
+        try await installer.uninstall().get()
+        #expect(!fm.fileExists(atPath: home.install.path))
+        #expect(await eventually { !UnixSocket.answers(socket) })
+        #expect(try await installer.probe().get().installed == nil)
     }
 
     @Test func aMissingFileIsNeverSent() async throws {

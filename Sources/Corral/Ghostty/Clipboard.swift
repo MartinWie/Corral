@@ -103,11 +103,7 @@ enum Clipboard {
         default: title = "Allow the terminal program to read the clipboard?"
         }
         DispatchQueue.main.async {
-            let alert = NSAlert()
-            alert.messageText = title
-            alert.informativeText = String(preview.prefix(600))
-            alert.addButton(withTitle: "Allow")
-            alert.addButton(withTitle: "Deny")
+            let alert = NSAlert(title, String(preview.prefix(600)), buttons: ["Allow", "Deny"])
             let finish: (Bool) -> Void = { ok in
                 guard let surface = view.surface else { return }
                 if ok {
@@ -150,11 +146,7 @@ enum Clipboard {
         guard let text = items.first(where: { $0.mime.hasPrefix("text/plain") }).map({ String(decoding: $0.data, as: UTF8.self) }) else { return }
         let window = view(userdata)?.window
         DispatchQueue.main.async {
-            let alert = NSAlert()
-            alert.messageText = "Allow the terminal program to set the clipboard?"
-            alert.informativeText = String(text.prefix(600))
-            alert.addButton(withTitle: "Allow")
-            alert.addButton(withTitle: "Deny")
+            let alert = NSAlert("Allow the terminal program to set the clipboard?", String(text.prefix(600)), buttons: ["Allow", "Deny"])
             if let window {
                 alert.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { apply() } }
             } else if alert.runModal() == .alertFirstButtonReturn {
@@ -201,11 +193,14 @@ enum Clipboard {
     }
 
     static func shellEscapePath(_ path: String) -> String {
-        var out = ""
-        for ch in path {
-            if " \\'\"()[]{}<>&;|*?$`!#~".contains(ch) { out.append("\\") }
-            out.append(ch)
+        var out = String.UnicodeScalarView()
+        for c in path.unicodeScalars {
+            // A control character (newline, ESC ending the paste) never reaches the terminal: an
+            // unescaped `?` matches it, so the path still names the file.
+            if c.value < 0x20 || c.value == 0x7f { out.append("?"); continue }
+            if " \\'\"()[]{}<>&;|*?$`!#~".unicodeScalars.contains(c) { out.append("\\") }
+            out.append(c)
         }
-        return out
+        return String(out)
     }
 }

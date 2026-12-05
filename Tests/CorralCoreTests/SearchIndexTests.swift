@@ -177,6 +177,21 @@ struct SearchIndexTests {
         #expect(try search(f, "flaky")[0].title == "Library flaky test")
     }
 
+    /// A session named like the query comes first (the newest of those on top), ahead of long transcripts
+    /// that mention every word somewhere.
+    @Test func titleMatchesComeFirst() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.dir) }
+        let chatty = UUID(), old = UUID(), named = UUID()
+        f.index.addScrollback(session: chatty, title: "Corral", cwd: "/r",
+                              text: String(repeating: "test pi 1.8 update pi test 1 ", count: 50), created: Date(), closed: Date())
+        f.index.addScrollback(session: old, title: "Test PI 1", cwd: "/r", text: "", created: Date(timeIntervalSinceNow: -7200),
+                              closed: Date(timeIntervalSinceNow: -3600))
+        f.index.addScrollback(session: named, title: "Test PI 1234", cwd: "/root", text: "", created: Date(), closed: Date())
+        let hits = try search(f, "test pi 1")
+        #expect(hits.map(\.corralSessionId) == [named, old, chatty])
+    }
+
     func agentNames(_ index: SearchIndex, _ keys: Set<String>) async -> [String: String]? {
         index.queue.sync {}
         return await withCheckedContinuation { c in index.agentNames(keys: keys) { c.resume(returning: $0) } }
@@ -199,6 +214,9 @@ struct SearchIndexTests {
         try h.close()
         await refresh(f, [.claude])
         #expect(await agentNames(f.index, ["claude:s1"]) == ["claude:s1": "HEIC thumbs"])
+        // More keys than SQLite takes variables in one statement.
+        let many = Set((0..<40_000).map { "claude:x\($0)" }).union(["claude:s1"])
+        #expect(await agentNames(f.index, many) == ["claude:s1": "HEIC thumbs"])
     }
 
     /// Indexes from before agent names gain the column, filled from the transcripts they already read.

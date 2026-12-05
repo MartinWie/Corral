@@ -3,6 +3,8 @@ import CorralKit
 import CorralCore
 import GhosttyKit
 
+// ssh asking for a host's password (`HostPasswords`): answer and exit.
+if let status = corralAskpass() { exit(status) }
 // `corral spawn|list|wait|…` (the binary behind ~/.local/bin/corral): ask the running app, print, exit.
 if let status = CorralCLI.main(Array(CommandLine.arguments.dropFirst())) { exit(status) }
 // Started from an agent's shell: its session variables must not reach the terminals.

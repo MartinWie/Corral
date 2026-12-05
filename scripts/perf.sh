@@ -54,7 +54,7 @@ if [[ "${1:-}" == "--app" ]]; then
                 # The Mac's state (load, display, GPU) moves these numbers for every build: the last
                 # release benched now tells a regression from a slow moment. The gate still fails.
                 # The appcast's newest entry: a zip left by an unpublished attempt is no release.
-                LAST_V=$(grep -o 'sparkle:shortVersionString>[^<]*' "$DIST/appcast.xml" 2>/dev/null | head -1 | cut -d'>' -f2 || true)
+                LAST_V=$(grep -o 'sparkle:shortVersionString>[^<]*' "$DIST/appcast.xml" 2>/dev/null | sed -n 1,1p | cut -d'>' -f2 || true)
                 LAST=$DIST/Corral-$LAST_V.zip
                 if [[ -n "$LAST_V" && -f "$LAST" ]]; then
                     REF=$(mktemp -d -t corral-ref)

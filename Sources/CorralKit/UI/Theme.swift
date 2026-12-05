@@ -420,7 +420,7 @@ enum KeyHint {
     }
 
     static func format(_ key: String, _ mods: NSEvent.ModifierFlags) -> String {
-        let s = modifierGlyphs(mods).joined()
+        let s = modifierGlyphs(mods).map { $0 == "fn" ? "fn " : $0 }.joined()
         return s + keyName(key)
     }
 
@@ -451,7 +451,8 @@ enum KeyHint {
 
     /// Modifier glyphs in menu order (⌃⌥⇧⌘), one per held modifier.
     static func modifierGlyphs(_ mods: NSEvent.ModifierFlags) -> [String] {
-        [(NSEvent.ModifierFlags.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘")]
+        // fn/🌐 first, as macOS's menus put it (Emoji & Symbols: fn E).
+        [(NSEvent.ModifierFlags.function, "fn"), (.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘")]
             .filter { mods.contains($0.0) }.map(\.1)
     }
 

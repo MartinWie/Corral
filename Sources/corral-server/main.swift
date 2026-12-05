@@ -5,7 +5,7 @@ import Foundation
 // corral-server [--socket PATH] [--idle-exit SECONDS]  (hooks: ServerWire.hookPath next to the socket)
 // Owns terminal sessions so they outlive the app (Settings › General, off by default). Started by the
 // app, detached from it; quits when it has had no session and no client for the idle time.
-// corral-server attach --session ID [--socket PATH] [--terminal [--cwd DIR]] [--spawn -- COMMAND]: a terminal pane's side of a
+// corral-server attach --session ID [--socket PATH] [--wait] [--terminal [--cwd DIR]] [--spawn -- COMMAND]: a terminal pane's side of a
 // session it owns (started first with --spawn).
 // corral-server stdio [--socket PATH]: stdin/stdout as a connection to the server (started if none
 // answers), for clients on another machine over SSH.
@@ -17,10 +17,33 @@ func option(_ name: String) -> String? {
     defer { args.removeSubrange(i...(i + 1)) }
     return args[i + 1]
 }
-let path = option("--socket") ?? CorralPaths.server.path
+let givenSocket = option("--socket")
+var path = givenSocket ?? CorralPaths.server.path
+#if os(Linux)
+// A server started by an older install still runs its sessions at the old path: keep using it until it ends.
+// Not with CORRAL_SUPPORT_DIR (a sandbox): the legacy path is the real home's.
+if givenSocket == nil, ProcessInfo.processInfo.environment["CORRAL_SUPPORT_DIR"] == nil, !UnixSocket.answers(path),
+   UnixSocket.answers(CorralPaths.legacyServer.path) { path = CorralPaths.legacyServer.path }
+#endif
 let resources = option("--resources")
 let executable = Bundle.main.executablePath.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath() }
+// corral-server hooks install|remove: Corral's status reporters for the agents on this machine (a host's;
+// the installer adds them once the user agreed, which leaves `hooks` beside bin/). Each connection adds
+// them again where an agent appeared since, while that file is there.
+if args.first == "hooks" {
+    do {
+        try Integrations.updateHost(remove: args.dropFirst().first == "remove")
+        exit(0)
+    } catch {
+        FileHandle.standardError.write(Data("corral-server: \(error.localizedDescription)\n".utf8))
+        exit(1)
+    }
+}
 if args.first == "stdio" {
+    if let install = executable?.deletingLastPathComponent().deletingLastPathComponent(),
+       FileManager.default.fileExists(atPath: install.appendingPathComponent("hooks").path) {
+        try? Integrations.updateHost(remove: false)
+    }
     exit(StdioBridge.run(socketPath: path, binary: executable?.path))
 }
 if args.first == "attach" {
@@ -37,7 +60,7 @@ if args.first == "attach" {
     let head = args[..<(args.firstIndex(of: "--spawn") ?? args.endIndex)]
     let cwd = head.firstIndex(of: "--cwd").flatMap { $0 + 1 < head.endIndex ? head[$0 + 1] : nil }
     exit(AttachClient.run(socketPath: path, session: session, spawn: spawn.flatMap { $0.isEmpty ? nil : $0 },
-                          terminal: head.contains("--terminal"), cwd: cwd))
+                          terminal: head.contains("--terminal"), cwd: cwd, wait: head.contains("--wait")))
 }
 let idle = option("--idle-exit").flatMap(TimeInterval.init) ?? 60
 signal(SIGHUP, SIG_IGN)

@@ -124,8 +124,11 @@ struct SessionRowModel: Equatable {
     /// Direct agent launch still waiting for the agent's first frame ("Starting…"); idle rows only.
     var launch: AgentLaunch.Kind?
 
+    /// `host`: the server it runs on and whether that's reachable; its path is there (home when empty).
     static func make(title: String, status s: LiveStatus, agent: AgentKind, cwd: String,
-                     launching: AgentLaunch.Kind? = nil) -> SessionRowModel {
+                     launching: AgentLaunch.Kind? = nil, host: (name: String, online: Bool)? = nil) -> SessionRowModel {
+        let path = host.map { h in "\(h.name) · " + (cwd.isEmpty ? "~" : cwd) + (h.online ? "" : " · offline") }
+            ?? RelativeTime.compactPath(cwd)
         let sub: String
         switch s.activity {
         case .needsInput: sub = s.detail ?? "Waiting for your input"
@@ -133,8 +136,8 @@ struct SessionRowModel: Equatable {
         case .done where s.unread: sub = "Done"
         case .error: sub = s.detail ?? "Error"
         case .exited: sub = "Exited"
-        case .idle: sub = launching?.rowSubtitle ?? RelativeTime.compactPath(cwd)
-        default: sub = RelativeTime.compactPath(cwd)
+        case .idle: sub = launching?.rowSubtitle ?? path
+        default: sub = path
         }
         return SessionRowModel(title: title, subtitle: sub, agent: agent, activity: s.activity, unread: s.unread,
                                since: showsTime(s.activity, unread: s.unread) ? s.since : nil,
@@ -384,16 +387,7 @@ final class SessionRowView: NSTableCellView, SidebarCell {
         applyAccessory(animated: false)
     }
 
-    /// `GlyphCache.agentSymbol` once per agent: it probes `NSImage(systemSymbolName:)`, which never runs in
-    /// configure paths (§5.11).
-    private static var agentSymbols: [AgentKind: String] = [:]
-
-    static func agentSymbol(_ agent: AgentKind) -> String {
-        if let hit = agentSymbols[agent] { return hit }
-        let s = GlyphCache.agentSymbol(agent)
-        agentSymbols[agent] = s
-        return s
-    }
+    static func agentSymbol(_ agent: AgentKind) -> String { GlyphCache.agentSymbol(agent) }
 
     private static var glyphWidths: [String: CGFloat] = [:]
 
@@ -821,6 +815,8 @@ struct CompactRowModel: Equatable {
     var style: Style
     /// Closed rows: re-rendered by the clock.
     var closedAt: Date?
+    /// Closed rows of a host's session: its server, before the time.
+    var server: String? = nil
 }
 
 /// [icon 14]─8─[title …………]……[trailing]  (closed rows: ↺ replaces the time on hover)
@@ -911,7 +907,8 @@ final class CompactRowView: NSTableCellView, SidebarCell {
 
     func refreshTime(now: Date) {
         guard let m = model, m.style == .closed, let at = m.closedAt else { return }
-        trailing.setIfChanged(RelativeTime.short(since: at, now: now))
+        let time = RelativeTime.short(since: at, now: now)
+        trailing.setIfChanged(m.server.map { "\($0) · \(time)" } ?? time)
     }
 
     func setHovered(_ h: Bool, animated: Bool) {

@@ -18,6 +18,7 @@ struct SidebarTests {
     func makeWindowed(height: CGFloat = 760) -> (Fixture, SidebarViewController, NSWindow) {
         let f = Fixture()
         let s = SidebarViewController(manager: f.manager)
+        s.mouseIsDown = { false }
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 280, height: height), styleMask: [.borderless],
                          backing: .buffered, defer: false)
         w.isReleasedWhenClosed = false
@@ -258,6 +259,68 @@ struct SidebarTests {
         #expect(s.outlineView(o, pasteboardWriterForItem: s.node(.session(a))) != nil)
         #expect(s.outlineView(o, pasteboardWriterForItem: s.node(.folder(folder))) != nil)
         #expect(s.outlineView(o, pasteboardWriterForItem: s.node(.closedHeader)) == nil)
+    }
+
+    /// With a server saved, the list groups by device (open and closed), and a drag never takes a session
+    /// to another device's group or folder.
+    @Test func devicesGroupTheList() {
+        let f = Fixture(start: true) { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
+        let s = SidebarViewController(manager: f.manager)
+        _ = s.view
+        defer { f.cleanup() }
+        let o = s.outline
+        let host = RemoteHost(name: "Box", target: "box")
+        f.manager.newSession(agent: .shell, cwd: f.dir.path, folder: .some(nil))
+        let mac = f.selected!
+        f.manager.setHosts([host])
+        f.manager.newSession(agent: .shell, cwd: "/srv", folder: .some(nil), host: host.id)
+        let remote = f.selected!
+        f.manager.newSession(agent: .claude, cwd: "/srv", folder: .some(nil), host: host.id)
+        let gone = f.selected!
+        f.manager.close(gone)
+        let boxFolder = f.manager.newFolder(name: "Srv", host: host.id)
+
+        #expect(s.roots.map(\.kind) == [.device(nil), .device(host.id), .closedHeader])
+        #expect(s.node(.device(nil)).children.map(\.kind) == [.session(mac)])
+        #expect(s.node(.device(host.id)).children.map(\.kind) == [.session(remote), .folder(boxFolder)])
+        #expect(s.node(.closedHeader).children.map(\.kind) == [.closedDevice(host.id)])
+        #expect(s.node(.closedDevice(host.id)).children.map(\.kind) == [.closed(gone)])
+        #expect(s.outlineView(o, isGroupItem: s.node(.device(nil))) && !s.outlineView(o, isGroupItem: s.node(.closedDevice(host.id))))
+        #expect(!s.outlineView(o, shouldSelectItem: s.node(.device(nil))))
+        #expect((s.outlineView(o, viewFor: nil, item: s.node(.device(host.id))) as? SectionHeaderView)?.title.stringValue == "BOX")
+
+        // Into its own device's folder, not this Mac's group.
+        let drag = FakeDrag(token: "s:\(remote.uuidString)")
+        #expect(s.outlineView(o, validateDrop: drag, proposedItem: s.node(.device(nil)), proposedChildIndex: 0) == [])
+        #expect(!s.outlineView(o, acceptDrop: drag, item: s.node(.device(nil)), childIndex: 0))
+        #expect(s.outlineView(o, validateDrop: drag, proposedItem: nil, proposedChildIndex: 1) == [])
+        #expect(s.outlineView(o, validateDrop: drag, proposedItem: s.node(.folder(boxFolder)), proposedChildIndex: -1) == .move)
+        #expect(s.outlineView(o, acceptDrop: drag, item: s.node(.folder(boxFolder)), childIndex: -1))
+        #expect(f.manager.workspace.parent(of: remote) == .some(boxFolder))
+        let local = FakeDrag(token: "s:\(mac.uuidString)")
+        #expect(s.outlineView(o, validateDrop: local, proposedItem: s.node(.folder(boxFolder)), proposedChildIndex: -1) == [])
+        // Back out to the top of its group: a group index maps into the shared tree.
+        #expect(s.outlineView(o, validateDrop: drag, proposedItem: s.node(.device(host.id)), proposedChildIndex: 0) == .move)
+        #expect(s.outlineView(o, acceptDrop: drag, item: s.node(.device(host.id)), childIndex: 0))
+        #expect(f.manager.workspace.tree.map(\.id) == [mac, remote, boxFolder])
+        #expect(s.node(.device(host.id)).children.map(\.kind) == [.session(remote), .folder(boxFolder)])
+
+        // Folding a device is kept; its sessions leave the numbered order.
+        s.toggle(s.node(.device(host.id)), animated: false)
+        #expect(f.manager.workspace.settings.collapsedDevices == [host.id.uuidString])
+        #expect(f.manager.workspace.visibleSessionsInOrder == [mac])
+        f.manager.setHosts([])
+        #expect(f.manager.workspace.settings.collapsedDevices.isEmpty)
+        // No server left: one list again (its folder now this Mac's).
+        #expect(s.roots.map(\.kind) == [.session(mac), .folder(boxFolder), .closedHeader])
+        // Its closed session stays in its group (the server's name kept), this Mac's own beside it.
+        f.manager.newSession(agent: .claude, cwd: f.dir.path, folder: .some(nil))
+        let ended = f.selected!
+        f.manager.close(ended)
+        #expect(s.node(.closedHeader).children.map(\.kind) == [.closedDevice(nil), .closedDevice(host.id)])
+        #expect(s.node(.closedDevice(host.id)).children.map(\.kind) == [.closed(gone)])
+        f.manager.forget(gone)
+        #expect(s.node(.closedHeader).children.map(\.kind) == [.closed(ended)])
     }
 
     @Test func folderDropsBesideAnotherFolder() {

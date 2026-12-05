@@ -9,7 +9,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 ARCH=${ARCH:-aarch64}
-IMAGE=${CORRAL_SWIFT_IMAGE:-swift:6.4-noble}
+# swift:6.4-noble (6.4.3) pinned per platform by manifest digest, so a retagged image can't change
+# what ships. Docker keeps one platform per tag; by digest both live side by side and nothing is
+# pulled unchecked. To move on: docker buildx imagetools inspect swift:<tag>
+SWIFT_AMD64=sha256:6257929ee2aa73b6a2dbfffb0518522964194fb9885455c131c4aaafcb805a17
+SWIFT_ARM64=sha256:6289c5303f8dfb894828fcdd004056201e2a4bc8643d17967ae17b95645f2537
 ZIG=vendor/zig-aarch64-macos-0.17.1/zig
 TEST=0
 for arg in "$@"; do
@@ -19,8 +23,8 @@ for arg in "$@"; do
     esac
 done
 case $ARCH in
-    aarch64) PLATFORM=linux/arm64 ;;
-    x86_64) PLATFORM=linux/amd64 ;;
+    aarch64) PLATFORM=linux/arm64 DIGEST=$SWIFT_ARM64 ;;
+    x86_64) PLATFORM=linux/amd64 DIGEST=$SWIFT_AMD64 ;;
     *) echo "unsupported ARCH $ARCH" >&2; exit 2 ;;
 esac
 
@@ -34,7 +38,9 @@ fi
 
 SCRATCH=.build-linux-$ARCH
 OUT=dist/linux-$ARCH
-run() { docker run --rm --platform "$PLATFORM" -v "$PWD":/src -w /src "$IMAGE" "$@"; }
+IMAGE=${CORRAL_SWIFT_IMAGE:-swift@$DIGEST}
+run() { docker run --rm --pull=never --platform "$PLATFORM" -v "$PWD":/src -w /src "$IMAGE" "$@"; }
+docker image inspect --platform "$PLATFORM" "$IMAGE" >/dev/null 2>&1 || docker pull -q --platform "$PLATFORM" "$IMAGE" >/dev/null
 log=$(mktemp)
 if ! run sh -c "swift build -c release --static-swift-stdlib --scratch-path $SCRATCH --product corral-server && \
                 swift build -c release --static-swift-stdlib --scratch-path $SCRATCH --product corral-hook" >"$log" 2>&1; then
@@ -52,7 +58,7 @@ if [[ $TEST == 1 ]]; then
     if ! run sh -c "apt-get -qq update >/dev/null && apt-get -qq install -y zsh >/dev/null 2>&1; \
                     swift build --build-tests --scratch-path $SCRATCH-test && \
                     swift test --skip-build --scratch-path $SCRATCH-test --filter CorralServerTests" >"$log" 2>&1; then
-        grep -E "recorded an issue|Test run with|error:" "$log" | head -40; echo "Linux tests failed (log: $log)" >&2; exit 1
+        grep -E "recorded an issue|Test run with|error:" "$log" | sed -n 1,40p; echo "Linux tests failed (log: $log)" >&2; exit 1
     fi
     grep -E "Test run with" "$log"
 fi

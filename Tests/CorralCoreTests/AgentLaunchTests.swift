@@ -378,4 +378,38 @@ struct AgentLaunchTests {
         let off = try h.run(mutate)
         #expect(off.out.contains("ZDOTDIR=unset GZ=unset RC=unset"))
     }
+
+    /// A prompt that breaks other shells' quoting (fish `\'`, csh newlines and `!`, backticks, `=`)
+    /// reaches the agent as one argument, typed at a prompt and on a host, in every shell installed here.
+    @Test func promptsSurviveEveryShell() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("corral-shells-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let evil = "x\\'; echo PWNED; echo \\'\n`echo hi` $HOME !! =1 \u{15}end"
+        let input = "printf %s " + shellQuote(evil)
+        #expect(shellQuote("=1") == "'=1'")
+        func run(_ shell: String, _ args: [String], env: [String: String]) throws -> String {
+            let p = Process(), out = Pipe()
+            p.executableURL = URL(fileURLWithPath: shell)
+            p.arguments = args
+            p.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin", "ZDOTDIR": home.path].merging(env) { $1 }
+            p.standardInput = FileHandle.nullDevice
+            p.standardOutput = out
+            p.standardError = FileHandle.nullDevice
+            try p.run()
+            p.waitUntilExit()
+            return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        }
+        let shells = ["/bin/bash", "/bin/zsh", "/bin/dash", "/bin/sh", "/bin/tcsh", "/bin/csh",
+                      "/opt/homebrew/bin/fish", "/usr/local/bin/fish"].filter { FileManager.default.isExecutableFile(atPath: $0) }
+        #expect(shells.count >= 3)
+        for shell in shells {
+            let typed = AgentLaunch.typedLine(shell: shell)
+            let flags = ["csh", "tcsh"].contains(shell.pathLeaf) ? ["-f", "-c", typed] : ["-c", typed]
+            #expect(try run(shell, flags, env: [AgentLaunch.inputVariable: input]) == evil, "typed in \(shell)")
+            let remote = try run("/bin/sh", ["-c", AgentLaunch.remoteCommand(input: input)], env: ["SHELL": shell])
+            #expect(remote.hasPrefix(evil) && !remote.contains("PWNED\n"), "on a host with \(shell): \(remote)")
+        }
+    }
 }
+

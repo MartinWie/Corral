@@ -53,9 +53,13 @@ public enum CorralCLI {
     public static let usage = """
     corral: start and steer sessions in the Corral app
 
-      corral spawn [--agent claude|opencode|pi] [--model easy|medium|high|NAME] [--cwd DIR]
+      corral spawn [--agent claude|opencode|pi] [--model easy|medium|high|NAME] [--host NAME] [--cwd DIR]
                    [--name NAME] [--folder PATH] [--focus] [--trust] [--wait [--done]] [PROMPT | --prompt-file FILE|-] [-- AGENT ARGS]
-      corral list [--mine]                 open sessions (--mine: the ones this session started)
+                                           --host: on that server (Settings › Servers), --cwd is a path there
+                                           (default: its home; a folder that runs on a server picks it too)
+      corral list [--mine] [--host NAME]   open sessions (--mine: the ones this session started)
+      corral hosts                         servers, their state and open sessions
+      corral hosts retry NAME | restart NAME   connect now | restart its server (its sessions restart, agents resume)
       corral status ID                     state, and the request or result that goes with it
       corral wait [ID…] [--timeout S] [--done]   until a session needs permission or input, is done, failed
                                            or gone (--done: only when it is finished, failed or gone)
@@ -125,7 +129,20 @@ public enum CorralCLI {
         case "spawn":
             request["agent"] = values["agent"] ?? "claude"
             if let model = values["model"] { request["model"] = model }
-            request["cwd"] = values["cwd"].map { absolute($0, cwd: cwd) } ?? cwd
+            if let host = values["host"] {
+                // A path on the host: only an absolute one or one from its home means anything there.
+                request["host"] = host
+                if let dir = values["cwd"] {
+                    guard dir.hasPrefix("/") || dir == "~" || dir.hasPrefix("~/") else {
+                        throw UsageError("With --host, --cwd is a path on that server: /srv/app or ~/app")
+                    }
+                    request["cwd"] = dir
+                }
+            } else {
+                request["cwd"] = values["cwd"].map { absolute($0, cwd: cwd) } ?? cwd
+                // Only where corral ran: a folder that runs on a server starts in its home there instead.
+                if values["cwd"] == nil { request["cwdDefault"] = true }
+            }
             if let name = values["name"] { request["name"] = name }
             if let folder = values["folder"] { request["folder"] = folder }
             if flags.contains("focus") { request["focus"] = true }
@@ -144,8 +161,17 @@ public enum CorralCLI {
             guard call.thenWait || !flags.contains("done") else { throw UsageError("--done goes with --wait") }
             call.final = flags.contains("done")
         case "list":
-            guard positional.isEmpty else { throw UsageError("corral list [--mine]") }
+            guard positional.isEmpty else { throw UsageError("corral list [--mine] [--host NAME]") }
             if flags.contains("mine") { request["mine"] = true }
+            if let host = values["host"] { request["host"] = host }
+        case "hosts":
+            switch (positional.first, positional.count) {
+            case (nil, _): break
+            case ("retry", 2), ("restart", 2):
+                request["action"] = positional[0]
+                request["host"] = positional[1]
+            default: throw UsageError("corral hosts [retry NAME | restart NAME]")
+            }
         case "status", "approve", "deny", "close":
             request["id"] = try oneId()
         case "wait":
@@ -220,8 +246,9 @@ public enum CorralCLI {
 
     private static func options(_ command: String) -> (values: Set<String>, switches: Set<String>) {
         switch command {
-        case "spawn": return (["agent", "model", "cwd", "name", "folder", "prompt-file"], ["focus", "trust", "wait", "done"])
-        case "list", "events": return ([], ["mine"])
+        case "spawn": return (["agent", "model", "host", "cwd", "name", "folder", "prompt-file"], ["focus", "trust", "wait", "done"])
+        case "list": return (["host"], ["mine"])
+        case "events": return ([], ["mine"])
         case "wait": return (["timeout"], ["done"])
         case "report": return ([], ["fail"])
         case "send": return ([], ["raw"])
@@ -244,6 +271,20 @@ public enum CorralCLI {
             .joined(separator: "  ")
         if let detail = s["detail"] as? String, !detail.isEmpty { text += ": \(detail)" }
         if let folder = s["folder"] as? String { text += "  [\(folder)]" }
+        if let host = s["host"] as? String { text += "  @\(host)" }
+        return text
+    }
+
+    /// "box  connected  Linux  3 sessions  update available"
+    public static func hostLine(_ h: [String: Any]) -> String {
+        let n = h["sessions"] as? Int ?? 0
+        var parts = [h["name"] as? String ?? "?", h["state"] as? String ?? "?"]
+        if let os = h["os"] as? String { parts.append(os) }
+        parts.append(n == 1 ? "1 session" : "\(n) sessions")
+        if h["awaitsRestart"] as? Bool == true { parts.append("updated, restart to switch over") }
+        else if h["behind"] as? Bool == true { parts.append("update available") }
+        var text = parts.joined(separator: "  ")
+        if let detail = h["detail"] as? String, !detail.isEmpty { text += ": \(detail)" }
         return text
     }
 
@@ -257,6 +298,9 @@ public enum CorralCLI {
             out.append("\(f["path"] as? String ?? "?")  (\(n) session\(n == 1 ? "" : "s")\(f["expanded"] as? Bool == false ? ", collapsed" : ""))")
         }
         if (answer["folders"] as? [[String: Any]])?.isEmpty == true { out.append("No folders.") }
+        if let hosts = answer["hosts"] as? [[String: Any]] {
+            out += hosts.isEmpty ? ["No servers. Add one in Corral › Settings › Servers."] : hosts.map(hostLine)
+        }
         if let s = answer["session"] as? [String: Any] {
             out.append(line(s))
             if let model = s["model"] as? String { out.append("model: \(model)") }

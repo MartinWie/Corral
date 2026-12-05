@@ -109,6 +109,51 @@ public enum Integrations {
         public var errorDescription: String? { message }
     }
 
+    /// A host's Claude settings (`corral-server hooks`): CLAUDE_CONFIG_DIR or ~/.claude, nil while Claude
+    /// hasn't run there (no folder).
+    public static func hostClaudeSettings(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
+        let home = hostHome(environment)
+        let dir = environment["CLAUDE_CONFIG_DIR"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
+            ?? home.appendingPathComponent(".claude")
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { return nil }
+        return dir.appendingPathComponent("settings.json")
+    }
+
+    /// HOME first: macOS's homeDirectoryForCurrentUser ignores it (tests set it).
+    static func hostHome(_ environment: [String: String]) -> URL {
+        environment["HOME"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil } ?? FileManager.default.homeDirectoryForCurrentUser
+    }
+
+    /// On a host (`corral-server hooks`): Corral's reporters for each agent that has run there (its config
+    /// folder exists under HOME), added or removed. A plugin already as Corral's is left untouched.
+    public static func updateHost(remove: Bool, environment: [String: String] = ProcessInfo.processInfo.environment) throws {
+        let fm = FileManager.default
+        let home = hostHome(environment)
+        var failure: Error?
+        func attempt(_ body: () throws -> Void) { do { try body() } catch { failure = failure ?? error } }
+        if let settings = hostClaudeSettings(environment: environment) {
+            attempt { _ = remove ? try uninstallClaude(settingsURL: settings) : try installClaude(settingsURL: settings) }
+        }
+        func plugin(_ dir: URL, _ name: String, _ text: String) {
+            let file = dir.appendingPathComponent(name)
+            if remove { return attempt { try removeOwnFile(file) } }
+            if (try? String(contentsOf: file, encoding: .utf8)) == text { return }
+            attempt {
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                try writePrivately(Data(text.utf8), to: file, mode: 0o644)
+            }
+        }
+        let pi = home.appendingPathComponent(".pi/agent")
+        if fm.fileExists(atPath: pi.path) { plugin(pi.appendingPathComponent("extensions"), "corral.ts", piExtension) }
+        let oc = home.appendingPathComponent(".config/opencode")
+        if fm.fileExists(atPath: oc.path) {
+            let dir = ["plugins", "plugin"].map { oc.appendingPathComponent($0) }.first { fm.fileExists(atPath: $0.path) }
+            plugin(dir ?? oc.appendingPathComponent("plugins"), "corral.js", opencodePlugin)
+        }
+        if let failure { throw failure }
+    }
+
     /// Merges Corral's hooks into Claude's settings.json (backup kept next to it). Idempotent.
     /// Refuses rather than guesses: unreadable files and unexpected shapes throw and leave the file alone.
     /// Symlinks are followed (dotfile setups) and the original permissions are kept.
@@ -147,18 +192,55 @@ public enum Integrations {
             }
             let perms = (try? fm.attributesOfItem(atPath: target.path)[.posixPermissions]) as? NSNumber
             var backup: URL?
-            if let original {
+            // One backup per content: hooks re-added on every host connection don't pile them up.
+            if let original, let same = sameBackup(of: target, original) {
+                backup = same
+            } else if let original {
                 let b = target.deletingLastPathComponent()
                     .appendingPathComponent("\(target.lastPathComponent).corral-backup-\(Int(Date().timeIntervalSince1970))")
-                try original.write(to: b)
-                if let perms { try fm.setAttributes([.posixPermissions: perms], ofItemAtPath: b.path) }
+                try writePrivately(original, to: b, mode: mode_t(perms?.uint16Value ?? 0o600))
                 backup = b
             }
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try out.write(to: target, options: .atomic)
-            if let perms { try fm.setAttributes([.posixPermissions: perms], ofItemAtPath: target.path) }
+            try writePrivately(out, to: target, mode: mode_t(perms?.uint16Value ?? 0o600))
             return backup
         }
+    }
+
+    /// Replaces `url` through a temp file that has `mode` from creation on: settings.json may hold tokens
+    /// in "env", and a file chmod-ed after writing can be opened by others in between.
+    static func writePrivately(_ data: Data, to url: URL, mode: mode_t) throws {
+        let tmp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).corral-\(getpid())-\(UInt32.random(in: 0...UInt32.max))")
+        let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode & 0o7777)
+        guard fd >= 0 else { throw InstallError(message: "\(tmp.path): \(String(cString: strerror(errno)))") }
+        var ok = fchmod(fd, mode & 0o7777) == 0
+        ok = ok && data.withUnsafeBytes { buf in
+            var off = 0
+            while off < buf.count {
+                let n = write(fd, buf.baseAddress! + off, buf.count - off)
+                if n < 0, errno == EINTR { continue }
+                guard n > 0 else { return false }
+                off += n
+            }
+            return true
+        }
+        let err = errno
+        close(fd)
+        guard ok, rename(tmp.path, url.path) == 0 else {
+            let e = ok ? errno : err
+            unlink(tmp.path)
+            throw InstallError(message: "\(url.path): \(String(cString: strerror(e)))")
+        }
+    }
+
+    /// An existing backup of `target` holding exactly `data`.
+    static func sameBackup(of target: URL, _ data: Data) -> URL? {
+        let dir = target.deletingLastPathComponent()
+        let prefix = "\(target.lastPathComponent).corral-backup-"
+        return (try? FileManager.default.contentsOfDirectory(atPath: dir.path))?
+            .filter { $0.hasPrefix(prefix) }.sorted().reversed()
+            .map { dir.appendingPathComponent($0) }
+            .first { (try? Data(contentsOf: $0)) == data }
     }
 
     /// nil when the file doesn't exist; throws for any other read problem.

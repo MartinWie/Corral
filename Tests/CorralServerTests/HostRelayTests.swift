@@ -9,11 +9,6 @@ import Testing
 struct HostRelayTests {
     func tempPath(_ ext: String) -> String { NSTemporaryDirectory() + "chr-\(UInt32.random(in: 0...UInt32.max)).\(ext)" }
 
-    func eventually(_ timeout: TimeInterval = 10, _ condition: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(20)) }
-        return condition()
-    }
 
     func ask(_ c: HostConnection, _ m: [String: Any]) async -> [String: Any]? {
         await withCheckedContinuation { done in c.request(m) { done.resume(returning: $0) } }

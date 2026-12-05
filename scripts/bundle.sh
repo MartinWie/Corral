@@ -31,7 +31,7 @@ fi
 # "Developer ID Application: Name (TEAMID)" is read from the keychain, never written here;
 # CORRAL_RELEASE_IDENTITY picks one when several exist.
 IDENTITIES=$(security find-identity -v -p codesigning 2>/dev/null || true)
-DEVELOPER_ID="${CORRAL_RELEASE_IDENTITY:-$(sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' <<<"$IDENTITIES" | head -1)}"
+DEVELOPER_ID="${CORRAL_RELEASE_IDENTITY:-$(sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' <<<"$IDENTITIES" | sed -n 1,1p)}"
 [[ -n "$DEVELOPER_ID" && "$IDENTITIES" == *"\"$DEVELOPER_ID\""* ]] || DEVELOPER_ID=""
 source scripts/signing-keychain.sh
 # Hardened runtime with a Developer ID (notarization needs it, and library validation then accepts
@@ -64,7 +64,7 @@ LOG=$(mktemp -t corral-bundle)
 if ! swift build -c release --manifest-cache none --product Corral >"$LOG" 2>&1 \
    || ! swift build -c release --manifest-cache none --product corral-hook >>"$LOG" 2>&1 \
    || ! swift build -c release --manifest-cache none --product corral-server >>"$LOG" 2>&1; then
-    grep -E 'error:' "$LOG" | head -20 >&2
+    grep -E 'error:' "$LOG" | sed -n 1,20p >&2
     echo "build failed, full log: $LOG" >&2
     exit 1
 fi
@@ -129,23 +129,23 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>SUEnableAutomaticChecks</key><true/>
     <!-- Every update asks first: no silent installs, and no option to turn them on. -->
     <key>SUAllowsAutomaticUpdates</key><false/>
+    <key>SURequireSignedFeed</key><true/>
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>
     <!-- Privacy prompts for programs running in Corral's terminals (macOS attributes them to Corral). -->
     <key>NSDesktopFolderUsageDescription</key><string>A program running within Corral would like to access files in your Desktop folder.</string>
     <key>NSDocumentsFolderUsageDescription</key><string>A program running within Corral would like to access files in your Documents folder.</string>
     <key>NSDownloadsFolderUsageDescription</key><string>A program running within Corral would like to access files in your Downloads folder.</string>
     <key>NSRemovableVolumesUsageDescription</key><string>A program running within Corral would like to access files on a removable volume.</string>
     <key>NSNetworkVolumesUsageDescription</key><string>A program running within Corral would like to access files on a network volume.</string>
+    <key>NSAppleMusicUsageDescription</key><string>A program running within Corral would like to access your music library.</string>
     <key>NSAppleEventsUsageDescription</key><string>A program running within Corral would like to use AppleScript.</string>
     <key>NSAudioCaptureUsageDescription</key><string>A program running within Corral would like to access your system's audio.</string>
     <key>NSBluetoothAlwaysUsageDescription</key><string>A program running within Corral would like to use Bluetooth.</string>
-    <key>NSCalendarsUsageDescription</key><string>A program running within Corral would like to access your Calendar.</string>
     <key>NSCameraUsageDescription</key><string>A program running within Corral would like to use the camera.</string>
-    <key>NSContactsUsageDescription</key><string>A program running within Corral would like to access your Contacts.</string>
     <key>NSLocalNetworkUsageDescription</key><string>A program running within Corral would like to access the local network.</string>
     <key>NSLocationUsageDescription</key><string>A program running within Corral would like to access your location information.</string>
     <key>NSMicrophoneUsageDescription</key><string>A program running within Corral would like to use your microphone.</string>
     <key>NSMotionUsageDescription</key><string>A program running within Corral would like to access motion data.</string>
-    <key>NSPhotoLibraryUsageDescription</key><string>A program running within Corral would like to access your Photo Library.</string>
     <key>NSRemindersUsageDescription</key><string>A program running within Corral would like to access your reminders.</string>
     <key>NSSpeechRecognitionUsageDescription</key><string>A program running within Corral would like to use speech recognition.</string>
     <key>NSSystemAdministrationUsageDescription</key><string>A program running within Corral requires elevated privileges.</string>

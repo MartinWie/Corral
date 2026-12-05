@@ -55,6 +55,8 @@ final class BenchRunner {
     var tabCheck: Bool
     /// Sessions in the session server, when bundled (CORRAL_BENCH_SERVER=0 skips it).
     var serverCheck: Bool
+    /// A server's conversations copied here (CORRAL_BENCH_COPY=0 skips it).
+    var copyCheck: Bool
     private(set) var metrics: [Metric] = []
     private var readyWaiters: [UUID: () -> Void] = [:]
     private var commandWaiters: [UUID: () -> Void] = [:]
@@ -72,6 +74,7 @@ final class BenchRunner {
         agentLaunchCheck = e["CORRAL_BENCH_AGENT"] != "0"
         tabCheck = e["CORRAL_BENCH_TAB"] != "0"
         serverCheck = e["CORRAL_BENCH_SERVER"] != "0"
+        copyCheck = e["CORRAL_BENCH_COPY"] != "0"
         manager.onTerminalAction = { [weak self] id, action in self?.observe(id, action) }
         manager.onHook = { [weak self] msg in
             guard msg.event.event == AgentLaunch.exitEvent else { return }
@@ -166,6 +169,7 @@ final class BenchRunner {
             // Before the server pass: its sessions' churn adds ~25 MB here, which the last release lacks.
             self.record("memory_after_close", "MB", [Self.footprintMB()])
             self.measureServerMode {
+              self.measureConversationCopy {
                 self.write()
                 // Throwaway state only: never touch a real state directory.
                 if self.manager.env.store.url.path.hasPrefix(Self.benchDirectory.path) {
@@ -173,8 +177,115 @@ final class BenchRunner {
                     try? FileManager.default.removeItem(at: Self.benchDirectory)
                 }
                 completion()
+              }
             }
         }
+    }
+
+    /// A server's conversations copied to this Mac (`HostMirrorSync`): a host through `via` running the
+    /// bundled server in a home of its own with `copyFiles` transcripts. The first pass (throughput, and
+    /// requests on the same link meanwhile, which is what typing in its sessions shares), the Closed rows
+    /// it adds, a pass with nothing new, one with a little appended, a search over the copies, memory kept.
+    func measureConversationCopy(done: @escaping () -> Void) {
+        guard copyCheck, let binary = manager.env.serverBinary else { return done() }
+        let home = Self.benchDirectory.appendingPathComponent("copy-home")
+        let socket = Self.benchDirectory.appendingPathComponent("copy.sock").path
+        let files = Self.writeConversations(home: home, count: copyFiles)
+        let host = RemoteHost(name: "bench", target: "bench",
+                              via: "exec env -i HOME=\(shellQuote(home.path)) PATH=/usr/bin:/bin \(shellQuote(binary)) stdio --socket \(shellQuote(socket))")
+        let mirrors = manager.mirrors
+        let memory0 = Self.footprintMB()
+        let quiet = manager.foundQuiet
+        manager.foundQuiet = 0
+        var passes: [(bytes: Int64, seconds: TimeInterval)] = []
+        mirrors.onPass = { _, bytes, seconds in passes.append((bytes, seconds)) }
+        manager.hosts.connects = true
+        manager.setHosts(manager.workspace.settings.hosts + [host])
+        var during: [Double] = []
+        // Requests on the link while the copy runs, as a session's keys would share it.
+        func probe() {
+            guard passes.isEmpty else { return }
+            let t0 = Self.now()
+            manager.hosts.request(host.id, ["t": "list"]) { reply in
+                if reply != nil, passes.isEmpty, mirrors.busy { during.append(Self.ms(since: t0)) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { probe() }
+            }
+        }
+        func waitPass(_ count: Int, _ deadline: Date, _ then: @escaping () -> Void) {
+            if passes.count >= count || Date() > deadline { return then() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { waitPass(count, deadline, then) }
+        }
+        func end() {
+            mirrors.onPass = nil
+            self.manager.foundQuiet = quiet
+            self.manager.setHosts(self.manager.workspace.settings.hosts.filter { $0.id != host.id })
+            // Disconnected first: a connection would start the server again.
+            _ = ServerClient.request(["t": "quit"], path: socket)
+            done()
+        }
+        func connected() -> Bool { if case .connected = manager.hosts.state(host.id) { true } else { false } }
+        func whenConnected(_ deadline: Date, _ then: @escaping () -> Void) {
+            if connected() || Date() > deadline { return then() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { whenConnected(deadline, then) }
+        }
+        whenConnected(Date() + 20) {
+            guard connected() else { self.record("mirror_found_closed", "bool", [0]); return end() }
+            probe()
+            waitPass(1, Date() + 120) {
+                guard let first = passes.first else { self.record("mirror_found_closed", "bool", [0]); return end() }
+                self.record("mirror_first_pass", "ms", [first.seconds * 1000])
+                self.record("mirror_copy_rate", "MB/s", [Double(first.bytes) / 1e6 / max(first.seconds, 0.001)])
+                self.record("host_request_during_copy", "ms", during.isEmpty ? [-1] : during)
+                let found = self.manager.workspace.closedSessions.filter { $0.host == host.id }.count
+                self.record("mirror_found_closed", "bool", [found == files.count ? 1 : 0])
+                mirrors.sync(host.id)
+                waitPass(2, Date() + 30) {
+                    self.record("mirror_noop_pass", "ms", [passes.count > 1 ? passes[1].seconds * 1000 : -1])
+                    for url in files.prefix(5) {
+                        if let h = try? FileHandle(forWritingTo: url) {
+                            _ = try? h.seekToEnd()
+                            try? h.write(contentsOf: Data(Self.conversationLine(9999).utf8))
+                            try? h.close()
+                        }
+                    }
+                    mirrors.sync(host.id)
+                    waitPass(3, Date() + 30) {
+                        self.record("mirror_delta_pass", "ms", [passes.count > 2 ? passes[2].seconds * 1000 : -1])
+                        let t0 = Self.now()
+                        self.manager.index.search("zebrafish") { hits in
+                            self.record("mirror_search", "ms", [Self.ms(since: t0)])
+                            self.record("mirror_search_hits", "count", [Double(hits.count)])
+                            self.record("mirror_memory_delta", "MB", [Self.footprintMB() - memory0])
+                            end()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Conversations in the bench server's home: Claude's and PI's, ~50 KB each, a year old.
+    var copyFiles: Int { Int(ProcessInfo.processInfo.environment["CORRAL_BENCH_COPY_FILES"] ?? "") ?? 250 }
+
+    static func writeConversations(home: URL, count: Int) -> [URL] {
+        var out: [URL] = []
+        let body = (0..<120).map { conversationLine($0) }.joined()
+        for i in 0..<count {
+            let pi = i % 5 == 0
+            let dir = home.appendingPathComponent(pi ? ".pi/agent/sessions/--srv--" : ".claude/projects/-srv-p\(i % 10)")
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent(pi ? "2025-12-01T10-00-00-000Z_\(i).jsonl" : "\(UUID().uuidString.lowercased()).jsonl")
+            let head = pi ? #"{"type":"session","cwd":"/srv","timestamp":"2025-12-01T10:00:00.000Z"}"# + "\n" : ""
+            try? Data((head + body).utf8).write(to: url)
+            out.append(url)
+        }
+        return out
+    }
+
+    static func conversationLine(_ n: Int) -> String {
+        let words = "the walrus checks zebrafish counts in the reef survey and the deploy log for build \(n) "
+        let text = String(repeating: words, count: 4)
+        return #"{"type":"user","cwd":"/srv","timestamp":"2025-12-01T10:00:00.000Z","message":{"role":"user","content":"\#(text)"}}"# + "\n"
     }
 
     private func record(_ name: String, _ unit: String, _ samples: [Double]) {
@@ -236,7 +347,7 @@ final class BenchRunner {
                         // Restart started another server: the bench's own (its socket is in the bench
                         // folder), never the user's.
                         let now = pid_t(self.manager.env.serverRequest(socket, ["t": "hello"])?["pid"] as? Int ?? 0)
-                        ids.forEach(self.manager.close)
+                        ids.forEach { self.manager.close($0) }
                         self.manager.setKeepSessionsRunning(false)
                         for p in Set([pid, now]) where p > 0 { kill(p, SIGTERM) }
                         done()

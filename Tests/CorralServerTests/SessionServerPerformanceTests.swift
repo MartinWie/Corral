@@ -106,6 +106,33 @@ struct SessionServerPerformanceTests {
         budget("server keystroke round trip p95 ms", p(trips, 0.95), below: 5)
     }
 
+    /// Keys typed in one session while another on the same client prints as fast as it can: a host's
+    /// sessions share one connection, so the flood must not hold the echo back.
+    /// One queue serves every session: with read caps per wakeup, more floods must not starve typing.
+    @Test(arguments: [1, 4]) func echoUnderLoad(floods: Int) throws {
+        let s = try server()
+        defer { s.stop() }
+        let c = try TestClient(path: s.path)
+        let flooding = try (0..<floods).map { _ in try spawn(c) }
+        let cat = try spawn(c, "/bin/cat", [])
+        for id in flooding + [cat] { _ = c.waitReply(c.request(["t": "attach", "session": id.uuidString])) }
+        for flood in flooding {
+            c.send(ServerWire.input(session: flood, bytes: Data("head -c 200000000 /dev/zero | tr '\\0' 'y'\n".utf8)))
+        }
+        Thread.sleep(forTimeInterval: 0.3)
+        var trips: [Double] = []
+        for i in 0..<30 {
+            let marker = "e\(i)q"
+            let t0 = Date()
+            c.send(ServerWire.input(session: cat, bytes: Data(marker.utf8)))
+            #expect(c.until(timeout: 5) { _ in c.output(cat).contains(marker) })
+            trips.append(Date().timeIntervalSince(t0) * 1000)
+        }
+        for flood in flooding { c.send(ServerWire.input(session: flood, bytes: Data([3]))) }
+        budget("server echo under load p50 ms (\(floods) other session(s) flooding the same client)", p(trips, 0.5), below: 20)
+        budget("server echo under load p95 ms (\(floods) flooding)", p(trips, 0.95), below: 60)
+    }
+
     /// A program printing as fast as it can, through the server's terminal state to an attached client.
     @Test func outputThroughput() throws {
         let s = try server()

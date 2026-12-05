@@ -45,6 +45,8 @@ corral spawn --model easy --name "Check the logs" "Why did the nightly import fa
 corral wait        # returns when a session you started needs permission, asks something or is done
 corral approve ID  # or: deny, send, output, list, status, close
 corral folder move "Nightly/Checks" ID   # group sessions in sidebar folders, collapse what you don't need to see
+corral spawn --host box --cwd /srv/app "Run the migrations"   # on a server from Settings › Servers
+corral hosts       # servers, their state and sessions (retry NAME, restart NAME)
 corral events --json   # every state change as a line: one watcher for many sessions
 corral stats       # token use per session and flagged waste (Settings › Agents › Measure sessions)
 ```

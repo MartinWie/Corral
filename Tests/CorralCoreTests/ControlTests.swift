@@ -28,6 +28,42 @@ import Testing
         #expect(try request(["spawn", "--json"]).json)
     }
 
+    @Test func serversAreNamedOnTheCommandLine() throws {
+        // A path on the host is passed as given: nothing of this Mac's directory goes with it.
+        let there = try request(["spawn", "--host", "box", "--cwd", "~/app", "go"]).request
+        #expect(there["host"] as? String == "box" && there["cwd"] as? String == "~/app" && there["cwdDefault"] == nil)
+        #expect(try request(["spawn", "--host", "box", "--cwd", "/srv/app"]).request["cwd"] as? String == "/srv/app")
+        let home = try request(["spawn", "--host", "box"]).request
+        #expect(home["cwd"] == nil && home["cwdDefault"] == nil)
+        #expect(throws: CorralCLI.UsageError("With --host, --cwd is a path on that server: /srv/app or ~/app")) {
+            try request(["spawn", "--host", "box", "--cwd", "sub"])
+        }
+        // Here, the directory corral ran in is only a default (a folder on a server takes its home).
+        #expect(try request(["spawn"]).request["cwdDefault"] as? Bool == true)
+        #expect(try request(["spawn", "--cwd", "sub"]).request["cwdDefault"] == nil)
+
+        #expect(try request(["list", "--host", "box"]).request["host"] as? String == "box")
+        let hosts = try request(["hosts"]).request
+        #expect(hosts["cmd"] as? String == "hosts" && hosts["action"] == nil)
+        for action in ["retry", "restart"] {
+            let r = try request(["hosts", action, "box"]).request
+            #expect(r["action"] as? String == action && r["host"] as? String == "box")
+        }
+        for bad in [["hosts", "retry"], ["hosts", "update", "box"], ["hosts", "restart", "a", "b"]] {
+            #expect(throws: CorralCLI.UsageError("corral hosts [retry NAME | restart NAME]")) { try request(bad) }
+        }
+        #expect(throws: CorralCLI.UsageError.self) { try request(["events", "--host", "box"]) }
+
+        let listed = CorralCLI.render(["ok": true, "hosts": [
+            ["name": "box", "state": "connected", "os": "Linux", "sessions": 1, "behind": true],
+            ["name": "pi", "state": "offline", "sessions": 0, "detail": "No route to host"],
+        ]])
+        #expect(listed == "box  connected  Linux  1 session  update available\npi  offline  0 sessions: No route to host")
+        #expect(CorralCLI.render(["ok": true, "hosts": [] as [[String: Any]]]) == "No servers. Add one in Corral › Settings › Servers.")
+        #expect(CorralCLI.line(["id": "1f3a9c2e-x", "state": "idle", "agent": "claude", "name": "Deploy", "host": "box"])
+            == "1f3a9c2e  idle  claude  Deploy  @box")
+    }
+
     @Test func debugReportsHowATerminalIsDrawn() throws {
         #expect(try request(["debug"]).request["id"] == nil)
         #expect(try request(["debug", "1f"]).request["id"] as? String == "1f")

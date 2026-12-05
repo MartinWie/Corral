@@ -87,7 +87,8 @@ extension SearchIndex {
             h.recent = picks.map { SearchSnippet(role: $0.role, text: texts[$0.id] ?? "",
                                                  date: $0.ts > 0 ? Date(timeIntervalSince1970: $0.ts) : nil) }
         }
-        if hit.agent == .claude {
+        // A host's conversation: the copy on this Mac.
+        if hit.agent == .claude || hit.agent == .pi {
             try db.prepare("SELECT path FROM sources WHERE session_key = ? LIMIT 1").bind(hit.key).rows {
                 if let path = $0.string(0) { h.source = "\(path) (JSON lines, one message per line)" }
             }

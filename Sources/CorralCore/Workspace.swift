@@ -18,16 +18,19 @@ public struct Workspace: Codable, Equatable, Sendable {
     /// Closed session ids, most recently closed first. Derived (not persisted), kept in step by
     /// close/reopen/forget so the sidebar never sorts every record on a refresh.
     public private(set) var closedOrder: [UUID] = []
+    /// Per device ("mac" or a host's id): conversations last active up to then were looked at for
+    /// Closed (`addFound`), so one forgotten there comes back only when it's used again.
+    public var foundUntil: [String: Date] = [:]
 
     public init() {}
 
     // Every field optional on decode so older state files keep loading after new fields appear.
-    enum CodingKeys: String, CodingKey { case version, sessions, folders, tree, selected, agentDefaults, settings, splits }
+    enum CodingKeys: String, CodingKey { case version, sessions, folders, tree, selected, agentDefaults, settings, splits, foundUntil }
 
     public static func == (a: Workspace, b: Workspace) -> Bool {
         a.version == b.version && a.sessions == b.sessions && a.folders == b.folders && a.tree == b.tree
             && a.selected == b.selected && a.agentDefaults == b.agentDefaults && a.settings == b.settings
-            && a.splits == b.splits
+            && a.splits == b.splits && a.foundUntil == b.foundUntil
     }
 
     public init(from decoder: Decoder) throws {
@@ -40,6 +43,7 @@ public struct Workspace: Codable, Equatable, Sendable {
         agentDefaults = try c.decodeIfPresent([String: AgentDefaults].self, forKey: .agentDefaults) ?? [:]
         settings = try c.decodeIfPresent(AppSettings.self, forKey: .settings) ?? AppSettings()
         splits = (try? c.decodeIfPresent([UUID: PaneLayout].self, forKey: .splits)) ?? [:]
+        foundUntil = (try? c.decodeIfPresent([String: Date].self, forKey: .foundUntil)) ?? [:]
         rebuildClosedOrder()
     }
 
@@ -115,7 +119,7 @@ public struct Workspace: Codable, Equatable, Sendable {
                 }
             }
         }
-        walk(tree)
+        walk(displayTree)
         return out
     }
 
@@ -131,11 +135,27 @@ public struct Workspace: Codable, Equatable, Sendable {
                 }
             }
         }
-        walk(tree)
+        if let devices {
+            let byDevice = Dictionary(grouping: tree) { device($0) }
+            for d in devices where !settings.collapsedDevices.contains(Self.deviceKey(d)) { walk(byDevice[d] ?? []) }
+        } else {
+            walk(tree)
+        }
         return out
     }
 
     public var closedSessions: [SessionRecord] { closedOrder.compactMap { sessions[$0] } }
+
+    /// Closed sessions `keep` lets go: past the newest `n`, or closed more than `n` days before `now`.
+    public func pastKeeping(_ keep: KeepClosed, now: Date = Date()) -> [UUID] {
+        switch keep {
+        case .all: return []
+        case .last(let n): return Array(closedOrder.dropFirst(max(0, n)))
+        case .days(let n):
+            let cutoff = now.addingTimeInterval(-Double(max(0, n)) * 86_400)
+            return closedOrder.filter { (sessions[$0]?.closedAt ?? now) < cutoff }
+        }
+    }
 
     /// The `limit` most recently closed sessions (O(limit)).
     public func recentlyClosed(limit: Int) -> [SessionRecord] {
@@ -180,6 +200,10 @@ public struct Workspace: Codable, Equatable, Sendable {
 
     public mutating func addSession(_ record: SessionRecord, in folder: UUID? = nil, at index: Int? = nil) {
         sessions[record.id] = record
+        // A folder of another device: the top level of its own.
+        if let folder, let f = folders[folder], f.host != record.host, devices != nil {
+            return insert(.session(record.id), into: nil, at: nil)
+        }
         insert(.session(record.id), into: folder, at: index)
     }
 
@@ -196,7 +220,8 @@ public struct Workspace: Codable, Equatable, Sendable {
         if let parent {
             if parent == id { return false }
             if item.isFolder, Self.find(parent, in: [item]) != nil { return false }
-            guard folders[parent] != nil else { return false }
+            guard let f = folders[parent] else { return false }
+            if f.host != device(item), devices != nil { return false }
         }
         var adjusted = index
         if let index, let current = self.parent(of: id), current == parent,
@@ -221,6 +246,14 @@ public struct Workspace: Codable, Equatable, Sendable {
         leaveSplits(id)
     }
 
+    /// Conversations found outside Corral, listed in Closed by when each was last active.
+    public mutating func addFound(_ records: [SessionRecord]) {
+        let new = records.filter { sessions[$0.id] == nil && $0.closedAt != nil }
+        guard !new.isEmpty else { return }
+        for r in new { sessions[r.id] = r }
+        rebuildClosedOrder()
+    }
+
     public mutating func reopen(_ id: UUID, in folder: UUID?? = nil, at index: Int? = nil) {
         guard var record = sessions[id], record.closedAt != nil else { return }
         record.closedAt = nil
@@ -230,6 +263,8 @@ public struct Workspace: Codable, Equatable, Sendable {
         var target: UUID? = record.lastFolder
         if let folder { target = folder }
         if let t = target, folders[t] == nil || !contains(t) { target = nil }
+        var index = index
+        if let t = target, folders[t]?.host != record.host, devices != nil { (target, index) = (nil, nil) }
         insert(.session(id), into: target, at: index)
     }
 
@@ -385,7 +420,8 @@ public struct WorkspaceStore: Sendable {
 
     static let encoder: JSONEncoder = {
         let e = JSONEncoder()
-        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        // Compact (a quarter smaller, faster to write); sorted keys keep it diffable (`jq .` to read).
+        e.outputFormatting = [.sortedKeys]
         e.dateEncodingStrategy = .iso8601
         return e
     }()
@@ -397,13 +433,33 @@ public struct WorkspaceStore: Sendable {
     }()
 }
 
+/// How many closed sessions Corral keeps: all (the default), the newest `n`, or those closed in the last `n` days.
+public enum KeepClosed: Codable, Equatable, Sendable {
+    case all
+    case last(Int)
+    case days(Int)
+}
+
 public enum CorralPaths {
     public static var support: URL {
         if let override = ProcessInfo.processInfo.environment["CORRAL_SUPPORT_DIR"], !override.isEmpty {
             return URL(fileURLWithPath: override, isDirectory: true)
         }
+        #if os(Linux)
+        // A Linux host's server: XDG's state folder.
+        if let state = ProcessInfo.processInfo.environment["XDG_STATE_HOME"], state.hasPrefix("/") {
+            return URL(fileURLWithPath: state, isDirectory: true).appendingPathComponent("corral", isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/state/corral", isDirectory: true)
+        #else
         return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Corral", isDirectory: true)
+        #endif
+    }
+
+    /// Where earlier Linux servers put their socket (the macOS path): one running there is still used.
+    public static var legacyServer: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Corral/server.sock")
     }
 
     public static var socket: URL { support.appendingPathComponent("corral.sock") }
@@ -445,6 +501,15 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var keepSessionsRunning = false
     /// Other machines whose session servers Corral connects to (Settings › Servers).
     public var hosts: [RemoteHost] = []
+    /// Per host (id): the bundled server build the user chose to skip; opening sessions there stops
+    /// asking about it (Settings › Servers still offers the update).
+    public var skippedServerBuilds: [String: Int] = [:]
+    /// Names of removed servers whose sessions are still listed (host id → name).
+    public var formerHosts: [String: String] = [:]
+    /// Sidebar device groups folded away (`Workspace.deviceKey`).
+    public var collapsedDevices: [String] = []
+    /// Which closed sessions stay listed (and searchable by their last screen); the rest are forgotten.
+    public var keepClosed: KeepClosed = .all
 
     public static let defaultSpawnNote = "When you are finished, run `~/.local/bin/corral report \"<result in one line>\"` "
         + "(add --fail if you could not do it), then end with a short summary of what you did."
@@ -454,7 +519,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.notifications = notifications
     }
 
-    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning, hosts }
+    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -473,6 +538,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         diagnostics = (try? c.decodeIfPresent(Bool.self, forKey: .diagnostics)) ?? false
         keepSessionsRunning = (try? c.decodeIfPresent(Bool.self, forKey: .keepSessionsRunning)) ?? false
         hosts = (try? c.decodeIfPresent([RemoteHost].self, forKey: .hosts)) ?? []
+        skippedServerBuilds = (try? c.decodeIfPresent([String: Int].self, forKey: .skippedServerBuilds)) ?? [:]
+        formerHosts = (try? c.decodeIfPresent([String: String].self, forKey: .formerHosts)) ?? [:]
+        collapsedDevices = (try? c.decodeIfPresent([String].self, forKey: .collapsedDevices)) ?? []
+        keepClosed = (try? c.decodeIfPresent(KeepClosed.self, forKey: .keepClosed)) ?? .all
     }
 
     public func models(for agent: AgentKind) -> AgentModels {
@@ -486,5 +555,91 @@ public struct AppSettings: Codable, Equatable, Sendable {
         guard let name, !name.isEmpty else { return set.standard.flatMap { set[$0].isEmpty ? nil : set[$0] } }
         guard let tier = ModelTier(rawValue: name.lowercased()) else { return name }
         return set[tier].isEmpty ? nil : set[tier]
+    }
+}
+
+// MARK: Devices
+
+extension Workspace {
+    /// Key of a device in `AppSettings.collapsedDevices`.
+    public static func deviceKey(_ device: UUID?) -> String { device?.uuidString ?? "local" }
+
+    /// The sidebar's device groups: this Mac, each saved server, then removed servers still holding open
+    /// sessions or folders. Nil while none is saved or used (no groups).
+    public var devices: [UUID?]? {
+        let saved = settings.hosts.map(\.id)
+        // The tree, not every record: Closed keeps growing and this runs per sidebar reload and drag.
+        var gone = Set<UUID>()
+        func walk(_ items: [TreeItem]) {
+            for item in items {
+                if let h = device(item) { gone.insert(h) }
+                if case .folder(_, let c) = item { walk(c) }
+            }
+        }
+        walk(tree)
+        gone.subtract(saved)
+        guard !saved.isEmpty || !gone.isEmpty else { return nil }
+        return [nil] + saved.map(Optional.some) + gone.sorted { $0.uuidString < $1.uuidString }.map(Optional.some)
+    }
+
+    /// Where an item runs: a session's host, a folder's (nil: this Mac).
+    public func device(_ item: TreeItem) -> UUID? {
+        switch item {
+        case .session(let id): return sessions[id]?.host
+        case .folder(let id, _): return folders[id]?.host
+        }
+    }
+
+    /// The top level in sidebar order: grouped by device while there are groups.
+    public var displayTree: [TreeItem] {
+        guard let devices else { return tree }
+        let byDevice = Dictionary(grouping: tree) { device($0) }
+        return devices.flatMap { byDevice[$0] ?? [] }
+    }
+
+    /// Folders hold one device's items: anything in a folder of another device moves to the top level,
+    /// after it. `adopt` (state from before device groups): a folder of this Mac whose sessions all run
+    /// on one server becomes that server's first.
+    @discardableResult
+    public mutating func keepDevicesApart(adopt: Bool = false) -> Bool {
+        guard devices != nil else { return false }
+        let before = (tree, folders)
+        func hosts(_ items: [TreeItem]) -> Set<UUID?> {
+            Set(items.flatMap { item -> [UUID?] in
+                if case .folder(_, let c) = item { return Array(hosts(c)) }
+                return [self.device(item)]
+            })
+        }
+        for (id, f) in folders where adopt && f.host == nil {
+            let inside = hosts(children(of: id))
+            if inside.count == 1, let h = inside.first, let h { folders[id]?.host = h }
+        }
+        let sessions = sessions, folders = folders
+        func device(_ item: TreeItem) -> UUID? {
+            switch item {
+            case .session(let id): return sessions[id]?.host
+            case .folder(let id, _): return folders[id]?.host
+            }
+        }
+        func clean(_ items: [TreeItem], _ d: UUID?, _ out: inout [TreeItem]) -> [TreeItem] {
+            items.compactMap { item in
+                if device(item) != d { out.append(item); return nil }
+                if case .folder(let id, let c) = item { return .folder(id, clean(c, d, &out)) }
+                return item
+            }
+        }
+        // A moved-out folder may hold another device's items in turn: again until nothing moves.
+        for _ in 0..<8 {
+            var next: [TreeItem] = []
+            for item in tree {
+                guard case .folder(let id, let c) = item else { next.append(item); continue }
+                var out: [TreeItem] = []
+                next.append(.folder(id, clean(c, folders[id]?.host, &out)))
+                next += out
+            }
+            if next == tree { break }
+            tree = next
+        }
+        return before.0 != tree || before.1 != self.folders
     }
 }
