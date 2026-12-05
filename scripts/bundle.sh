@@ -96,6 +96,8 @@ for d in dist/linux-*; do
     fi
     mkdir -p "$APP/Contents/Resources/$(basename "$d")"
     cp "$d/corral-server" "$d/corral-hook" "$APP/Contents/Resources/$(basename "$d")/"
+    # Docker's file sharing tags them (com.docker.grpcfuse.ownership).
+    xattr -c "$APP/Contents/Resources/$(basename "$d")/corral-server" "$APP/Contents/Resources/$(basename "$d")/corral-hook"
 done
 
 # Marketing version from VERSION; the build number counts commits (numeric, always increasing);
