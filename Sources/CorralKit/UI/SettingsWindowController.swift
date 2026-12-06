@@ -3,13 +3,14 @@ import CorralCore
 
 /// The Settings pages, in nav order.
 enum SettingsPane: String, CaseIterable {
-    case general, notifications, agents, skills, servers, shortcuts, terminal
+    case general, notifications, agents, applications, skills, servers, shortcuts, terminal
 
     var title: String {
         switch self {
         case .general: return "General"
         case .notifications: return "Notifications"
         case .agents: return "Agents"
+        case .applications: return "Applications"
         case .skills: return "Skills"
         case .servers: return "Servers"
         case .shortcuts: return "Shortcuts"
@@ -22,6 +23,7 @@ enum SettingsPane: String, CaseIterable {
         case .general: return "gearshape"
         case .notifications: return "bell.badge"
         case .agents: return "sparkles"
+        case .applications: return "square.grid.2x2"
         case .skills: return "puzzlepiece.extension"
         case .servers: return "server.rack"
         case .shortcuts: return "keyboard"
@@ -34,6 +36,7 @@ enum SettingsPane: String, CaseIterable {
         case .general: return "How Corral behaves while your agents work."
         case .notifications: return "What Corral tells you about while you're elsewhere. Click a notification to go to its session."
         case .agents: return "Where new sessions start, which folder they join, and the hooks that report their status."
+        case .applications: return "What the Applications button and the Session menu start. Give each a shortcut in Shortcuts."
         case .skills: return "The skills your agents load, on this Mac and your servers, turned on per agent, and the sources they come from."
         case .servers: return "Macs and Linux machines Corral reaches over SSH, with your ssh config and keys. Their sessions show in the sidebar."
         case .shortcuts: return ShortcutSettingsView.introText
@@ -69,6 +72,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private(set) var updatesRow: SettingsRow?
     let diagnosticsSwitch = NSSwitch()
     let keepRunningSwitch = NSSwitch()
+    let menuBarSwitch = NSSwitch()
+    let undoClosePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    static let undoCloseChoices: [(title: String, minutes: Int)] = [("Off", 0), ("1 minute", 1), ("5 minutes", 5),
+                                                                   ("10 minutes", 10), ("30 minutes", 30)]
     let restartServerButton = QuietButton(title: "Restart", target: nil, action: nil)
     private(set) var serverRow: SettingsRow?
     /// Info.plist the version row reads (tests inject one).
@@ -126,6 +133,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     // Notifications
     private(set) var notifications: NotificationsPane!
     private(set) var servers: ServersPane!
+    private(set) var applications: ApplicationsPane!
     private(set) var skills: SkillsPane!
 
     // Shortcuts
@@ -231,11 +239,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 self.refreshKeepClosed()
                 self.refreshDiagnostics()
                 self.notifications.refresh()
+                self.applications.refresh()
+                self.rebuildShortcutsIfChoicesChanged()
                 if self.window?.isVisible == true { self.servers.refresh() }
             case .hosts:
                 self.servers.refresh()
                 if self.window?.isVisible == true, self.pane == .skills { self.skills.hostsDidChange() }
-                self.rebuildShortcutsIfServersChanged()
+                self.rebuildShortcutsIfChoicesChanged()
                 self.refresh()
             case .status, .background:
                 if self.window?.isVisible == true { self.refreshKeepAwake() }
@@ -255,6 +265,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         MainActor.assumeIsolated {
             searchRow?.caption = Self.searchCaption()
             refreshTerminal()
+            // Application items join the store's list after the page may have been built.
+            rebuildShortcutsIfChoicesChanged()
         }
     }
 
@@ -281,6 +293,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         notifications = NotificationsPane(manager: manager)
         pages[.notifications] = notifications.page
         pages[.agents] = buildAgents()
+        applications = ApplicationsPane(manager: manager)
+        pages[.applications] = applications.page
         servers = ServersPane(manager: manager)
         pages[.servers] = servers.page
         skills = SkillsPane(manager: manager)
@@ -336,7 +350,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         button(restartServerButton, #selector(restartServer(_:)))
         let serverRow = SettingsRow(title: "Server", caption: Self.serverCaption(nil), accessory: restartServerButton)
         self.serverRow = serverRow
-        page.addSection("Background sessions", SettingsList([keepRunning, serverRow]))
+        menuBarSwitch.target = self
+        menuBarSwitch.action = #selector(menuBarChanged(_:))
+        menuBarSwitch.controlSize = .small
+        menuBarSwitch.setAccessibilityLabel("Show Corral in the menu bar")
+        let menuBar = SettingsRow(title: "Show Corral in the menu bar", accessory: menuBarSwitch)
+        undoClosePopup.addItems(withTitles: Self.undoCloseChoices.map(\.title))
+        undoClosePopup.target = self
+        undoClosePopup.action = #selector(undoCloseChanged(_:))
+        undoClosePopup.controlSize = .small
+        undoClosePopup.font = Self.smallFont
+        undoClosePopup.setAccessibilityLabel("Keep closed sessions for Undo Close")
+        undoClosePopup.widthAnchor.constraint(equalToConstant: Self.popupWidth).isActive = true
+        let undoClose = SettingsRow(title: "Keep closed sessions for Undo Close", accessory: undoClosePopup)
+        page.addSection("Background sessions", SettingsList([keepRunning, undoClose, menuBar, serverRow]))
 
         keepClosedPopup.target = self
         keepClosedPopup.action = #selector(keepClosedChanged(_:))
@@ -612,7 +639,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             })
         let view = ShortcutSettingsView(store: store, places: places)
         shortcutsView = view
-        shortcutServers = Self.serverKey(m.workspace.settings.hosts)
+        shortcutServers = shortcutKey()
         let page = SettingsPage(title: SettingsPane.shortcuts.title, subtitle: SettingsPane.shortcuts.subtitle,
                                 accessory: view.restoreButton)
         page.add(view, after: 0)
@@ -622,11 +649,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     /// The servers the Shortcuts page's choices were built with (id and name).
     private var shortcutServers: [String] = []
 
-    private static func serverKey(_ hosts: [RemoteHost]) -> [String] { hosts.map { "\($0.id) \($0.name)" } }
+    /// What the Shortcuts page lists beyond the menu's fixed commands: servers and applications.
+    private func shortcutKey() -> [String] {
+        manager.workspace.settings.hosts.map { "\($0.id) \($0.name)" }
+            + (shortcuts?.actions ?? []).filter { $0.id.hasPrefix(ShortcutStore.appPrefix) }.map { "\($0.id) \($0.title)" }
+    }
 
-    /// Servers added, renamed or removed: the page's choices are built again in place.
-    private func rebuildShortcutsIfServersChanged() {
-        guard let shortcuts, let old = pages[.shortcuts], Self.serverKey(manager.workspace.settings.hosts) != shortcutServers,
+    /// Servers or applications added, renamed or removed: the page is built again in place.
+    private func rebuildShortcutsIfChoicesChanged() {
+        guard let shortcuts, let old = pages[.shortcuts], shortcutKey() != shortcutServers,
               let card = old.superview else { return }
         let page = buildShortcuts(shortcuts)
         page.isHidden = old.isHidden
@@ -810,6 +841,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             agentHeaders[agent]?.caption = present || on ? integrationCaption(agent)
                 : installed ? "Not set up on this Mac yet. Start \(agent.displayName) once, then install its hooks here."
                 : Self.notInstalled
+            // Not on this Mac: hidden (with hooks still in its config: dimmed, so they can be removed).
+            agentLists[agent]?.isHidden = !installed && !on
             agentLists[agent]?.alphaValue = installed ? 1 : Self.unavailableAlpha
             // Clear stays usable: a start directory set before the agent went away can still be removed.
             var controls: [NSControl?] = [chooseButtons[agent], folderPopups[agent], standardModelPopups[agent]]
@@ -874,6 +907,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if diagnosticsSwitch.state != on { diagnosticsSwitch.state = on }
         let keep: NSControl.StateValue = manager.workspace.settings.keepSessionsRunning ? .on : .off
         if keepRunningSwitch.state != keep { keepRunningSwitch.state = keep }
+        let bar: NSControl.StateValue = manager.workspace.settings.menuBarIcon ? .on : .off
+        if menuBarSwitch.state != bar { menuBarSwitch.state = bar }
+        let minutes = manager.workspace.settings.undoCloseMinutes
+        let undo = Self.undoCloseChoices.firstIndex { $0.minutes >= minutes } ?? Self.undoCloseChoices.count - 1
+        if undoClosePopup.indexOfSelectedItem != undo { undoClosePopup.selectItem(at: undo) }
+        undoClosePopup.isEnabled = keep == .on
         // Sessions start in the server through the zsh launch; another login shell can't use it (but can
         // still turn it off).
         let zsh = AgentLaunch.supportsDirect(shell: manager.env.loginShell)
@@ -969,6 +1008,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     /// Quits and opens Corral again (AppDelegate); open sessions then start in the server.
     var restartApp: () -> Void = {}
+
+    @objc func menuBarChanged(_ sender: NSSwitch) { manager.setMenuBarIcon(sender.state == .on) }
+
+    @objc func undoCloseChanged(_ sender: NSPopUpButton) {
+        manager.setUndoCloseMinutes(Self.undoCloseChoices[max(0, sender.indexOfSelectedItem)].minutes)
+    }
 
     @objc func keepRunningChanged(_ sender: NSSwitch) {
         let on = sender.state == .on

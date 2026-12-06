@@ -28,8 +28,8 @@ struct AgentLaunchTests {
     @Test func scriptShape() {
         let outer = AgentLaunch.outerScript(input: "opencode -s ses_1", shell: "/bin/zsh", agent: .opencode)
         let lines = outer.components(separatedBy: "\n")
-        #expect(lines.first == "trap : INT QUIT TSTP")
-        let run = "trap : INT QUIT TSTP\n/bin/zsh -lic " + shellQuote(AgentLaunch.innerScript(input: "opencode -s ses_1"))
+        #expect(lines.first == "unset OSC7577_TOKEN")
+        let run = "unset OSC7577_TOKEN\ntrap : INT QUIT TSTP\n/bin/zsh -lic " + shellQuote(AgentLaunch.innerScript(input: "opencode -s ses_1"))
         #expect(outer.hasPrefix(run + "\n__corral_rc=$?\n"))
         #expect(outer.contains(#"| "$CORRAL_HOOK" opencode CorralAgentExit"#))
         #expect(lines.last == "exec /bin/zsh -l")

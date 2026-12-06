@@ -397,14 +397,40 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     lazy var launchPicker: LaunchPickerController = {
         launchPickerLoaded = true
         let p = LaunchPickerController(manager: manager)
-        p.onChoose = { [weak self] o in
-            guard let self else { return }
-            self.manager.newSession(agent: o.agent, folder: self.targetFolder, host: .some(o.host))
-        }
+        p.onChoose = { [weak self] o in self?.run(o) }
         return p
     }()
 
     func showLaunchPicker(agent: AgentKind?) { launchPicker.present(over: window, agent: agent) }
+
+    /// Run… (⌘R): start an agent anywhere or an application, switch sessions, or any menu command.
+    @objc func showRunner(_ sender: Any?) {
+        launchPicker.present(over: window, runner: true, current: manager.workspace.selected)
+    }
+
+    func run(_ o: LaunchPickerController.Option) {
+        switch o.kind {
+        case .agent(let agent, let host):
+            manager.newSession(agent: agent, folder: targetFolder, host: .some(host))
+        case .app(let id):
+            if let app = manager.application(id) { _ = manager.launch(app, folder: targetFolder) }
+        case .session(let id):
+            // Closed while the runner was up.
+            guard manager.workspace.sessions[id]?.closedAt == nil, manager.workspace.sessions[id] != nil else { return NSSound.beep() }
+            manager.select(id)
+        case .command(let name, let tag, let title):
+            let action = NSSelectorFromString(name)
+            window?.makeKeyAndOrderFront(nil)
+            for top in NSApp.mainMenu?.items ?? [] {
+                guard let sub = top.submenu,
+                      let item = sub.items.first(where: { $0.action == action && $0.tag == tag && $0.title == title }) else { continue }
+                sub.update()
+                guard item.isEnabled else { return NSSound.beep() }
+                NSApp.sendAction(action, to: item.target, from: item)
+                return
+            }
+        }
+    }
 
     /// A new-session item: where its settings say (Settings › Shortcuts), asking when set to or when the
     /// agent runs only on servers.
@@ -423,6 +449,46 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
         }
     }
 
+    /// An application's menu item (its tag names it).
+    @objc func launchApp(_ sender: Any?) {
+        guard let tag = (sender as? NSMenuItem)?.tag, let app = manager.applications.first(where: { $0.tag == tag }) else { return }
+        manager.launch(app, folder: targetFolder)
+    }
+
+    /// The sidebar's Applications button: every application, then the way to manage them.
+    @objc func showApplicationsMenu(_ sender: Any?) {
+        let menu = Self.applicationsMenu(manager.applications, target: self)
+        if let view = sender as? NSView {
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.maxY + 4), in: view)
+        }
+    }
+
+    static func applicationsMenu(_ apps: [TerminalApp], target: AnyObject) -> NSMenu {
+        let menu = NSMenu()
+        for app in apps {
+            let item = NSMenuItem(title: app.name, action: #selector(launchApp(_:)), keyEquivalent: "")
+            item.tag = app.tag
+            item.target = target
+            item.image = AppIcons.image(app.icon, size: 16)
+            if let main = NSApplication.shared.mainMenu.flatMap({ Self.appItem(in: $0, tag: app.tag) }) {
+                item.keyEquivalent = main.keyEquivalent
+                item.keyEquivalentModifierMask = main.keyEquivalentModifierMask
+            }
+            menu.addItem(item)
+        }
+        if !apps.isEmpty { menu.addItem(.separator()) }
+        let manage = NSMenuItem(title: "Manage Applications…", action: #selector(AppDelegate.showApplicationsSettings(_:)), keyEquivalent: "")
+        menu.addItem(manage)
+        return menu
+    }
+
+    static func appItem(in menu: NSMenu, tag: Int) -> NSMenuItem? {
+        for top in menu.items {
+            if let hit = top.submenu?.items.first(where: { $0.action == ShortcutStore.appAction && $0.tag == tag }) { return hit }
+        }
+        return nil
+    }
+
     @objc func newInDirectory(_ sender: Any?) {
         let agents = AgentKind.allCases.filter(manager.installedAgents.contains)
         let agentPicker = NSPopUpButton()
@@ -436,8 +502,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     }
 
     @objc func newFolder(_ sender: Any?) {
-        let id = manager.newFolder(in: sidebar.selectedFolder)
-        sidebar.promptRename(id)
+        sidebar.promptNewFolder(in: sidebar.selectedFolder)
     }
 
     /// The window in front (tests pin it); see `FrontWindow`.

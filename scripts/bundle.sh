@@ -85,6 +85,11 @@ rm -rf "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices" "$APP
 cp Resources/app/AppIcon.icns "$APP/Contents/Resources/"
 # Ghostty looks for Contents/Resources/{ghostty,terminfo} next to the binary.
 cp -R vendor/ghostty-out/share/ghostty "$APP/Contents/Resources/ghostty"
+SI="$APP/Contents/Resources/ghostty/shell-integration"
+cat Resources/app/shell/setuid-term.sh >> "$SI/zsh/ghostty-integration"
+cat Resources/app/shell/setuid-term.sh >> "$SI/bash/ghostty.bash"
+# Its own file: Ghostty's ends in an exit, so nothing appended there would run.
+cp Resources/app/shell/setuid-term.fish "$SI/fish/vendor_conf.d/corral-setuid-term.fish"
 cp -R vendor/ghostty-out/share/terminfo "$APP/Contents/Resources/terminfo"
 # The session server for Linux hosts (scripts/build-linux.sh), copied there by Settings › Servers.
 for d in dist/linux-*; do

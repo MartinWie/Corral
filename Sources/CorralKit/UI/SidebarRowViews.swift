@@ -119,13 +119,15 @@ struct SessionRowModel: Equatable {
     var agent: AgentKind
     var activity: Activity
     var unread: Bool
+    /// Its application's icon (`TerminalApp.icon`), shown after the subtitle.
+    var icon: String?
     /// Start of the current state; nil hides the time.
     var since: Date?
     /// Direct agent launch still waiting for the agent's first frame ("Starting…"); idle rows only.
     var launch: AgentLaunch.Kind?
 
     /// `host`: the server it runs on and whether that's reachable; its path is there (home when empty).
-    static func make(title: String, status s: LiveStatus, agent: AgentKind, cwd: String,
+    static func make(title: String, status s: LiveStatus, agent: AgentKind, icon: String? = nil, cwd: String,
                      launching: AgentLaunch.Kind? = nil, host: (name: String, online: Bool)? = nil) -> SessionRowModel {
         let path = host.map { h in "\(h.name) · " + (cwd.isEmpty ? "~" : cwd) + (h.online ? "" : " · offline") }
             ?? RelativeTime.compactPath(cwd)
@@ -139,7 +141,7 @@ struct SessionRowModel: Equatable {
         case .idle: sub = launching?.rowSubtitle ?? path
         default: sub = path
         }
-        return SessionRowModel(title: title, subtitle: sub, agent: agent, activity: s.activity, unread: s.unread,
+        return SessionRowModel(title: title, subtitle: sub, agent: agent, activity: s.activity, unread: s.unread, icon: icon,
                                since: showsTime(s.activity, unread: s.unread) ? s.since : nil,
                                launch: s.activity == .idle ? launching : nil)
     }
@@ -233,7 +235,7 @@ final class SessionRowView: NSTableCellView, SidebarCell {
 
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: leadingAnchor),
-            icon.centerYAnchor.constraint(equalTo: title.centerYAnchor),
+            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: 16),
             icon.heightAnchor.constraint(equalToConstant: 16),
 
@@ -305,11 +307,17 @@ final class SessionRowView: NSTableCellView, SidebarCell {
         time.setIfChanged(color: timeColor)
         refreshTime(now: Date())
 
-        let showGlyph = m.agent != .shell && m.activity != .idle
+        // Calm: the app's icon is the status glyph; otherwise it stays here, beside the status.
+        let calm = m.activity == .idle || (m.activity == .done && !m.unread)
+        let showGlyph = m.icon != nil ? !calm : (m.agent != .shell && m.activity != .idle)
         let tag = Self.agentTag(m.agent)
         agentGlyph.toolTip = tag.isEmpty ? nil : tag
         if agentGlyph.isHidden == showGlyph { agentGlyph.isHidden = !showGlyph }
-        if showGlyph {
+        agentGlyph.image = showGlyph ? m.icon.flatMap { AppIcons.image($0, size: 11, tint: r.tertiary) } : nil
+        if agentGlyph.image != nil {
+            glyphSymbol = nil
+            if agentGlyphWidth.constant != 11 { agentGlyphWidth.constant = 11 }
+        } else if showGlyph {
             let symbol = Self.agentSymbol(m.agent)
             if glyphSymbol != symbol {
                 glyphSymbol = symbol
@@ -321,7 +329,7 @@ final class SessionRowView: NSTableCellView, SidebarCell {
         }
         subToGlyph.set(active: showGlyph)
 
-        icon.apply(StatusVisual(activity: m.activity, unread: m.unread, agent: m.agent), session: id,
+        icon.apply(StatusVisual(activity: m.activity, unread: m.unread, agent: m.agent, logo: m.icon), session: id,
                    animated: animated && sameSession)
         applyAccessory(animated: animated && sameSession)
         setAccessibilityLabel("\(m.title), \(m.accessibilityState)")
@@ -817,6 +825,7 @@ struct CompactRowModel: Equatable {
     var closedAt: Date?
     /// Closed rows of a host's session: its server, before the time.
     var server: String? = nil
+    var icon: String? = nil
 }
 
 /// [icon 14]─8─[title …………]……[trailing]  (closed rows: ↺ replaces the time on hover)
@@ -883,7 +892,7 @@ final class CompactRowView: NSTableCellView, SidebarCell {
             trailing.setIfChanged(font: Fonts.rowTime)
             trailing.setIfChanged(color: r.quaternary)
             trailing.setIfChanged(m.trailing)
-            icon.apply(StatusVisual(activity: .idle, unread: false, agent: m.agent, quiet: true), session: nil, animated: false)
+            icon.apply(StatusVisual(activity: .idle, unread: false, agent: m.agent, quiet: true, logo: m.icon), session: nil, animated: false)
         case .background:
             title.setIfChanged(font: m.activity == .needsInput ? Fonts.compactStrong : Fonts.compact)
             title.setIfChanged(color: r.primary)

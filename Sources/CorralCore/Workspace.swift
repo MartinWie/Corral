@@ -527,7 +527,16 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// Repairs of terminals and the sidebar go to Console, and `corral debug` answers.
     public var diagnostics = false
     /// New sessions run in the session server and keep running when Corral quits (off: quitting ends them).
-    public var keepSessionsRunning = false
+    /// On by default since 0.3.1 (a new key: installs that had the old default get it switched on once).
+    public var keepSessionsRunning = true
+    /// Minutes a closed session stays in the background server for Undo Close; 0 closes it at once.
+    public var undoCloseMinutes = 5
+    /// The coral in the menu bar while Corral runs.
+    public var menuBarIcon = true
+    /// Sessions show their application's icon in the sidebar.
+    public var appIcons = true
+    /// Quitting with background sessions asks Keep Running / End Sessions; off after "Don't ask again".
+    public var askOnQuit = true
     /// Other machines whose session servers Corral connects to (Settings › Servers).
     public var hosts: [RemoteHost] = []
     /// Per host (id): the bundled server build the user chose to skip; opening sessions there stops
@@ -537,6 +546,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var formerHosts: [String: String] = [:]
     /// Settings › Skills › Sources.
     public var skillSources: [SkillSource] = []
+    /// Settings › Applications.
+    public var applications: [TerminalApp] = TerminalApp.defaults
+    /// Programs that come back in their session after a restart when they reported how (OSC 7577).
+    public var resumePrograms: [String] = AppSettings.defaultResumePrograms
+    public static let defaultResumePrograms = ["nvim", "vim"]
     /// Sidebar device groups folded away (`Workspace.deviceKey`).
     public var collapsedDevices: [String] = []
     /// Which closed sessions stay listed (and searchable by their last screen); the rest are forgotten.
@@ -550,7 +564,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.notifications = notifications
     }
 
-    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources }
+    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, resumePrograms }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -567,11 +581,17 @@ public struct AppSettings: Codable, Equatable, Sendable {
         tidyMinutes = (try? c.decodeIfPresent(Int.self, forKey: .tidyMinutes)) ?? 0
         quietSpawned = (try? c.decodeIfPresent(Bool.self, forKey: .quietSpawned)) ?? false
         diagnostics = (try? c.decodeIfPresent(Bool.self, forKey: .diagnostics)) ?? false
-        keepSessionsRunning = (try? c.decodeIfPresent(Bool.self, forKey: .keepSessionsRunning)) ?? false
+        keepSessionsRunning = (try? c.decodeIfPresent(Bool.self, forKey: .keepSessionsRunning)) ?? true
+        undoCloseMinutes = max(0, (try? c.decodeIfPresent(Int.self, forKey: .undoCloseMinutes)) ?? 5)
+        menuBarIcon = (try? c.decodeIfPresent(Bool.self, forKey: .menuBarIcon)) ?? true
+        appIcons = (try? c.decodeIfPresent(Bool.self, forKey: .appIcons)) ?? true
+        askOnQuit = (try? c.decodeIfPresent(Bool.self, forKey: .askOnQuit)) ?? true
         hosts = (try? c.decodeIfPresent([RemoteHost].self, forKey: .hosts)) ?? []
         skippedServerBuilds = (try? c.decodeIfPresent([String: Int].self, forKey: .skippedServerBuilds)) ?? [:]
         formerHosts = (try? c.decodeIfPresent([String: String].self, forKey: .formerHosts)) ?? [:]
         skillSources = (try? c.decodeIfPresent([SkillSource].self, forKey: .skillSources)) ?? []
+        applications = (try? c.decodeIfPresent([TerminalApp].self, forKey: .applications)) ?? TerminalApp.defaults
+        resumePrograms = (try? c.decodeIfPresent([String].self, forKey: .resumePrograms)) ?? AppSettings.defaultResumePrograms
         collapsedDevices = (try? c.decodeIfPresent([String].self, forKey: .collapsedDevices)) ?? []
         keepClosed = (try? c.decodeIfPresent(KeepClosed.self, forKey: .keepClosed)) ?? .all
     }

@@ -93,6 +93,9 @@ import Testing
         #expect(send["text"] as? String == "do it" && send["raw"] as? Bool == true)
         let output = try request(["output", "1f", "--screen", "--lines", "5"]).request
         #expect(output["screen"] as? Bool == true && output["lines"] as? Int == 5)
+        #expect(try request(["spawn", "--below"], env: [CorralCLI.sessionVariable: "abc"]).request["beside"] as? String == "down")
+        let capture = try request(["capture", "1f"]).request
+        #expect(capture["cmd"] as? String == "output" && capture["screen"] as? Bool == true && capture["id"] as? String == "1f")
         for command in ["approve", "deny", "close"] {
             #expect(try request([command, "1f"]).request["cmd"] as? String == command)
         }
@@ -101,7 +104,8 @@ import Testing
     @Test func mistakesAreUsageErrors() {
         for args in [["status"], ["approve", "a", "b"], ["send", "1f"], ["wait", "--timeout", "soon"], ["wait", "--timeout"],
                      ["output", "1f", "--lines", "0"], ["list", "extra"], ["spawn", "--colour", "red"], ["skill"],
-                     ["skill", "remove"]] {
+                     ["skill", "remove"], ["capture"], ["spawn", "--beside"],
+                     ["spawn", "--beside", "--below"]] {
             #expect(throws: CorralCLI.UsageError.self, "\(args)") { _ = try CorralCLI.parse(args, env: [:], cwd: "/") }
         }
     }

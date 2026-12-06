@@ -3,16 +3,35 @@ import CorralCore
 
 /// New Session… (and a new-session shortcut set to ask): each agent on each place it can start, this Mac
 /// and the saved servers, narrowed by typing ("pi het"); ↩ starts it. Looks like Search.
+/// Run… (⌘R) adds the applications, the open sessions and the menu's commands.
 final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate,
     NSWindowDelegate {
     struct Option: Equatable {
-        var agent: AgentKind
-        /// nil: this Mac.
-        var host: UUID?
-        var place: String
-        var status: String
+        enum Kind: Equatable {
+            /// host nil: this Mac.
+            case agent(AgentKind, host: UUID?)
+            case app(String)
+            case session(UUID)
+            /// A menu item: its action's name, tag and title (several share an action and tag).
+            case command(String, tag: Int, title: String)
+        }
 
-        var words: String { "\(agent.displayName) \(place)".lowercased() }
+        var kind: Kind
+        var title: String
+        var detail: String
+        /// `TerminalApp.icon`, else `symbol`.
+        var icon: String?
+        var symbol = "terminal"
+
+        var words: String { "\(title) \(detail)".lowercased() }
+        var agent: AgentKind? { if case .agent(let a, _) = kind { a } else { nil } }
+        var host: UUID? { if case .agent(_, let h) = kind { h } else { nil } }
+
+        static func agent(_ a: AgentKind, host: UUID?, place: String, status: String) -> Option {
+            Option(kind: .agent(a, host: host), title: a.displayName,
+                   detail: (["on \(place)", status].filter { !$0.isEmpty }).joined(separator: " · "),
+                   icon: a == .shell ? nil : "builtin:\(a.rawValue)", symbol: GlyphCache.agentSymbol(a))
+        }
     }
 
     static let size = NSSize(width: 520, height: 340)
@@ -58,7 +77,7 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
     static func options(installed: Set<AgentKind>, hosts: [(RemoteHost, HostState)], only: AgentKind?) -> [Option] {
         let agents = AgentKind.allCases.filter { only == nil || $0 == only }
         var out: [Option] = []
-        for a in agents where installed.contains(a) { out.append(Option(agent: a, host: nil, place: thisMac, status: "")) }
+        for a in agents where installed.contains(a) { out.append(.agent(a, host: nil, place: thisMac, status: "")) }
         for (host, state) in hosts {
             let status: String
             switch state {
@@ -68,7 +87,7 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
             }
             // A shell always; agents only where their command is there (unknown: all).
             for a in agents where { if case .connected(let info) = state { info.has(a) } else { true } }() {
-                out.append(Option(agent: a, host: host.id, place: host.name, status: status))
+                out.append(.agent(a, host: host.id, place: host.name, status: status))
             }
         }
         return out
@@ -80,11 +99,60 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
         return query.lowercased().split(whereSeparator: \.isWhitespace).allSatisfy { q in words.contains { $0.hasPrefix(q) } }
     }
 
-    func present(over parent: NSWindow?, agent: AgentKind? = nil) {
+    /// Applications, open sessions (not `current`) and the menu's enabled commands.
+    static func extras(_ m: SessionManager, menu: NSMenu?, current: UUID?) -> [Option] {
+        var out = m.applications.filter { $0.agent == nil }.map {
+            Option(kind: .app($0.id), title: $0.name, detail: "Start on \(thisMac) · \($0.command)", icon: $0.icon)
+        }
+        for id in m.workspace.openSessionsInOrder where id != current {
+            guard let r = m.workspace.sessions[id] else { continue }
+            let place = r.host.map { m.serverName($0) } ?? RelativeTime.compactPath(r.cwd)
+            out.append(Option(kind: .session(id), title: m.title(of: r, m.status(id) ?? LiveStatus()), detail: "Switch to · \(place)",
+                              icon: m.appIcon(for: r), symbol: GlyphCache.agentSymbol(r.agent)))
+        }
+        for top in menu?.items ?? [] {
+            guard let sub = top.submenu else { continue }
+            sub.update()
+            for item in sub.items where !item.isSeparatorItem && !item.isHidden && item.isEnabled && !item.isAlternate && !item.hasSubmenu {
+                guard let action = item.action, !skipped.contains(action) else { continue }
+                var title = item.title
+                if title.hasSuffix("…") { title.removeLast() }
+                let key = KeyCombo(item: item).map { " · \($0.display)" } ?? ""
+                out.append(Option(kind: .command(NSStringFromSelector(action), tag: item.tag, title: item.title), title: title,
+                                  detail: top.title + key, symbol: "command"))
+            }
+        }
+        return out
+    }
+
+    /// Already offered as agents and applications, or no use from here.
+    static let skipped: Set<Selector> = [
+        #selector(MainWindowController.newShell(_:)), #selector(MainWindowController.newClaude(_:)),
+        #selector(MainWindowController.newOpenCode(_:)), #selector(MainWindowController.newPi(_:)),
+        #selector(MainWindowController.newSessionPicker(_:)), #selector(MainWindowController.showRunner(_:)),
+        ShortcutStore.appAction,
+    ]
+
+    /// Ranked: titles the first query word starts before the other matches, in list order otherwise.
+    static func ranked(_ options: [Option], query: String) -> [Option] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return options }
+        let first = q.lowercased().split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+        let hits = options.filter { matches($0, query: q) }
+        let inTitle = hits.filter { o in o.title.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).contains { $0.hasPrefix(first) } }
+        return inTitle + hits.filter { o in !inTitle.contains(o) }
+    }
+
+    /// Whether it lists more than agents (⌘R).
+    private(set) var runner = false
+
+    func present(over parent: NSWindow?, agent: AgentKind? = nil, runner: Bool = false, current: UUID? = nil) {
         guard let panel = window else { return }
         self.agent = agent
+        self.runner = runner && agent == nil
         options = Self.options(installed: manager.installedAgents,
                                hosts: manager.workspace.settings.hosts.map { ($0, manager.hosts.state($0.id)) }, only: agent)
+        if self.runner { options += Self.extras(manager, menu: NSApp.mainMenu, current: current) }
         field.stringValue = ""
         applyTheme()
         filter()
@@ -100,10 +168,11 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
     func refresh() {
         guard window?.isVisible == true else { return }
         let selected = table.selectedRow >= 0 && table.selectedRow < shown.count ? shown[table.selectedRow] : nil
+        let extras = options.filter { $0.agent == nil }
         options = Self.options(installed: manager.installedAgents,
-                               hosts: manager.workspace.settings.hosts.map { ($0, manager.hosts.state($0.id)) }, only: agent)
+                               hosts: manager.workspace.settings.hosts.map { ($0, manager.hosts.state($0.id)) }, only: agent) + extras
         filter()
-        if let selected, let row = shown.firstIndex(where: { $0.agent == selected.agent && $0.host == selected.host }) {
+        if let selected, let row = shown.firstIndex(where: { $0.kind == selected.kind }) {
             table.selectRowIndexes([row], byExtendingSelection: false)
         }
     }
@@ -112,7 +181,7 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
 
     func filter() {
         let q = field.stringValue.trimmingCharacters(in: .whitespaces)
-        shown = q.isEmpty ? options : options.filter { Self.matches($0, query: q) }
+        shown = Self.ranked(options, query: q)
         table.reloadData()
         if !shown.isEmpty {
             table.selectRowIndexes([0], byExtendingSelection: false)
@@ -243,7 +312,8 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
         surface.needsDisplay = true
         headerRule.needsDisplay = true
         field.textColor = r.primary
-        let prompt = agent.map { "Where should \($0.displayName) start?" } ?? "New session: agent and place…"
+        let prompt = agent.map { "Where should \($0.displayName) start?" }
+            ?? (runner ? "Run: agent, application, session or command…" : "New session: agent and place…")
         field.placeholderAttributedString = NSAttributedString(string: prompt, attributes: [.font: Fonts.query, .foregroundColor: r.tertiary])
     }
 
@@ -283,13 +353,14 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
 
         func configure(_ o: Option) {
             let r = Theme.tokens.ramp(.elevated)
-            glyph.symbol = GlyphCache.agentSymbol(o.agent)
+            glyph.image = o.icon.flatMap { AppIcons.image($0, size: 18, tint: r.secondary) }
+            if glyph.image == nil { glyph.symbol = o.symbol }
             glyph.color = r.secondary
-            title.stringValue = o.agent.displayName
+            title.stringValue = o.title
             title.textColor = r.primary
-            detail.stringValue = (["on \(o.place)", o.status].filter { !$0.isEmpty }).joined(separator: " · ")
+            detail.stringValue = o.detail
             detail.textColor = r.tertiary
-            setAccessibilityLabel("\(o.agent.displayName) on \(o.place)")
+            setAccessibilityLabel("\(o.title), \(o.detail)")
         }
     }
 }

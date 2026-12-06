@@ -456,6 +456,7 @@ extension SessionManager {
                     return fail("No such directory: \(cwd)")
                 }
             }
+            if request["beside"] != nil, caller == nil { return fail("--beside and --below work inside a Corral session.") }
             if let folderPath, folderPath.split(separator: "/").allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty }) {
                 return fail("--folder needs a name, like Monitoring/Disk.")
             }
@@ -490,6 +491,12 @@ extension SessionManager {
                                          prompt: prompt, extra: extra, parent: caller, name: request["name"] as? String,
                                          spawned: true, select: origin == nil && request["focus"] as? Bool == true,
                                          host: .some(host?.id))
+                // On the caller's card; what the user looked at stays in front unless --focus.
+                if let caller, let side = request["beside"] as? String {
+                    let shown = self.workspace.selected
+                    self.showBeside(id, of: caller, direction: side == "down" ? .down : .right)
+                    if request["focus"] as? Bool != true, let shown { self.select(shown) }
+                }
                 self.controlPublish(id)
                 if request["trust"] as? Bool == true { self.control.trusted.insert(id) }
                 var answer = self.controlReport(id)

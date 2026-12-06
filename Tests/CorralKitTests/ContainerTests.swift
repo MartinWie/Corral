@@ -125,6 +125,11 @@ struct ContainerTests {
         c.view.layoutSubtreeIfNeeded()
         #expect(vb.frame.size == c.stack.bounds.size)
         #expect(va.frame == hiddenFrame)
+        // Squeezed to nothing by a layout pass: put back in the same pass, the hidden one left alone.
+        vb.frame = .zero
+        c.stack.needsLayout = true
+        c.view.layoutSubtreeIfNeeded()
+        #expect(vb.frame == c.stack.bounds && va.frame == hiddenFrame)
 
         // Shown again: one frame refresh, then autoresizing.
         f.manager.select(a)

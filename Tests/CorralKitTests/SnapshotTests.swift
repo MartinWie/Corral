@@ -83,6 +83,70 @@ struct SnapshotTests {
         }
     }
 
+    /// A session per shipped application, each with its icon in the sidebar.
+    @Test(.ownsGlobals, .enabled(if: dir != nil)) func applicationIcons() throws {
+        let out = URL(fileURLWithPath: Self.dir!)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        Motion.enabled = false
+        defer { Motion.enabled = true }
+        let titles = ["claude": "Refactor photo import", "pi": "websocket refactor", "opencode": "Thumb sizes for HEIC",
+                      "vim": "notes.md", "nvim": "~/Documents/Code", "grok": "Release notes draft"]
+        for (name, appearance, bg, fg) in [("dark", NSAppearance.Name.darkAqua, 0x1E1E2E as UInt32, 0xCDD6F4 as UInt32),
+                                           ("light", .aqua, 0xFDF6E3, 0x657B83)] {
+            let f = Fixture()
+            defer { f.cleanup() }
+            f.factory.backgroundColor = RGB(hex: bg).color
+            f.factory.foregroundColor = RGB(hex: fg).color
+            Theme.update(background: f.factory.backgroundColor, foreground: f.factory.foregroundColor, windowTheme: nil)
+            let w = MainWindowController(manager: f.manager)
+            let window = w.window!
+            window.appearance = NSAppearance(named: appearance)
+            window.setContentSize(NSSize(width: 900, height: 420))
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.orderFrontRegardless()
+            defer { window.orderOut(nil) }
+            if let item = w.split.splitViewItems.first, item.isCollapsed { item.isCollapsed = false }
+            f.effects.active = false
+            let folder = f.manager.newFolder(name: "Photo Library", directory: f.dir.path)
+            for app in TerminalApp.defaults {
+                let id = f.manager.launch(app, folder: .some(folder))
+                f.manager.launchReady(id)
+                f.manager.rename(id, to: titles[app.id] ?? app.name)
+                if app.id == "claude" { f.manager.apply(.hook(HookEvent(agent: .claude, event: "UserPromptSubmit")), to: id) }
+                if app.id == "opencode" {
+                    f.manager.apply(.hook(HookEvent(agent: .opencode, event: "session.status", status: "busy")), to: id)
+                    f.manager.apply(.hook(HookEvent(agent: .opencode, event: "session.idle")), to: id)
+                }
+            }
+            // Closed ones show theirs too, quieter.
+            let gone = f.manager.launch(TerminalApp.defaults[1], folder: .some(nil))
+            f.manager.rename(gone, to: "Hi")
+            f.manager.close(gone)
+            let gone2 = f.manager.launch(TerminalApp.defaults[4], folder: .some(nil))
+            f.manager.rename(gone2, to: "config.lua")
+            f.manager.close(gone2)
+            w.sidebar.outline.expandItem(w.sidebar.node(.closedHeader))
+            f.manager.select(f.manager.workspace.openSessionsInOrder[3])
+            for t in f.factory.made {
+                t.view.wantsLayer = true
+                t.view.layer?.backgroundColor = RGB(hex: bg).color.cgColor
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            Self.render(w.window!.contentView!.superview ?? w.window!.contentView!, to: out.appendingPathComponent("apps-\(name).png"))
+            // Run… (⌘R).
+            let runner = LaunchPickerController(manager: f.manager)
+            runner.window?.alphaValue = 0
+            runner.window?.ignoresMouseEvents = true
+            runner.present(over: window, runner: true, current: f.manager.workspace.selected)
+            defer { runner.dismiss() }
+            runner.field.stringValue = "n"
+            runner.filter()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            Self.render(runner.window!.contentView!, to: out.appendingPathComponent("runner-\(name).png"))
+        }
+    }
+
     @Test(.ownsGlobals, .enabled(if: dir != nil)) func mainWindow() throws {
         let out = URL(fileURLWithPath: Self.dir!)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)

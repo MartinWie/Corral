@@ -4,7 +4,7 @@ import Foundation
 /// parses, asks the running app over `ControlServer` and prints; it never starts any UI itself.
 public enum CorralCLI {
     public static let commands: Set<String> = [
-        "spawn", "list", "status", "wait", "approve", "deny", "send", "output", "close", "report", "stats", "folder", "events",
+        "spawn", "list", "status", "wait", "approve", "deny", "send", "output", "capture", "close", "report", "stats", "folder", "events",
         "debug", "skill", "help",
     ]
     /// Exit status of `wait` and `spawn --wait`, by what the session did, so a script can branch on it.
@@ -54,9 +54,11 @@ public enum CorralCLI {
     corral: start and steer sessions in the Corral app
 
       corral spawn [--agent claude|opencode|pi] [--model easy|medium|high|NAME] [--host NAME] [--cwd DIR]
-                   [--name NAME] [--folder PATH] [--focus] [--trust] [--wait [--done]] [PROMPT | --prompt-file FILE|-] [-- AGENT ARGS]
+                   [--name NAME] [--folder PATH] [--focus] [--trust] [--beside | --below] [--wait [--done]]
+                   [PROMPT | --prompt-file FILE|-] [-- AGENT ARGS]
                                            --host: on that server (Settings › Servers), --cwd is a path there
                                            (default: its home; a folder that runs on a server picks it too)
+                                           --beside, --below: on this session's card, right of or below it
       corral list [--mine] [--host NAME]   open sessions (--mine: the ones this session started)
       corral hosts                         servers, their state and open sessions
       corral hosts retry NAME | restart NAME   connect now | restart its server (its sessions restart, agents resume)
@@ -66,6 +68,7 @@ public enum CorralCLI {
       corral approve ID | corral deny ID   answer a permission prompt
       corral send ID TEXT [--raw]          type a prompt and submit it (--raw: keys only, no Return; - reads stdin)
       corral output ID [--screen] [--lines N]   the last answer, or the terminal's screen
+      corral capture ID [--lines N]        the terminal's screen as text
       corral close ID
       corral report [--fail] TEXT          from a started session: hand its result to whoever waits for it
       corral stats [ID]                    token use and flagged inefficiencies (Settings › Agents)
@@ -148,6 +151,11 @@ public enum CorralCLI {
             if let folder = values["folder"] { request["folder"] = folder }
             if flags.contains("focus") { request["focus"] = true }
             if flags.contains("trust") { request["trust"] = true }
+            if flags.contains("beside") && flags.contains("below") { throw UsageError("--beside or --below, not both") }
+            if flags.contains("beside") || flags.contains("below") {
+                guard request["caller"] != nil else { throw UsageError("--beside and --below work inside a Corral session") }
+                request["beside"] = flags.contains("below") ? "down" : "right"
+            }
             if !extra.isEmpty { request["extra"] = extra }
             var prompt = positional.isEmpty ? nil : positional.joined(separator: " ")
             if let file = values["prompt-file"] {
@@ -226,9 +234,10 @@ public enum CorralCLI {
             guard !text.isEmpty else { throw UsageError("Nothing to send") }
             request["text"] = text
             if flags.contains("raw") { request["raw"] = true }
-        case "output":
+        case "output", "capture":
+            request["cmd"] = "output"
             request["id"] = try oneId()
-            if flags.contains("screen") { request["screen"] = true }
+            if flags.contains("screen") || command == "capture" { request["screen"] = true }
             if let n = values["lines"] {
                 guard let lines = Int(n), lines > 0 else { throw UsageError("--lines takes a number") }
                 request["lines"] = lines
@@ -247,13 +256,14 @@ public enum CorralCLI {
 
     private static func options(_ command: String) -> (values: Set<String>, switches: Set<String>) {
         switch command {
-        case "spawn": return (["agent", "model", "host", "cwd", "name", "folder", "prompt-file"], ["focus", "trust", "wait", "done"])
+        case "spawn": return (["agent", "model", "host", "cwd", "name", "folder", "prompt-file"], ["focus", "trust", "beside", "below", "wait", "done"])
         case "list": return (["host"], ["mine"])
         case "events": return ([], ["mine"])
         case "wait": return (["timeout"], ["done"])
         case "report": return ([], ["fail"])
         case "send": return ([], ["raw"])
         case "output": return (["lines"], ["screen"])
+        case "capture": return (["lines"], [])
         default: return ([], [])
         }
     }

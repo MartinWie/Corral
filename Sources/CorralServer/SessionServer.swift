@@ -305,6 +305,16 @@ public final class SessionServer {
                         }
                     }
                 }
+                s.onStatus = { [weak self, weak s] report in
+                    guard let self, let s, self.sessions[s.id] === s,
+                          let line = ProgramStatus.hookLine(session: s.id, report) else { return }
+                    self.hooked([(line, s.id)])
+                }
+                s.onResume = { [weak self, weak s] command in
+                    guard let self, let s, self.sessions[s.id] === s,
+                          let line = ProgramResume.hookLine(session: s.id, command) else { return }
+                    self.hooked([(line, s.id)])
+                }
                 s.onExit = { [weak self, weak s] code in
                     guard let self, let s, self.sessions[s.id] === s else { return }
                     self.sessions[s.id] = nil
@@ -337,6 +347,11 @@ public final class SessionServer {
             guard !found.isEmpty else { return fail("no session") }
             found.forEach(end)
             reply(["t": "closing"])
+        case "interrupt":
+            // Ctrl-C, written here: a pane about to go may not get it through.
+            guard let session, let s = sessions[session] else { return fail("no session") }
+            s.input(Data([0x03]))
+            reply(["t": "ok"])
         case "text":
             guard let session, let s = sessions[session] else { return fail("no session") }
             let text = s.screen.text()
@@ -481,6 +496,8 @@ public final class SessionServer {
         sessions[s.id] = nil
         closing[ObjectIdentifier(s)] = s
         s.onOutput = { _, _ in }
+        s.onStatus = { _ in }
+        s.onResume = { _ in }
         s.onExit = { [weak self, weak s] _ in
             guard let self, let s else { return }
             self.closing[ObjectIdentifier(s)] = nil
@@ -658,6 +675,20 @@ final class Session {
     var atBoundary: Bool { sequences.atBoundary }
     var onOutput: (Data, UInt64) -> Void = { _, _ in }
     var onExit: (Int32) -> Void = { _ in }
+    /// OSC 7577: the token its reports are signed with (in its first process's environment, so its
+    /// children inherit it), the command's owner pid and each owner's last accepted time.
+    let resumeToken = ProgramResume.makeToken()
+    private var queryAnsweredAt: TimeInterval = -1
+    private var resumeOwner: Int32?
+    private var resumeTimes: [Int32: Int] = [:]
+    var onResume: (ProgramResume.Command?) -> Void = { _ in }
+    /// What OSC 7501 reports say now (nil: nothing); at most every `statusInterval`, the latest wins.
+    var onStatus: (ProgramStatus.Report?) -> Void = { _ in }
+    private var statusRecords = ProgramStatus.Records()
+    private var statusSent: ProgramStatus.Report?
+    private var statusSentAt: TimeInterval = 0
+    private var statusDue = false
+    static let statusInterval: TimeInterval = 0.25
     private let queue: DispatchQueue
     private var readSource: DispatchSourceRead?
     private var exitSource: ExitWatch?
@@ -684,6 +715,9 @@ final class Session {
         self.cwd = cwd
         self.command = [path] + args
         self.queue = queue
+        // This session's own (never one inherited from the server's environment).
+        var env = env
+        env[ProgramResume.tokenVariable] = resumeToken
         let argv = ([argv0 ?? path] + args).map { strdup($0) } + [nil]
         let envp = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer { (argv + envp).forEach { free($0) } }
@@ -723,6 +757,7 @@ final class Session {
                 let data = Data(buffer[0..<n])
                 screen.write(data)
                 sequences.feed(data)
+                if !sequences.caught.isEmpty { handleOSC(sequences.takeCaught()) }
                 let from = seq
                 seq += UInt64(n)
                 onOutput(data, from)
@@ -733,6 +768,77 @@ final class Session {
             closeMaster()
             return
         }
+    }
+
+    private func handleOSC(_ list: [[UInt8]]) {
+        for o in list {
+            if o.starts(with: Array("133;".utf8)) {
+                // A new prompt: whatever worked or waited is over, and a program that reported how to
+                // resume it but is gone (killed, crashed) without clearing it doesn't come back.
+                statusRecords.promptShown()
+                if let owner = resumeOwner, kill(owner, 0) != 0 || !ProcessInspector.descends(owner, from: pid) {
+                    resumeOwner = nil
+                    onResume(nil)
+                }
+            } else if o.starts(with: Array("7577;".utf8)) {
+                resumeReport(Array(o.dropFirst(5)))
+            } else {
+                switch ProgramStatus.parse(Data(o.dropFirst(5))) {
+                case .query:
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if now - queryAnsweredAt >= 1 { queryAnsweredAt = now; input(ProgramStatus.reply) }
+                case .report(let r): statusRecords.apply(r)
+                case nil: break
+                }
+            }
+        }
+        sendStatus()
+    }
+
+    private func resumeReport(_ body: [UInt8]) {
+        switch ProgramResume.parse(body, token: resumeToken, last: { [resumeTimes] in resumeTimes[$0] }) {
+        case .ignored: return
+        case .rejected(let owner):
+            if let owner, owner == resumeOwner { resumeOwner = nil; onResume(nil) }
+        case .set(let owner, let time, let command):
+            // The pid is only claimed: it must be a program the shell runs in the foreground now, not
+            // the shell itself (what any process holding the token could name).
+            guard owner != pid, ProcessInspector.descends(owner, from: pid), getpgid(owner) == tcgetpgrp(master) else {
+                if owner == resumeOwner { resumeOwner = nil; onResume(nil) }
+                return
+            }
+            noteTime(owner, time)
+            resumeOwner = owner
+            onResume(command)
+        case .clear(let owner, let time):
+            noteTime(owner, time)
+            if owner == resumeOwner { resumeOwner = nil; onResume(nil) }
+        }
+    }
+
+    private func noteTime(_ owner: Int32, _ time: Int) {
+        if resumeTimes[owner] == nil, resumeTimes.count >= 64, let oldest = resumeTimes.min(by: { $0.value < $1.value })?.key {
+            resumeTimes[oldest] = nil
+        }
+        resumeTimes[owner] = time
+    }
+
+    private func sendStatus() {
+        let current = statusRecords.current
+        guard current != statusSent, !statusDue else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let wait = statusSentAt + Self.statusInterval - now
+        guard wait <= 0 else {
+            statusDue = true
+            queue.asyncAfter(deadline: .now() + wait) { [weak self] in
+                self?.statusDue = false
+                self?.sendStatus()
+            }
+            return
+        }
+        statusSent = current
+        statusSentAt = now
+        onStatus(current)
     }
 
     /// Input a program that doesn't read can hold here; more is dropped (a paste into a hung program).
@@ -1119,10 +1225,22 @@ private struct Lane {
 
 /// Where a byte stream stands between terminal sequences (escape, CSI, OSC/DCS strings, UTF-8): a
 /// snapshot taken in the middle of one would leave its rest to arrive as text.
+/// Also catches the OSC strings the server acts on (`caught`): program status (7501), resume (7577) and
+/// prompt marks (133;A).
 struct SequenceTracker {
     private enum State { case ground, escape, csi, string, stringEscape }
     private var state = State.ground
     private var utf8Left = 0
+    /// The OSC being read while it can still be one of `watched`.
+    private var osc: [UInt8]?
+    private(set) var caught: [[UInt8]] = []
+    private static let watched: [[UInt8]] = [Array("7501;".utf8), Array("7577;".utf8), Array("133;A".utf8)]
+    static let maxCaught = 16
+
+    mutating func takeCaught() -> [[UInt8]] {
+        defer { caught = [] }
+        return caught
+    }
 
     var atBoundary: Bool { state == .ground && utf8Left == 0 }
 
@@ -1134,6 +1252,7 @@ struct SequenceTracker {
         if b == 0x18 || b == 0x1A {  // CAN, SUB abort a sequence
             state = .ground
             utf8Left = 0
+            osc = nil
             return
         }
         switch state {
@@ -1144,18 +1263,36 @@ struct SequenceTracker {
         case .escape:
             switch b {
             case 0x5B: state = .csi                                    // [
-            case 0x5D, 0x50, 0x5F, 0x5E, 0x58: state = .string         // ] P _ ^ X
+            case 0x5D: state = .string; osc = []                       // ]
+            case 0x50, 0x5F, 0x5E, 0x58: state = .string               // P _ ^ X
             case 0x1B, 0x20...0x2F: break                              // intermediates
             default: state = .ground
             }
         case .csi:
             if (0x40...0x7E).contains(b) { state = .ground } else if b == 0x1B { state = .escape }
         case .string:
-            if b == 0x07 { state = .ground } else if b == 0x1B { state = .stringEscape }
+            if b == 0x07 { state = .ground; endOSC() } else if b == 0x1B { state = .stringEscape } else if osc != nil { collect(b) }
         case .stringEscape:
             // ESC \ ends the string; any other ESC starts a new sequence.
-            if b == 0x5C { state = .ground } else { state = .escape; step(b) }
+            if b == 0x5C { state = .ground; endOSC() } else { osc = nil; state = .escape; step(b) }
         }
+    }
+}
+
+extension SequenceTracker {
+    private mutating func collect(_ b: UInt8) {
+        osc!.append(b)
+        let n = osc!.count
+        if n <= 5 {
+            if !Self.watched.contains(where: { $0[n - 1] == b && $0.starts(with: osc!) }) { osc = nil }
+        } else if n > ProgramStatus.maxSequence {
+            osc = nil
+        }
+    }
+
+    private mutating func endOSC() {
+        if let o = osc, o.count >= 5, caught.count < Self.maxCaught { caught.append(o) }
+        osc = nil
     }
 }
 

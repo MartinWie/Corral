@@ -7,6 +7,11 @@ struct StatusVisual: Equatable {
     var agent: AgentKind
     /// Quiet styling (closed rows): quaternary idle glyph.
     var quiet = false
+    /// An application's icon (`TerminalApp.icon`), shown while idle or done (seen) instead of a glyph.
+    var logo: String?
+
+    /// `logo` when it can be drawn (a picked image may be gone): else the agent's glyph shows.
+    var drawableLogo: String? { logo.flatMap { AppIcons.image($0, size: 12) != nil ? $0 : nil } }
 }
 
 /// Status glyph left of a session name (spec §3.5). Shape, size and motion carry the state, not hue alone:
@@ -25,15 +30,16 @@ final class StatusIconView: NSView {
         case needsInput, error, doneUnread, working, exited
         case doneSeen(quiet: Bool)
         case idle(AgentKind, quiet: Bool)
+        case logo(String, quiet: Bool)
 
         init(_ v: StatusVisual) {
             switch v.activity {
             case .needsInput: self = .needsInput
             case .error: self = .error
-            case .done: self = v.unread ? .doneUnread : .doneSeen(quiet: v.quiet)
+            case .done: self = v.unread ? .doneUnread : v.drawableLogo.map { .logo($0, quiet: v.quiet) } ?? .doneSeen(quiet: v.quiet)
             case .working: self = .working
             case .exited: self = .exited
-            case .idle: self = .idle(v.agent, quiet: v.quiet)
+            case .idle: self = v.drawableLogo.map { .logo($0, quiet: v.quiet) } ?? .idle(v.agent, quiet: v.quiet)
             }
         }
 
@@ -45,7 +51,7 @@ final class StatusIconView: NSView {
             case .working: return "Working"
             case .doneSeen: return "Done"
             case .exited: return "Exited"
-            case .idle: return "Idle"
+            case .idle, .logo: return "Idle"
             }
         }
 
@@ -54,14 +60,14 @@ final class StatusIconView: NSView {
             case .needsInput: return [.halo, .glyph]
             case .working: return .ring
             case .doneUnread: return .disc
-            case .error, .doneSeen, .exited, .idle: return .glyph
+            case .error, .doneSeen, .exited, .idle, .logo: return .glyph
             }
         }
 
         /// Calm states arrive with a plain crossfade (M16); the rest have their own entrance.
         func crossfades(from old: Look) -> Bool {
             switch self {
-            case .idle, .exited: return true
+            case .idle, .logo, .exited: return true
             case .doneSeen: return old != .doneUnread
             default: return false
             }
@@ -338,6 +344,14 @@ final class StatusIconView: NSView {
             glyph.contents = hit
             return
         }
+        if case .logo(let icon, let quiet) = look {
+            let r = Theme.tokens.ramp(surface)
+            guard let image = StatusIconArt.logo(icon, tint: quiet ? r.quaternary : r.secondary, faded: quiet,
+                                                 slot: slot, scale: scale) else { return }
+            art[look] = image
+            glyph.contents = image
+            return
+        }
         guard let spec = Self.glyphSpec(look),
               let image = StatusIconArt.glyph(spec, colors: glyphColors(look), slot: slot, scale: scale) else { return }
         art[look] = image
@@ -612,7 +626,7 @@ final class StatusIconView: NSView {
             glyph.add(shake, forKey: "shake")
         case .doneSeen:
             glyph.add(Motion.basic("opacity", from: 0, to: 1, duration: 0.20), forKey: "in")
-        case .exited, .idle:
+        case .exited, .idle, .logo:
             break
         }
     }
@@ -647,7 +661,7 @@ final class StatusIconView: NSView {
             case .pi: box = CGSize(width: 10, height: 9)
             }
             return .init(symbol: GlyphCache.agentSymbol(agent), size: 11, weight: .medium, box: box)
-        case .working, .doneUnread:
+        case .working, .doneUnread, .logo:
             return nil
         }
     }
@@ -658,7 +672,7 @@ final class StatusIconView: NSView {
         switch look {
         case .needsInput: return [t.status.needsInput.onFill, t.status.needsInput.fill]
         case .error: return [t.status.error.onFill, t.status.error.fill]
-        case .doneSeen(let quiet), .idle(_, let quiet): return [quiet ? r.quaternary : r.tertiary]
+        case .doneSeen(let quiet), .idle(_, let quiet), .logo(_, let quiet): return [quiet ? r.quaternary : r.tertiary]
         case .exited: return [r.quaternary]
         case .working, .doneUnread: return []
         }
@@ -710,6 +724,23 @@ enum StatusIconArt {
 
     /// Side of a glyph bitmap (and of the glyph layer) for `slot`.
     static func canvas(_ slot: CGFloat) -> CGFloat { slot + 2 * pad }
+
+    /// An application icon centered on the glyph canvas, 12/16 of the slot.
+    static func logo(_ icon: String, tint: NSColor, faded: Bool, slot: CGFloat, scale: CGFloat) -> CGImage? {
+        let side = slot * 0.75
+        guard let image = AppIcons.image(icon, size: side, tint: tint) else { return nil }
+        let px = Int((canvas(slot) * scale).rounded())
+        guard let ctx = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.scaleBy(x: scale, y: scale)
+        let origin = (canvas(slot) - side) / 2
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        image.draw(in: NSRect(x: origin, y: origin, width: side, height: side), from: .zero, operation: .sourceOver,
+                   fraction: faded ? 0.5 : 1)
+        NSGraphicsContext.restoreGraphicsState()
+        return ctx.makeImage()
+    }
 
     private struct Key: Hashable {
         var spec: Spec?

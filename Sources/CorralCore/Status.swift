@@ -91,6 +91,8 @@ public struct HookEvent: Codable, Equatable, Sendable {
     public var isSubSession: Bool
     /// Agent exit status (`CorralAgentExit`, sent by the direct launch script).
     public var exitCode: Int?
+    /// `ProgramResume.event`: the command a program reported (nil: it cleared it).
+    public var resume: ProgramResume.Command?
 
     public init(agent: AgentKind, event: String, sessionId: String? = nil, cwd: String? = nil,
                 title: String? = nil, message: String? = nil, notificationType: String? = nil,
@@ -127,6 +129,8 @@ public enum StatusReducer {
             // Reported by Corral's own launch script, not an agent integration: same outcome as the
             // terminal noticing the agent quit, and it must not switch terminal heuristics off.
             agentQuit(&s)
+        case .hook(let e) where e.event == ProgramStatus.event:
+            programStatus(&s, e, focused: focused)
         case .hook(let e):
             guard accepts(s, e) else { break }
             s.hooksSeen = true
@@ -396,6 +400,31 @@ public enum StatusReducer {
         s.detail = nil
         s.hooksSeen = false
         s.compactFrom = nil
+    }
+
+    /// OSC 7501, forwarded by the session server: what a program in a shell says. A session running an
+    /// agent goes by the agent's own signals.
+    private static func programStatus(_ s: inout LiveStatus, _ e: HookEvent, focused: Bool) {
+        guard s.agent == .shell else { return }
+        switch e.status {
+        case "working":
+            s.activity = .working
+            s.detail = e.message
+        case "blocked":
+            let need: Need = e.notificationType == "permission" ? .permission : .input
+            let fallback = e.notificationType == "permission" ? "Asks permission" : e.notificationType == "auth" ? "Needs a login" : "Has a question"
+            block(&s, e.message ?? fallback, need: need, focused: focused)
+        case "done":
+            finish(&s, focused: focused)
+            s.detail = e.message
+        case "error":
+            s.activity = .error
+            s.detail = e.message
+            if !focused { s.unread = true }
+        default:
+            s.activity = .idle
+            s.detail = nil
+        }
     }
 
     /// PermissionRequest tools that put a question to the user rather than ask to act.

@@ -8,7 +8,7 @@ final class TerminalContainerViewController: NSViewController {
     let manager: SessionManager
     let card = CardView()
     /// Terminal stack, inset 4 inside the card so its corners and border never touch terminal pixels.
-    let stack = NSView()
+    let stack = TerminalStack()
     let placeholder = PlaceholderView()
     /// Over the selected terminal while its agent launches (one shared view, configured per session).
     let launchCover = LaunchCoverView()
@@ -547,4 +547,14 @@ extension TerminalContainerViewController: CardDropTarget {
 final class PaneSplitView: NSSplitView {
     override var dividerThickness: CGFloat { 1 }
     override var dividerColor: NSColor { Theme.ramp(.card).hairline }
+}
+
+/// Holds the sessions' terminals (one shown). The shown one always fills it: Auto Layout once set a shown
+/// terminal to 0×0 while this was full size (from its autoresizing constraints, cause not found), a blank
+/// pane until the blank check redrew it 3.5 s later. Put back in the same pass, nothing blank reaches the screen.
+final class TerminalStack: NSView {
+    override func layout() {
+        super.layout()
+        for v in subviews where !v.isHidden && v.frame != bounds { v.frame = bounds }
+    }
 }

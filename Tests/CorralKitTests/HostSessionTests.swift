@@ -101,7 +101,7 @@ struct HostSessionTests {
         let all = LaunchPickerController.options(installed: [.shell, .claude], hosts: [(host, .stopped), (other, .connecting)], only: nil)
         #expect(all.filter { $0.host == nil }.map(\.agent) == [.shell, .claude])
         #expect(all.filter { $0.host == other.id }.map(\.agent) == AgentKind.allCases)
-        #expect(all.first { $0.host == other.id }?.status == "Connecting…")
+        #expect(all.first { $0.host == other.id }?.detail == "on Hetzner · Connecting…")
         let pi = all.filter { LaunchPickerController.matches($0, query: "pi het") }
         #expect(pi.map(\.agent) == [.pi] && pi.map(\.host) == [other.id])
         #expect(LaunchPickerController.options(installed: [.shell], hosts: [(other, .stopped)], only: .pi).map(\.agent) == [.pi])

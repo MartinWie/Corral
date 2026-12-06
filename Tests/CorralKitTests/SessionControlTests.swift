@@ -72,6 +72,20 @@ import Testing
         #expect(f.terminal(plain)?.launch.agentInput?.contains("--model") == false)
     }
 
+    /// --beside / --below: on the caller's card, without taking the screen (unless --focus).
+    @Test func spawnBesideJoinsTheCallersCard() throws {
+        let (f, boss) = try setup()
+        defer { f.cleanup() }
+        let other = f.manager.newSession(agent: .shell, cwd: f.dir.path)
+        f.manager.select(other)
+        let right = try spawn(f, from: boss, ["beside": "right"])
+        #expect(f.manager.sideBySide(boss).contains(right) && f.selected == other)
+        let below = try spawn(f, from: boss, ["beside": "down", "focus": true])
+        #expect(f.manager.sideBySide(boss).contains(below) && f.selected == below)
+        let answer = ask(f, ["cmd": "spawn", "agent": "claude", "cwd": f.dir.path, "beside": "right"])
+        #expect(answer["error"] as? String == "--beside and --below work inside a Corral session.")
+    }
+
     /// No agent named: the caller's own, else Claude.
     @Test func spawnDefaultsToTheCallersAgent() throws {
         let f = Fixture()

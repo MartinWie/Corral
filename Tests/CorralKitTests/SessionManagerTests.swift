@@ -23,6 +23,23 @@ struct SessionManagerTests {
         #expect(f.manager.workspace.sessions[id]?.agent == .claude)
     }
 
+    /// Closing the shown session goes back to the one shown before it, not its neighbour.
+    @Test func closeGoesBackToThePreviousSession() {
+        let f = Fixture()
+        defer { f.cleanup() }
+        for _ in 0..<4 { f.manager.newSession(agent: .shell, cwd: f.dir.path) }
+        let order = f.manager.workspace.openSessionsInOrder
+        f.manager.select(order[0])
+        f.manager.select(order[3])
+        f.manager.select(order[1])
+        f.manager.close(order[1])
+        #expect(f.selected == order[3])
+        // One closed meanwhile is skipped.
+        f.manager.close(order[0])
+        f.manager.close(order[3])
+        #expect(f.selected == order[2])
+    }
+
     @Test func missingDirectoryFallsBackToHome() {
         let f = Fixture()
         defer { f.cleanup() }

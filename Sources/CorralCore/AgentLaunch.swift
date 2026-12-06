@@ -96,6 +96,14 @@ public enum AgentLaunch {
         }
     }
 
+    /// A shell session that starts with `input` (an application) in a server, where nothing can be typed
+    /// at its first prompt: the user's login shell runs it interactively (rc files, aliases), then stays.
+    /// `$SHELL`: on a host it's that machine's.
+    public static func shellCommand(input: String) -> String {
+        let sh = "\"${SHELL:-/bin/sh}\""
+        return "/bin/sh -c " + shellQuote("trap : INT QUIT TSTP; \(sh) -lic \(shellQuote(input)); trap - INT QUIT TSTP; exec \(sh) -l")
+    }
+
     /// For a login shell `typable` refuses: the terminal runs this instead, `input` in sh, then the shell.
     public static func viaSh(input: String, shell: String) -> String {
         "/bin/sh -c \(shellQuote("\(input); exec \(shellQuote(shell)) -l"))"
@@ -128,7 +136,9 @@ public enum AgentLaunch {
     /// - corral-hook is a no-op outside Corral; `CORRAL_HOOK` is only set inside it.
     public static func outerScript(input: String, shell: String, agent: AgentKind) -> String {
         let sh = shellQuote(shell)
+        // An agent and what it runs don't get to register resume commands (OSC 7577).
         return """
+        unset \(ProgramResume.tokenVariable)
         trap : INT QUIT TSTP
         \(sh) -lic \(shellQuote(innerScript(input: input)))
         __corral_rc=$?

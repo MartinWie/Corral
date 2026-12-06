@@ -36,6 +36,8 @@ struct HostRestartTests {
         let socket = NSTemporaryDirectory() + "chr-\(UInt32.random(in: 0...UInt32.max)).sock"
         let host = RemoteHost(name: "box", target: "box", via: "exec \(shellQuote(binary.path)) stdio --socket \(shellQuote(socket))")
         let f = Fixture(start: true) { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
+        // Its own test server only, also when an expectation throws.
+        defer { _ = ServerClient.request(["t": "quit"], path: socket) }
         f.manager.hosts.connects = true
         f.manager.setHosts([host])
         await waitUntil(timeout: 30) { instance(f, host.id) != nil }
@@ -88,6 +90,8 @@ struct HostRestartTests {
         let socket = NSTemporaryDirectory() + "chr-\(UInt32.random(in: 0...UInt32.max)).sock"
         let host = RemoteHost(name: "box", target: "box", via: "exec \(shellQuote(binary.path)) stdio --socket \(shellQuote(socket))")
         let f = Fixture(start: true) { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
+        // Its own test server only, also when an expectation throws.
+        defer { _ = ServerClient.request(["t": "quit"], path: socket) }
         f.manager.hosts.connects = true
         f.manager.setHosts([host])
         await waitUntil(timeout: 30) { instance(f, host.id) != nil }
@@ -120,6 +124,8 @@ struct HostRestartTests {
         let socket = NSTemporaryDirectory() + "chr-\(UInt32.random(in: 0...UInt32.max)).sock"
         let host = RemoteHost(name: "box", target: "box", via: "exec \(shellQuote(binary.path)) stdio --socket \(shellQuote(socket))")
         let f = Fixture(start: true) { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
+        // Its own test server only, also when an expectation throws.
+        defer { _ = ServerClient.request(["t": "quit"], path: socket) }
         f.manager.hosts.connects = true
         f.manager.setHosts([host])
         await waitUntil(timeout: 30) { instance(f, host.id) != nil }
@@ -154,6 +160,8 @@ struct HostRestartTests {
         let socket = NSTemporaryDirectory() + "chr-\(UInt32.random(in: 0...UInt32.max)).sock"
         let host = RemoteHost(name: "Hetzner", target: "box", via: "exec \(shellQuote(binary.path)) stdio --socket \(shellQuote(socket))")
         let f = Fixture(start: true) { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
+        // Its own test server only, also when an expectation throws.
+        defer { _ = ServerClient.request(["t": "quit"], path: socket) }
         f.manager.hosts.connects = true
         f.manager.setHosts([host])
         await waitUntil(timeout: 30) { instance(f, host.id) != nil }
@@ -192,6 +200,8 @@ struct HostRestartTests {
         let socket = NSTemporaryDirectory() + "chr-\(UInt32.random(in: 0...UInt32.max)).sock"
         let host = RemoteHost(name: "box", target: "box", via: "exec \(shellQuote(binary.path)) stdio --socket \(shellQuote(socket))")
         let f = Fixture(start: true) { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
+        // Its own test server only, also when an expectation throws.
+        defer { _ = ServerClient.request(["t": "quit"], path: socket) }
         f.manager.hosts.connects = true
         f.manager.setHosts([host])
         await waitUntil(timeout: 30) { instance(f, host.id) != nil }
@@ -231,6 +241,8 @@ struct HostRestartTests {
         let socket = NSTemporaryDirectory() + "chr-\(UInt32.random(in: 0...UInt32.max)).sock"
         let host = RemoteHost(name: "box", target: "box", via: "exec \(shellQuote(binary.path)) stdio --socket \(shellQuote(socket))")
         let f = Fixture(start: true) { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
+        // Its own test server only, also when an expectation throws.
+        defer { _ = ServerClient.request(["t": "quit"], path: socket) }
         f.manager.hosts.connects = true
         f.manager.hosts.bundledBuild = 99
         f.manager.setHosts([host])

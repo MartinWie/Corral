@@ -103,7 +103,7 @@ public enum AgentSkill {
     $c wait [ID…] [--done] [--timeout S]   # blocks until one needs permission or input, is done, failed or gone
     $c approve ID | deny ID                # permission prompt, or the folder trust question
     $c send ID "follow-up"                 # --raw 2: press keys only (menus)
-    $c status ID | output ID [--screen] | list [--mine] [--host NAME] | close ID
+    $c status ID | output ID [--screen] | capture ID | list [--mine] [--host NAME] | close ID
     $c hosts [retry NAME]                  # servers (Settings › Servers); spawn --host NAME --cwd /path/there runs on one
     $c folder list | move PATH ID… | collapse PATH | expand PATH | rename PATH NAME | delete PATH
     $c events [ID…] [--mine] [--json]      # every state change as a line, until interrupted (one watcher for many sessions)
@@ -111,7 +111,7 @@ public enum AgentSkill {
     $c report [--fail] "one-line result"   # when another session started you: once, before your final answer
     ```
 
-    - Spawn: the prompt must stand alone (goal, paths, what done looks like, what to report). Pick the cheapest tier that does the job, or name a model. `--trust` answers Claude's folder trust question with yes (only in a folder the user has their own session open in). `--prompt-file F`, `--agent claude|opencode|pi` (default: your own agent), `--focus`, agent arguments after `--`.
+    - Spawn: the prompt must stand alone (goal, paths, what done looks like, what to report). Pick the cheapest tier that does the job, or name a model. `--trust` answers Claude's folder trust question with yes (only in a folder the user has their own session open in). `--prompt-file F`, `--agent claude|opencode|pi` (default: your own agent), `--focus`, `--beside`/`--below` (on your card, next to you), agent arguments after `--`.
     - Wait: without ids it watches what you started. Run it as a background command, handle the event, run it again; each event comes once. `--done` returns only at the end and leaves prompts to the user.
     - Events: `needs_permission` shows `request:` (tool and input); `needs_input` is a question (read it with `output ID --screen`); `done` has `result:` and the child's `report:`. From scripts `spawn --wait --done` blocks; exit status 0 done, 3 reported failed, 10 permission, 11 input, 12 error, 13 gone, 124 timeout. An `error` whose detail names a rate or usage limit isn't a failed task: the session stays open, Claude Code usually continues it itself at the reset; if it is still idle after the reset, `send ID "continue"`.
     - You may approve, type into and close only sessions you started. Approve what you would run yourself for the task you gave; deny or leave the rest for the user.

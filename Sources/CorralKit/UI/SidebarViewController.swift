@@ -217,7 +217,14 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
                 for (id, r) in self.manager.workspace.sessions where r.host != nil && r.closedAt == nil { self.reloadStatus(id) }
                 // Closed ones name their server.
                 self.reconfigureVisibleRows(animated: false)
-            case .appearance, .settings: break
+            case .settings:
+                // An application's icon (or the agent it stands for) may have changed.
+                let icons = self.manager.workspace.settings.appIcons ? self.manager.applications : []
+                if icons != self.shownAppIcons {
+                    self.shownAppIcons = icons
+                    self.reconfigureVisibleRows(animated: false)
+                }
+            case .appearance: break
             }
         }
         reload()
@@ -723,6 +730,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     // MARK: Row models
 
     static let childMark = "↳ "
+    private var shownAppIcons: [TerminalApp] = []
 
     /// A server's name on a Closed row, short enough to leave the title room.
     static func shortServer(_ name: String) -> String { name.count > 14 ? name.prefix(13) + "…" : name }
@@ -733,7 +741,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         let agent = s.agent == .shell && record.agentRunning ? record.agent : s.agent
         // Started by another open session (`corral spawn`): marked as its offshoot.
         let child = record.parent.map { manager.workspace.sessions[$0]?.closedAt == nil && manager.workspace.sessions[$0] != nil } ?? false
-        return .make(title: (child ? Self.childMark : "") + displayTitle(record, s), status: s, agent: agent, cwd: s.cwd ?? record.cwd,
+        return .make(title: (child ? Self.childMark : "") + displayTitle(record, s), status: s, agent: agent,
+                     icon: manager.appIcon(for: record, agent: agent), cwd: s.cwd ?? record.cwd,
                      launching: manager.launchKind(id) ?? (manager.isPendingRestore(id) ? .resuming : nil),
                      host: record.host.flatMap { h in manager.workspace.settings.hosts.first { $0.id == h } }.map { h in
                          let online: Bool
@@ -795,11 +804,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         return id
     }
 
-    func displayTitle(_ r: SessionRecord, _ s: LiveStatus) -> String {
-        if let n = r.givenName { return n }
-        if let t = s.title, !t.isEmpty, r.takesTerminalTitle(fromAgent: s.titleFromAgent) { return t }
-        return r.displayTitle
-    }
+    func displayTitle(_ r: SessionRecord, _ s: LiveStatus) -> String { manager.title(of: r, s) }
 
     // MARK: Data source
 
@@ -928,7 +933,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
                 Self.shortServer(ws.settings.hosts.first { $0.id == h }?.name ?? ws.settings.formerHosts[h.uuidString] ?? HostManager.removedName)
             }
             cell.configure(CompactRowModel(title: r.displayTitle, trailing: r.closedAt.map { RelativeTime.short(since: $0) } ?? "",
-                                           activity: .idle, unread: false, agent: r.agent, style: .closed, closedAt: r.closedAt, server: server),
+                                           activity: .idle, unread: false, agent: r.agent, style: .closed, closedAt: r.closedAt, server: server,
+                                           icon: manager.appIcon(for: r)),
                            session: id, animated: false)
             cell.toolTip = server.map { "\($0) · " + (r.cwd.isEmpty ? "~" : r.cwd) } ?? RelativeTime.abbreviatePath(r.cwd)
             if cell.reopenButton.action != #selector(reopenRowClicked(_:)) {
@@ -1677,6 +1683,13 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         let current = ws.folders[id]?.name ?? ws.sessions[id].map { r in displayTitle(r, manager.status(id) ?? LiveStatus()) } ?? ""
         prompt(title: ws.folders[id] != nil ? "Rename Folder" : "Rename Session", value: current) { [weak self] name in
             self?.manager.rename(id, to: name)
+        }
+    }
+
+    /// Made only once confirmed: Cancel or Esc leaves nothing behind.
+    func promptNewFolder(in parent: UUID?) {
+        prompt(title: "New Folder", value: "New Folder") { [weak self] name in
+            _ = self?.manager.newFolder(name: name, in: parent)
         }
     }
 

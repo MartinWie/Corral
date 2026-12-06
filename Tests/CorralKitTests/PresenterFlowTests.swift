@@ -28,6 +28,10 @@ struct PresenterFlowTests {
         choose(f.dir)
         w.newInDirectory(nil)
         #expect(f.terminal(f.selected)?.launch.cwd == f.dir.path)
+        // Cancelled (Esc): no folder left behind.
+        answer(.alertSecondButtonReturn, text: "Dropped")
+        w.newFolder(nil)
+        #expect(f.manager.workspace.folders.isEmpty)
         answer(.alertFirstButtonReturn, text: "Named folder")
         w.newFolder(nil)
         #expect(f.manager.workspace.folders.values.contains { $0.name == "Named folder" })

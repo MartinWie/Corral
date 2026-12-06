@@ -315,6 +315,83 @@ struct SessionServerTests {
         #expect(t.atBoundary)
     }
 
+    @Test func trackerCatchesWatchedOSCs() {
+        var t = SequenceTracker()
+        t.feed(Data("a\u{1b}]0;title\u{07}\u{1b}]7501;state=wor".utf8))
+        #expect(t.caught.isEmpty)
+        t.feed(Data("king\u{1b}\\b\u{1b}]133;A\u{07}\u{1b}]7502;x\u{07}\u{1b}]7501;cut\u{1b}[m".utf8))
+        #expect(t.takeCaught().map { String(decoding: $0, as: UTF8.self) } == ["7501;state=working", "133;A"])
+        #expect(t.caught.isEmpty && t.atBoundary)
+        // Longer than a report may be: dropped.
+        t.feed(Data(("\u{1b}]7501;" + String(repeating: "a", count: 5000) + "\u{07}").utf8))
+        #expect(t.caught.isEmpty)
+    }
+
+    /// OSC 7501 from a session's program reaches the app as a hook line; a query is answered on the
+    /// session's input, and a new prompt ends what worked.
+    @Test func programStatusReachesTheApp() throws {
+        let s = try hookServer()
+        defer { s.stop() }
+        let app = try TestClient(path: s.path)
+        _ = app.waitReply(app.request(["t": "subscribe"]))
+        let id = try spawnShell(app)
+        let msg = Data("Deploy to prod?".utf8).base64EncodedString()
+        app.send(ServerWire.input(session: id, bytes: Data("printf '\\033]7501;state=blocked:kind=permission:msg=\(msg)\\033\\\\'\n".utf8)))
+        #expect(app.until { _ in !app.pushed("hook").isEmpty })
+        let line = try #require(app.pushed("hook").first?["line"] as? String)
+        let hook = try #require(HookWire.decode(line: Data(line.utf8)))
+        #expect(hook.surface == id && hook.event.event == ProgramStatus.event && hook.event.status == "blocked")
+        #expect(hook.event.notificationType == "permission" && hook.event.message == "Deploy to prod?")
+        app.send(ServerWire.input(session: id, bytes: Data("stty -icanon -echo min 10; printf '\\033]7501;?\\033\\\\'; head -c 10 | od -An -tx1; stty sane\n".utf8)))
+        // od spaces its columns differently on macOS and Linux.
+        func replied() -> Bool { screen(app, id).split(whereSeparator: \.isWhitespace).joined(separator: " ").contains("1b 5d 37 35 30 31 3b 3f 1b 5c") }
+        let deadline = Date().addingTimeInterval(5)
+        while !replied(), Date() < deadline { usleep(50_000) }
+        #expect(replied())
+    }
+
+    /// OSC 7577 from the session's shell, signed with its token, reaches the app; the token is the
+    /// session's own.
+    @Test func programResumeReachesTheApp() throws {
+        let s = try hookServer()
+        defer { s.stop() }
+        let app = try TestClient(path: s.path)
+        _ = app.waitReply(app.request(["t": "subscribe"]))
+        let id = try spawnShell(app)
+        let sum = SessionServer.isDarwin ? "shasum -a 256" : "sha256sum"
+        // From a program the shell runs in the foreground (the shell itself may not report).
+        let script = NSTemporaryDirectory() + "corral-resume-\(UUID().uuidString).sh"
+        try (#"b="pid=$$:time=$(date +%s):argv=$(printf nvim | base64)"; "#
+            + #"m=$(printf '%s' "$b:$OSC7577_TOKEN" | \#(sum) | cut -c1-64); printf '\033]7577;%s:mac=%s\033\\' "$b" "$m"; "#
+            + #"printf '\033]7577;pid=1:time=1:clear=1:mac=%s\033\\' 0000000000000000000000000000000000000000000000000000000000000000; "#
+            // Alive while the server checks it, as a resumable program is.
+            + "sleep 1\n").write(toFile: script, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(atPath: script) }
+        app.send(ServerWire.input(session: id, bytes: Data("sh \(script)\n".utf8)))
+        #expect(app.until { _ in !app.pushed("hook").isEmpty })
+        let line = try #require(app.pushed("hook").first?["line"] as? String)
+        let hook = try #require(HookWire.decode(line: Data(line.utf8)))
+        #expect(hook.surface == id && hook.event.event == ProgramResume.event && hook.event.resume?.argv == ["nvim"])
+        usleep(200_000)
+        #expect(app.pushed("hook").count == 1, "a forged report has no effect")
+    }
+
+    /// `interrupt` types Ctrl-C into the session (Undo Close's held sessions).
+    @Test func interruptStopsTheForegroundCommand() throws {
+        let s = try server()
+        defer { s.stop() }
+        let c = try TestClient(path: s.path)
+        let id = try spawnShell(c)
+        c.send(ServerWire.input(session: id, bytes: Data("sleep 30 && echo after-$((1+1))\n".utf8)))
+        usleep(300_000)
+        #expect(c.waitReply(c.request(["t": "interrupt", "session": id.uuidString]))?["t"] as? String == "ok")
+        c.send(ServerWire.input(session: id, bytes: Data("echo back-$((2+2))\n".utf8)))
+        let deadline = Date().addingTimeInterval(5)
+        while !screen(c, id).contains("back-4"), Date() < deadline { usleep(50_000) }
+        #expect(screen(c, id).contains("back-4") && !screen(c, id).contains("after-2"))
+        #expect(c.waitReply(c.request(["t": "interrupt", "session": UUID().uuidString]))?["t"] as? String == "error")
+    }
+
     static func hookLine(_ session: UUID, _ event: String, payload: String = "{}") -> Data {
         Data(#"{"surface":"\#(session.uuidString)","agent":"claude","event":"\#(event)","payload":\#(payload)}"#.utf8) + Data([0x0A])
     }

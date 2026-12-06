@@ -173,6 +173,10 @@ final class ShortcutStore {
     /// Combos of fixed menu items and the system, with the name a rejection shows.
     private var reserved: [KeyCombo: String] = system
     private weak var menu: NSMenu?
+    /// Application items join the menu once the workspace is loaded: until then their shortcuts are kept.
+    private var appsKnown = false
+    static let appAction = #selector(MainWindowController.launchApp(_:))
+    static let appPrefix = NSStringFromSelector(appAction) + "#"
     /// Runs after every change (the app reloads the terminals' key bindings).
     var onChange: ((ShortcutStore) -> Void)?
 
@@ -222,7 +226,7 @@ final class ShortcutStore {
         var dirty = false
         var dropped: [KeyCombo] = []
         for (id, o) in overrides {
-            let known = actions.contains { $0.id == id }
+            let known = actions.contains { $0.id == id } || (!appsKnown && id.hasPrefix(Self.appPrefix))
             guard !known || { if case .set(let c) = o { return problem(c, for: id) != nil } else { return false } }() else { continue }
             overrides[id] = nil
             dirty = true
@@ -240,6 +244,22 @@ final class ShortcutStore {
             dirty = true
         }
         if dirty { save() }
+    }
+
+    /// Settings › Applications changed the menu's application items: they are read again, and shortcuts
+    /// of applications that are gone go with them.
+    func refreshApps() {
+        guard let menu else { return }
+        appsKnown = true
+        actions.removeAll { $0.id.hasPrefix(Self.appPrefix) }
+        for top in menu.items {
+            for item in top.submenu?.items ?? [] where item.action == Self.appAction {
+                guard let id = Self.id(item) else { continue }
+                actions.append(ShortcutAction(id: id, title: Self.title(item), section: top.title))
+            }
+        }
+        sanitize()
+        changed()
     }
 
     static func title(_ item: NSMenuItem) -> String {

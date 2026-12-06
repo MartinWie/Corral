@@ -31,7 +31,23 @@ public enum ProcessInspector {
                 .split(separator: " ").compactMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? []
         }
     }
+
+    public static func parent(of pid: pid_t) -> pid_t? {
+        guard pid > 0, let stat = try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8),
+              let close = stat.lastIndex(of: ")") else { return nil }
+        // After "pid (comm) state": the parent.
+        let fields = stat[stat.index(after: close)...].split(separator: " ")
+        return fields.count > 1 ? pid_t(fields[1]) : nil
+    }
     #else
+    public static func parent(of pid: pid_t) -> pid_t? {
+        guard pid > 0 else { return nil }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return pid_t(info.pbi_ppid)
+    }
+
     public static func executablePath(pid: pid_t) -> String? {
         var buf = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         let n = proc_pidpath(pid, &buf, UInt32(buf.count))
@@ -69,6 +85,17 @@ public enum ProcessInspector {
         return buf.prefix(Int(bytes) / MemoryLayout<pid_t>.size).filter { $0 > 0 }
     }
     #endif
+
+    /// `pid` is `ancestor` or runs under it (at most `depth` levels down).
+    public static func descends(_ pid: pid_t, from ancestor: pid_t, depth: Int = 32) -> Bool {
+        var p = pid
+        for _ in 0...depth {
+            if p == ancestor { return true }
+            guard let up = parent(of: p), up > 1, up != p else { return false }
+            p = up
+        }
+        return false
+    }
 
     /// Commands Claude Code still runs in the background under the agent process `pid`: its Bash tool's
     /// shells, started from Claude's shell snapshot. Foreground tool calls end before the turn does, so

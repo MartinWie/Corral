@@ -54,6 +54,9 @@ public enum HookWire {
             }
         }
         e.isSubSession = (str(payload["parent_id"]) != nil)
+        if name == ProgramResume.event, let argv = payload["argv"] as? [String], !argv.isEmpty {
+            e.resume = ProgramResume.Command(argv: argv, cwd: payload["cwd"] as? String)
+        }
         if name == AgentLaunch.exitEvent, let code = payload["exit"] as? NSNumber,
            !HookWire.isBool(code) {
             e.exitCode = code.intValue

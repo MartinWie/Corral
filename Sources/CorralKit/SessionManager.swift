@@ -749,6 +749,7 @@ final class SessionManager: TerminalActionHandler {
         subscription?.unsubscribe()
         flushWaitingHooks()
         terminating = true
+        endHeldClosesForQuit()
         updateKeepAwake()
         for (id, ls) in live {
             syncRecord(id, from: ls.status)
@@ -797,6 +798,10 @@ final class SessionManager: TerminalActionHandler {
             spec.command = command
             launch = LaunchState(kind: AgentLaunch.kind(resuming: resuming, backgroundJob: record.bgJobId != nil),
                                  agent: record.agent, started: ProcessInfo.processInfo.systemUptime)
+        } else if let input, record.agent == .shell, !attachOnly,
+                  record.host != nil || (usesServer && env.serverBinary != nil && env.serverSocket != nil) {
+            // A server's pane types nothing (it would type again on every attach): the shell is started with it.
+            spec.command = AgentLaunch.shellCommand(input: input)
         } else {
             // Typed fallback (non-zsh login shell): the shell's prompt shows, then a fixed line runs the command.
             if let input, AgentLaunch.typable(shell: env.loginShell) {
@@ -966,6 +971,9 @@ final class SessionManager: TerminalActionHandler {
     /// Live sessions running in the server.
     var serverSessionsLive: [UUID] { live.keys.filter { workspace.sessions[$0]?.serverHosted == true } }
     var serverRecoveries: [UUID: [TimeInterval]] = [:]
+    /// Closed sessions kept running in the server for Undo Close, until their time is up.
+    var heldCloses: [UUID: Date] = [:]
+    var heldCloseTimer: DispatchWorkItem?
 
     /// Jobs being ended: kept out of the list until Claude has removed them (or refused).
     var endingJobs: Set<String> = []
@@ -1079,12 +1087,20 @@ final class SessionManager: TerminalActionHandler {
 
     /// Whether the last selection change should move keyboard focus into the terminal.
     private(set) var selectionWantsFocus = true
+    /// Sessions shown before the current one, latest last (capped): closing the shown one goes back.
+    private(set) var shownBefore: [UUID] = []
+    static let shownBeforeLimit = 32
 
     func select(_ id: UUID?, focus: Bool = true) {
         selectionWantsFocus = focus
         // Still queued from the app start: start it now, it's the one being looked at.
         if let id, isPendingRestore(id) { restore(id) }
         let changed = workspace.selected != id
+        if changed, let prev = workspace.selected {
+            shownBefore.removeAll { $0 == prev || $0 == id }
+            shownBefore.append(prev)
+            if shownBefore.count > Self.shownBeforeLimit { shownBefore.removeFirst() }
+        }
         workspace.selected = id
         // Shown (opened, reopened, picked): its server may want an update.
         if changed, let id, let host = workspace.sessions[id]?.host { offerServerUpdate(host) }
@@ -1097,6 +1113,21 @@ final class SessionManager: TerminalActionHandler {
     }
 
     /// Cmd+N: the Nth visible session (collapsed folders skipped); Int.max = last.
+    /// What the sidebar (and the menu bar) call a session.
+    func title(of r: SessionRecord, _ s: LiveStatus) -> String {
+        if let n = r.givenName { return n }
+        if let t = s.title, !t.isEmpty, r.takesTerminalTitle(fromAgent: s.titleFromAgent) { return t }
+        return r.displayTitle
+    }
+
+    /// The latest session shown before that is still open.
+    func previouslyShown() -> UUID? {
+        while let id = shownBefore.popLast() {
+            if let r = workspace.sessions[id], r.closedAt == nil { return id }
+        }
+        return nil
+    }
+
     func selectIndex(_ n: Int) {
         let order = workspace.visibleSessionsInOrder
         guard !order.isEmpty else { return }
@@ -1243,6 +1274,7 @@ final class SessionManager: TerminalActionHandler {
     /// `held`: the server kept it while Corral was closed (status catches up, no notifications).
     func handleHook(_ msg: HookWire.Message, held: Bool = false) {
         let id = msg.surface
+        if msg.event.event == ProgramResume.event { return noteResume(msg.event.resume, session: id) }
         if hooksWaiting[id] != nil { return hooksWaiting[id]!.later.append((msg, held)) }
         onHook?(msg)
         controlNote(msg)
@@ -1768,7 +1800,7 @@ final class SessionManager: TerminalActionHandler {
             guard let terminal else { return false }
             ui?.findAction(action, terminal: terminal)
         case .undoClose:
-            return reopenLastClosed(within: 600)
+            return reopenLastClosed(within: max(600, TimeInterval(workspace.settings.undoCloseMinutes * 60)))
         case .quit:
             env.terminate()
         case .configChanged:

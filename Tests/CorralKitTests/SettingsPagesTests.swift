@@ -36,7 +36,7 @@ struct SettingsPagesTests {
         #expect(w.card.frame.maxX == window.contentView!.bounds.maxX - SettingsWindowController.cardInset)
         #expect(w.nav.items.map(\.pane) == SettingsPane.allCases)
         #expect(w.nav.items.allSatisfy { !$0.isHidden })
-        #expect(w.pages.count == 7 && w.pane == .general)
+        #expect(w.pages.count == 8 && w.pane == .general)
         #expect(w.pages[.general]?.isHidden == false)
         #expect(w.pages.filter { !$0.value.isHidden }.count == 1)
         #expect(w.nav.items.first?.selected == true && w.nav.items.first?.accessibilityValue() as? String == "selected")

@@ -109,8 +109,8 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   separate: CorralNative (C: `corral_pty_spawn`, forkpty + execve since Swift can't fork; libghostty-vt
   headers via include/ghostty, its own module map) → CorralServer (`SessionServer`, `AttachClient`,
   `VTScreen` on libghostty-vt.a, linked by path: the folder also has a dylib) → `corral-server`.
-- Session server (Settings › General › Run sessions in the background, `AppSettings.keepSessionsRunning`, off by
-  default; zsh login shells only): `corral-server` owns the PTYs so sessions outlive the app (quit,
+- Session server (Settings › General › Run sessions in the background, `AppSettings.keepSessionsRunning`, on by
+  default since 0.3.1; zsh login shells only): `corral-server` owns the PTYs so sessions outlive the app (quit,
   update, crash). Sessions open in the app move there on the next start: switching it on offers
   "Restart Corral?" (`AppDelegate.restartCorral`; the relaunch helper waits for the old process, and
   for Sparkle's install when an update waits for the quit). The quit question counts only sessions
@@ -475,6 +475,43 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   text, and never set `preferredMaxLayoutWidth` during layout (the window then loops on constraint
   passes and AppKit throws). Scroll views must start below the transparent titlebar (else macOS 26
   adds its titlebar edge blur and snapshots render the page empty).
+
+- Menu bar (`StatusBar`, `AppSettings.menuBarIcon`): the coral shows while Corral runs, breathes while
+  agents work (timer only then; Reduce Motion and sleeping displays stop it), carries an orange badge and
+  count for sessions needing the user. Its menu answers permission prompts (`answerPrompt`, only Claude's
+  hook prompts carry a token) and offers both quits. Quitting with background sessions asks Keep Running
+  / End Sessions (`askOnQuit`, "Don't ask again"); ⌥⌘Q ends them (`endBackgroundSessionsForQuit`).
+- Undo Close (`AppSettings.undoCloseMinutes`, default 5, 0 off): a user-closed agent session in this
+  Mac's server is held there (`heldCloses`, Ctrl-C first if it was working) instead of closed; Reopen
+  Closed Session attaches to it if the server still lists it, else resumes. One work item fires at the
+  earliest deadline; forgetting, turning it off and quitting end held ones. Hosts' sessions close at once.
+  Closing the shown session goes back to the one shown before it (`shownBefore`, capped).
+- Program protocols, read by the session server from a session's output (`SequenceTracker` catches OSC
+  bodies starting `7501;`, `7577;`, `133;A`): OSC 7501 status (`ProgramStatus`: records per id, the
+  most urgent forwarded as a `ProgramStatus` hook line at most every 0.25 s; `?` answered on the
+  session's input; a prompt mark drops working/blocked) drives `StatusReducer` like hooks. OSC 7577
+  resume (`ProgramResume`): each server session gets its own `OSC7577_TOKEN`; reports are checked
+  (SHA-256 mac, 60 s window, per-pid order, sender descends from the session's process) and forwarded
+  as `ProgramResume` hook lines; the app keeps the command on shell sessions only (`SessionRecord.resume`)
+  and types it (`\command env -- argv…`, each quoted) into a restored shell whose server session is gone,
+  only for programs in `AppSettings.resumePrograms` (Settings › Applications, default nvim, vim).
+  Neither works without the server (libghostty drops unknown OSCs).
+- Applications (`TerminalApp`, `AppSettings.applications`, Settings › Applications): agents start as
+  their agent, anything else types its command into a shell. The sidebar's grid button and the Session
+  menu ("Start …", one item per app with `tag` = `TerminalApp.tag`, so shortcuts survive renames:
+  `ShortcutStore.refreshApps`, which keeps app shortcuts until the workspace loaded) start them.
+  `SessionRecord.app` picks the row's icon (`AppIcons`: the shipped apps' real logos as embedded SVG,
+  credited in THIRD_PARTY_NOTICES; SF Symbol, emoji, or an image copied into `icons/` next to the state;
+  files no app uses are removed). Idle and seen-done rows show it as their status glyph, busy ones beside
+  the status (`StatusVisual.logo`); `AppSettings.appIcons` hides them. A server's pane types nothing, so an
+  app's shell there starts with its command (`AgentLaunch.shellCommand`, `$SHELL -lic`, then a login shell).
+- Run… (⌘R, `LaunchPickerController` with `runner`): agents × places, applications, other open sessions
+  and the main menu's enabled leaf commands (re-found by action, tag and title when run).
+- macOS `top` is setuid, so ncurses ignores TERMINFO and ~/.terminfo: bundle.sh appends
+  `Resources/app/shell/setuid-term.sh` to the bundled zsh/bash integration (a `top` function with a system
+  TERM) and copies the fish one as its own file (Ghostty's fish file ends in `exit`).
+- `corral spawn --beside/--below` puts the new session on the caller's card without taking the screen
+  (unless `--focus`); `corral capture ID` is `output --screen`.
 
 ## Files
 

@@ -146,6 +146,9 @@ final class SidebarStatusBar: NSView {
     let totalLabel = NSTextField(labelWithString: "")
     let newFolderButton = GhostButton(symbol: "folder.badge.plus", size: 13, frame: NSRect(x: 0, y: 0, width: 24, height: 24),
                                       target: nil, action: #selector(MainWindowController.newFolder(_:)))
+    /// The applications menu (Settings › Applications).
+    let appsButton = GhostButton(symbol: "square.grid.2x2", size: 12, frame: NSRect(x: 0, y: 0, width: 24, height: 24),
+                                 target: nil, action: #selector(MainWindowController.showApplicationsMenu(_:)))
     /// Opens the keyboard-shortcuts sheet (also ⌘/).
     let shortcutsButton = GhostButton(symbol: "keyboard", size: 12, frame: NSRect(x: 0, y: 0, width: 22, height: 22),
                                       target: nil, action: #selector(MainWindowController.showShortcuts(_:)))
@@ -175,18 +178,24 @@ final class SidebarStatusBar: NSView {
         segmentStack.addArrangedSubview(totalLabel)
         segmentStack.setCustomSpacing(5, after: buttons[.error]!)
         newFolderButton.setAccessibilityLabel("New Folder")
+        appsButton.setAccessibilityLabel("Applications")
+        appsButton.toolTip = "Applications"
+        appsButton.refusesFirstResponder = true
         shortcutsButton.setAccessibilityLabel("Keyboard Shortcuts")
         refreshTooltips()
         addSubview(segmentStack)
         addSubview(shortcutsButton)
         addSubview(newFolderButton)
+        addSubview(appsButton)
         NSLayoutConstraint.activate([
             // 10 pt padding: segments carry 5 pt of their own.
             segmentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
             segmentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
             shortcutsButton.leadingAnchor.constraint(equalTo: segmentStack.trailingAnchor, constant: 2),
             shortcutsButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            shortcutsButton.trailingAnchor.constraint(lessThanOrEqualTo: newFolderButton.leadingAnchor, constant: -6),
+            shortcutsButton.trailingAnchor.constraint(lessThanOrEqualTo: appsButton.leadingAnchor, constant: -6),
+            appsButton.trailingAnchor.constraint(equalTo: newFolderButton.leadingAnchor, constant: -2),
+            appsButton.centerYAnchor.constraint(equalTo: centerYAnchor),
             newFolderButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
             newFolderButton.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])

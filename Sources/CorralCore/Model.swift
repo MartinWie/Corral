@@ -181,6 +181,10 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var closedAt: Date?
     /// Folder the session sat in when it was closed, so reopening puts it back.
     public var lastFolder: UUID?
+    /// The application it was started as (`TerminalApp.id`): its icon shows in the sidebar.
+    public var app: String?
+    /// What a program in this shell session reported to start it again (OSC 7577).
+    public var resume: ProgramResume.Command?
 
     public init(id: UUID = UUID(), cwd: String, agent: AgentKind = .shell, title: String = "",
                 agentSessionId: String? = nil, now: Date = Date()) {

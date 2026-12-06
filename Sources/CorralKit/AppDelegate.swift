@@ -8,6 +8,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
     private(set) var terminals: TerminalFactory!
     private(set) var manager: SessionManager!
     private(set) var main: MainWindowController!
+    /// The coral in the menu bar (not in tests or benches).
+    private(set) var statusBar: StatusBar?
+    /// Set once the user chose how to quit (the menu's End item, or the question answered).
+    private var quitDecided = false
+    /// Quit and End Background Sessions was chosen: they end once nothing cancels the quit.
+    private var endOnQuit = false
     /// The main menu `launch` installed.
     private(set) var mainMenu: NSMenu?
     private(set) lazy var settings: SettingsWindowController = {
@@ -110,14 +116,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         Theme.update(background: terminals.backgroundColor, foreground: terminals.foregroundColor,
                      windowTheme: terminals.windowTheme)
         manager = SessionManager(terminals: terminals, env: benchOutput == nil ? makeEnvironment() : BenchRunner.environment())
+        AppIcons.folder = manager.iconsFolder
         main = MainWindowController(manager: manager)
         NSApp.mainMenu = menu
         mainMenu = menu
         showInstalledAgents(in: menu)
+        refreshAppItems(in: menu)
         manager.observe { [weak self, weak menu] change in
             // Agents installed here, or servers added or removed (they offer every agent).
             switch change {
             case .integrations, .hosts: if let self, let menu { self.showInstalledAgents(in: menu) }
+            case .settings: if let self, let menu { self.refreshAppItems(in: menu) }
             default: break
             }
         }
@@ -147,8 +156,38 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
             return
         }
         guard showWindow else { return }
+        statusBar = makeStatusBar()
         main.showWindow(nil)
         NSApp.activate()
+    }
+
+    private func makeStatusBar() -> StatusBar {
+        let bar = StatusBar(manager: manager)
+        bar.onOpen = { [weak self] in self?.main.showWindow(nil); NSApp.activate() }
+        bar.onReveal = { [weak self] id in self?.openNotification(session: id) }
+        bar.onNewSession = { [weak self] in
+            self?.main.showWindow(nil)
+            NSApp.activate()
+            self?.main.newSessionPicker(nil)
+        }
+        bar.onSettings = { [weak self] in NSApp.activate(); self?.showSettings(nil) }
+        bar.onQuit = { [weak self] ending in ending ? self?.quitEndingSessions(nil) : NSApp.terminate(nil) }
+        return bar
+    }
+
+    /// ⌥⌘Q (and the menu bar's item): ends this Mac's background sessions, then quits. Their agents
+    /// resume at the next start.
+    @objc func quitEndingSessions(_ sender: Any?) {
+        guard let manager else { return NSApp.terminate(nil) }
+        let n = manager.serverSessionsLive.count
+        if n > 0 {
+            let alert = NSAlert("End \(n) background session\(n == 1 ? "" : "s") and quit?",
+                                "Their agents resume when Corral starts again; shells start fresh.", buttons: ["End and Quit", "Cancel"])
+            guard runAlert(alert) == .alertFirstButtonReturn else { return }
+            endOnQuit = true
+        }
+        quitDecided = true
+        NSApp.terminate(nil)
     }
 
     /// An agent installed or removed while Corral was in the background shows up in the menus.
@@ -182,14 +221,38 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
 
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard bench == nil, let manager else { return .terminateNow }
-        let busy = manager.busyStoppedByQuit
-        guard busy > 0 else { return .terminateNow }
-        let alert = NSAlert("Quit Corral?", "\(busy) agent session\(busy == 1 ? " is" : "s are") busy. They are resumed when Corral starts again.", buttons: ["Quit", "Cancel"])
-        guard runAlert(alert) == .alertFirstButtonReturn else {
-            relaunchOnQuit = false
-            return .terminateCancel
+        let kept = manager.serverSessionsLive.count
+        if !quitDecided, kept > 0, manager.workspace.settings.askOnQuit {
+            let alert = NSAlert("Quit Corral?", "\(kept) session\(kept == 1 ? " keeps" : "s keep") running in the background. Corral shows them again when it starts.",
+                                buttons: ["Quit", "End Sessions and Quit", "Cancel"])
+            alert.showsSuppressionButton = true
+            alert.suppressionButton?.title = "Don't ask again"
+            switch runAlert(alert) {
+            case .alertFirstButtonReturn:
+                if alert.suppressionButton?.state == .on { manager.setAskOnQuit(false) }
+            case .alertSecondButtonReturn:
+                endOnQuit = true
+            default:
+                return cancelQuit()
+            }
         }
-        return .terminateNow
+        // Background sessions end only once the quit is certain.
+        func quit() -> NSApplication.TerminateReply {
+            if endOnQuit { manager.endBackgroundSessionsForQuit() }
+            return .terminateNow
+        }
+        let busy = manager.busyStoppedByQuit
+        guard busy > 0 else { return quit() }
+        let alert = NSAlert("Quit Corral?", "\(busy) agent session\(busy == 1 ? " is" : "s are") busy. They are resumed when Corral starts again.", buttons: ["Quit", "Cancel"])
+        guard runAlert(alert) == .alertFirstButtonReturn else { return cancelQuit() }
+        return quit()
+    }
+
+    private func cancelQuit() -> NSApplication.TerminateReply {
+        relaunchOnQuit = false
+        quitDecided = false
+        endOnQuit = false
+        return .terminateCancel
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
@@ -305,6 +368,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
             .separator(),
             item("Quit Corral", #selector(NSApplication.terminate(_:)), "q"),
+            {
+                let end = item("Quit and End Background Sessions…", #selector(AppDelegate.quitEndingSessions(_:)), "q", [.command, .option])
+                end.isAlternate = true
+                return end
+            }(),
         ])
         menu("Session", [
             item("New Shell", #selector(MainWindowController.newShell(_:)), "t"),
@@ -314,6 +382,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
             item("New Session…", #selector(MainWindowController.newSessionPicker(_:)), "n", [.command, .option]),
             item("New Session in Directory…", #selector(MainWindowController.newInDirectory(_:)), "t", [.command, .option]),
             item("New Folder", #selector(MainWindowController.newFolder(_:)), "n", [.command, .shift]),
+            item("Run…", #selector(MainWindowController.showRunner(_:)), "r"),
             .separator(),
             item("Rename Session…", #selector(MainWindowController.renameSession(_:)), "r", [.command, .shift]),
             item("Close Session", #selector(MainWindowController.closeSession(_:)), "w"),
@@ -413,6 +482,35 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         }
     }
     @objc func showSettings(_ sender: Any?) { settings.present() }
+    @objc func showApplicationsSettings(_ sender: Any?) { settings.present(pane: .applications) }
+
+    private var appItemsShown: [TerminalApp]?
+
+    /// Session menu: one item per application, after New Folder (their shortcuts live with these items).
+    func refreshAppItems(in menu: NSMenu) {
+        let apps = manager.applications
+        guard apps != appItemsShown,
+              let session = menu.items.first(where: { $0.submenu?.items.contains { $0.action == #selector(MainWindowController.newFolder(_:)) } == true })?.submenu,
+              let anchor = session.items.firstIndex(where: { $0.action == #selector(MainWindowController.newFolder(_:)) }) else { return }
+        appItemsShown = apps
+        for item in session.items where item.action == ShortcutStore.appAction || item.representedObject as? String == "apps" {
+            session.removeItem(item)
+        }
+        var at = anchor + 1
+        if !apps.isEmpty {
+            let gap = NSMenuItem.separator()
+            gap.representedObject = "apps"
+            session.insertItem(gap, at: at)
+            at += 1
+        }
+        for app in apps {
+            let item = NSMenuItem(title: "Start \(app.name)", action: ShortcutStore.appAction, keyEquivalent: "")
+            item.tag = app.tag
+            session.insertItem(item, at: at)
+            at += 1
+        }
+        shortcuts.refreshApps()
+    }
 
     /// Settings › Shortcuts (Customize… in the ⌘/ sheet).
     @objc func customizeShortcuts(_ sender: Any?) {

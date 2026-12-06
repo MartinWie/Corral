@@ -3443,3 +3443,19 @@ LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE A
 NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
 WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+==============================================================================
+Application logos (Settings › Applications)
+==============================================================================
+
+The names and logos of Claude Code, Pi, OpenCode, Vim, Neovim and Grok are
+trademarks of their owners and identify those programs only; Corral is not
+affiliated with or endorsed by them.
+
+- Pi: the mark from https://pi.dev
+- Claude Code, OpenCode, Grok: Lobe Icons, https://github.com/lobehub/lobe-icons
+  MIT License, Copyright (c) 2023 LobeHub
+- Vim: Vimlogo.svg by D0ktorz, Wikimedia Commons, GNU General Public License
+  https://commons.wikimedia.org/wiki/File:Vimlogo.svg
+- Neovim: the Neovim mark by Jason Long, CC BY 3.0
+  https://github.com/neovim/neovim.github.io

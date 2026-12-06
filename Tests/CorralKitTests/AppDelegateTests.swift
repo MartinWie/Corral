@@ -21,7 +21,7 @@ struct AppDelegateTests {
         // The Corral menu stays short: setup lives in Settings.
         let corral = menu.items.first?.submenu?.items.filter { !$0.isSeparatorItem }.map(\.title)
         #expect(corral == ["About Corral", "Settings…", "Open Ghostty Config", "Reload Ghostty Config",
-                           "Hide Corral", "Hide Others", "Quit Corral"])
+                           "Hide Corral", "Hide Others", "Quit Corral", "Quit and End Background Sessions…"])
         // Import from claude-sessions is shown only when that tracker is installed (always in the menu,
         // so a custom shortcut for it survives a launch without the tracker).
         d.trackerAvailable = { false }

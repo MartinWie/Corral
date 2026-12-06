@@ -57,11 +57,30 @@ struct ServerModeTests {
         }
     }
 
-    @Test func offByDefaultSessionsStayInTheApp() throws {
+    /// Quit › End Sessions: this Mac's background sessions close in the server; their records stay open.
+    @Test func quittingCanEndBackgroundSessions() throws {
         let server = FakeServer()
         let f = fixture(server)
         defer { f.cleanup() }
-        #expect(!f.manager.workspace.settings.keepSessionsRunning)
+        f.manager.newSession(agent: .claude, cwd: f.dir.path)
+        let id = try #require(f.selected)
+        #expect(f.manager.serverSessionsLive == [id])
+        f.manager.endBackgroundSessionsForQuit()
+        #expect(server.closed(id) && f.manager.workspace.sessions[id]?.closedAt == nil)
+        f.manager.setAskOnQuit(false)
+        #expect(!f.manager.workspace.settings.askOnQuit)
+    }
+
+    @Test func onByDefaultOffKeepsSessionsInTheApp() throws {
+        let server = FakeServer()
+        let f = fixture(server)
+        defer { f.cleanup() }
+        #expect(f.manager.workspace.settings.keepSessionsRunning && AppSettings().keepSessionsRunning)
+        // An older state file's "off" was the old default: the new key turns it on once.
+        let old = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"keepSessionsRunning":false}"#.utf8))
+        #expect(old.keepSessionsRunning)
+        f.manager.setKeepSessionsRunning(false)
+        server.starts = 0
         f.manager.newSession(agent: .claude, cwd: f.dir.path)
         let id = try #require(f.selected)
         #expect(f.terminal(id)?.launch.command?.contains("corral-server") == false)
@@ -86,6 +105,11 @@ struct ServerModeTests {
         f.manager.newSession(agent: .shell, cwd: f.dir.path)
         let shell = try #require(f.selected)
         #expect(f.terminal(shell)?.launch.command?.hasSuffix("--spawn -- '/bin/zsh -l'") == true)
+        // An application's shell starts with its command there (a pane can't type it).
+        let htop = f.manager.launch(TerminalApp(name: "htop", command: "htop -d 5", icon: "symbol:terminal", tag: 99))
+        let started = try #require(f.terminal(htop)?.launch)
+        #expect(started.initialInput == nil && started.command?.contains("--spawn -- ") == true)
+        #expect(started.command?.contains("htop -d 5") == true && started.command?.contains("exec") == true)
         // The app's agent detection asks the server: its pane's foreground process is the attach client.
         var pid: pid_t = 0
         f.manager.agentPid(shell, try #require(f.manager.live[shell])) { pid = $0 }
@@ -220,7 +244,7 @@ struct ServerModeTests {
         f.manager.newSession(agent: .claude, cwd: f.dir.path)
         let id = try #require(f.selected)
         f.manager.launchReady(id)
-        f.manager.handleHook(HookWire.Message(surface: id, event: HookEvent(agent: .claude, event: "UserPromptSubmit")))
+        f.manager.handleHook(HookWire.Message(surface: id, event: HookEvent(agent: .claude, event: "UserPromptSubmit", message: nil, tool: nil)))
         #expect(f.manager.live[id]?.status.activity == .working)
         server.alive = [id]
         f.manager.saveNow(wait: true)
@@ -250,7 +274,7 @@ struct ServerModeTests {
         f.manager.newSession(agent: .opencode, cwd: f.dir.path)
         let quiet = try #require(f.selected)
         for id in [held, quiet] { f.manager.launchReady(id) }
-        f.manager.handleHook(HookWire.Message(surface: held, event: HookEvent(agent: .claude, event: "UserPromptSubmit")))
+        f.manager.handleHook(HookWire.Message(surface: held, event: HookEvent(agent: .claude, event: "UserPromptSubmit", message: nil, tool: nil)))
         f.manager.handleHook(HookWire.Message(surface: held, event: HookEvent(agent: .claude, event: "Stop")))
         #expect(f.manager.backgroundHolds[held] != nil && f.manager.live[held]?.status.activity == .working)
         f.manager.live[quiet]?.status.activity = .working  // from progress reports, no hooks
@@ -453,6 +477,7 @@ struct ServerModeTests {
         let server = FakeServer()
         let f = fixture(server)
         defer { f.cleanup() }
+        f.manager.setKeepSessionsRunning(false)
         let w = SettingsWindowController(manager: f.manager)
         #expect(w.keepRunningSwitch.state == .off && w.keepRunningSwitch.isEnabled)
         w.keepRunningSwitch.state = .on
@@ -466,6 +491,7 @@ struct ServerModeTests {
     @Test func otherShellsCantTurnItOn() throws {
         let f = fixture(FakeServer()) { $0.loginShell = "/bin/bash" }
         defer { f.cleanup() }
+        f.manager.setKeepSessionsRunning(false)
         let w = SettingsWindowController(manager: f.manager)
         _ = w.window
         w.refreshDiagnostics()
@@ -473,5 +499,54 @@ struct ServerModeTests {
         f.manager.setKeepSessionsRunning(true)
         w.refreshDiagnostics()
         #expect(w.keepRunningSwitch.isEnabled, "on from before the shell changed: can still be turned off")
+    }
+
+    /// Undo Close: a closed agent session stays in the server (interrupted if working) for the set minutes;
+    /// reopening it attaches, the time running out or a quit closes it there.
+    @Test func undoCloseAttachesToAHeldSession() throws {
+        let server = FakeServer()
+        let f = fixture(server)
+        defer { f.cleanup() }
+        #expect(AppSettings().undoCloseMinutes == 5)
+        f.manager.newSession(agent: .claude, cwd: f.dir.path)
+        let id = try #require(f.selected)
+        f.manager.launchReady(id)
+        f.transcripts(try #require(f.manager.workspace.sessions[id]?.agentSessionId))
+        server.alive = [id]
+        f.manager.apply(.hook(HookEvent(agent: .claude, event: "UserPromptSubmit", message: nil, tool: nil)), to: id)
+        let pane = try #require(f.terminal(id))
+        f.manager.close(id, undoable: true)
+        #expect(server.requests.contains { $0["t"] as? String == "interrupt" && $0["session"] as? String == id.uuidString })
+        #expect(!server.closed(id) && f.manager.heldCloses[id] != nil)
+        #expect(f.manager.reopenLastClosed(within: 600))
+        let attached = try #require(f.terminal(id))
+        #expect(attached !== pane && attached.launch.command?.contains("--spawn") == false && !server.closed(id))
+        #expect(f.manager.heldCloses.isEmpty && f.manager.heldCloseTimer == nil)
+
+        // Time up: closed there.
+        f.manager.close(id, undoable: true)
+        f.manager.endHeldCloses(now: Date().addingTimeInterval(299))
+        #expect(!server.closed(id))
+        f.manager.endHeldCloses(now: Date().addingTimeInterval(301))
+        #expect(server.closed(id) && f.manager.heldCloses.isEmpty)
+
+        // Gone from the server meanwhile: reopening resumes.
+        f.manager.reopen(id)
+        server.requests = []
+        server.alive = []
+        f.manager.close(id, undoable: true)
+        f.manager.reopen(id)
+        #expect(f.terminal(id)?.launch.command?.contains("--resume") == true)
+
+        // A quit ends what is held; Off closes at once.
+        server.alive = [id]
+        f.manager.close(id, undoable: true)
+        f.manager.endHeldClosesForQuit()
+        #expect(server.closed(id) && f.manager.heldCloses.isEmpty)
+        f.manager.reopen(id)
+        server.requests = []
+        f.manager.setUndoCloseMinutes(0)
+        f.manager.close(id, undoable: true)
+        #expect(server.closed(id) && f.manager.heldCloses.isEmpty)
     }
 }

@@ -280,9 +280,27 @@ final class GlyphView: NSView {
 
     override var wantsUpdateLayer: Bool { true }
 
+    /// Drawn instead of `symbol` (an application's icon), in its own colors.
+    var image: NSImage? { didSet { if oldValue !== image { needsDisplay = true } } }
+
     override func updateLayer() {
-        layer?.contents = GlyphCache.cgImage(symbol, size: size, weight: weight, colors: [color],
-                                             scale: window?.backingScaleFactor ?? 2)
+        let scale = window?.backingScaleFactor ?? 2
+        if let image {
+            var cg: CGImage?
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                var rect = NSRect(origin: .zero, size: image.size)
+                cg = image.cgImage(forProposedRect: &rect, context: nil, hints: [.ctm: AffineTransform(scale: scale)])
+            }
+            layer?.contents = cg
+            layer?.contentsScale = scale
+            return
+        }
+        layer?.contents = GlyphCache.cgImage(symbol, size: size, weight: weight, colors: [color], scale: scale)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if image != nil { needsDisplay = true }
     }
 }
 

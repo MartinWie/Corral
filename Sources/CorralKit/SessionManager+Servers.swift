@@ -347,6 +347,90 @@ extension SessionManager {
         if let sel = workspace.selected, hosted.contains(sel) { select(sel) }
     }
 
+    /// Quitting with End Sessions: this Mac's background sessions close in the server before the app
+    /// goes (their records stay open, so the next start resumes them).
+    func endBackgroundSessionsForQuit() {
+        let hosted = serverSessionsLive
+        guard !hosted.isEmpty, let socket = env.serverSocket else { return }
+        _ = env.serverRequest(socket, ["t": "close", "sessions": hosted.map(\.uuidString)])
+    }
+
+    // MARK: Undo Close
+
+    /// A closed agent session in this Mac's server keeps running for the set minutes (interrupted if it
+    /// was working), so Undo Close attaches to it instead of resuming. False: close it now.
+    private func holdClose(_ id: UUID, _ ls: LiveSession) -> Bool {
+        let minutes = workspace.settings.undoCloseMinutes
+        guard minutes > 0, !terminating, let r = workspace.sessions[id], r.host == nil, r.agent != .shell,
+              !missingTranscript(r) else { return false }
+        if ls.status.activity == .working { askServer(["t": "interrupt", "session": id.uuidString]) }
+        heldCloses[id] = Date().addingTimeInterval(TimeInterval(minutes * 60))
+        scheduleHeldCloses()
+        return true
+    }
+
+    /// Held and still running in the server: no longer held, the caller attaches.
+    private func takeHeldClose(_ id: UUID) -> Bool {
+        guard heldCloses.removeValue(forKey: id) != nil else { return false }
+        scheduleHeldCloses()
+        guard let socket = env.serverSocket, let list = serverSessions(socket) else { return false }
+        return list.alive.contains(id)
+    }
+
+    /// Ends held sessions: `ids`, or the ones past their time (nil).
+    func endHeldCloses(_ ids: [UUID]? = nil, now: Date = Date()) {
+        let due = ids?.filter { heldCloses[$0] != nil } ?? heldCloses.filter { $0.value <= now }.map(\.key)
+        guard !due.isEmpty else { return }
+        for id in due { heldCloses[id] = nil }
+        askServer(["t": "close", "sessions": due.map(\.uuidString)])
+        scheduleHeldCloses()
+    }
+
+    /// Quitting: held sessions end with the app either way (they were closed).
+    func endHeldClosesForQuit() {
+        guard !heldCloses.isEmpty, let socket = env.serverSocket else { return }
+        _ = env.serverRequest(socket, ["t": "close", "sessions": heldCloses.keys.map(\.uuidString)])
+        heldCloses = [:]
+        scheduleHeldCloses()
+    }
+
+    private func scheduleHeldCloses() {
+        heldCloseTimer?.cancel()
+        heldCloseTimer = nil
+        guard let next = heldCloses.values.min() else { return }
+        let work = DispatchWorkItem { [weak self] in self?.endHeldCloses() }
+        heldCloseTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(1, next.timeIntervalSinceNow), execute: work)
+    }
+
+    func setUndoCloseMinutes(_ minutes: Int) {
+        guard workspace.settings.undoCloseMinutes != minutes else { return }
+        workspace.settings.undoCloseMinutes = minutes
+        if minutes == 0 { endHeldCloses(Array(heldCloses.keys)) }
+        scheduleSave()
+        emit(.settings)
+    }
+
+    func setAskOnQuit(_ on: Bool) {
+        workspace.settings.askOnQuit = on
+        scheduleSave()
+        emit(.settings)
+    }
+
+    func setAppIcons(_ on: Bool) {
+        guard workspace.settings.appIcons != on else { return }
+        workspace.settings.appIcons = on
+        scheduleSave()
+        emit(.settings)
+    }
+
+    func setMenuBarIcon(_ on: Bool) {
+        guard workspace.settings.menuBarIcon != on else { return }
+        workspace.settings.menuBarIcon = on
+        scheduleSave()
+        emit(.settings)
+    }
+
     func setKeepSessionsRunning(_ on: Bool) {
         guard workspace.settings.keepSessionsRunning != on else { return }
         serverStartFailed = false
@@ -416,10 +500,15 @@ extension SessionManager {
 
     func restore(_ id: UUID) {
         pendingRestore.removeAll { $0 == id }
-        guard live[id] == nil, let record = workspace.sessions[id], record.closedAt == nil else { return }
+        guard live[id] == nil, var record = workspace.sessions[id], record.closedAt == nil else { return }
         // Still running in the server: the pane attaches, nothing resumes or replays.
         let attach = record.serverHosted == true && serverAlive.remove(id) != nil
-        let (input, resuming) = attach ? (nil, true) : relaunch(record, input: record.restoreInput)
+        var (input, resuming) = attach ? (nil, true) : relaunch(record, input: record.restoreInput)
+        // Its process is gone: a program that told how to start it again (and is trusted) does.
+        if !attach, input == nil, let command = resumable(record) {
+            input = ProgramResume.line(command)
+            if let dir = command.cwd { record.cwd = dir }
+        }
         let ls = spawn(record, input: input, resuming: resuming, attachOnly: attach)
         // What it showed when Corral quit (finished, failed, waiting), until it does something new.
         if resuming, let last = record.lastActivity, (attach ? Self.keptAttached : Self.keptResumed).contains(last) {
@@ -644,17 +733,18 @@ extension SessionManager {
         let busy = ls.status.activity == .working || ls.status.activity == .needsInput
         // Shells on a card shared with other sessions stay with them.
         let paneBusy = sideBySide(id).count == 1 && panes.values.contains { $0.owner == id && $0.terminal.needsConfirmQuit }
-        guard busy || ls.terminal.needsConfirmQuit || paneBusy else { close(id); return }
+        guard busy || ls.terminal.needsConfirmQuit || paneBusy else { close(id, undoable: true); return }
         let name = workspace.sessions[id]?.displayTitle ?? "this session"
         ui?.confirm(title: "Close “\(name)”?",
                     message: "A process is still running. It stays searchable and can be reopened from Closed.",
                     button: "Close") { [weak self] ok in
-            if ok { self?.close(id) }
+            if ok { self?.close(id, undoable: true) }
         }
     }
 
     /// `endingOnHost` false: a host's session is closed here only (it already ended there, or can't be reached).
-    func close(_ id: UUID, endingOnHost: Bool = true) {
+    /// `undoable`: the user closed it; one in this Mac's server may be held for Undo Close.
+    func close(_ id: UUID, endingOnHost: Bool = true, undoable: Bool = false) {
         controlClosed(id)
         pendingRestore.removeAll { $0 == id }
         backgroundHolds[id] = nil
@@ -673,7 +763,7 @@ extension SessionManager {
                                         created: record.createdAt, closed: Date(), agent: record.agent)
                 }
             }
-            if workspace.sessions[id]?.serverHosted == true {
+            if workspace.sessions[id]?.serverHosted == true, !(undoable && holdClose(id, ls)) {
                 // Its process runs in the server: end it there (the pane alone would only detach).
                 askServer(["t": "close", "session": id.uuidString])
             }
@@ -703,6 +793,8 @@ extension SessionManager {
         if wasSelected, let partner = partners.first(where: { live[$0] != nil }) {
             // Stay on the card.
             select(partner)
+        } else if wasSelected, let back = previouslyShown() {
+            select(back)
         } else if wasSelected, let i = order.firstIndex(of: id) {
             let remaining = order.filter { $0 != id }
             select(remaining.isEmpty ? nil : remaining[min(i, remaining.count - 1)])
@@ -719,10 +811,15 @@ extension SessionManager {
         // Its server was removed from Settings: nowhere to run (a host added again is a new one); its
         // conversation goes on here.
         if let host = record.host, !workspace.settings.hosts.contains(where: { $0.id == host }) { return continueHere(record) }
+        let held = takeHeldClose(id)
         workspace.reopen(id, in: folder, at: index)
         guard let reopened = workspace.sessions[id] else { return }
-        let (input, resuming) = relaunch(reopened, input: reopened.reopenInput)
-        spawn(reopened, input: input, resuming: resuming)
+        if held {
+            spawn(reopened, input: nil, resuming: true, attachOnly: true)
+        } else {
+            let (input, resuming) = relaunch(reopened, input: reopened.reopenInput)
+            spawn(reopened, input: input, resuming: resuming)
+        }
         emit(.structure)
         select(id)
     }
@@ -738,6 +835,7 @@ extension SessionManager {
 
     func forget(_ id: UUID) {
         guard live[id] == nil else { return }
+        endHeldCloses([id])
         workspace.forget(id)
         index.removeSession(key: "corral:\(id.uuidString)")
         dropUnusedFormerHosts()
@@ -752,6 +850,7 @@ extension SessionManager {
 
     private func forgetClosed(_ ids: [UUID]) {
         guard !ids.isEmpty else { return }
+        endHeldCloses(ids)
         for id in ids where live[id] == nil {
             workspace.forget(id)
             index.removeSession(key: "corral:\(id.uuidString)")
