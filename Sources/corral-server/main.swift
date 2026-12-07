@@ -38,7 +38,7 @@ let executable = Bundle.main.executablePath.map { URL(fileURLWithPath: $0).resol
 // them again where an agent appeared since, while that file is there.
 if args.first == "hooks" {
     do {
-        try Integrations.updateHost(remove: args.dropFirst().first == "remove")
+        try Integrations.updateHost(remove: args.dropFirst().first == "remove", upgradePi: args.dropFirst().first == "install")
         exit(0)
     } catch {
         FileHandle.standardError.write(Data("corral-server: \(error.localizedDescription)\n".utf8))

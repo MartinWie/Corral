@@ -7,17 +7,54 @@ import Testing
 /// folders, in parts, and deleted only there.
 @Suite(.serialized)
 struct TranscriptFilesTests {
+    let header = #"{"type":"session","id":"fixture","cwd":"/srv","timestamp":"2026-01-01T00:00:00Z"}"# + "\n"
+
     func home() throws -> (URL, TranscriptFiles) {
         let dir = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
             .appendingPathComponent("ctf-\(UInt32.random(in: 0...UInt32.max))")
         let files = TranscriptFiles.standard(["HOME": dir.path])
-        for (root, rel, text) in [(files.claude, "-srv-app/a1.jsonl", "{\"a\":1}\n"), (files.pi, "--root--/s.jsonl", "pi line\n"),
+        for (root, rel, text) in [(files.claude, "-srv-app/a1.jsonl", "{\"a\":1}\n"), (files.pi, "--root--/s.jsonl", header),
                                   (files.claude, "-srv-app/notes.txt", "x"), (files.claude, "-srv-app/sub/deep.jsonl", "x")] {
             let url = URL(fileURLWithPath: root + "/" + rel)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(text.utf8).write(to: url)
         }
         return (dir, files)
+    }
+
+    @Test func customPiRoots() throws {
+        let (dir, defaults) = try home()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(defaults.pi == dir.path + "/.pi/agent/sessions" && !defaults.piFlat)
+        var env = ["HOME": dir.path, "PI_CODING_AGENT_DIR": "~/profile"]
+        #expect(TranscriptFiles.standard(env).pi == dir.path + "/profile/sessions")
+        let profile = dir.appendingPathComponent("profile")
+        try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
+        try Data(#"{"sessionDir":"~/from-settings"}"#.utf8).write(to: profile.appendingPathComponent("settings.json"))
+        #expect(TranscriptFiles.standard(env).pi == dir.path + "/from-settings")
+        env["PI_CODING_AGENT_SESSION_DIR"] = dir.path
+        let files = TranscriptFiles.standard(env)
+        #expect(files.piFlat && files.pi == dir.path)
+        try Data(header.utf8).write(to: dir.appendingPathComponent("a.jsonl"))
+        let unrelated = ["{\"type\":\"session\"}\n", "{}\n" + header, String(repeating: " ", count: 65536) + header, String(header.dropLast())]
+        for (i, text) in unrelated.enumerated() {
+            let name = "log-\(i).jsonl", url = dir.appendingPathComponent(name)
+            try Data(text.utf8).write(to: url)
+            #expect(files.read(agent: "pi", rel: name, offset: 2, length: 1) == nil)
+            #expect(files.remove([("pi", name)]) == 0)
+            #expect(try Data(contentsOf: url) == Data(text.utf8))
+        }
+        try FileManager.default.createSymbolicLink(atPath: files.pi + "/link.jsonl", withDestinationPath: files.pi + "/a.jsonl")
+        #expect(files.remove([("pi", "link.jsonl")]) == 0)
+        #expect(files.list().entries.filter { $0.agent == "pi" }.map(\.path) == ["a.jsonl"])
+        #expect(files.read(agent: "pi", rel: "a.jsonl", offset: 0, length: 2)?.data == Data(header.utf8.prefix(2)))
+        // A forget request can arrive long after listing, after a different file took the name.
+        let url = dir.appendingPathComponent("a.jsonl"), replacement = Data("{}\n".utf8)
+        try replacement.write(to: url, options: .atomic)
+        #expect(files.remove([("pi", "a.jsonl")]) == 0)
+        #expect(try Data(contentsOf: url) == replacement)
+        try Data(header.utf8).write(to: url)
+        #expect(files.remove([("pi", "../a.jsonl"), ("pi", "a.jsonl")]) == 1)
     }
 
     @Test func pathsAreTwoPlainParts() {
@@ -68,7 +105,7 @@ struct TranscriptFilesTests {
         #expect((list["files"] as? [[String: Any]])?.count == 2)
 
         let read = try #require(c.waitReply(c.request(["t": "read", "agent": "pi", "path": "--root--/s.jsonl", "offset": 0, "length": 1 << 30])))
-        #expect(read["data"] as? String == Data("pi line\n".utf8).base64EncodedString() && read["size"] as? Int == 8)
+        #expect(read["data"] as? String == Data(header.utf8).base64EncodedString() && read["size"] as? Int == header.utf8.count)
         let refused = try #require(c.waitReply(c.request(["t": "read", "agent": "pi", "path": "../../etc/passwd", "offset": 0])))
         #expect(refused["t"] as? String == "error")
 

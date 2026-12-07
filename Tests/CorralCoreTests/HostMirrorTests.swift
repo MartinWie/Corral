@@ -72,7 +72,7 @@ struct HostMirrorTests {
         #expect(m.state.files.isEmpty && FileManager.default.fileExists(atPath: file.path))
     }
 
-    @Test func indexedAsTheHosts() async throws {
+    @Test(arguments: ["--root--/p1.jsonl", "p1.jsonl"]) func indexedAsTheHosts(relative: String) async throws {
         let dir = try tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let index = SearchIndex(path: dir.appendingPathComponent("index.sqlite").path)
@@ -86,31 +86,43 @@ struct HostMirrorTests {
         }
         try write("claude/-srv-app/c1.jsonl", [["type": "user", "cwd": "/srv/app", "timestamp": "2026-11-01T10:00:00.000Z",
                                                "message": ["role": "user", "content": "deploy the walrus service"]]])
-        try write("pi/--root--/p1.jsonl", [["type": "session", "cwd": "/root", "timestamp": "2026-11-02T10:00:00.000Z"],
+        #expect(HostMirror(dir: mirror).local("pi", relative)?.path == mirror.path + "/pi/" + relative)
+        try write("pi/\(relative)", [["type": "session", "cwd": "/root", "timestamp": "2026-11-02T10:00:00.000Z"],
                                           ["type": "message", "timestamp": "2026-11-02T10:00:01.000Z",
                                            "message": ["role": "user", "content": [["type": "text", "text": "tune the walrus cache"]]]]])
         await withCheckedContinuation { done in
             index.refreshMirror(claude: mirror.appendingPathComponent("claude"), pi: mirror.appendingPathComponent("pi"),
-                                piRemote: "/root/.pi/agent/sessions", host: host) { done.resume() }
+                                piRemote: "/custom/sessions", host: host) { done.resume() }
         }
         func list(_ host: UUID?, after: Double? = nil) async -> [(hit: SearchHit, indexed: Double)]? {
             await withCheckedContinuation { done in index.conversations(host: host, indexedAfter: after) { done.resume(returning: $0) } }
         }
         let rows = try #require(await list(host))
         let hits = rows.map(\.hit)
-        #expect(hits.map(\.key) == ["claude:c1", "pi:/root/.pi/agent/sessions/--root--/p1.jsonl"])
-        #expect(hits.allSatisfy { $0.origin == host } && hits[1].sessionId == "/root/.pi/agent/sessions/--root--/p1.jsonl")
+        let keys = ["claude:c1", "pi:/custom/sessions/\(relative)"].map { SessionRecord.scopedKey($0, host: host) }
+        #expect(hits.map(\.key) == keys)
+        #expect(hits.allSatisfy { $0.origin == host } && hits[1].sessionId == "/custom/sessions/\(relative)")
         #expect(hits[0].cwd == "/srv/app")
         // This Mac's own are apart; only what was indexed since counts.
         #expect(await list(nil)?.isEmpty == true)
         #expect(rows.allSatisfy { $0.indexed > Date().timeIntervalSince1970 - 60 })
         #expect(await list(host, after: rows.map(\.indexed).max())?.isEmpty == true)
 
-        let one = await withCheckedContinuation { done in index.lookup(key: "claude:c1") { done.resume(returning: $0) } }
-        #expect(one?.origin == host)
+        // An unambiguous legacy row moves intact, including a Corral-only rename.
+        index.setCustomTitle(key: keys[0], title: "Release checklist")
+        try index.queue.sync {
+            let db = try #require(index.db)
+            for (table, column) in [("sessions", "key"), ("sources", "session_key"), ("doc_map", "session_key")] {
+                try db.prepare("UPDATE \(table) SET \(column) = 'claude:c1' WHERE \(column) = ?").bind(keys[0]).run()
+            }
+        }
+        try index.open()
+        #expect(await list(host, after: rows.map(\.indexed).max())?.isEmpty == true)
+        let one = await withCheckedContinuation { done in index.lookup(key: keys[0]) { done.resume(returning: $0) } }
+        #expect(one?.origin == host && one?.title == "Release checklist")
         // Handover reads the copy here.
         let handover = try index.readQueue.sync { try index.handoverSync(for: hits[1], roots: .standard) }
-        #expect(handover.source?.contains("/hosts/\(host.uuidString)/pi/--root--/p1.jsonl") == true, "\(handover.source ?? "")")
+        #expect(handover.source?.contains("/hosts/\(host.uuidString)/pi/\(relative)") == true, "\(handover.source ?? "")")
 
         index.removeHost(host)
         index.queue.sync {}
@@ -118,6 +130,52 @@ struct HostMirrorTests {
         var sources = 0
         try index.queue.sync { try index.db?.prepare("SELECT COUNT(*) FROM sources").rows { sources = Int($0.int(0)) } }
         #expect(sources == 0)
+    }
+
+    @Test func successivePiRootsRetainDistinctFullRecords() async throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let host = UUID(), name = "same.jsonl"
+        let folder = dir.appendingPathComponent("hosts/\(host.uuidString)")
+        let index = SearchIndex(path: dir.appendingPathComponent("index.sqlite").path)
+        try index.open()
+        func bytes(_ text: String) -> Data {
+            Data((#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":""# + text + #""}]}}"# + "\n").utf8)
+        }
+        let listing = [entry("pi", name, Int64(bytes("one").count))]
+        // Start with the layout and state.json shipped before roots were namespaced.
+        let legacy = folder.appendingPathComponent("pi/\(name)")
+        try FileManager.default.createDirectory(at: legacy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try bytes("one").write(to: legacy)
+        try Data("{\"pi\":\"/one\",\"files\":{\"pi/same.jsonl\":{\"inode\":7,\"size\":\(listing[0].size)}}}".utf8)
+            .write(to: folder.appendingPathComponent("state.json"))
+        for text in ["one", "two", "six", "one"] {
+            let mirror = HostMirror(dir: folder)
+            let needs = mirror.plan(claude: nil, pi: "/" + text, files: listing, complete: true)
+            if text == "one" { #expect(needs.isEmpty) } else {
+                let need = try #require(needs.first)
+                #expect(need.offset == 0)
+                #expect(mirror.write(need, offset: 0, data: bytes(text), inode: 7))
+            }
+            mirror.save()
+            await withCheckedContinuation { done in
+                index.refreshMirror(claude: mirror.claudeRoot, pi: mirror.piRoot, piRemote: mirror.state.pi, host: host) { done.resume() }
+            }
+        }
+        var paths = Set<String>()
+        for text in ["one", "two", "six"] {
+            let key = SessionRecord.scopedKey("pi:/\(text)/\(name)", host: host)
+            let hit = try #require(await withCheckedContinuation { done in index.lookup(key: key) { done.resume(returning: $0) } })
+            let h = try index.handoverSync(for: hit, roots: .standard)
+            #expect(h.recent.map(\.text) == [text])
+            let path = try #require(h.source?.components(separatedBy: " (JSON lines").first)
+            #expect(paths.insert(path).inserted)
+            #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == bytes(text))
+            try FileManager.default.removeItem(atPath: path)
+            #expect(try index.handoverSync(for: hit, roots: .standard).source == nil)
+            try index.queue.sync { try index.db?.prepare("DELETE FROM sources WHERE session_key = ?").bind(key).run() }
+            #expect(try index.handoverSync(for: hit, roots: .standard).source == nil)
+        }
     }
 
     @Test func foundOnesJoinClosedByDate() throws {

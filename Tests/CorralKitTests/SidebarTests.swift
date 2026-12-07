@@ -90,6 +90,19 @@ struct SidebarTests {
         return .ops(ops)
     }
 
+    @Test func appIconSwitchRefreshesExistingRowsOnTheFirstToggle() throws {
+        let (f, s, w) = makeWindowed()
+        defer { f.cleanup(); w.close() }
+        let id = f.manager.launch(try #require(f.manager.application("vim")))
+        settle(w)
+        let row: SessionRowView = try #require(cell(s, .session(id)))
+        #expect(row.icon.look == .logo("builtin:vim", quiet: false))
+        f.manager.setAppIcons(false)
+        #expect(row.icon.look == .idle(.shell, quiet: false))
+        f.manager.setAppIcons(true)
+        #expect(row.icon.look == .logo("builtin:vim", quiet: false))
+    }
+
     @Test func rowsForFoldersSessionsClosedAndBackground() {
         let (f, s) = make()
         defer { f.cleanup() }
@@ -116,7 +129,6 @@ struct SidebarTests {
         #expect(folderCell?.badge.stringValue == "1")
         let cell = s.outlineView(o, viewFor: nil, item: s.node(.session(inFolder))) as? SessionRowView
         #expect(cell?.subtitle.stringValue == "Allow Bash?")
-        #expect(cell?.agentGlyph.toolTip == "Claude")
         #expect(cell?.time.stringValue == "now")
         let closedCell = s.outlineView(o, viewFor: nil, item: s.node(.closed(closed))) as? CompactRowView
         #expect(closedCell?.title.stringValue.isEmpty == false)
@@ -807,25 +819,8 @@ struct SidebarTests {
         s.handleClick(row: -1)
         #expect(s.outline.isItemExpanded(s.node(.folder(folder))))
 
-        // A click on the selected session puts the keyboard in its terminal (no selection change does).
-        final class Focus: SidebarDelegate {
-            var count = 0
-            func sidebarShowClosed(_ id: UUID) {}
-            func sidebarShowBackground(_ agent: BackgroundAgent) {}
-            func sidebarFocusTerminal() { count += 1 }
-        }
-        let spy = Focus()
-        s.delegate = spy
-        f.manager.newSession(agent: .shell, cwd: f.dir.path)
         settle(w)
-        let selected = try #require(f.manager.workspace.selected)
-        s.handleClick(row: row(s, .session(selected)))
-        #expect(spy.count == 1)
-        let other = try #require(f.manager.workspace.openSessionsInOrder.first { $0 != selected })
-        s.handleClick(row: row(s, .session(other)))
-        #expect(spy.count == 1)
-
-        let fc = cell(s, .folder(folder), as: FolderRowView.self)!
+        let fc = try #require(cell(s, .folder(folder), as: FolderRowView.self))
         #expect(fc.disclosure.chevron.expanded)
         s.disclosureClicked(fc.disclosure)
         settle(w)

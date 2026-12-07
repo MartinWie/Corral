@@ -38,7 +38,7 @@ struct ConversationCopyTests {
                                 via: "exec env -i HOME=\(shellQuote(home.path)) PATH=/usr/bin:/bin \(shellQuote(binary.path)) stdio --socket \(shellQuote(socket))")
         let h = Host(home: home, socket: socket, remote: remote)
         for (url, text) in [(h.claude, Self.claudeLine("deploy the walrus service")),
-                            (h.pi, Self.line(["type": "session", "cwd": "/srv/app", "timestamp": "2026-11-02T10:00:00.000Z"])
+                            (h.pi, Self.line(["type": "session", "id": "p1", "cwd": "/srv/app", "timestamp": "2026-11-02T10:00:00.000Z"])
                                 + Self.piLine("tune the walrus cache"))] {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(text.utf8).write(to: url)
@@ -79,6 +79,81 @@ struct ConversationCopyTests {
         f.manager.workspace.closedSessions.filter { $0.host == host && $0.agent != .shell }
     }
 
+    @Test func deviceCollisionsSurviveMigrationAndOpenOnTheirOrigin() async throws {
+        let f = Fixture { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
+        defer { f.cleanup() }
+        let m = f.manager!, roots = f.env.roots
+        var sharedRoot = roots.piSessions.path
+        let hosts = [RemoteHost(name: "one", target: "one"), RemoteHost(name: "two", target: "two")]
+        m.setHosts(hosts)
+        try m.index.open()
+        let devices: [UUID?] = [nil] + hosts.map(\.id)
+        for (i, host) in devices.enumerated() {
+            let dir = host.map { f.dir.appendingPathComponent("hosts/\($0.uuidString)") }
+            let pi = dir?.appendingPathComponent("pi") ?? roots.piSessions
+            let claude = dir?.appendingPathComponent("claude") ?? roots.claudeProjects
+            for (file, text) in [(pi.appendingPathComponent("project/same.jsonl"), Self.line(["type": "session", "id": "same", "cwd": "/srv", "timestamp": "2026-11-02T10:00:00.000Z"]) + Self.piLine("device\(i) pi") + Self.line(["type": "session_info", "name": "Pi \(i)"])),
+                                 (claude.appendingPathComponent("project/same.jsonl"), Self.claudeLine("device\(i) claude") + Self.line(["type": "custom-title", "customTitle": "Claude \(i)", "sessionId": "same"]))] {
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(text.utf8).write(to: file)
+            }
+            await withCheckedContinuation { done in
+                if let host { m.index.refreshMirror(claude: claude, pi: pi, piRemote: sharedRoot, host: host) { done.resume() } }
+                else { m.index.refresh([.pi, .claude], roots: roots) { done.resume() } }
+            }
+            if host == nil {
+                // Directory enumeration on macOS may return /private/var rather than /var.
+                let local = try #require(await search(f, "device0").first { $0.agent == .pi })
+                sharedRoot = String(local.sessionId.dropLast("/project/same.jsonl".count))
+            }
+        }
+        for (i, host) in devices.enumerated() {
+            let hits = await search(f, "device\(i)")
+            #expect(hits.count == 2 && hits.allSatisfy { $0.origin == host }, "\(hits)")
+        }
+        // Recreate the legacy DB: three offsets and mixed docs behind the last writer's row.
+        try m.index.queue.sync {
+            let db = try #require(m.index.db)
+            for key in ["claude:same", "pi:\(sharedRoot)/project/same.jsonl"] {
+                for host in hosts {
+                    let scoped = SessionRecord.scopedKey(key, host: host.id)
+                    try db.prepare("UPDATE sources SET session_key = ? WHERE session_key = ?").bind(key, scoped).run()
+                    try db.prepare("UPDATE doc_map SET session_key = ? WHERE session_key = ?").bind(key, scoped).run()
+                    try db.prepare("DELETE FROM sessions WHERE key = ?").bind(scoped).run()
+                }
+                try db.prepare("UPDATE sessions SET host = ? WHERE key = ?").bind(hosts[1].id.uuidString, key).run()
+                var paths: [String] = []
+                try db.prepare("SELECT path FROM sources WHERE session_key = ?").bind(key).rows { paths.append($0.string(0)!) }
+                #expect(paths.count == 3, "\(key): \(paths)")
+            }
+        }
+        try m.index.open()
+        devices.forEach { m.addFoundConversations(on: $0) }
+        await waitUntil { m.workspace.closedSessions.count == 6 }
+        await withCheckedContinuation { done in m.syncAgentNames { done.resume() } }
+        let panel = SearchPanelController(manager: m)
+        for (i, host) in devices.enumerated() {
+            let hits = await search(f, "device\(i)")
+            #expect(Set(hits.map(\.title)) == ["Pi \(i)", "Claude \(i)"])
+            panel.hits = hits
+            panel.applyFilter()
+            #expect(panel.shownPlaces == [.closed, .closed])
+            for hit in hits {
+                let found = try #require(m.workspace.closedSessions.first { $0.searchKey == hit.key })
+                #expect(found.agentName == hit.title && hit.origin == host)
+                let context = try m.index.readQueue.sync { try m.index.handoverSync(for: hit, roots: roots) }
+                #expect(context.recent.map(\.text) == ["device\(i) \(hit.agent.rawValue)"])
+                m.open(hit: hit)
+                let record = try #require(f.selected.flatMap { m.workspace.sessions[$0] })
+                #expect(record.id == found.id && record.host == host && record.searchKey == hit.key)
+            }
+        }
+        m.index.removeHost(hosts[0].id)
+        #expect(await search(f, "device1").isEmpty)
+        #expect(await search(f, "device0").count == 2)
+        #expect(await search(f, "device2").count == 2)
+    }
+
     @Test func aServersConversationsAreCopiedSearchableAndClosed() async throws {
         let h = try host()
         let f = await connect(h)
@@ -103,7 +178,7 @@ struct ConversationCopyTests {
         f.manager.mirrors.sync(h.remote.id)
         await waitUntil(timeout: 10) { !passes.isEmpty }
         #expect(passes == [Int64(more.utf8.count)])
-        #expect(await search(f, "pool").first?.key == "pi:\(h.pi.path)")
+        #expect(await search(f, "pool").first?.key == pi.searchKey)
         // Nothing new: nothing copied, no record added twice.
         await waitUntil(timeout: 30) { !f.manager.mirrors.busy }
         passes = []
@@ -157,7 +232,7 @@ struct ConversationCopyTests {
         let f = await connect(h)
         await waitUntil(timeout: 60) { found(f, on: h.remote.id).count == 2 }
         let mirror = f.manager.mirrors.dir(h.remote.id)
-        #expect(FileManager.default.fileExists(atPath: mirror.appendingPathComponent("pi/--srv-app--/p1.jsonl").path))
+        #expect(FileManager.default.fileExists(atPath: HostMirror(dir: mirror).piRoot.appendingPathComponent("--srv-app--/p1.jsonl").path))
 
         let pane = ServersPane(manager: f.manager)
         pane.refresh()
@@ -217,7 +292,7 @@ extension ConversationCopyTests {
         let pi = f.env.roots.piSessions.appendingPathComponent("--work--")
         try FileManager.default.createDirectory(at: pi, withIntermediateDirectories: true)
         for (name, cwd) in [("a.jsonl", "/work"), ("b.jsonl", "/busy")] {
-            try Data((Self.line(["type": "session", "cwd": cwd, "timestamp": now]) + Self.piLine("hello there", at: now)).utf8)
+            try Data((Self.line(["type": "session", "id": name, "cwd": cwd, "timestamp": now]) + Self.piLine("hello there", at: now)).utf8)
                 .write(to: pi.appendingPathComponent(name))
         }
         f.manager.foundQuiet = 0.5

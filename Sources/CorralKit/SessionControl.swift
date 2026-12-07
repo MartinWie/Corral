@@ -413,6 +413,24 @@ extension SessionManager {
         }
 
         switch command {
+        case RemoteIO.feature:
+            guard origin == nil else { return fail("File copies and port forwards work on the Mac, not on a server.") }
+            guard workspace.settings.allowRemoteIO else {
+                return fail("File copies and port forwarding are off. Enable them in Corral › Settings › Agents.")
+            }
+            let host: RemoteHost
+            switch resolveHost(request["host"] as? String ?? "") {
+            case .failure(let error): return fail(error.message)
+            case .success(let match): host = match
+            }
+            guard case .connected(let info) = hosts.state(host.id) else { return fail("\(host.name) is not connected.") }
+            guard info.features.contains(RemoteIO.feature) else { return fail("Update \(host.name)'s Corral server in Settings › Servers.") }
+            var message: [String: Any] = ["t": RemoteIO.feature]
+            for key in ["op", "channel", "parent", "path", "leaf", "data", "port", "fin", "receive"] { message[key] = request[key] }
+            hosts.request(host.id, message, timeout: 8) { answer in
+                reply(answer ?? ["ok": false, "error": "The server connection was lost or timed out."])
+            }
+            return nil
         case "spawn":
             let callerAgent = caller.flatMap { workspace.sessions[$0]?.agent }.flatMap { $0 == .shell ? nil : $0 }
             guard let agent = (request["agent"] as? String).flatMap(AgentKind.init(rawValue:)) ?? (request["agent"] == nil ? callerAgent ?? .claude : nil),

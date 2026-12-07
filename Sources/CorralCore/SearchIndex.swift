@@ -50,6 +50,13 @@ public struct SearchHit: Equatable, Sendable {
     /// The host a copied conversation came from (`HostMirror`), set by the index.
     public var origin: UUID?
 
+    /// Display-only application icon selected from the matching workspace record.
+    public var appIcon: String?
+
+    public var matchingTranscriptKey: String {
+        SessionRecord.transcriptKey(agent: agent, id: sessionId, host: origin)
+    }
+
     public var corralSessionId: UUID? {
         key.hasPrefix("corral:") ? UUID(uuidString: sessionId) : nil
     }
@@ -74,8 +81,47 @@ public final class SearchIndex {
         self.path = path
     }
 
+    /// Legacy mirrors shared local keys. A single source can move intact; mixed rows must
+    /// be reconstructed from each physical transcript, even if its host is now offline.
+    private func migrateMirrorKeys(_ db: SQLiteDB, mirrorRoot: URL) throws {
+        var legacy: [(String, UUID, AgentKind, String, Double)] = []
+        try db.prepare("SELECT key, host, agent, session_id, COALESCE(indexed, updated, 0) FROM sessions WHERE host IS NOT NULL AND (key LIKE 'pi:%' OR key LIKE 'claude:%')").rows { r in
+            if let key = r.string(0), let host = UUID(uuidString: r.string(1) ?? ""),
+               let agent = AgentKind(rawValue: r.string(2) ?? ""), let id = r.string(3) {
+                legacy.append((key, host, agent, id, r.double(4)))
+            }
+        }
+        let prefix = mirrorRoot.resolvingSymlinksInPath().path + "/"
+        for (old, host, agent, id, indexed) in legacy {
+            try db.transaction {
+                var files: [(URL, Int64)] = []
+                try db.cached("SELECT path, offset FROM sources WHERE session_key = ?").bind(old).rows {
+                    if let path = $0.string(0) { files.append((URL(fileURLWithPath: path), $0.int(1))) }
+                }
+                if files.count <= 1 {
+                    let key = SessionRecord.scopedKey(old, host: host)
+                    try db.cached("UPDATE sessions SET key = ? WHERE key = ?").bind(key, old).run()
+                    try db.cached("UPDATE doc_map SET session_key = ? WHERE session_key = ?").bind(key, old).run()
+                    try db.cached("UPDATE sources SET session_key = ? WHERE session_key = ?").bind(key, old).run()
+                    return
+                }
+                try Self.deleteDocs(db: db, key: old)
+                try db.cached("DELETE FROM sources WHERE session_key = ?").bind(old).run()
+                try db.cached("DELETE FROM sessions WHERE key = ?").bind(old).run()
+                for (file, offset) in files {
+                    let path = file.resolvingSymlinksInPath().path
+                    let origin = path.hasPrefix(prefix) ? path.dropFirst(prefix.count).split(separator: "/").first.flatMap { UUID(uuidString: String($0)) } : nil
+                    try TranscriptIndexer.indexJSONL(db: db, file: file, agent: agent, sessionId: id, chunkSize: chunkSize, host: origin)
+                    // Replaying unchanged bytes isn't new activity for discovery.
+                    try db.cached("UPDATE sessions SET indexed = ? WHERE key = (SELECT session_key FROM sources WHERE path = ? AND offset = ?)")
+                        .bind(indexed, file.path, offset).run()
+                }
+            }
+        }
+    }
+
     /// Opens (and migrates) the index. Synchronous so callers know whether search works.
-    public func open() throws {
+    public func open(mirrorRoot: URL? = nil) throws {
         try queue.sync {
             try FileManager.default.createDirectory(
                 atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
@@ -85,6 +131,7 @@ public final class SearchIndex {
             PRAGMA synchronous=NORMAL;
             CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
             CREATE TABLE IF NOT EXISTS sources(path TEXT PRIMARY KEY, session_key TEXT, offset INTEGER, inode INTEGER);
+            CREATE INDEX IF NOT EXISTS sources_session ON sources(session_key);
             CREATE TABLE IF NOT EXISTS sessions(
                 key TEXT PRIMARY KEY, agent TEXT, session_id TEXT, cwd TEXT,
                 title_custom TEXT, title_ai TEXT, first_prompt TEXT,
@@ -104,6 +151,10 @@ public final class SearchIndex {
                     try db.exec("INSERT OR REPLACE INTO meta(k, v) VALUES ('agent_names', 'backfill')")
                 }
             }
+            var hasPiSearch = false
+            try db.prepare("PRAGMA table_info(sources)").rows { if $0.string(1) == "pi_search" { hasPiSearch = true } }
+            if !hasPiSearch { try db.exec("ALTER TABLE sources ADD COLUMN pi_search INTEGER NOT NULL DEFAULT 0") }
+            try migrateMirrorKeys(db, mirrorRoot: mirrorRoot ?? URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("hosts"))
             self.db = db
         }
         // Before any refresh (same serial queue), so the first name sync sees every conversation's name.
@@ -131,6 +182,7 @@ public final class SearchIndex {
         public var claudeProjects: URL
         public var opencodeDB: URL
         public var piSessions: URL
+        public var piFlat = false
 
         public init(claudeProjects: URL, opencodeDB: URL, piSessions: URL) {
             self.claudeProjects = claudeProjects
@@ -139,15 +191,21 @@ public final class SearchIndex {
         }
 
         public static var standard: Roots {
-            let home = FileManager.default.homeDirectoryForCurrentUser
-            let claudeDir = ShellEnvironment.value("CLAUDE_CONFIG_DIR")
+            standard(home: Integrations.hostHome(ProcessInfo.processInfo.environment)) { ShellEnvironment.value($0) }
+        }
+
+        static func standard(home: URL, value: (String) -> String?) -> Roots {
+            let pi = PiPaths.sessions(home: home, value: value)
+            let claudeDir = value("CLAUDE_CONFIG_DIR")
                 .map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".claude")
-            let xdgData = ShellEnvironment.value("XDG_DATA_HOME")
+            let xdgData = value("XDG_DATA_HOME")
                 .map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".local/share")
-            return Roots(
+            var roots = Roots(
                 claudeProjects: claudeDir.appendingPathComponent("projects"),
                 opencodeDB: xdgData.appendingPathComponent("opencode/opencode.db"),
-                piSessions: home.appendingPathComponent(".pi/agent/sessions"))
+                piSessions: pi.root)
+            roots.piFlat = pi.flat
+            return roots
         }
     }
 
@@ -162,17 +220,23 @@ public final class SearchIndex {
                 DispatchQueue.main.async { completion?() }
                 return
             }
-            do {
+            var errors: [String] = []
+            func independently(_ work: () throws -> Void) {
+                do { try work() } catch { errors.append(String(describing: error)) }
+            }
+            independently {
                 if sources.contains(.claude) { try TranscriptIndexer.indexClaude(db: db, root: roots.claudeProjects,
                                                                                     changed: self.lastError == nil ? claudeChanged : nil,
                                                                                     chunkSize: self.chunkSize) }
-                if sources.contains(.opencode) { try TranscriptIndexer.indexOpenCode(db: db, dbURL: roots.opencodeDB) }
-                if sources.contains(.pi) { try TranscriptIndexer.indexPi(db: db, root: roots.piSessions, chunkSize: self.chunkSize) }
-                self.lastError = nil
-            } catch {
-                self.lastError = "\(error)"
-                Diag.log("Corral index: \(error)")
             }
+            independently {
+                if sources.contains(.opencode) { try TranscriptIndexer.indexOpenCode(db: db, dbURL: roots.opencodeDB) }
+            }
+            independently {
+                if sources.contains(.pi) { try TranscriptIndexer.indexPi(db: db, root: roots.piSessions, flat: roots.piFlat, chunkSize: self.chunkSize) }
+            }
+            self.lastError = errors.isEmpty ? nil : errors.joined(separator: "; ")
+            if let error = self.lastError { Diag.log("Corral index: \(error)") }
             DispatchQueue.main.async {
                 completion?()
                 self.onIndexed?()
@@ -185,9 +249,9 @@ public final class SearchIndex {
         queue.async { [weak self] in
             guard let self, let db = self.db else { return DispatchQueue.main.async { completion?() } }
             do {
-                try TranscriptIndexer.indexClaude(db: db, root: claude, chunkSize: self.chunkSize, host: host.uuidString)
+                try TranscriptIndexer.indexClaude(db: db, root: claude, chunkSize: self.chunkSize, host: host)
                 if let piRemote {
-                    try TranscriptIndexer.indexPi(db: db, root: pi, chunkSize: self.chunkSize, host: host.uuidString, remoteRoot: piRemote)
+                    try TranscriptIndexer.indexPi(db: db, root: pi, chunkSize: self.chunkSize, host: host, remoteRoot: piRemote)
                 }
             } catch {
                 Diag.log("Corral index mirror: \(error)")
@@ -285,9 +349,10 @@ public final class SearchIndex {
             guard let db = self?.db else { return }
             try? db.transaction {
                 try db.prepare("UPDATE sessions SET title_custom = ? WHERE key = ?").bind(title, key).run()
-                try db.prepare("DELETE FROM docs WHERE rowid IN (SELECT id FROM doc_map WHERE session_key = ? AND role = 'name')").bind(key).run()
-                try db.prepare("DELETE FROM doc_map WHERE session_key = ? AND role = 'name'").bind(key).run()
-                if let title, !title.isEmpty {
+                var indexed = false
+                try db.cached("SELECT changes()").rows { indexed = $0.int(0) != 0 }
+                try Self.deleteDocs(db: db, key: key, matching: "role = 'name'")
+                if indexed, let title, !title.isEmpty {
                     try Self.insertDoc(db: db, key: key, role: "name", ts: Date().timeIntervalSince1970, text: title)
                 }
             }
@@ -298,20 +363,45 @@ public final class SearchIndex {
     /// indexed ones of these keys, "" where the conversation has none; nil when the index can't be read.
     /// Completion on main.
     public func agentNames(keys: Set<String>, completion: @escaping ([String: String]?) -> Void) {
+        agentTitles(keys: keys) { completion($0?.mapValues(\.name)) }
+    }
+
+    public struct AgentTitle: Sendable {
+        public let name: String
+        public let firstPrompt: String?
+    }
+
+    /// Keep an excerpt separate from a name explicitly set inside the agent.
+    public func agentTitles(keys: Set<String>, localPiKeys: Set<String> = [],
+                            completion: @escaping ([String: AgentTitle]?) -> Void) {
         readQueue.async { [weak self] in
-            var names: [String: String]? = nil
+            var names: [String: AgentTitle]? = nil
             if let db = self?.readDB, !keys.isEmpty {
-                var found: [String: String] = [:]
+                var found: [String: AgentTitle] = [:]
                 var ok = true
+                var localRows = Set<String>()
                 // SQLite takes at most 32766 variables a statement.
-                let all = Array(keys)
+                var aliases: [String: String] = [:]
+                for key in localPiKeys {
+                    if key.hasPrefix("pi:/private/var/") { aliases[key] = "pi:" + key.dropFirst(11) }
+                    else if key.hasPrefix("pi:/var/") { aliases[key] = "pi:/private" + key.dropFirst(3) }
+                }
+                let all = Array(keys.union(aliases.values))
                 for start in stride(from: 0, to: all.count, by: 1000) where ok {
                     let chunk = Array(all[start..<min(start + 1000, all.count)])
                     let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
-                    ok = (try? db.prepare("SELECT key, COALESCE(title_agent, '') FROM sessions WHERE key IN (\(placeholders))")
-                        .bindAll(chunk).rows { row in if let key = row.string(0) { found[key] = row.string(1) ?? "" } }) != nil
+                    ok = (try? db.prepare("SELECT key, COALESCE(title_agent, ''), first_prompt, host FROM sessions WHERE key IN (\(placeholders))")
+                        .bindAll(chunk).rows { row in
+                            if let key = row.string(0) {
+                                if row.isNull(3) { localRows.insert(key) }
+                                found[key] = AgentTitle(name: row.string(1) ?? "", firstPrompt: row.string(2))
+                            }
+                        }) != nil
                 }
-                if ok { names = found }
+                for (key, alias) in aliases where found[key] == nil && localRows.contains(alias) {
+                    found[key] = found[alias]
+                }
+                if ok { names = found.filter { keys.contains($0.key) } }
             }
             DispatchQueue.main.async { completion(names) }
         }
@@ -360,10 +450,10 @@ public final class SearchIndex {
         """).bind(match).scan({ row in
             guard let key = row.string(0) else { return true }
             let role = row.string(2) ?? ""
-            if role == "title" || role == "name" { titled.insert(key) } else { counts[key, default: 0] += 1 }
+            let title = Self.isSessionField(role)
+            if title { titled.insert(key) } else { counts[key, default: 0] += 1 }
             if picked[key] == nil {
                 // Past the limit only for title matches (they go first below), at most `limit` more.
-                let title = role == "title" || role == "name"
                 guard order.count < limit || (title && order.count < 2 * limit) else { return true }
                 order.append(key)
                 picked[key] = []
@@ -424,7 +514,7 @@ public final class SearchIndex {
             let (short, long) = a.count <= b.count ? (a, b) : (b, a)
             return short == long || (long.contains(short) && Double(short.count) >= 0.8 * Double(long.count))
         }
-        let messages = snippets.filter { $0.role != "title" && $0.role != "name" }
+        let messages = snippets.filter { !isSessionField($0.role) }
         var out: [SearchSnippet] = []
         var seen: [String] = []
         for s in messages.isEmpty ? snippets : messages {
@@ -436,6 +526,8 @@ public final class SearchIndex {
         }
         return out
     }
+
+    private static func isSessionField(_ role: String) -> Bool { role == "title" || role == "name" || role == "metadata" }
 
     /// Commands and terminal output are code: never "cleaned" (`List<String>`, `snake__case`).
     static func isCode(_ role: String) -> Bool { role == "command" || role == "terminal" }
@@ -497,7 +589,7 @@ public final class SearchIndex {
             // `limit`. Title/name docs are left out (the preview shows the title), as in the list's count.
             try db.prepare("""
             SELECT docs.rowid, m.role, m.ts FROM docs JOIN doc_map m ON m.id = docs.rowid
-            WHERE docs MATCH ? AND m.session_key = ? AND m.role NOT IN ('title', 'name') ORDER BY m.ts, m.id
+            WHERE docs MATCH ? AND m.session_key = ? AND m.role NOT IN ('title', 'name', 'metadata') ORDER BY m.ts, m.id
             """).bind(match, key).rows { picks.append(($0.int(0), $0.string(1) ?? "", $0.double(2))) }
             d.total = picks.count
             picks = Array(picks.prefix(limit))
@@ -713,14 +805,14 @@ public final class SearchIndex {
         try db.cached("INSERT INTO docs(rowid, text) VALUES (?, ?)").bind(id, String(trimmed.prefix(200_000))).run()
     }
 
-    static func deleteDocs(db: SQLiteDB, key: String) throws {
-        try db.cached("DELETE FROM docs WHERE rowid IN (SELECT id FROM doc_map WHERE session_key = ?)").bind(key).run()
-        try db.cached("DELETE FROM doc_map WHERE session_key = ?").bind(key).run()
+    static func deleteDocs(db: SQLiteDB, key: String, matching: String = "1") throws {
+        try db.cached("DELETE FROM docs WHERE rowid IN (SELECT id FROM doc_map WHERE session_key = ? AND \(matching))").bind(key).run()
+        try db.cached("DELETE FROM doc_map WHERE session_key = ? AND \(matching)").bind(key).run()
     }
 
     static func upsertSession(db: SQLiteDB, key: String, agent: AgentKind, sessionId: String, cwd: String?,
                               custom: String?, agentName: String? = nil, ai: String?, firstPrompt: String?,
-                              created: Double?, updated: Double?, host: String? = nil) throws {
+                              created: Double?, updated: Double?, host: String? = nil, indexed: Double? = nil) throws {
         try db.cached("""
         INSERT INTO sessions(key, agent, session_id, cwd, title_custom, title_agent, title_ai, first_prompt, created, updated, host, indexed)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -735,7 +827,7 @@ public final class SearchIndex {
             created = MIN(COALESCE(sessions.created, excluded.created), COALESCE(excluded.created, sessions.created)),
             updated = MAX(COALESCE(sessions.updated, 0), COALESCE(excluded.updated, 0))
         """).bind(key, agent.rawValue, sessionId, cwd, custom, agentName, ai, firstPrompt.map { String($0.prefix(200)) }, created, updated, host,
-               Date().timeIntervalSince1970).run()
+               indexed ?? Date().timeIntervalSince1970).run()
     }
 
     static func chunks(of text: String, size: Int) -> [String] {

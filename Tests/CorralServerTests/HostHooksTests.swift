@@ -12,6 +12,7 @@ struct HostHooksTests {
         var env = ProcessInfo.processInfo.environment
         env["HOME"] = home.path
         env["CLAUDE_CONFIG_DIR"] = nil
+        env["PI_CODING_AGENT_DIR"] = "~/pi-config"
         p.environment = env
         try p.run()
         p.waitUntilExit()
@@ -39,9 +40,9 @@ struct HostHooksTests {
     @Test func piAndOpenCodeToo() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("hh-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: home) }
-        let pi = home.appendingPathComponent(".pi/agent/extensions/corral.ts")
+        let pi = home.appendingPathComponent("pi-config/extensions/corral.ts")
         let oc = home.appendingPathComponent(".config/opencode/plugin/corral.js")
-        let theirs = home.appendingPathComponent(".pi/agent/extensions/other.ts")
+        let theirs = home.appendingPathComponent("pi-config/extensions/other.ts")
         try FileManager.default.createDirectory(at: theirs.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: oc.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("theirs".utf8).write(to: theirs)

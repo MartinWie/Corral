@@ -509,18 +509,13 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
         }
     }
 
-    private struct AgentKey: Hashable {
-        let agent: AgentKind
-        let id: String
-    }
-
     /// Agent transcript → its place in Corral (open wins over closed), one pass over the sessions per filter.
-    private func agentPlaces() -> [AgentKey: SearchPlace] {
-        var out: [AgentKey: SearchPlace] = [:]
+    private func agentPlaces() -> [String: SessionRecord] {
+        var out: [String: SessionRecord] = [:]
         for r in manager.workspace.sessions.values {
-            guard let id = r.agentSessionId else { continue }
-            let key = AgentKey(agent: r.agent, id: id)
-            if r.closedAt == nil { out[key] = .open } else if out[key] == nil { out[key] = .closed }
+            guard let key = r.matchingTranscriptKey else { continue }
+            if let old = out[key], (old.closedAt == nil ? 1 : 0, old.lastActiveAt) >= (r.closedAt == nil ? 1 : 0, r.lastActiveAt) { continue }
+            out[key] = r
         }
         return out
     }
@@ -528,7 +523,7 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
     func applyFilter() {
         let scope = filter.selectedSegment
         let sessions = manager.workspace.sessions
-        var byAgent: [AgentKey: SearchPlace]?
+        var byAgent: [String: SessionRecord]?
         var keep: [SearchHit] = []
         var places: [SearchPlace] = []
         let servers = manager.workspace.settings.hosts
@@ -536,6 +531,7 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
             let p: SearchPlace
             if let id = hit.corralSessionId, let r = sessions[id] {
                 p = r.closedAt == nil ? .open : .closed
+                hit.appIcon = manager.appIcon(for: r)
                 if let h = r.host {
                     // hostId only while the server is still saved (its actions need it).
                     let saved = servers.first { $0.id == h }
@@ -544,7 +540,13 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
                 }
             } else {
                 if byAgent == nil { byAgent = agentPlaces() }
-                p = byAgent?[AgentKey(agent: hit.agent, id: hit.sessionId)] ?? .outside
+                if let r = byAgent?[hit.matchingTranscriptKey] {
+                    p = r.closedAt == nil ? .open : .closed
+                    hit.appIcon = manager.appIcon(for: r)
+                } else {
+                    p = .outside
+                    hit.appIcon = manager.agentIcon(hit.agent)
+                }
                 if let h = hit.origin {
                     let saved = servers.first { $0.id == h }
                     hit.hostId = saved?.id

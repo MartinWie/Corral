@@ -56,6 +56,23 @@ Scripts get the outcome as exit status (`corral spawn --wait --done …`) or as 
 `easy`, `medium` and `high` are the models you set per agent in Settings. The command is the app
 itself (`~/.local/bin/corral`), so there is nothing else to install.
 
+## Copy files and forward ports
+
+In **Settings › Agents**, enable both **Command line** and **Allow file copies and port forwarding**. This grants access to local scripts and agents running as you. Connect an updated server in **Settings › Servers**, then:
+
+```sh
+corral cp 'box:~/app/error.log' ~/Downloads/
+corral cp ./build.tar.gz box:/tmp/
+corral forward box 3000         # Mac 127.0.0.1:3000 → server 127.0.0.1:3000
+corral forward box 5432:15432   # Mac 127.0.0.1:15432 → server 127.0.0.1:5432
+```
+
+Both commands run on the Mac and reuse Corral's connection. `cp` copies a regular file and never
+replaces an existing destination. Remote relative paths start in the server user's home. `forward`
+listens only on IPv4 loopback on the Mac, targets only IPv4 loopback on the server, and ends on
+Ctrl-C or when its Corral connection goes away. Other programs on the Mac can use the local port
+while the forward runs. The port is local to the Mac, not private to your login: other users on the same Mac can connect.
+
 ## Build from source
 
 ```sh

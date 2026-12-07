@@ -507,6 +507,13 @@ final class SessionManager: TerminalActionHandler {
         return SkillManager(manager: self, local: local, cacheDir: support.appendingPathComponent("skill-sources"))
     }()
 
+    func setAllowRemoteIO(_ on: Bool) {
+        guard workspace.settings.allowRemoteIO != on else { return }
+        workspace.settings.allowRemoteIO = on
+        scheduleSave()
+        emit(.integrations)
+    }
+
     func setControlAll(_ on: Bool) {
         guard workspace.settings.controlAll != on else { return }
         workspace.settings.controlAll = on
@@ -590,6 +597,7 @@ final class SessionManager: TerminalActionHandler {
     var missingIntegrations: [AgentKind] {
         [AgentKind.claude, .opencode, .pi].filter {
             env.agentPresent($0, env.integrationPaths) && !integrations.installed($0) && !workspace.settings.hooksRemoved.contains($0)
+                && !($0 == .pi && integrations.piHook == .custom)
         }
     }
 
@@ -625,7 +633,7 @@ final class SessionManager: TerminalActionHandler {
         saveSplits()
         // Before restoring: the index names the conversations of sessions saved without an id.
         do {
-            try index.open()
+            try index.open(mirrorRoot: mirrors.root)
             indexOpened = true
             dropStaleScrollback()
             pruneClosed()
@@ -987,8 +995,8 @@ final class SessionManager: TerminalActionHandler {
         } else if var r = workspace.sessions[id] {
             r.customName = trimmed.isEmpty ? nil : trimmed
             workspace.sessions[id] = r
-            // A host's is indexed under Corral's id (its transcript is on the host).
-            if let key = r.host != nil ? "corral:\(id.uuidString)" : r.searchKey { index.setCustomTitle(key: key, title: r.customName) }
+            if let key = r.searchKey { index.setCustomTitle(key: key, title: r.customName) }
+            if r.host != nil { index.setCustomTitle(key: "corral:\(id.uuidString)", title: r.customName) }
         }
         emit(.structure)
         scheduleSave()
@@ -1115,7 +1123,7 @@ final class SessionManager: TerminalActionHandler {
     /// Cmd+N: the Nth visible session (collapsed folders skipped); Int.max = last.
     /// What the sidebar (and the menu bar) call a session.
     func title(of r: SessionRecord, _ s: LiveStatus) -> String {
-        if let n = r.givenName { return n }
+        if let n = r.givenName ?? r.promptTitle { return n }
         if let t = s.title, !t.isEmpty, r.takesTerminalTitle(fromAgent: s.titleFromAgent) { return t }
         return r.displayTitle
     }
@@ -1236,13 +1244,16 @@ final class SessionManager: TerminalActionHandler {
             // A plain shell turning into an agent session: its shell-era title (the command line that
             // started the agent) doesn't name it; the agent's own title or the directory does.
             if r.agent == .shell { r.autoTitle = "" }
-            if r.agent != s.agent { r.agentSessionId = nil; r.agentCwd = nil; r.bgJobId = nil; r.agentName = nil }
+            if r.agent != s.agent {
+                r.agentSessionId = nil; r.agentCwd = nil; r.bgJobId = nil; r.agentName = nil; r.promptTitle = nil
+            }
             r.agent = s.agent
             r.agentRunning = s.activity != .exited
             if let sid = s.agentSessionId, sid != r.agentSessionId {
                 // Another conversation (/clear, /resume): its name is its own, synced afresh.
                 r.agentSessionId = sid
                 r.agentName = nil
+                r.promptTitle = nil
             }
             if let dir = s.agentCwd { r.agentCwd = dir }
         } else {
@@ -1253,6 +1264,8 @@ final class SessionManager: TerminalActionHandler {
         guard r != old else { return }
         workspace.sessions[id] = r
         scheduleSave()
+        // The transcript might already be indexed when PI first tells us its session file.
+        if r.agent == .pi, r.searchKey != nil, r.searchKey != old.searchKey { syncAgentNames(for: [id]) }
     }
 
     /// Observes every hook event (benchmarks check the launch script's exit report).

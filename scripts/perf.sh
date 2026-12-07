@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 LOG=$(mktemp -t corral-perf)
 swift build -c release --product corral-hook >/dev/null
-if ! CORRAL_PERF=1 swift test -c release --no-parallel --filter 'PerformanceTests|SidebarDiffTests/planCostStaysFlat' \
+if ! CORRAL_PERF=1 swift test -c release --no-parallel --filter 'PerformanceTests|SidebarDiffTests/planCostStaysFlat|RemoteIOCopyTests/largeCopyThroughput|RemoteIOForwardTests|RemoteIOServiceTests' \
         -Xswiftc -enable-testing -Xswiftc -plugin-path \
         -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing >"$LOG" 2>&1; then
     grep -E 'PERF|✘|↳|error:' "$LOG" | grep -v 'Testing Library\|Target Platform' >&2

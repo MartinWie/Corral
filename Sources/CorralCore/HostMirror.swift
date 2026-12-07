@@ -14,8 +14,15 @@ public final class HostMirror {
         /// The host's folders, for the conversations' paths there (PI resumes by file).
         public var claude: String?
         public var pi: String?
-        /// "agent/dir/file.jsonl" → what was copied of it.
+        /// Missing only in state written before roots were namespaced.
+        var piLayout: PiLayout?
+        /// Local relative path → what was copied of it.
         public var files: [String: Copied] = [:]
+    }
+
+    struct PiLayout: Codable, Equatable, Sendable {
+        /// Leave old files in place: the index stores their absolute source paths and offsets.
+        var legacyRoot: String?
     }
 
     public struct Copied: Codable, Equatable, Sendable {
@@ -33,17 +40,34 @@ public final class HostMirror {
         public var inode: Int64
     }
 
+    private var piNamespace = "pi"
+
     public init(dir: URL) {
         self.dir = dir
         state = (try? Data(contentsOf: dir.appendingPathComponent("state.json")))
             .flatMap { try? JSONDecoder().decode(State.self, from: $0) } ?? State()
+        if state.piLayout == nil { state.piLayout = PiLayout(legacyRoot: state.pi) }
+        selectPi(state.pi)
+    }
+
+    private func selectPi(_ root: String?) {
+        state.pi = root
+        if let root, root != state.piLayout?.legacyRoot {
+            piNamespace = "pi-roots/" + SHA256Digest.hex(Array(root.utf8))
+        } else {
+            piNamespace = "pi"
+        }
+    }
+
+    private func key(_ agent: String, _ path: String) -> String {
+        (agent == "pi" ? piNamespace : agent) + "/" + path
     }
 
     public var claudeRoot: URL { dir.appendingPathComponent("claude") }
-    public var piRoot: URL { dir.appendingPathComponent("pi") }
+    public var piRoot: URL { dir.appendingPathComponent(piNamespace) }
 
     public func local(_ agent: String, _ path: String) -> URL? {
-        guard TranscriptFiles.isTranscript(path) else { return nil }
+        guard TranscriptFiles.isTranscript(path, flat: agent == "pi" && !path.contains("/")) else { return nil }
         switch agent {
         case "claude": return claudeRoot.appendingPathComponent(path)
         case "pi": return piRoot.appendingPathComponent(path)
@@ -61,16 +85,18 @@ public final class HostMirror {
     /// drops what the host no longer has from the state (the copies stay).
     public func plan(claude: String?, pi: String?, files: [TranscriptFiles.Entry], complete: Bool = false) -> [Need] {
         state.claude = claude ?? state.claude
-        state.pi = pi ?? state.pi
+        if let pi, pi != state.pi { selectPi(pi) }
         if complete {
-            let listed = Set(files.map { $0.agent + "/" + $0.path })
-            state.files = state.files.filter { listed.contains($0.key) }
+            let listed = Set(files.map { key($0.agent, $0.path) })
+            state.files = state.files.filter { path, _ in
+                listed.contains(path) || !(path.hasPrefix("claude/") || path.hasPrefix(piNamespace + "/"))
+            }
         }
         var budget = Self.maxTotal - state.files.values.reduce(0) { $0 + $1.size }
         // This Mac's file names ignore case: two names that differ only so would share one copy.
         var names: Set<String> = []
         return files.compactMap { e in
-            let key = e.agent + "/" + e.path
+            let key = key(e.agent, e.path)
             guard local(e.agent, e.path) != nil, e.size <= Self.maxFile, names.insert(key.lowercased()).inserted else { return nil }
             let have = state.files[key]
             if let have, have.inode == e.inode, have.size == e.size { return nil }
@@ -87,7 +113,7 @@ public final class HostMirror {
     /// (another inode): fetched whole next time.
     @discardableResult
     public func write(_ need: Need, offset: Int64, data: Data, inode: Int64) -> Bool {
-        let key = need.agent + "/" + need.path
+        let key = key(need.agent, need.path)
         guard let url = local(need.agent, need.path) else { return false }
         guard inode == need.inode else {
             state.files[key] = nil

@@ -66,14 +66,19 @@ DIST=${CORRAL_DIST:-dist}
 export CORRAL_DIST=$DIST
 mkdir -p "$DIST"
 scripts/security-check.sh
+python3 -I scripts/test-linux-assets.py
+linux_tests=()
 if [[ "${CORRAL_SKIP_TESTS:-}" != 1 ]]; then
+    linux_tests=(--test)
     # Tests with the coverage gate (CorralCore + CorralKit >= 90%).
     scripts/coverage.sh >"$DIST/release-tests.log" 2>&1 || { tail -30 "$DIST/release-tests.log" >&2; echo "Tests failed: $DIST/release-tests.log" >&2; exit 1; }
-    # The Linux servers hosts install, built fresh; the server tests run on both architectures.
-    for arch in aarch64 x86_64; do
-        ARCH=$arch scripts/build-linux.sh --test >"$DIST/release-linux-$arch.log" 2>&1 \
-            || { tail -30 "$DIST/release-linux-$arch.log" >&2; echo "Linux $arch failed: $DIST/release-linux-$arch.log" >&2; exit 1; }
-    done
+fi
+# Skip suites, not builds: never re-label unrelated prebuilt binaries as this release.
+for arch in aarch64 x86_64; do
+    env -u CORRAL_SWIFT_IMAGE ARCH=$arch scripts/build-linux.sh ${linux_tests[@]+"${linux_tests[@]}"} >"$DIST/release-linux-$arch.log" 2>&1 \
+        || { tail -30 "$DIST/release-linux-$arch.log" >&2; echo "Linux $arch failed: $DIST/release-linux-$arch.log" >&2; exit 1; }
+done
+if [[ "${CORRAL_SKIP_TESTS:-}" != 1 ]]; then
     # A real host's use cases: install, start, type, reconnect. Opt-in (needs a host to install onto).
     if [[ -n "${CORRAL_LIVE_HOST:-}" ]]; then
         scripts/test.sh --filter LiveHostTests >"$DIST/release-live.log" 2>&1 \
@@ -173,7 +178,8 @@ scripts/leak-scan.py --skip-xattrs "$DIST/appcast.xml"
 "$SPARKLE_BIN/sign_update" --account corral --disable-signing-warning "$DIST/appcast.xml"
 "$SPARKLE_BIN/sign_update" --account corral --verify "$DIST/appcast.xml"
 
-gh release create "$TAG" "$DMG" "$ZIP" "$DIST/appcast.xml" -R "$REPO" --target "$(git rev-parse HEAD)" \
+python3 -I scripts/linux-assets.py check "$APP"
+gh release create "$TAG" "$DMG" "$ZIP" "$DIST/appcast.xml" "$DIST/Corral-linux-aarch64.tar.gz" "$DIST/Corral-linux-x86_64.tar.gz" -R "$REPO" --target "$(git rev-parse HEAD)" \
     --title "Corral $VERSION" --notes-file "$NOTES"
 git fetch -q origin --tags
 # This release's numbers are the next one's baseline.

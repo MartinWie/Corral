@@ -31,6 +31,7 @@ struct HostControlTests {
         // Only Claude here: what runs on a server isn't checked against this Mac.
         let f = Fixture(start: true) {
             $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server"
+            $0.controlPath = socket + "-app"
             $0.agentInstalled = { agent, _ in agent == .claude }
         }
         f.manager.setControl(true)
@@ -193,6 +194,102 @@ struct HostControlTests {
             try await Task.sleep(for: .milliseconds(250))
         }
         #expect((gone["error"] as? String)?.hasPrefix("Corral isn't connected to this machine") == true, "\(gone)")
+    }
+
+    @Test func remoteIORequiresBothPermissionsAndServerFeature() async throws {
+        let dir = try HostManagerTests.Dir()
+        let host = try dir.host("older") // Only the required features.
+        let f = Fixture(start: true)
+        defer { f.cleanup() }
+        let m: SessionManager = f.manager
+        let caller = m.newSession(agent: .pi, cwd: f.dir.path)
+        let request: [String: Any] = ["cmd": RemoteIO.feature, "host": host.name, "op": "forward"]
+        m.setControl(true)
+        m.setControlAll(true)
+        let asAgent = request.merging(["caller": caller.uuidString]) { _, value in value }
+        for local in [request, asAgent] {
+            #expect((await ask(f, local)["error"] as? String)?.hasPrefix("File copies and port forwarding are off") == true)
+        }
+        m.setAllowRemoteIO(true)
+        m.setControl(false)
+        #expect(await ask(f, request)["error"] as? String == SessionManager.controlOff)
+        m.setControl(true)
+        m.hosts.connects = true
+        m.setHosts([host])
+        await waitUntil { if case .connected = m.hosts.state(host.id) { return true }; return false }
+        for local in [request, asAgent] {
+            #expect(await ask(f, local)["error"] as? String == "Update older's Corral server in Settings › Servers.")
+        }
+    }
+
+    @Test func copiesAndForwardsOverTheHostConnection() async throws {
+        let s = try await setup()
+        defer { s.cleanup() }
+        let path = try #require(s.f.env.controlPath)
+        s.f.manager.setAllowRemoteIO(true)
+        let hostControl = ServerWire.controlPath(forSocket: s.socket)
+        let denied = await Task.detached {
+            try? ControlClient.request(["cmd": RemoteIO.feature, "op": "forward", "host": "Box",
+                                        "channel": UUID().uuidString], path: hostControl).get()
+        }.value
+        #expect(denied?["error"] as? String == "corral \(RemoteIO.feature) works on the Mac, not on a server.")
+        let dir = s.f.dir
+        let from = dir.appendingPathComponent("source \n #.bin").path
+        let onHost = dir.appendingPathComponent("remote.bin").path
+        let back = dir.appendingPathComponent("local.bin").path
+        let data = Data((0..<(RemoteIO.chunk * 2 + 17)).map { UInt8(truncatingIfNeeded: $0) })
+        try data.write(to: URL(fileURLWithPath: from))
+        @Sendable func cli(_ args: [String]) -> Int32 {
+            var io = CorralCLI.IO()
+            io.request = { ControlClient.request($0, path: path, timeout: $1) }
+            io.launchApp = { false }
+            io.err = { _ in }
+            io.out = { _ in }
+            return CorralCLI.run(args, io: io)
+        }
+        #expect(await Task.detached { cli(["cp", from, "Box:\(onHost)"]) }.value == 0)
+        #expect(await Task.detached { cli(["cp", "Box:\(onHost)", back]) }.value == 0)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: back)) == data)
+        #expect(await Task.detached { cli(["cp", from, "Box:\(onHost)"]) }.value == 1)
+        #expect(await Task.detached { cli(["cp", "Box:\(onHost)", back]) }.value == 1)
+        #expect(await Task.detached { cli(["cp", from, "Unknown:\(onHost)"]) }.value == 1)
+
+        let service = try RemoteIO.Socket.loopback(port: 0, listening: true)
+        let remote = service.localPort
+        let local = try RemoteIO.Socket.loopback(port: 0, listening: true).localPort
+        #expect(remote != 0 && local != 0 && local != remote)
+        let run = Task.detached { cli(["forward", "Box", "\(remote):\(local)"]) }
+        var client: RemoteIO.Socket?
+        for _ in 0..<200 {
+            if let c = try? RemoteIO.Socket.loopback(port: local, listening: false) {
+                try await Task.sleep(for: .milliseconds(10))
+                if (try? c.ready()) == true { client = c; break }
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let c = try #require(client)
+        let request = Data("ping".utf8), response = Data("pong".utf8)
+        #expect(try RemoteIO.writeChunk(request, to: c.fd, socket: true) == request.count)
+        c.endWriting()
+        var accepted: RemoteIO.Socket?
+        await waitUntil(timeout: 3) { accepted = try? service.accepted(); return accepted != nil }
+        let peer = try #require(accepted)
+        var read = Data(), eof = false
+        await waitUntil(timeout: 3) {
+            if let chunk = try? RemoteIO.readChunk(peer.fd) { read.append(chunk); eof = chunk.isEmpty }
+            return eof
+        }
+        #expect(read == request && eof)
+        #expect(try RemoteIO.writeChunk(response, to: peer.fd, socket: true) == response.count)
+        peer.endWriting()
+        read = Data(); eof = false
+        await waitUntil(timeout: 3) {
+            if let chunk = try? RemoteIO.readChunk(c.fd) { read.append(chunk); eof = chunk.isEmpty }
+            return eof
+        }
+        #expect(read == response && eof)
+        s.f.manager.setHosts([s.down])
+        #expect(await run.value == 1, "Removing the saved host stops its forward")
     }
 
     /// --trust on a server: only in a directory the user has a session of their own open in, there.

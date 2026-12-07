@@ -91,19 +91,6 @@ cat Resources/app/shell/setuid-term.sh >> "$SI/bash/ghostty.bash"
 # Its own file: Ghostty's ends in an exit, so nothing appended there would run.
 cp Resources/app/shell/setuid-term.fish "$SI/fish/vendor_conf.d/corral-setuid-term.fish"
 cp -R vendor/ghostty-out/share/terminfo "$APP/Contents/Resources/terminfo"
-# The session server for Linux hosts (scripts/build-linux.sh), copied there by Settings › Servers.
-for d in dist/linux-*; do
-    [[ -x $d/corral-server ]] || continue
-    # Hosts update by the app's version: a stale build would ship as current.
-    if [[ -n $(find Sources/CorralServer Sources/CorralCore Sources/CorralNative Sources/corral-server Sources/corral-hook -newer "$d/corral-server" -print -quit) ]]; then
-        echo "$d is older than the sources: run scripts/build-linux.sh" >&2
-        [[ ${RELEASE:-0} == 1 ]] && exit 1
-    fi
-    mkdir -p "$APP/Contents/Resources/$(basename "$d")"
-    cp "$d/corral-server" "$d/corral-hook" "$APP/Contents/Resources/$(basename "$d")/"
-    # Docker's file sharing tags them (com.docker.grpcfuse.ownership).
-    xattr -c "$APP/Contents/Resources/$(basename "$d")/corral-server" "$APP/Contents/Resources/$(basename "$d")/corral-hook"
-done
 
 # Marketing version from VERSION; the build number counts commits (numeric, always increasing);
 # the exact source goes into CorralCommit (-dirty: uncommitted changes were built).
@@ -159,6 +146,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+
+if [[ $RELEASE == 1 ]]; then
+    python3 -I scripts/linux-assets.py release "$APP"
+else
+    python3 -I scripts/linux-assets.py developer "$APP"
+fi
 
 if [[ $RELEASE == 1 ]]; then
     # Every library family the binary links has a notice, and nothing LGPL or Sentry slipped in (a

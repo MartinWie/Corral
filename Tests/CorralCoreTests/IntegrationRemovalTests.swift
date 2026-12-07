@@ -49,6 +49,55 @@ struct IntegrationRemovalTests {
         #expect(try String(contentsOf: settings, encoding: .utf8) == #"{"hooks": [1, 2]}"#)
     }
 
+    @Test func piUpgradesOnlyTheExactShippedHookOnRequest() throws {
+        let home = try dir()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let dir = home.appendingPathComponent(".pi/agent/extensions")
+        let file = dir.appendingPathComponent("corral.ts")
+        let env = ["HOME": home.path]
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let old = #"""
+        // Corral status reporter for PI. Installed by Corral; no-op outside Corral terminals.
+        import net from "node:net"
+
+        export default function (pi: any) {
+          const surface = process.env.CORRAL_SURFACE_ID
+          const socketPath = process.env.CORRAL_SOCKET
+          if (!surface || !socketPath) return
+
+          const send = (event: string, ctx?: any, extra: Record<string, unknown> = {}) => {
+            try {
+              const sessionFile = ctx?.sessionManager?.getSessionFile?.()
+              const s = net.createConnection(socketPath)
+              s.on("error", () => {})
+              s.end(JSON.stringify({
+                surface, agent: "pi", event,
+                payload: { session_id: sessionFile, cwd: ctx?.cwd ?? process.cwd(), ...extra },
+              }) + "\n")
+            } catch {}
+          }
+
+          for (const ev of ["session_start", "agent_start", "agent_end", "session_shutdown"]) {
+            pi.on(ev, async (_event: any, ctx: any) => { send(ev, ctx) })
+          }
+        }
+        """#
+        try Data(old.utf8).write(to: file)
+        #expect(Integrations.piHook(extensionDir: dir) == .older)
+        #expect(throws: Integrations.InstallError.self) { try Integrations.installPi(extensionDir: dir) }
+        try Integrations.updateHost(remove: false, environment: env)
+        #expect(try Data(contentsOf: file) == Data(old.utf8))
+        try Integrations.updateHost(remove: false, upgradePi: true, environment: env)
+        #expect(Integrations.piHook(extensionDir: dir) == .current)
+        try Integrations.installPi(extensionDir: dir)
+        let custom = Data(old.replacingOccurrences(of: "agent_start", with: "agent_other").utf8)
+        try custom.write(to: file)
+        #expect(Integrations.piHook(extensionDir: dir) == .custom)
+        #expect(throws: Integrations.InstallError.self) { try Integrations.updateHost(remove: false, upgradePi: true, environment: env) }
+        #expect(throws: Integrations.InstallError.self) { try Integrations.uninstallPi(extensionDir: dir) }
+        #expect(try Data(contentsOf: file) == custom)
+    }
+
     @Test func pluginsAreRemovedOnlyWhenTheyAreCorrals() throws {
         let d = try dir()
         defer { try? FileManager.default.removeItem(at: d) }

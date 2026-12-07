@@ -145,6 +145,7 @@ final class ApplicationsPane: NSObject {
 final class AppForm: NSObject, NSTextFieldDelegate {
     let name = NSTextField()
     let command = NSTextField()
+    let directory = NSTextField()
     let iconMenu = NSPopUpButton(frame: .zero, pullsDown: false)
     /// An emoji, a letter or two, or an SF Symbol's name.
     let iconText = NSTextField()
@@ -168,6 +169,8 @@ final class AppForm: NSObject, NSTextFieldDelegate {
         command.stringValue = app.command
         command.placeholderString = "Command, e.g. htop or lazygit"
         command.isEnabled = app.agent == nil
+        directory.stringValue = app.directory ?? ""
+        directory.placeholderString = "Optional, e.g. ~/Projects"
         for b in AppIcons.builtins {
             iconMenu.addItem(withTitle: TerminalApp.defaults.first { $0.icon == "builtin:\(b)" }?.name ?? b)
             iconMenu.lastItem?.image = AppIcons.image("builtin:\(b)", size: 16)
@@ -185,13 +188,15 @@ final class AppForm: NSObject, NSTextFieldDelegate {
         }
         preview.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([preview.widthAnchor.constraint(equalToConstant: 24), preview.heightAnchor.constraint(equalToConstant: 24)])
-        for (field, label) in [(name, "Name"), (command, "Command"), (iconText, "Emoji or SF Symbol")] { field.setAccessibilityLabel(label) }
+        for (field, label) in [(name, "Name"), (command, "Command"), (directory, "Default working directory"),
+                               (iconText, "Emoji or SF Symbol")] { field.setAccessibilityLabel(label) }
         iconMenu.setAccessibilityLabel("Icon")
         let iconRow = NSStackView(views: [iconMenu, preview])
         iconRow.spacing = 8
         let grid = NSGridView(views: [
             [NSTextField(labelWithString: "Name:"), name],
             [NSTextField(labelWithString: "Command:"), command],
+            [NSTextField(labelWithString: "Default path:"), directory],
             [NSTextField(labelWithString: "Icon:"), iconRow],
             [NSTextField(labelWithString: ""), iconText],
         ])
@@ -199,7 +204,7 @@ final class AppForm: NSObject, NSTextFieldDelegate {
         grid.rowAlignment = .firstBaseline
         grid.rowSpacing = 8
         grid.columnSpacing = 8
-        for f in [name, command, iconText] { f.widthAnchor.constraint(equalToConstant: 260).isActive = true }
+        for f in [name, command, directory, iconText] { f.widthAnchor.constraint(equalToConstant: 260).isActive = true }
         grid.frame = NSRect(x: 0, y: 0, width: 360, height: grid.fittingSize.height)
         view = grid
         showIcon()
@@ -211,6 +216,8 @@ final class AppForm: NSObject, NSTextFieldDelegate {
         a.name = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if a.agent == nil { a.command = command.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
         a.icon = icon
+        let path = directory.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        a.directory = path.isEmpty ? nil : path
         guard !a.name.isEmpty, !a.command.isEmpty, !a.command.contains("\n") else { return nil }
         return a
     }

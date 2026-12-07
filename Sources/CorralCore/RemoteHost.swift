@@ -118,7 +118,7 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
         if let sandboxHome {
             // The server finds its socket from the passwd home, not HOME: CORRAL_SUPPORT_DIR moves it too.
             remote = "HOME=\"$HOME\"/\(shellQuote(sandboxHome)); export HOME; unset XDG_STATE_HOME XDG_RUNTIME_DIR XDG_DATA_HOME "
-                + "XDG_CONFIG_HOME; CORRAL_SUPPORT_DIR=\"$HOME/.local/state/corral\"; export CORRAL_SUPPORT_DIR; "
+                + "XDG_CONFIG_HOME PI_CODING_AGENT_DIR PI_CODING_AGENT_SESSION_DIR CLAUDE_CONFIG_DIR; CORRAL_SUPPORT_DIR=\"$HOME/.local/state/corral\"; export CORRAL_SUPPORT_DIR; "
                 + "mkdir -p \"$CORRAL_SUPPORT_DIR\" && cd \"$HOME\" && " + remote
         }
         let prompts = usesPassword

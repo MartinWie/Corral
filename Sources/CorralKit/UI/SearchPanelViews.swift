@@ -536,6 +536,7 @@ final class SearchHitCell: NSTableCellView {
     func configure(_ hit: SearchHit, place: SearchPlace, now: Date = Date()) {
         let r = Theme.ramp(.elevated)
         self.place = place
+        tile.icon = hit.appIcon
         tile.symbol = GlyphCache.agentSymbol(hit.agent)
         tile.needsDisplay = true   // colors may have changed with the theme
         returnKey.needsDisplay = true
@@ -689,6 +690,7 @@ final class SearchHitCell: NSTableCellView {
 
 /// 26 pt agent tile: `sunken` (or `pressed` on the selected pill) with the monochrome agent glyph.
 final class HitTileView: NSView {
+    var icon: String? { didSet { if icon != oldValue { needsDisplay = true } } }
     var symbol = "terminal" { didSet { if symbol != oldValue { needsDisplay = true } } }
     var emphasized = false { didSet { if emphasized != oldValue { needsDisplay = true } } }
 
@@ -712,8 +714,9 @@ final class HitTileView: NSView {
         layer?.backgroundColor = (emphasized ? r.pressed : r.sunken).cgColor
         layer?.contentsScale = scale
         layer?.contentsGravity = .center
-        layer?.contents = GlyphCache.image(symbol, size: 12, weight: .medium, colors: [r.secondary])?
-            .layerContents(forContentsScale: scale)
+        let image = icon.flatMap { AppIcons.image($0, size: 16, tint: r.secondary) }
+            ?? GlyphCache.image(symbol, size: 12, weight: .medium, colors: [r.secondary])
+        layer?.contents = image?.layerContents(forContentsScale: scale)
     }
 }
 

@@ -11,7 +11,7 @@ enum TranscriptIndexer {
     /// `changed`: paths FSEvents reported. Transcripts among them are read alone; anything that
     /// may hide others (the root or a project folder itself) walks every project.
     /// `host`: a host's copied conversations (`HostMirror`), marked as its.
-    static func indexClaude(db: SQLiteDB, root: URL, changed: [String]? = nil, chunkSize: Int = 4 << 20, host: String? = nil) throws {
+    static func indexClaude(db: SQLiteDB, root: URL, changed: [String]? = nil, chunkSize: Int = 4 << 20, host: UUID? = nil) throws {
         let fm = FileManager.default
         let files: [URL]
         if let changed, !changed.isEmpty, let only = claudeTranscripts(in: changed, root: root) {
@@ -23,9 +23,7 @@ enum TranscriptIndexer {
         for file in files where file.pathExtension == "jsonl" {
             let sid = file.deletingPathExtension().lastPathComponent
             try autoreleasepool {
-                try indexJSONL(db: db, file: file, key: "claude:\(sid)", chunkSize: chunkSize, host: host) { lines, state in
-                    try parseClaude(db: db, lines: lines, key: "claude:\(sid)", sessionId: sid, state: &state)
-                }
+                try indexJSONL(db: db, file: file, agent: .claude, sessionId: sid, chunkSize: chunkSize, host: host)
             }
         }
     }
@@ -136,17 +134,17 @@ enum TranscriptIndexer {
     // MARK: PI (~/.pi/agent/sessions/<cwd>/<ts>_<id>.jsonl)
 
     /// `remoteRoot`: the host's folder these were copied from; the session is its file there.
-    static func indexPi(db: SQLiteDB, root: URL, chunkSize: Int = 4 << 20, host: String? = nil, remoteRoot: String? = nil) throws {
+    static func indexPi(db: SQLiteDB, root: URL, flat: Bool = false, chunkSize: Int = 4 << 20, host: UUID? = nil, remoteRoot: String? = nil) throws {
         let fm = FileManager.default
-        guard let dirs = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
+        var dirs = flat ? [root] : (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        // Mirrors can contain either layout, including older copies after a configuration change.
+        if remoteRoot != nil && !flat { dirs.append(root) }
         for dir in dirs {
-            guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
-            for file in files where file.pathExtension == "jsonl" {
-                let path = remoteRoot.map { "\($0)/\(dir.lastPathComponent)/\(file.lastPathComponent)" } ?? file.path
-                let key = "pi:\(path)"
-                try indexJSONL(db: db, file: file, key: key, chunkSize: chunkSize, host: host) { lines, state in
-                    try parsePi(db: db, lines: lines, key: key, state: &state)
-                }
+            guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isRegularFileKey]) else { continue }
+            for file in files where file.pathExtension == "jsonl" && (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                let relative = dir == root ? file.lastPathComponent : dir.lastPathComponent + "/" + file.lastPathComponent
+                let path = remoteRoot.map { URL(fileURLWithPath: $0).appendingPathComponent(relative).path } ?? file.path
+                try indexJSONL(db: db, file: file, agent: .pi, sessionId: path, chunkSize: chunkSize, host: host)
             }
         }
     }
@@ -163,19 +161,30 @@ enum TranscriptIndexer {
             switch type {
             case "session":
                 state.cwd = state.cwd ?? obj["cwd"] as? String
+                let header = ["PI", state.cwd, obj["id"] as? String].compactMap { $0 }.joined(separator: " ")
+                try SearchIndex.insertDoc(db: db, key: key, role: "metadata", ts: ts, text: header)
             case "session_info":
-                if let name = obj["name"] as? String, !name.isEmpty { state.custom = name; state.renamed = name }
+                if let name = obj["name"] as? String {
+                    state.custom = name; state.renamed = name
+                    try SearchIndex.deleteDocs(db: db, key: key, matching: "role = 'title'")
+                    try SearchIndex.insertDoc(db: db, key: key, role: "title", ts: ts, text: name)
+                }
             case "message":
                 guard let msg = obj["message"] as? [String: Any], let role = msg["role"] as? String,
-                      role == "user" || role == "assistant" else { continue }
+                      role == "user" || role == "assistant" || role == "toolResult" else { continue }
                 var text = msg["content"] as? String ?? ""
                 if let blocks = msg["content"] as? [[String: Any]] {
+                    for block in blocks where role == "assistant" && block["type"] as? String == "toolCall" && block["name"] as? String == "bash" {
+                        if let args = block["arguments"] as? [String: Any], let cmd = args["command"] as? String {
+                            try SearchIndex.insertDoc(db: db, key: key, role: "command", ts: ts, text: cmd)
+                        }
+                    }
                     text = blocks.filter { $0["type"] as? String == "text" }
                         .compactMap { $0["text"] as? String }.joined(separator: "\n")
                 }
                 guard !text.isEmpty else { continue }
                 if role == "user", state.firstPrompt == nil { state.firstPrompt = firstLine(text) }
-                try SearchIndex.insertDoc(db: db, key: key, role: role, ts: ts, text: text)
+                try SearchIndex.insertDoc(db: db, key: key, role: role == "toolResult" ? "terminal" : role, ts: ts, text: text)
             default:
                 continue
             }
@@ -185,8 +194,8 @@ enum TranscriptIndexer {
     // MARK: Shared JSONL plumbing
 
     /// Reads new complete lines of `file` since the stored offset and hands them to `parse`.
-    static func indexJSONL(db: SQLiteDB, file: URL, key: String, chunkSize: Int, host: String? = nil,
-                           parse: ([Data], inout ParseState) throws -> Void) throws {
+    static func indexJSONL(db: SQLiteDB, file: URL, agent: AgentKind, sessionId: String, chunkSize: Int, host: UUID?) throws {
+        let key = SessionRecord.scopedKey("\(agent.rawValue):\(sessionId)", host: host)
         var st = stat()
         guard stat(file.path, &st) == 0 else { return }
         let size = Int64(st.st_size)
@@ -194,12 +203,15 @@ enum TranscriptIndexer {
 
         var offset: Int64 = 0
         var knownInode: Int64 = -1
-        try db.cached("SELECT offset, inode FROM sources WHERE path = ?").bind(file.path).rows { row in
+        var replayPi = false
+        try db.cached("SELECT offset, inode, pi_search FROM sources WHERE path = ?").bind(file.path).rows { row in
             offset = row.int(0)
             knownInode = row.int(1)
+            replayPi = agent == .pi && row.int(2) == 0
         }
         let rewritten = knownInode != -1 && (knownInode != inode || size < offset)
-        if rewritten { offset = 0 }
+        let previousOffset = offset
+        if rewritten || replayPi { offset = 0 }
         guard size > offset else { return }
 
         guard let handle = try? FileHandle(forReadingFrom: file) else { return }
@@ -207,11 +219,9 @@ enum TranscriptIndexer {
         try handle.seek(toOffset: UInt64(offset))
 
         var state = ParseState()
-        let isAgent = key.hasPrefix("claude:") ? AgentKind.claude : .pi
-        let sessionId = key.hasPrefix("claude:") ? String(key.dropFirst("claude:".count)) : String(key.dropFirst("pi:".count))
         var consumed: Int64 = 0
         try db.transaction {
-            if rewritten || offset == 0 { try SearchIndex.deleteDocs(db: db, key: key) }
+            if rewritten || offset == 0 { try SearchIndex.deleteDocs(db: db, key: key, matching: "role != 'name'") }
             // Stream in chunks so a large transcript never sits in memory whole.
             var carry = Data()
             var done = false
@@ -226,17 +236,30 @@ enum TranscriptIndexer {
                     guard let nl = chunk.lastIndex(of: 0x0A) else { return }
                     let lastNewline = carry.startIndex + before + (nl - chunk.startIndex)
                     let complete = carry[carry.startIndex...lastNewline]
-                    try parse(complete.split(separator: 0x0A), &state)
+                    let lines = complete.split(separator: 0x0A)
+                    if agent == .claude {
+                        try parseClaude(db: db, lines: lines, key: key, sessionId: sessionId, state: &state)
+                    } else {
+                        try parsePi(db: db, lines: lines, key: key, state: &state)
+                    }
                     consumed += Int64(complete.count)
                     carry = Data(carry[(lastNewline + 1)...])
                 }
             }
             guard consumed > 0 else { return }
-            try SearchIndex.upsertSession(db: db, key: key, agent: isAgent, sessionId: sessionId, cwd: state.cwd,
+            // A format upgrade is not new activity and must not undo a newer Corral rename.
+            var indexed: Double?
+            if replayPi && !rewritten {
+                try db.cached("SELECT title_agent, COALESCE(indexed, updated, 0) FROM sessions WHERE key = ?").bind(key).rows { row in
+                    if state.renamed == row.string(0) { state.custom = nil }
+                    if consumed == previousOffset { indexed = row.double(1) }
+                }
+            }
+            try SearchIndex.upsertSession(db: db, key: key, agent: agent, sessionId: sessionId, cwd: state.cwd,
                                           custom: state.custom, agentName: state.renamed, ai: state.ai,
                                           firstPrompt: state.firstPrompt,
-                                          created: state.created, updated: state.updated, host: host)
-            try db.cached("INSERT INTO sources(path, session_key, offset, inode) VALUES (?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET offset = excluded.offset, inode = excluded.inode")
+                                          created: state.created, updated: state.updated, host: host?.uuidString, indexed: indexed)
+            try db.cached("INSERT INTO sources(path, session_key, offset, inode, pi_search) VALUES (?, ?, ?, ?, 1) ON CONFLICT(path) DO UPDATE SET session_key = excluded.session_key, offset = excluded.offset, inode = excluded.inode, pi_search = 1")
                 .bind(file.path, key, offset + consumed, inode).run()
         }
     }
@@ -250,12 +273,12 @@ enum TranscriptIndexer {
     /// Fills `title_agent` for transcripts indexed before the column existed. Only rename lines are
     /// parsed; the rest is a byte scan, so this costs far less than indexing them again.
     static func backfillAgentNames(db: SQLiteDB, chunkSize: Int = 4 << 20) throws {
-        var files: [(path: String, key: String)] = []
-        try db.prepare("SELECT path, session_key FROM sources WHERE session_key LIKE 'claude:%' OR session_key LIKE 'pi:%'")
-            .rows { if let p = $0.string(0), let k = $0.string(1) { files.append((p, k)) } }
+        var files: [(path: String, key: String, claude: Bool)] = []
+        try db.prepare("SELECT path, key, agent FROM sources JOIN sessions ON key = session_key WHERE agent IN ('claude','pi')")
+            .rows { if let p = $0.string(0), let k = $0.string(1) { files.append((p, k, $0.string(2) == "claude")) } }
         for file in files {
             try autoreleasepool {
-                let claude = file.key.hasPrefix("claude:")
+                let claude = file.claude
                 guard let name = lastName(in: URL(fileURLWithPath: file.path), marker: claude ? claudeRenameMarker : piNameMarker,
                                           field: claude ? "customTitle" : "name", chunkSize: chunkSize) else { return }
                 try db.cached("UPDATE sessions SET title_agent = ? WHERE key = ? AND title_agent IS NULL").bind(name, file.key).run()

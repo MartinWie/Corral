@@ -10,24 +10,20 @@ extension SessionManager {
     /// Starts `app` as a new session (in `folder`, else where new sessions go). Returns its id.
     @discardableResult
     func launch(_ app: TerminalApp, folder: UUID?? = nil) -> UUID {
-        let id: UUID
-        if let agent = app.agent {
-            id = newSession(agent: agent, folder: folder)
-        } else {
-            id = newSession(agent: .shell, folder: folder, title: app.name, input: app.command)
-        }
-        workspace.sessions[id]?.app = app.id
-        scheduleSave()
-        emit(.status(id))
-        return id
+        newSession(agent: app.agent ?? .shell, cwd: app.directory, folder: folder,
+                   title: app.agent == nil ? app.name : "", input: app.agent == nil ? app.command : nil,
+                   application: app.id)
     }
 
     /// The icon a session shows: its application's, else the agent's it runs (`agent`). Nil while hidden.
     func appIcon(for record: SessionRecord, agent: AgentKind? = nil) -> String? {
         guard workspace.settings.appIcons else { return nil }
         if let id = record.app, let app = application(id) { return app.icon }
-        let agent = agent ?? record.agent
-        guard agent != .shell else { return nil }
+        return agentIcon(agent ?? record.agent)
+    }
+
+    func agentIcon(_ agent: AgentKind) -> String? {
+        guard workspace.settings.appIcons, agent != .shell else { return nil }
         return applications.first { $0.agent == agent }?.icon ?? "builtin:\(agent.rawValue)"
     }
 

@@ -63,10 +63,10 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   (else a warning) → `bundle.sh --release` (notices check, `strip -S -x` since debug symbols hold
   absolute paths, dSYM kept as `dist/Corral-<version>.dSYM`, leak scan before signing) →
   `security-check.sh <app>` (entitlements within `Corral.entitlements`, hardened runtime, prompt-only
-  https updates with our key, both Linux servers shipped) → perf gate → notarize + staple the app → zip
+  https updates with our key, app size, both Linux archives and their pins) → perf gate → notarize + staple the app → zip
   via `ditto --noextattr` → DMG (app + Applications link, signed, notarized, stapled) → `sign_update
   --account corral` → `dist/appcast.xml` (one item; its plain-text description holds every
-  `release-notes/*.md`, newest first, each under "Corral X.Y.Z") → `gh release create` with DMG, zip, appcast.
+  `release-notes/*.md`, newest first, each under "Corral X.Y.Z") → `gh release create v<VERSION>` with DMG, zip, appcast and both Linux tarballs.
   Feed: `releases/latest/download/appcast.xml` (latest non-prerelease). Build number = commit count,
   so it only grows on main. Notary credentials: `APPLE_ID`/`TEAM_ID`/`NOTARY_PASSWORD` env, else a
   notarytool keychain profile (`CORRAL_NOTARY_PROFILE`). `CORRAL_DIST=<dir>` builds there instead of
@@ -185,7 +185,13 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   Tailscale). Linux hosts (aarch64, x86_64): `scripts/build-linux.sh [--test]` builds corral-server and
   corral-hook in a Swift container (Docker, runtime linked in; the image pinned per platform by manifest
   digest, run with `--pull=never`) into `dist/linux-<arch>` and runs
-  CorralServerTests there; bundle.sh copies them to `Contents/Resources/linux-<arch>`, and
+  CorralServerTests there. `bundle.sh` packages the binaries with `bin/VERSION`, shell integration and
+  Linux-compatible terminfo in `$CORRAL_DIST/Corral-linux-<arch>.tar.gz` (default `dist/`). Only the
+  hex digest `Contents/Resources/linux-<arch>.sha256` is inside the signed app. Linux installs use
+  the asset from tag `v<VERSION>` or a matching archive beside the app, verified against that pin.
+  Missing, wrong-arch or stale inputs omit the developer pin with a warning; releases require both,
+  and `release.sh` rebuilds both even with `CORRAL_SKIP_TESTS=1`. `python3 scripts/linux-assets.py check <app>` checks both adjacent
+  assets, manifests, architecture, pins and size limits. On the Mac,
   `HostInstaller.Probe.platform` picks the build. Platform differences live in `Platform.swift` (`Sys`,
   `Spawn`, `ExitWatch`: Linux has no process sources, so a pidfd (raw syscall in the `CorralSys` C target,
   any glibc), polling 4×/s only on kernels before 5.3; no SO_NOSIGPIPE, so the process
@@ -344,8 +350,7 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   `hosts/<id>/` beside the relay sockets (`HostMirrorSync`: server requests `transcripts`, `read`,
   `forget` over `TranscriptFiles`, paths two plain parts under the agent's folder, symlinks out refused;
   appended parts only, a rewritten file again whole; one pass per host, on connect, activation and its
-  hooks; off in kit fixtures, since a `via` host lists this Mac's own). Indexed with `sessions.host`
-  (PI keyed by its path there, so `searchKey` matches). Those and this Mac's own that no record names
+  hooks; off in kit fixtures, since a `via` host lists this Mac's own). Mirrored index keys start with `host:<UUID>:`; the agent session id (PI's path there) remains unchanged for resume. Legacy keys with several source files replay from those files, not the mixed search documents. Those and this Mac's own that no record names
   join Closed once quiet for `foundQuiet` (`addFoundConversations`, `Workspace.foundUntil` per device: a
   forgotten one comes back only when used again; one KeepClosed would drop isn't added). Every mirror pass
   looks, also one that copied nothing. One that may belong to an open session without an id (same agent and
@@ -502,8 +507,8 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   `ShortcutStore.refreshApps`, which keeps app shortcuts until the workspace loaded) start them.
   `SessionRecord.app` picks the row's icon (`AppIcons`: the shipped apps' real logos as embedded SVG,
   credited in THIRD_PARTY_NOTICES; SF Symbol, emoji, or an image copied into `icons/` next to the state;
-  files no app uses are removed). Idle and seen-done rows show it as their status glyph, busy ones beside
-  the status (`StatusVisual.logo`); `AppSettings.appIcons` hides them. A server's pane types nothing, so an
+  files no app uses are removed). Idle and seen-done rows show it as their status glyph; working rows
+  show the spinner alone, with no trailing logo; `AppSettings.appIcons` hides them. A server's pane types nothing, so an
   app's shell there starts with its command (`AgentLaunch.shellCommand`, `$SHELL -lic`, then a login shell).
 - Run… (⌘R, `LaunchPickerController` with `runner`): agents × places, applications, other open sessions
   and the main menu's enabled leaf commands (re-found by action, tag and title when run).

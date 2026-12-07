@@ -352,6 +352,28 @@ struct SearchPanelTests {
         #expect(panel.alphaValue == 1)
     }
 
+    @Test func piSearchMatchesLocalAliasesButNotOtherDevicesAndUsesApplicationIcon() throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let m = f.manager!
+        let local = "/var/example/session.jsonl"
+        let id = m.newSession(agent: .pi, cwd: f.dir.path, agentSessionId: local, application: "vim")
+        let panel = SearchPanelController(manager: m)
+        let path = "/private" + local
+        let hit = Self.hit("pi:" + path, agent: .pi, sessionId: path)
+        var remote = hit
+        remote.origin = UUID()
+        panel.hits = [hit, remote]
+        panel.applyFilter()
+        #expect(panel.shownPlaces == [.open, .outside])
+        #expect(panel.shown.map(\.appIcon) == ["builtin:vim", "builtin:pi"])
+        let cell = SearchHitCell()
+        cell.configure(panel.shown[0], place: .open)
+        #expect(cell.tile.icon == "builtin:vim")
+        m.open(hit: hit)
+        #expect(f.selected == id && m.workspace.sessions.count == 1)
+    }
+
     @Test func emptyStates() {
         let f = Fixture()
         defer { f.cleanup() }

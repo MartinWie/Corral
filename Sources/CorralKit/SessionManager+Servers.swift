@@ -569,7 +569,7 @@ extension SessionManager {
     /// installed, or `claude` typed by hand without them) get it back from the conversation that has
     /// the session's title, when exactly one has it and no other session holds that id. They resume.
     func recoverSessionIds() {
-        var held = Set(workspace.sessions.values.compactMap(\.agentSessionId))
+        var held = Set(workspace.sessions.values.filter { $0.host == nil && $0.agent == .claude }.compactMap(\.agentSessionId))
         for id in workspace.openSessionsInOrder {
             guard var r = workspace.sessions[id], r.agent == .claude, r.agentSessionId == nil, r.bgJobId == nil, r.host == nil else { continue }
             let titles = [r.customName, r.autoTitle].compactMap { $0 }
@@ -586,19 +586,32 @@ extension SessionManager {
 
     /// Names given inside the agents (Claude's /rename, PI's session name) follow into the sidebar: the
     /// rename lands in the transcript, FSEvents re-index it, this runs after every refresh.
-    func syncAgentNames(completion: (() -> Void)? = nil) {
+    func syncAgentNames(for only: [UUID]? = nil, completion: (() -> Void)? = nil) {
         var ids: [String: [UUID]] = [:]
-        for (id, r) in workspace.sessions where r.agent == .claude || r.agent == .pi {
-            if let key = r.searchKey { ids[key, default: []].append(id) }
+        var localPiKeys: Set<String> = []
+        func collect(_ r: SessionRecord) {
+            guard r.agent == .claude || r.agent == .pi, let key = r.searchKey else { return }
+            ids[key, default: []].append(r.id)
+            if r.agent == .pi, r.host == nil { localPiKeys.insert(key) }
         }
+        if let only { only.compactMap { workspace.sessions[$0] }.forEach(collect) }
+        else { workspace.sessions.values.forEach(collect) }
         guard !ids.isEmpty else { completion?(); return }
-        index.agentNames(keys: Set(ids.keys)) { [weak self] names in
+        index.agentTitles(keys: Set(ids.keys), localPiKeys: localPiKeys) { [weak self] names in
             guard let self, let names else { completion?(); return }
             var changed = false
-            for (key, name) in names {
+            for (key, title) in names {
                 // A record may have moved to another conversation meanwhile.
-                for id in ids[key] ?? [] where self.workspace.sessions[id]?.searchKey == key {
-                    if self.workspace.setAgentName(name, for: id) { changed = true }
+                for id in ids[key] ?? [] {
+                    guard let r = self.workspace.sessions[id], r.searchKey == key else { continue }
+                    if self.workspace.setAgentName(title.name, for: id) { changed = true }
+                    guard r.agent == .pi, r.host == nil else { continue }
+                    let line = title.firstPrompt?.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
+                    let fallback = line.isEmpty ? nil : (line.count > 64 ? String(line.prefix(63)) + "…" : line)
+                    if r.promptTitle != fallback {
+                        self.workspace.sessions[id]?.promptTitle = fallback
+                        changed = true
+                    }
                 }
             }
             if changed {
@@ -631,7 +644,8 @@ extension SessionManager {
     func newSession(agent: AgentKind, cwd: String? = nil, folder: UUID?? = nil, title: String = "",
                     input: String? = nil, agentSessionId: String? = nil, bgJobId: String? = nil,
                     model: String? = nil, prompt: String? = nil, extra: [String] = [], parent: UUID? = nil,
-                    name: String? = nil, spawned: Bool = false, select: Bool = true, host: UUID?? = nil) -> UUID {
+                    name: String? = nil, spawned: Bool = false, select: Bool = true, host: UUID?? = nil,
+                    application: String? = nil) -> UUID {
         let placed = workspace.placement(for: agent, folder: folder, cwd: cwd,
                                          currentDirectory: currentDirectory, home: NSHomeDirectory())
         var targetFolder = placed.folder, index = placed.index
@@ -646,7 +660,8 @@ extension SessionManager {
         let wanted: UUID? = host ?? targetFolder.flatMap { workspace.folders[$0]?.host }
         // A build without the server binary can't reach hosts.
         let host = env.serverBinary == nil ? nil : wanted.flatMap { h in workspace.settings.hosts.contains { $0.id == h } ? h : nil }
-        if let host { dir = explicit == host ? cwd ?? "" : "" }
+        if let host { dir = explicit == host || application != nil ? cwd ?? "" : "" }
+        else if application != nil, let cwd { dir = TerminalEnvironment.resolve(cwd, home: NSHomeDirectory()) }
         let resuming = agentSessionId != nil
         var input = input, agentSessionId = agentSessionId
         let model = input == nil ? model ?? workspace.settings.model(for: agent, named: nil) : nil
@@ -657,6 +672,7 @@ extension SessionManager {
             agentSessionId = sid
         }
         var record = SessionRecord(cwd: dir, agent: agent, title: title, agentSessionId: agentSessionId)
+        record.app = application
         record.bgJobId = bgJobId
         record.model = model
         record.parent = parent
@@ -674,7 +690,8 @@ extension SessionManager {
     /// A session opened, reopened or shown on a host with an older server: asks once per run to copy the
     /// bundled one there, unless the user skipped this build for that host.
     static func updateNote(_ name: String) -> String {
-        "Updating restarts its server, so sessions on \(name) restart too: agents resume, shells reopen in their folder."
+        "Updating restarts its server, so sessions on \(name) restart too: agents resume, shells reopen in their folder. "
+            + "Corral also updates its unmodified PI hook, leaving custom extensions alone."
     }
 
     /// Restarts `host`'s server onto its installed build; its sessions end there and come back, agents
@@ -887,7 +904,7 @@ extension SessionManager {
     func open(hit: SearchHit) {
         // A copy of a removed server's conversation: on here.
         if let origin = hit.origin, !workspace.settings.hosts.contains(where: { $0.id == origin }), hit.corralSessionId == nil {
-            if let r = workspace.sessions.values.first(where: { $0.searchKey == hit.key }) { return continueHere(r) }
+            if let r = workspace.sessions.values.first(where: { $0.host == origin && $0.searchKey == hit.key }) { return continueHere(r) }
             return continueHere(hit)
         }
         if let corral = hit.corralSessionId {
@@ -898,7 +915,7 @@ extension SessionManager {
             return
         }
         if let match = workspace.sessions.values
-            .filter({ $0.agentSessionId == hit.sessionId && $0.agent == hit.agent })
+            .filter({ $0.host == hit.origin && $0.matchingTranscriptKey == hit.matchingTranscriptKey })
             .sorted(by: { ($0.closedAt == nil ? 1 : 0, $0.lastActiveAt) > ($1.closedAt == nil ? 1 : 0, $1.lastActiveAt) })
             .first {
             if live[match.id] != nil { select(match.id) } else { reopen(match.id) }
@@ -907,7 +924,7 @@ extension SessionManager {
         // hit.cwd is the transcript's own directory, which is where resume must run (on its host for a copy).
         newSession(agent: hit.agent, cwd: hit.cwd.isEmpty ? nil : hit.cwd, title: hit.title,
                    input: hit.agent.resumeCommand(sessionId: hit.sessionId), agentSessionId: hit.sessionId,
-                   host: hit.origin == nil ? nil : .some(hit.origin))
+                   host: .some(hit.origin))
     }
 
     /// A removed server's session, continued in an agent on this Mac with what search has of it (its
@@ -959,7 +976,7 @@ extension SessionManager {
             guard !rows.isEmpty || !held.isEmpty else { return }
             if let host, !self.workspace.settings.hosts.contains(where: { $0.id == host }) { return }
             let quiet = Date().addingTimeInterval(-self.foundQuiet)
-            let known = Set(self.workspace.sessions.values.compactMap(\.searchKey))
+            let known = Set(self.workspace.sessions.values.lazy.filter { $0.host == host }.compactMap(\.matchingTranscriptKey))
             // Open sessions without an id, by agent and folder: when the first started (older conversations
             // can't be theirs).
             var unnamed: [String: Date] = [:]
@@ -968,7 +985,7 @@ extension SessionManager {
                 unnamed[k] = min(unnamed[k] ?? r.createdAt, r.createdAt)
             }
             var found: [SessionRecord] = [], waiting: [Double] = [], blocked: [String] = []
-            for (hit, at) in rows where !known.contains(hit.key) && !hit.sessionId.isEmpty {
+            for (hit, at) in rows where !known.contains(hit.matchingTranscriptKey) && !hit.sessionId.isEmpty {
                 let last = hit.updated ?? quiet
                 guard last <= quiet else { continue }
                 // Maybe that session's: held and looked at again on every look, or it would never come.
@@ -986,7 +1003,7 @@ extension SessionManager {
                 guard self.workspace.wouldKeep(closedAt: last, self.workspace.settings.keepClosed) else { continue }
                 found.append(r)
             }
-            for (hit, at) in rows where (hit.updated ?? .distantPast) > quiet && !known.contains(hit.key) { waiting.append(at) }
+            for (hit, at) in rows where (hit.updated ?? .distantPast) > quiet && !known.contains(hit.matchingTranscriptKey) { waiting.append(at) }
             // Up to the first one still waiting: it's looked at again once quiet.
             let before = (self.workspace.foundUntil[key], self.workspace.foundHeld[key])
             if let mark = waiting.min().map({ $0 - 0.001 }) ?? rows.map(\.indexed).max() {
@@ -1003,7 +1020,7 @@ extension SessionManager {
             self.workspace.addFound(found)
             if !found.isEmpty {
                 self.pruneClosed()
-                self.syncAgentNames()
+                self.syncAgentNames(for: found.map(\.id))
                 self.emit(.structure)
             }
             if !found.isEmpty || before != (self.workspace.foundUntil[key], self.workspace.foundHeld[key]) { self.scheduleSave() }

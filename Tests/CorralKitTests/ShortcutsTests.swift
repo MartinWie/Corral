@@ -73,7 +73,7 @@ struct ShortcutsTests {
         let v = ShortcutsView(sections: sections)
         v.layoutSubtreeIfNeeded()
         #expect(v.rowLabels.map(\.stringValue) == ["Search", "Next", "Clear Screen"])
-        #expect(v.keyCaps.map(\.stringValue) == ["⌘K", "⌘I", "⇧⌘K"])
+        #expect(v.keyCaps.map(\.stringValue) == ["⌘\u{2009}K", "⌘\u{2009}I", "⇧\u{2009}⌘\u{2009}K"])
         // Two columns side by side (plus the margins and the 24 pt gutter).
         #expect(v.fittingSize.width == 2 * ShortcutsView.columnWidth + 24 + 2 * ShortcutsView.inset)
         #expect(ShortcutsView.note.hasSuffix("Hold ⌘ to see the session numbers in the sidebar."))

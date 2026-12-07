@@ -3,16 +3,19 @@ import Foundation
 /// Installs the small agent-side pieces that report status to Corral.
 /// All of them are no-ops outside Corral terminals (they check CORRAL_SURFACE_ID / CORRAL_HOOK).
 public enum Integrations {
+    public enum PiHook: Equatable, Sendable { case missing, current, older, custom }
+
     public struct Status: Equatable, Sendable {
         public var claude: Bool
         public var opencode: Bool
-        public var pi: Bool
+        public var piHook: PiHook
+        public var pi: Bool { piHook == .current || piHook == .older }
         public var allInstalled: Bool { claude && opencode && pi }
 
         public init(claude: Bool, opencode: Bool, pi: Bool) {
             self.claude = claude
             self.opencode = opencode
-            self.pi = pi
+            self.piHook = pi ? .current : .missing
         }
 
         public func installed(_ agent: AgentKind) -> Bool {
@@ -49,8 +52,11 @@ public enum Integrations {
         }
 
         public static var standard: Paths {
-            let home = FileManager.default.homeDirectoryForCurrentUser
-            let claudeDir = ShellEnvironment.value("CLAUDE_CONFIG_DIR").map { URL(fileURLWithPath: $0) }
+            standard(home: Integrations.hostHome(ProcessInfo.processInfo.environment)) { ShellEnvironment.value($0) }
+        }
+
+        static func standard(home: URL, value: (String) -> String?) -> Paths {
+            let claudeDir = value("CLAUDE_CONFIG_DIR").map { URL(fileURLWithPath: $0) }
                 ?? home.appendingPathComponent(".claude")
             let ocConfig = home.appendingPathComponent(".config/opencode")
             // OpenCode loads "plugin" or "plugins"; this machine uses "Plugins" (case-insensitive FS).
@@ -59,7 +65,7 @@ public enum Integrations {
             return Paths(
                 claudeSettings: claudeDir.appendingPathComponent("settings.json"),
                 opencodePluginDir: existing ?? ocConfig.appendingPathComponent("plugins"),
-                piExtensionDir: home.appendingPathComponent(".pi/agent/extensions"))
+                piExtensionDir: PiPaths.agent(home: home, value: value).appendingPathComponent("extensions"))
         }
     }
 
@@ -71,7 +77,7 @@ public enum Integrations {
         case .shell: return true
         case .claude: return fm.fileExists(atPath: paths.claudeSettings.deletingLastPathComponent().path)
         case .opencode: return fm.fileExists(atPath: paths.opencodePluginDir.deletingLastPathComponent().path)
-        case .pi: return fm.fileExists(atPath: paths.piExtensionDir.deletingLastPathComponent().deletingLastPathComponent().path)
+        case .pi: return fm.fileExists(atPath: paths.piExtensionDir.deletingLastPathComponent().path)
         }
     }
     #if canImport(Darwin)
@@ -89,10 +95,12 @@ public enum Integrations {
     public static func status(paths: Paths = .standard) -> Status {
         let settings = (try? String(contentsOf: paths.claudeSettings, encoding: .utf8)) ?? ""
         let fm = FileManager.default
-        return Status(
+        var status = Status(
             claude: claudeEvents.allSatisfy { ev in hooksJSON(settings, event: ev) },
             opencode: fm.fileExists(atPath: paths.opencodePluginDir.appendingPathComponent("corral.js").path),
-            pi: fm.fileExists(atPath: paths.piExtensionDir.appendingPathComponent("corral.ts").path))
+            pi: false)
+        status.piHook = piHook(extensionDir: paths.piExtensionDir)
+        return status
     }
 
     private static func hooksJSON(_ settings: String, event: String) -> Bool {
@@ -127,7 +135,7 @@ public enum Integrations {
 
     /// On a host (`corral-server hooks`): Corral's reporters for each agent that has run there (its config
     /// folder exists under HOME), added or removed. A plugin already as Corral's is left untouched.
-    public static func updateHost(remove: Bool, environment: [String: String] = ProcessInfo.processInfo.environment) throws {
+    public static func updateHost(remove: Bool, upgradePi: Bool = false, environment: [String: String] = ProcessInfo.processInfo.environment) throws {
         let fm = FileManager.default
         let home = hostHome(environment)
         var failure: Error?
@@ -144,8 +152,16 @@ public enum Integrations {
                 try writePrivately(Data(text.utf8), to: file, mode: 0o644)
             }
         }
-        let pi = home.appendingPathComponent(".pi/agent")
-        if fm.fileExists(atPath: pi.path) { plugin(pi.appendingPathComponent("extensions"), "corral.ts", piExtension) }
+        let pi = PiPaths.agent(home: home) { environment[$0] }
+        if fm.fileExists(atPath: pi.path) {
+            let dir = pi.appendingPathComponent("extensions")
+            attempt {
+                if remove { try uninstallPi(extensionDir: dir) }
+                else if upgradePi || piHook(extensionDir: dir) == .missing {
+                    try installPi(extensionDir: dir, upgrade: upgradePi)
+                }
+            }
+        }
         let oc = home.appendingPathComponent(".config/opencode")
         if fm.fileExists(atPath: oc.path) {
             let dir = ["plugins", "plugin"].map { oc.appendingPathComponent($0) }.first { fm.fileExists(atPath: $0.path) }
@@ -320,9 +336,43 @@ public enum Integrations {
         try opencodePlugin.write(to: pluginDir.appendingPathComponent("corral.js"), atomically: true, encoding: .utf8)
     }
 
-    public static func installPi(extensionDir: URL) throws {
-        try FileManager.default.createDirectory(at: extensionDir, withIntermediateDirectories: true)
-        try piExtension.write(to: extensionDir.appendingPathComponent("corral.ts"), atomically: true, encoding: .utf8)
+    public static func piHook(extensionDir: URL) -> PiHook {
+        piHook(at: extensionDir.appendingPathComponent("corral.ts"))
+    }
+
+    private static func piHook(at url: URL) -> PiHook {
+        var st = stat()
+        guard lstat(url.path, &st) == 0 else { return errno == ENOENT ? .missing : .custom }
+        guard st.st_mode & S_IFMT == S_IFREG, st.st_size == 874 || st.st_size == piExtension.utf8.count,
+              let bytes = try? Data(contentsOf: url) else { return .custom }
+        if bytes.elementsEqual(piExtension.utf8) { return .current }
+        // SHA-256 of the shipped status-only extension (no trailing newline).
+        return SHA256Digest.hex(Array(bytes)) == "fac65a0fffd2744fe3efc35bbd9fced015f9ac7709cf48a11bbbcb24075cc5cf" ? .older : .custom
+    }
+
+    public static func installPi(extensionDir: URL, upgrade: Bool = false) throws {
+        let url = extensionDir.appendingPathComponent("corral.ts")
+        switch piHook(extensionDir: extensionDir) {
+        case .current: return
+        case .missing:
+            try FileManager.default.createDirectory(at: extensionDir, withIntermediateDirectories: true)
+            try Data(piExtension.utf8).write(to: url, options: .withoutOverwriting)
+        case .older where upgrade:
+            // Move first, then check the displaced file: an editor may have saved after the UI check.
+            // Exclusive creation also protects anything saved at the original path during the upgrade.
+            let fm = FileManager.default
+            let saved = extensionDir.appendingPathComponent(".corral-\(UUID().uuidString).ts.bak")
+            try fm.moveItem(at: url, to: saved)
+            do {
+                guard piHook(at: saved) == .older else { throw InstallError(message: "PI extension changed during upgrade.") }
+                try Data(piExtension.utf8).write(to: url, options: .withoutOverwriting)
+            } catch {
+                if link(saved.path, url.path) == 0 { try? fm.removeItem(at: saved); throw error }
+                throw InstallError(message: "Could not update the PI extension. Its previous file is preserved at \(saved.path).")
+            }
+        case .older: throw InstallError(message: "Use Update Hooks to upgrade the older PI extension.")
+        case .custom: throw InstallError(message: "Move the existing file at \(url.path) aside before installing Corral’s extension.")
+        }
     }
 
     public static func uninstallOpenCode(pluginDir: URL) throws {
@@ -330,7 +380,23 @@ public enum Integrations {
     }
 
     public static func uninstallPi(extensionDir: URL) throws {
-        try removeOwnFile(extensionDir.appendingPathComponent("corral.ts"))
+        switch piHook(extensionDir: extensionDir) {
+        case .missing: return
+        case .current, .older:
+            let fm = FileManager.default, url = extensionDir.appendingPathComponent("corral.ts")
+            let saved = extensionDir.appendingPathComponent(".corral-\(UUID().uuidString).ts.bak")
+            try fm.moveItem(at: url, to: saved)
+            switch piHook(at: saved) {
+            case .current, .older: try fm.removeItem(at: saved)
+            default:
+                guard link(saved.path, url.path) == 0 else {
+                    throw InstallError(message: "PI extension changed during removal. The displaced file is preserved at \(saved.path).")
+                }
+                try fm.removeItem(at: saved)
+                throw InstallError(message: "PI extension changed during removal; the modified file was restored.")
+            }
+        case .custom: throw InstallError(message: "The PI extension isn't an unmodified Corral hook; not removing it.")
+        }
     }
 
     /// Deletes a plugin file only when it is Corral's (its first line says so); a missing one is fine.
@@ -407,6 +473,9 @@ public enum Integrations {
     public static let piExtension = #"""
     // Corral status reporter for PI. Installed by Corral; no-op outside Corral terminals.
     import net from "node:net"
+    import { homedir } from "node:os"
+    import * as runtime from "@mariozechner/pi-coding-agent"
+    import { Type } from "@sinclair/typebox"
 
     export default function (pi: any) {
       const surface = process.env.CORRAL_SURFACE_ID
@@ -417,7 +486,7 @@ public enum Integrations {
         try {
           const sessionFile = ctx?.sessionManager?.getSessionFile?.()
           const s = net.createConnection(socketPath)
-          s.on("error", () => {})
+          s.on("error", () => {}).setTimeout(1000, () => s.destroy())
           s.end(JSON.stringify({
             surface, agent: "pi", event,
             payload: { session_id: sessionFile, cwd: ctx?.cwd ?? process.cwd(), ...extra },
@@ -425,9 +494,80 @@ public enum Integrations {
         } catch {}
       }
 
-      for (const ev of ["session_start", "agent_start", "agent_end", "session_shutdown"]) {
-        pi.on(ev, async (_event: any, ctx: any) => { send(ev, ctx) })
+      const [major, minor] = String(runtime.VERSION ?? "0.0").split(".").map(Number)
+      const settles = major > 1 || (major === 1 && minor >= 8)
+      let phase = "session_start", waiting = false
+      const watches = new Set<AbortController>()
+      const cancelWatches = () => { for (const watch of watches) watch.abort(); watches.clear() }
+      pi.on("session_tree", cancelWatches)
+      for (const [ev, status] of [["session_start", "session_start"], ["agent_start", "agent_start"],
+          [settles ? "agent_settled" : "agent_end", "agent_end"], ["session_shutdown", "session_shutdown"]]) {
+        pi.on(ev, (_: any, ctx: any) => {
+          phase = status
+          if (status === "session_shutdown") { cancelWatches(); waiting = false }
+          if (!waiting) send(status, ctx)
+        })
       }
+      pi.on("ui_prompt_start", (e: any, ctx: any) => {
+        waiting = true
+        send("needs_input", ctx, { message: String(e.title || "Pi needs input").split("\n")[0].slice(0, 160) })
+      })
+      pi.on("ui_prompt_end", (_: any, ctx: any) => { if (waiting) { waiting = false; send(phase, ctx) } })
+
+      const parent = process.env.CORRAL_SESSION?.toLowerCase()
+      if (!parent) return
+      const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
+      pi.registerTool({
+        name: "corral_spawn_watch", label: "Delegate in Corral",
+        description: "Spawn a child and wake this session on input requests and completion. Watches for up to one hour. Never answers a prompt.",
+        promptGuidelines: ["Use corral_spawn_watch to delegate in Corral when you need a callback; do not also run corral wait on that child."],
+        parameters: Type.Object({prompt: Type.String(), name: Type.Optional(Type.String()), model: Type.Optional(Type.String()),
+          cwd: Type.Optional(Type.String()), agent: Type.Optional(Type.String())}),
+        async execute(_: string, p: any, signal: AbortSignal, _update: any, ctx: any) {
+          if (watches.size >= 8 || signal?.aborted) throw Error("Cannot start another watch")
+          if (!p.prompt.trim() || p.prompt.startsWith("--")) throw Error("Give a prompt, not a CLI option")
+          const args = ["spawn", "--json"]
+          for (const k of ["name", "model", "agent", "cwd"]) if (p[k]) {
+            if (p[k] === "--") throw Error("Invalid option value")
+            args.push("--" + k, p[k])
+          }
+          const controller = new AbortController()
+          watches.add(controller)
+          const abort = () => controller.abort()
+          signal?.addEventListener("abort", abort, { once: true })
+          const run = (argv: string[], timeout: number) => pi.exec(homedir() + "/.local/bin/corral", argv,
+            {cwd: ctx.cwd, timeout, signal: controller.signal, maxBuffer: 128 * 1024})
+          let child: any
+          try {
+            const reply = await run([...args, p.prompt], 30000)
+            const body = JSON.parse(reply.stdout)
+            child = body.session
+            if (!body.ok || child?.parent !== parent || !uuid.test(child.id)) throw Error(body.error || "No verified child returned")
+          } catch (e) { watches.delete(controller); throw e }
+          finally { signal?.removeEventListener("abort", abort) }
+          const notify = (state: string) => {
+            if (!controller.signal.aborted) pi.sendMessage({customType: "corral-child", display: true,
+              content: `Corral child ${child.id}: ${state}.`}, {triggerTurn: true, deliverAs: "followUp"})
+          }
+          void (async () => {
+            const end = Date.now() + 3600000
+            try {
+              while (!controller.signal.aborted) {
+                const seconds = Math.ceil((end - Date.now()) / 1000)
+                if (seconds < 1) { notify("watch expired"); break }
+                const r = await run(["wait", child.id, "--json", "--timeout", String(seconds)], seconds * 1000 + 10000)
+                const a = JSON.parse(r.stdout), state = a.session?.state
+                if (a.timeout) { notify("watch expired"); break }
+                if (!a.ok || a.session?.id !== child.id || !["needs_input", "needs_permission", "done", "exited", "closed", "error"].includes(state)) throw Error()
+                notify(state)
+                if (state !== "needs_input" && state !== "needs_permission") break
+              }
+            } catch { notify("watch stopped; check status") }
+            finally { watches.delete(controller) }
+          })().catch(() => {})
+          return {content: [{type: "text", text: `Started and watching ${child.id}.` }], details: {id: child.id}}
+        },
+      })
     }
     """#
 }

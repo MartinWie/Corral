@@ -228,6 +228,48 @@ struct SessionNameTests {
         #expect(m.workspace.sessions[id]?.agentSessionId == "other" && m.workspace.sessions[id]?.agentName == nil)
     }
 
+    @Test func unnamedLocalPiUsesItsFirstPromptWithoutOverridingNames() async throws {
+        let f = Fixture(start: true)
+        defer { f.cleanup() }
+        let m = f.manager!
+        let folder = f.env.roots.piSessions.appendingPathComponent("--project--")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let pi = folder.appendingPathComponent("session.jsonl")
+        let start = """
+        {"type":"session","cwd":"/work"}
+        {"type":"message","message":{"role":"user","content":[{"type":"text","text":"Fix the   upload retry"}]}}
+        {"type":"message","message":{"role":"user","content":"A follow-up"}}
+
+        """
+        try Data(start.utf8).write(to: pi)
+        m.newSession(agent: .pi, cwd: f.dir.path)
+        let id = try #require(f.selected)
+        _ = m.perform(.setTitle("π - work"), terminal: f.terminal(id)!)
+        func refresh() async {
+            await withCheckedContinuation { c in m.index.refresh([.pi], roots: f.env.roots) { c.resume() } }
+            await withCheckedContinuation { c in m.syncAgentNames { c.resume() } }
+        }
+        // The first index refresh beat the session-start hook to the app.
+        await refresh()
+        m.apply(.hook(HookEvent(agent: .pi, event: "session_start", sessionId: pi.path)), to: id)
+        #expect(m.workspace.sessions[id]?.searchKey == "pi:\(pi.path)")
+        // On macOS, the hook's /var path can differ from the index's /private/var path.
+        await waitUntil { m.workspace.sessions[id]?.displayTitle == "Fix the upload retry" }
+        #expect(m.workspace.sessions[id]?.displayTitle == "Fix the upload retry")
+        m.rename(id, to: "My label")
+        await refresh()
+        #expect(m.workspace.sessions[id]?.displayTitle == "My label")
+        let file = try FileHandle(forWritingTo: pi)
+        try file.seekToEnd()
+        try file.write(contentsOf: Data("{\"type\":\"session_info\",\"name\":\"Explicit PI name\"}\n".utf8))
+        try file.close()
+        await refresh()
+        #expect(m.workspace.sessions[id]?.agentName == "Explicit PI name")
+        #expect(m.workspace.sessions[id]?.displayTitle == "Explicit PI name")
+        m.apply(.hook(HookEvent(agent: .pi, event: "session_start", sessionId: pi.path + ".other")), to: id)
+        #expect(m.workspace.sessions[id]?.promptTitle == nil)
+    }
+
     /// Closed background sessions get their job's name from the job list; a name the user gave stays.
     @Test func lostBackgroundTitlesAreRepairedFromTheJob() throws {
         let f = Fixture()

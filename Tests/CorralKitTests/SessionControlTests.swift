@@ -1171,6 +1171,16 @@ import Testing
         f.manager.setQuietSpawned(false)
         #expect(w.quietSwitch.state == .off)
         #expect(w.controlAllSwitch.state == .off)
+        #expect(!w.remoteIOSwitch.isEnabled && w.remoteIOSwitch.state == .off)
+        f.manager.setControl(true)
+        #expect(w.remoteIOSwitch.isEnabled)
+        w.remoteIOSwitch.state = .on
+        w.remoteIOChanged(w.remoteIOSwitch)
+        let encoded = try JSONEncoder().encode(f.manager.workspace.settings)
+        #expect(try JSONDecoder().decode(AppSettings.self, from: encoded).allowRemoteIO)
+        #expect(try !JSONDecoder().decode(AppSettings.self, from: Data("{\"control\":true}".utf8)).allowRemoteIO)
+        f.manager.setAllowRemoteIO(false)
+        #expect(w.remoteIOSwitch.state == .off)
         w.controlAllSwitch.state = .on
         w.controlAllChanged(w.controlAllSwitch)
         #expect(f.manager.workspace.settings.controlAll)

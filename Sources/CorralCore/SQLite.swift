@@ -56,12 +56,13 @@ public final class SQLiteDB {
     public var lastInsertRowID: Int64 { sqlite3_last_insert_rowid(handle) }
 
     public func transaction(_ body: () throws -> Void) throws {
-        try exec("BEGIN IMMEDIATE")
+        let nested = sqlite3_get_autocommit(handle) == 0
+        try exec(nested ? "SAVEPOINT nested_write" : "BEGIN IMMEDIATE")
         do {
             try body()
-            try exec("COMMIT")
+            try exec(nested ? "RELEASE nested_write" : "COMMIT")
         } catch {
-            try? exec("ROLLBACK")
+            try? exec(nested ? "ROLLBACK TO nested_write; RELEASE nested_write" : "ROLLBACK")
             throw error
         }
     }

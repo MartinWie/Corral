@@ -41,8 +41,11 @@ struct ApplicationsTests {
         #expect(f.terminal(claude)?.launch.command?.contains("claude") == true)
         #expect(m.appIcon(for: record) == "builtin:claude")
 
-        let vim = m.launch(try #require(m.application("vim")))
+        var app = try #require(m.application("vim"))
+        app.directory = "/"
+        let vim = m.launch(app)
         let v = try #require(m.workspace.sessions[vim])
+        #expect(v.cwd == "/" && f.terminal(vim)?.launch.cwd == "/")
         #expect(v.agent == .shell && v.app == "vim" && v.displayTitle == "Vim")
         let launch = try #require(f.terminal(vim)?.launch)
         #expect(launch.initialInput?.contains("vim") == true || launch.command?.contains("vim") == true)
@@ -52,14 +55,14 @@ struct ApplicationsTests {
         #expect(m.appIcon(for: shell) == nil && m.appIcon(for: shell, agent: .pi) == "builtin:pi")
         shell.app = "gone"
         #expect(m.appIcon(for: shell) == nil)
-        // Idle, the row's status glyph is the icon; otherwise it moves beside the status.
+        // The idle app logo gives way to the spinner while working.
         let row = SessionRowView(frame: NSRect(x: 0, y: 0, width: 240, height: 44))
         row.configure(.make(title: "Vim", status: LiveStatus(), agent: .shell, icon: m.appIcon(for: v), cwd: "/"), session: vim, animated: false)
-        #expect(row.icon.look == .logo("builtin:vim", quiet: false) && row.agentGlyph.isHidden)
+        #expect(row.icon.look == .logo("builtin:vim", quiet: false))
         var working = LiveStatus()
         working.activity = .working
         row.configure(.make(title: "Vim", status: working, agent: .shell, icon: m.appIcon(for: v), cwd: "/"), session: vim, animated: false)
-        #expect(row.icon.look == .working && row.agentGlyph.image != nil && !row.agentGlyph.isHidden)
+        #expect(row.icon.look == .working && row.icon.look?.parts == .ring)
     }
 
     @Test func iconsDrawAndPickedImagesAreKept() throws {

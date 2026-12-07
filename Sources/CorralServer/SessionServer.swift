@@ -95,7 +95,8 @@ public final class SessionServer {
     /// LANG for sessions it sets up when its own environment has none (an SSH login often doesn't).
     public lazy var locale: String? = SessionServer.systemLocale()
     /// What this server does beyond the first protocol (`hello`), for clients that need it.
-    static let features = ["terminal", "watch", "ls", "transcripts", "control", "skills"]
+    static let features = ["terminal", "watch", "ls", "transcripts", "control", "skills", RemoteIO.feature]
+    lazy var remoteIO = RemoteIOService(queue: queue)
     /// The agents' conversation files it hands out (`transcripts`, `read`, `forget`).
     public var transcripts = TranscriptFiles.standard()
     /// The agents' skills here (`skills`, `skill-*`), and the binary `corral` links to.
@@ -196,6 +197,7 @@ public final class SessionServer {
             guard let self, let client else { return }
             self.clients[ObjectIdentifier(client)] = nil
             self.dropControls(of: client)
+            self.remoteIO.disconnected(client.remoteIOID)
             // Hooks it never got are held again for the next app, unless another one listens.
             if !client.unsentHooks.isEmpty, !self.clients.values.contains(where: \.subscribed) {
                 self.requeue(client.unsentHooks)
@@ -214,13 +216,13 @@ public final class SessionServer {
             s.input(bytes)
         case .json:
             guard let message = ServerWire.parseJSON(frame.payload) else { return client.close() }
-            handle(message, from: client)
+            handle(message, from: client, bytes: frame.payload.count)
         case .output:
             client.close()  // only the server sends output
         }
     }
 
-    private func handle(_ m: [String: Any], from client: Client) {
+    private func handle(_ m: [String: Any], from client: Client, bytes: Int) {
         let id = m["id"] as Any? ?? NSNull()
         func reply(_ object: [String: Any]) {
             var o = object
@@ -247,8 +249,20 @@ public final class SessionServer {
             scheduleIdleCheck()
         case "unsubscribe":
             client.subscribed = false
+            remoteIO.disconnected(client.remoteIOID)
+            client.remoteIOID = UUID()
             dropControls(of: client)
             reply(["t": "unsubscribed"])
+        case RemoteIO.feature:
+            guard client.subscribed else { return fail("Transfers need the app connection") }
+            let owner = client.remoteIOID
+            remoteIO.request(m, bytes: bytes, client: owner, home: home) { [weak client] answer in
+                guard let client, client.remoteIOID == owner else { return }
+                var answer = answer
+                answer["id"] = id
+                answer["t"] = RemoteIO.feature
+                client.send(ServerWire.json(answer))
+            }
         case "controlReply":
             guard let n = m["control"] as? Int, let c = controls[n], c.client == ObjectIdentifier(client) else { return }
             let answer = m["reply"] as? [String: Any] ?? ["ok": false, "error": "No answer from Corral."]
@@ -947,6 +961,7 @@ final class Session {
 
 /// A connected client: framed reads, buffered non-blocking writes.
 final class Client {
+    var remoteIOID = UUID()
     let fd: Int32
     private let socket: SourceFD
     private let queue: DispatchQueue

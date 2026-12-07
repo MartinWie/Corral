@@ -108,6 +108,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     let spawnNoteField = NSTextField(wrappingLabelWithString: "")
     let measureSwitch = NSSwitch()
     let controlAllSwitch = NSSwitch()
+    let remoteIOSwitch = NSSwitch()
     /// Sessions started through `corral`: closed some time after they finish, and quiet unless they fail or wait.
     let tidyPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let quietSwitch = NSSwitch()
@@ -515,6 +516,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         for (toggle, action, label) in [(spawnNoteSwitch, #selector(spawnNoteChanged(_:)), "Add to the prompts of started sessions"),
                                         (measureSwitch, #selector(measureChanged(_:)), "Measure sessions"),
                                         (controlAllSwitch, #selector(controlAllChanged(_:)), "Let sessions steer any session"),
+                                        (remoteIOSwitch, #selector(remoteIOChanged(_:)), "Allow file copies and port forwarding"),
                                         (quietSwitch, #selector(quietChanged(_:)), "Quiet started sessions")] {
             toggle.target = self
             toggle.action = action
@@ -556,7 +558,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         tidyPopup.widthAnchor.constraint(equalToConstant: Self.popupWidth).isActive = true
         let tidy = SettingsRow(title: "Close finished started sessions", accessory: tidyPopup)
         let quiet = SettingsRow(title: "Quiet started sessions", caption: Self.quietCaption, accessory: quietSwitch)
-        page.addSection("Command line", SettingsList([control, all, skillRow, note, noteText, tidy, quiet, measure]))
+        let remoteIO = SettingsRow(title: "Allow file copies and port forwarding",
+                                   caption: "With command line control on, you and any agent or script running as your user on this Mac can use corral cp and forward with connected servers. Commands from servers cannot use either.",
+                                   accessory: remoteIOSwitch)
+        page.addSection("Command line", SettingsList([control, remoteIO, all, skillRow, note, noteText, tidy, quiet, measure]))
         return page
     }
 
@@ -841,6 +846,18 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             agentHeaders[agent]?.caption = present || on ? integrationCaption(agent)
                 : installed ? "Not set up on this Mac yet. Start \(agent.displayName) once, then install its hooks here."
                 : Self.notInstalled
+            if agent == .pi, let button = installButtons[agent] {
+                let older = status.piHook == .older
+                button.title = older ? "Update Hooks" : "Install Hooks"
+                button.setAccessibilityLabel(older ? "Update PI status hooks" : "Install PI status hooks")
+                if older {
+                    button.isHidden = false
+                    agentHeaders[agent]?.caption = "Update the older Corral extension for delegation callbacks. Restart PI to load it."
+                } else if status.piHook == .custom {
+                    button.isHidden = true
+                    agentHeaders[agent]?.caption = "Existing corral.ts is not a known Corral extension. Move it aside before installing hooks."
+                }
+            }
             // Not on this Mac: hidden (with hooks still in its config: dimmed, so they can be removed).
             agentLists[agent]?.isHidden = !installed && !on
             agentLists[agent]?.alphaValue = installed ? 1 : Self.unavailableAlpha
@@ -858,6 +875,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             spawnNoteField.stringValue = settings.spawnNote
         }
         spawnNoteField.isEnabled = settings.spawnNoteOn
+        remoteIOSwitch.isEnabled = settings.control
+        remoteIOSwitch.state = settings.allowRemoteIO ? .on : .off
         let all: NSControl.StateValue = settings.controlAll ? .on : .off
         if controlAllSwitch.state != all { controlAllSwitch.state = all }
         let tidy = Self.tidyChoices.firstIndex { $0.minutes == settings.tidyMinutes } ?? 0
@@ -1095,6 +1114,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         refreshIntegrations()
     }
 
+    @objc func remoteIOChanged(_ sender: NSSwitch) {
+        manager.setAllowRemoteIO(sender.state == .on)
+    }
+
     @objc func controlAllChanged(_ sender: NSSwitch) {
         manager.setControlAll(sender.state == .on)
     }
@@ -1180,7 +1203,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             case .shell: return
             case .claude: _ = try Integrations.installClaude(settingsURL: paths.claudeSettings)
             case .opencode: try Integrations.installOpenCode(pluginDir: paths.opencodePluginDir)
-            case .pi: try Integrations.installPi(extensionDir: paths.piExtensionDir)
+            case .pi: try Integrations.installPi(extensionDir: paths.piExtensionDir, upgrade: manager.integrations.piHook == .older)
             }
             manager.setHooksRemoved(kind, false)
         } catch {

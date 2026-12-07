@@ -327,18 +327,81 @@ struct SearchIndexTests {
         let dir = f.roots.piSessions.appendingPathComponent("--repo--")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let file = dir.appendingPathComponent("2026_abc.jsonl")
-        let text = line(["type": "session", "id": "abc", "cwd": "/repo", "timestamp": "2026-11-01T10:00:00Z"])
+        let text = line(["type": "session", "version": 3, "id": "abc", "cwd": "/repo", "timestamp": "2026-11-01T10:00:00.000Z"])
             + line(["type": "message", "timestamp": "2026-11-01T10:00:01Z",
                     "message": ["role": "user", "content": [["type": "text", "text": "refactor the websocket client"]]]])
-            + line(["type": "message", "message": ["role": "assistant", "content": "Done, extracted reconnect logic"]])
+            + line(["type": "message", "id": "b", "parentId": "a", "message": ["role": "assistant", "content": [
+                ["type": "thinking", "thinking": "notsearchable"], ["type": "text", "text": "Done, extracted reconnect logic"],
+                ["type": "toolCall", "id": "call", "name": "bash", "arguments": ["command": "echo probecommand"]]]]])
+            + line(["type": "message", "id": "c", "parentId": "b", "message": ["role": "toolResult", "toolCallId": "call",
+                "content": [["type": "text", "text": "proberesult"]]]])
         try Data(text.utf8).write(to: file)
-        await refresh(f, [.pi])
+        // A different agent's incompatible database must not skip the local Pi walk.
+        try FileManager.default.createDirectory(at: f.roots.opencodeDB.deletingLastPathComponent(), withIntermediateDirectories: true)
+        _ = try SQLiteDB(path: f.roots.opencodeDB.path)
+        await refresh(f)
         let hits = try search(f, "websocket")
         #expect(hits.count == 1)
         #expect(hits[0].agent == .pi)
         #expect(URL(fileURLWithPath: hits[0].sessionId).resolvingSymlinksInPath() == file.resolvingSymlinksInPath())
         #expect(hits[0].title == "refactor the websocket client")
         #expect(try search(f, "reconnect").count == 1)
+        for query in ["pi", "abc", "probecommand", "proberesult"] { #expect(try search(f, query).first?.key == hits.first?.key) }
+        #expect(try search(f, "notsearchable").isEmpty)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(line(["type": "session_info", "name": "Renamed conversation"]).utf8))
+        try handle.close()
+        await refresh(f, [.pi])
+        #expect(try search(f, "renamed").first?.title == "Renamed conversation")
+
+        // A pre-upgrade cursor is already at EOF. Rebuild its docs without rediscovering
+        // a forgotten session or replacing the user's newer Corral name.
+        let key = try #require(hits.first?.key)
+        f.index.setCustomTitle(key: key, title: "Personal label")
+        try f.index.queue.sync {
+            let db = try #require(f.index.db)
+            try db.exec("UPDATE sources SET pi_search = 0; UPDATE sessions SET indexed = 42")
+            try SearchIndex.deleteDocs(db: db, key: key, matching: "role = 'metadata'")
+        }
+        await refresh(f, [.pi])
+        #expect(try search(f, "abc").first?.title == "Personal label")
+        try f.index.queue.sync {
+            try f.index.db?.prepare("SELECT indexed FROM sessions WHERE key = ?").bind(key).rows { row in
+                #expect(row.double(0) == 42)
+            }
+        }
+    }
+
+    @Test func piTitlesBatchMissingKeysWithoutTouchingTranscriptFiles() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.dir) }
+        let local = "pi:/var/example/local", remote = "pi:/var/example/remote"
+        try f.index.queue.sync {
+            try f.index.db?.exec("""
+            INSERT INTO sessions(key, first_prompt, host) VALUES
+                ('pi:/private/var/example/local', 'Short prompt', NULL),
+                ('pi:/private/var/example/remote', 'Other device', 'host');
+            """)
+        }
+        let keys = Set((0..<1100).map { "pi:/var/example/missing-\($0)" }).union([local, remote])
+        let titles = await withCheckedContinuation { c in
+            f.index.agentTitles(keys: keys, localPiKeys: keys) { c.resume(returning: $0) }
+        }
+        #expect(titles?.count == 1)
+        #expect(titles?[local]?.firstPrompt == "Short prompt")
+    }
+
+    @Test func flatPiSessionDirectory() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.dir) }
+        var roots = f.roots
+        roots.piFlat = true
+        try FileManager.default.createDirectory(at: roots.piSessions, withIntermediateDirectories: true)
+        let file = roots.piSessions.appendingPathComponent("example.jsonl")
+        try Data(line(["type": "session", "version": 3, "id": "flatfixture", "cwd": "/project"]).utf8).write(to: file)
+        await withCheckedContinuation { c in f.index.refresh([.pi], roots: roots) { c.resume() } }
+        #expect(try search(f, "flatfixture").first?.agent == .pi)
     }
 
     @Test func ftsQueryEscaping() {

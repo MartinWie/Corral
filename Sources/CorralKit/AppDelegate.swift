@@ -296,21 +296,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
     @objc func installIntegrations(_ sender: Any?) {
         let paths = manager.env.integrationPaths
         manager.refreshIntegrations()
-        let missing = Set(manager.missingIntegrations)
-        let status = Integrations.Status(claude: !missing.contains(.claude), opencode: !missing.contains(.opencode),
-                                         pi: !missing.contains(.pi))
-        let plan = [AgentKind.claude, .opencode, .pi].filter(missing.contains)
+        let upgrade = manager.integrations.piHook == .older
+        let plan = manager.missingIntegrations + (upgrade ? [.pi] : [])
         guard !plan.isEmpty else {
-            let done = NSAlert("All agent integrations are installed.")
+            let done = NSAlert(manager.integrations.piHook == .custom ? "Existing PI extension left unchanged. See Settings › Agents." : "All agent integrations are installed.")
             _ = runAlert(done)
             return
         }
-        let alert = NSAlert("Install status hooks?", Self.integrationText(plan), buttons: ["Install", "Cancel"])
+        let alert = NSAlert(upgrade ? "Update status hooks?" : "Install status hooks?",
+                            Self.integrationText(plan) + (upgrade ? " The older Corral PI extension will be updated." : ""),
+                            buttons: [upgrade ? "Update" : "Install", "Cancel"])
         guard runAlert(alert) == .alertFirstButtonReturn else { return }
         var errors: [String] = []
-        do { if !status.claude { _ = try Integrations.installClaude(settingsURL: paths.claudeSettings) } } catch { errors.append("Claude: \(error.localizedDescription)") }
-        do { if !status.opencode { try Integrations.installOpenCode(pluginDir: paths.opencodePluginDir) } } catch { errors.append("OpenCode: \(error.localizedDescription)") }
-        do { if !status.pi { try Integrations.installPi(extensionDir: paths.piExtensionDir) } } catch { errors.append("PI: \(error.localizedDescription)") }
+        do { if plan.contains(.claude) { _ = try Integrations.installClaude(settingsURL: paths.claudeSettings) } } catch { errors.append("Claude: \(error.localizedDescription)") }
+        do { if plan.contains(.opencode) { try Integrations.installOpenCode(pluginDir: paths.opencodePluginDir) } } catch { errors.append("OpenCode: \(error.localizedDescription)") }
+        do { if plan.contains(.pi) { try Integrations.installPi(extensionDir: paths.piExtensionDir, upgrade: upgrade) } } catch { errors.append("PI: \(error.localizedDescription)") }
         for agent in plan { manager.setHooksRemoved(agent, false) }
         manager.refreshIntegrations()
         if !errors.isEmpty {

@@ -8,11 +8,8 @@ struct ViewTests {
     @Test func rowViewsAndHelpers() {
         let r = SessionRowView(frame: .zero)
         r.configure(title: "T", subtitle: "S", agent: .opencode, activity: .needsInput, unread: true, detailIsAlert: true)
-        #expect(r.agentGlyph.toolTip == "OpenCode")
-        #expect(!r.agentGlyph.isHidden)
+        #expect(r.icon.look == .needsInput)
         #expect(r.subtitle.textColor == Theme.tokens.status.needsInput.text)
-        #expect(SessionRowView.agentTag(.pi) == "PI")
-        #expect(SessionRowView.agentTag(.shell) == "")
         let fr = FolderRowView(frame: .zero)
         fr.configure(name: "F", needsInput: 0, hasDirectory: true)
         #expect(fr.badge.isHidden)
@@ -93,10 +90,9 @@ struct ViewTests {
         #expect(r.title.textColor == t.ramp(.chrome).secondary)
         #expect(r.time.stringValue == "")
         r.configure(model(.idle), session: id, animated: true)
-        #expect(r.agentGlyph.isHidden, "idle: the icon already shows the agent")
         #expect(r.subtitle.lineBreakMode == .byTruncatingHead)
         r.configure(model(.working), session: id, animated: true)
-        #expect(!r.agentGlyph.isHidden)
+        #expect(r.icon.look == .working)
         #expect(r.time.textColor == t.ramp(.chrome).tertiary)
         r.refreshTime(now: Date().addingTimeInterval(3 * 3600))
         #expect(r.time.stringValue == "3h")
@@ -500,27 +496,19 @@ struct ViewTests {
         #expect(spy.wheels == 1)
     }
 
-    @Test func agentGlyphKeepsItsAspect() {
-        let r = SessionRowView(frame: NSRect(x: 0, y: 0, width: 240, height: 38))
-        func show(_ agent: AgentKind) {
-            r.configure(SessionRowModel(title: "T", subtitle: "S", agent: agent, activity: .working, unread: false, since: nil),
-                        session: UUID(), animated: false)
-            r.layoutSubtreeIfNeeded()
+    @Test func sessionStatusNeverAddsATrailingGlyph() {
+        let row = SessionRowView(frame: NSRect(x: 0, y: 0, width: 240, height: 38))
+        let id = UUID()
+        for activity: Activity in [.idle, .working, .needsInput, .error, .exited, .done] {
+            for unread in [false, true] {
+                var model = SessionRowModel(title: "T", subtitle: "S", agent: .pi, activity: activity, unread: unread, since: nil)
+                for icon in [nil, "builtin:pi"] {
+                    model.icon = icon
+                    row.configure(model, session: id, animated: false)
+                    #expect(!row.subviews.contains { $0 is GlyphView })
+                }
+            }
         }
-        show(.opencode)
-        let code = SessionRowView.agentSymbol(.opencode)
-        #expect(r.agentGlyph.symbol == code)
-        #expect(r.agentGlyph.frame.height == 11)
-        #expect(r.agentGlyph.frame.width == SessionRowView.glyphWidth(code))
-        #expect(r.agentGlyph.frame.width > 11, "wide symbols widen the box instead of shrinking")
-        #expect(r.agentGlyph.frame.maxX == r.bounds.maxX)
-        show(.claude)
-        #expect(r.agentGlyph.symbol == SessionRowView.agentSymbol(.claude))
-        #expect(r.agentGlyph.frame.width == SessionRowView.glyphWidth(SessionRowView.agentSymbol(.claude)))
-        #expect(r.agentGlyph.frame.maxX == r.bounds.maxX)
-        show(.pi)
-        #expect(r.agentGlyph.symbol == GlyphCache.agentSymbol(.pi))
-        for a in AgentKind.allCases { #expect(SessionRowView.agentSymbol(a) == GlyphCache.agentSymbol(a)) }
     }
 
     @Test func statuslineGlyphsCutTheirMarkInBarColor() {

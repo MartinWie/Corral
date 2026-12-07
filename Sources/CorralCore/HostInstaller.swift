@@ -81,12 +81,11 @@ public struct HostInstaller: Sendable {
                             (terminfo, "share/terminfo")], manifest: manifest)
         }
 
-        /// This app's own for `platform` (Contents/MacOS, or Contents/Resources/<platform> for Linux).
-        public static func app(_ bundle: Bundle = .main, platform: String = "darwin-arm64") -> Payload? {
+        /// The macOS server is already in the app. Linux uses a pinned release archive instead.
+        public static func app(_ bundle: Bundle = .main) -> Payload? {
             let contents = bundle.bundleURL.appendingPathComponent("Contents")
             guard let manifest = InstallManifest.near(binary: contents.appendingPathComponent("MacOS/corral-server")) else { return nil }
-            let bin = platform == "darwin-arm64" ? contents.appendingPathComponent("MacOS")
-                : contents.appendingPathComponent("Resources/\(platform)")
+            let bin = contents.appendingPathComponent("MacOS")
             return standard(server: bin.appendingPathComponent("corral-server"), hook: bin.appendingPathComponent("corral-hook"),
                             ghostty: contents.appendingPathComponent("Resources/ghostty"), terminfo: contents.appendingPathComponent("Resources/terminfo"),
                             manifest: manifest)
@@ -117,38 +116,64 @@ public struct HostInstaller: Sendable {
                      installed: try? JSONDecoder().decode(InstallManifest.self, from: rest))
     }
 
-    /// Unpacked next to the install, checked, then swapped in (bin/ last: it holds VERSION).
+    /// Unpacked next to the install, checked, then promoted under the host's install lock.
     public func install(_ payload: Payload, timeout: TimeInterval = 300) async -> Result<Void, Failure> {
         let fm = FileManager.default
         let staging = fm.temporaryDirectory.appendingPathComponent("corral-install-\(UUID().uuidString)")
+        let tree = staging.appendingPathComponent("tree"), archive = staging.appendingPathComponent("package.tgz")
+        do { try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
+        catch { return .failure(.failed("Couldn't create a private staging directory: \(error.localizedDescription)")) }
         defer { try? fm.removeItem(at: staging) }
         do {
+            // No staged link may serve as a parent (including the manifest's parent).
+            let paths = payload.files.map(\.path) + ["bin/VERSION"]
+            for path in paths {
+                guard !path.components(separatedBy: "/").contains(where: { $0.isEmpty || $0 == "." || $0 == ".." || $0.contains("\0") })
+                else { return .failure(.failed("Invalid package path")) }
+                try fm.createDirectory(at: tree.appendingPathComponent(path).deletingLastPathComponent(), withIntermediateDirectories: true)
+            }
+            try JSONEncoder().encode(payload.manifest).write(to: tree.appendingPathComponent("bin/VERSION"))
             for (source, path) in payload.files {
                 // tar would keep a dangling link as a link to this Mac's path.
                 guard fm.fileExists(atPath: source.path) else { return .failure(.failed("This Corral lacks \(path)")) }
-                let link = staging.appendingPathComponent(path)
-                try fm.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try fm.createSymbolicLink(at: link, withDestinationURL: source)
+                try fm.createSymbolicLink(at: tree.appendingPathComponent(path), withDestinationURL: source)
             }
-            try JSONEncoder().encode(payload.manifest).write(to: staging.appendingPathComponent("bin/VERSION"))
         } catch {
             return .failure(.failed("Couldn't prepare Corral's server: \(error.localizedDescription)"))
         }
-        let script = [
-            "set -e", "d=\(Self.dir)", "t=\"$d/.new-$$\"", "trap 'rm -rf \"$t\"' EXIT", "trap 'exit 1' HUP INT TERM",
-            "rm -rf \"$d\"/.new-*", "mkdir -p \"$t\"", "tar -xzf - -C \"$t\"",
-            "[ -x \"$t/bin/corral-server\" ] && [ -f \"$t/bin/VERSION\" ] && [ -d \"$t/share\" ] || { echo 'Corral sent an incomplete package' >&2; exit 1; }",
-            "for x in share bin; do rm -rf \"$d/$x.old\"; if [ -e \"$d/$x\" ]; then mv \"$d/$x\" \"$d/$x.old\"; fi; mv \"$t/$x\" \"$d/$x\"; done",
-            "rm -rf \"$d/bin.old\" \"$d/share.old\"",
-            // Claude's hooks there (agreed with the install), kept up by each connection.
-            "touch \"$d/hooks\"", "\"$d/bin/corral-server\" hooks install >/dev/null 2>&1 || true",
-        ].joined(separator: "; ")
-        // Links followed; no owners, flags, ACLs or Mac metadata (AppleDouble files, warnings on Linux).
+        // Links followed; omit macOS metadata on Linux.
         let pack = ["/usr/bin/tar", "-c", "-z", "-L", "--uid", "0", "--gid", "0", "--uname", "", "--gname", "",
-                    "--no-xattrs", "--no-mac-metadata", "--no-fflags", "--no-acls", "-f", "-", "-C", staging.path, "."]
+                    "--no-xattrs", "--no-mac-metadata", "--no-fflags", "--no-acls", "-f", archive.path, "-C", tree.path, "."]
         var tarEnv = environment
         tarEnv["COPYFILE_DISABLE"] = "1"
-        let r = await Subprocess.run(host.command(running: script), environment: environment, timeout: timeout, input: (pack, tarEnv), askpass: host.askpassHost)
+        // tar can emit a valid partial archive before exiting unsuccessfully. Finish packing before upload.
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        let packed = await Subprocess.run(pack, environment: tarEnv, timeout: timeout)
+        guard packed.status == 0, !packed.timedOut else { return .failure(Self.failure(packed)) }
+        return await installArchive(archive, timeout: max(0, deadline - ProcessInfo.processInfo.systemUptime))
+    }
+
+    // The stable lock inode is outside the install (uninstall removes that directory).
+    // Lock the shell's open description: a killed shell can't strand a pid-file lock.
+    private static let lockInstall = "umask 077; mkdir -p \"${d%/*}\" || exit 1; exec 9>>\"$d.install-lock\"; if [ \"$(uname -s)\" = Darwin ]; then lockf 9; else flock -x 9; fi || exit 1"
+
+    func installArchive(_ archive: URL, timeout: TimeInterval) async -> Result<Void, Failure> {
+        guard let bytes = try? archive.resourceValues(forKeys: [.fileSizeKey]).fileSize, bytes > 0 else {
+            return .failure(.failed("Couldn't read the server archive"))
+        }
+        let script = [
+            "set -e", "d=\(Self.dir)", Self.lockInstall, "mkdir -p \"$d\"", "j=\"$d/.installing\"", "t=\"$j/new\"",
+            // A backup or an absent marker exists before replacing each entry. Recovery can itself be interrupted.
+            #"recover() { for x in bin share hooks; do if [ -e "$j/$x" ]; then rm -rf "$d/$x" && mv "$j/$x" "$d/$x" || return 1; elif [ -f "$j/no-$x" ]; then rm -rf "$d/$x" || return 1; fi; done; rm -rf "$j"; }"#,
+            #"recover; rm -rf "$d/.committed"; trap 'recover' EXIT; trap 'exit 1' HUP INT TERM; mkdir -p "$t"; cat > "$j/upload""#,
+            #"[ "$(wc -c < "$j/upload")" -eq \#(bytes) ] || { echo 'Incomplete server upload' >&2; exit 1; }; tar -xzf "$j/upload" -C "$t""#,
+            "[ -x \"$t/bin/corral-server\" ] && [ -f \"$t/bin/VERSION\" ] && [ -d \"$t/share\" ] || { echo 'Corral sent an incomplete package' >&2; exit 1; }",
+            #"for x in share bin; do if [ -e "$d/$x" ]; then mv "$d/$x" "$j/$x"; else touch "$j/no-$x"; fi; mv "$t/$x" "$d/$x"; done"#,
+            #"if [ ! -e "$d/hooks" ]; then touch "$j/no-hooks" "$d/hooks"; fi; mv "$j" "$d/.committed"; rm -rf "$d/.committed""#,
+            // Claude's hooks there (agreed with the install), kept up by each connection.
+            "\"$d/bin/corral-server\" hooks install 9>&- >/dev/null 2>&1 || true",
+        ].joined(separator: "; ")
+        let r = await Subprocess.run(host.command(running: script), environment: environment, timeout: timeout, input: (["/bin/cat", archive.path], [:]), askpass: host.askpassHost)
         guard r.status == 0, !r.timedOut, r.inputFailure == nil else { return .failure(Self.failure(r)) }
         return .success(())
     }
@@ -158,10 +183,10 @@ public struct HostInstaller: Sendable {
     /// host keeps both: a Corral app there shares them (and its server runs from the app, not the install).
     public func uninstall(timeout: TimeInterval = 60) async -> Result<Void, Failure> {
         let script = [
-            "d=\(Self.dir)",
+            "d=\(Self.dir)", Self.lockInstall,
             // First: a connection starting meanwhile would add the hooks again while the marker is there.
             "rm -f \"$d/hooks\"",
-            "if [ \"$(uname -s)\" = Linux ] && [ -x \"$d/bin/corral-server\" ]; then \"$d/bin/corral-server\" hooks remove >/dev/null 2>&1 || true; fi",
+            "if [ \"$(uname -s)\" = Linux ] && [ -x \"$d/bin/corral-server\" ]; then \"$d/bin/corral-server\" hooks remove 9>&- >/dev/null 2>&1 || true; fi",
             // Also the resolved path: a server started through a symlinked ~/.local runs under that one.
             "r=$(cd \"$d\" 2>/dev/null && pwd -P || echo \"$d\")",
             "for g in TERM KILL; do pkill -$g -f \"^$d/bin/corral-server( |$)\" 2>/dev/null; pkill -$g -f \"^$r/bin/corral-server( |$)\" 2>/dev/null; [ $g = TERM ] && sleep 1; done",

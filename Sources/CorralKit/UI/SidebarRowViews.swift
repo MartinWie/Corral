@@ -173,13 +173,12 @@ struct SessionRowModel: Equatable {
 }
 
 /// [icon]─8─[title …………………]─6─[time]
-///          [subtitle mono ……]─6─[agent]
+///          [subtitle mono ………………]
 final class SessionRowView: NSTableCellView, SidebarCell {
     let icon = StatusIconView(slot: 16)
     let title = label(Fonts.rowTitle)
     let subtitle = label(Fonts.rowSub)
     let time = label(Fonts.rowTime)
-    let agentGlyph = GlyphView(frame: NSRect(x: 0, y: 0, width: 11, height: 11))
     let closeButton = GhostButton(symbol: "xmark", size: 8, frame: NSRect(x: 0, y: 0, width: 16, height: 16))
     /// ⌘N hint while Command is held (replaces the time).
     let hint = KeyCap("", surface: .elevated)
@@ -195,17 +194,12 @@ final class SessionRowView: NSTableCellView, SidebarCell {
     private var slotTime: NSLayoutConstraint!
     private var slotClose: NSLayoutConstraint!
     private var slotHint: NSLayoutConstraint!
-    private var subToGlyph: NSLayoutConstraint!
-    /// Height stays 11; wide symbols (OpenCode's `</>`) get their aspect width instead of shrinking.
-    private var agentGlyphWidth: NSLayoutConstraint!
-    private var glyphSymbol: String?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         icon.translatesAutoresizingMaskIntoConstraints = false
-        agentGlyph.translatesAutoresizingMaskIntoConstraints = false
         // Icon first: its halo renders under the labels.
-        for v in [icon, title, subtitle, time, agentGlyph, closeButton, hint] as [NSView] { addSubview(v) }
+        for v in [icon, title, subtitle, time, closeButton, hint] as [NSView] { addSubview(v) }
         addLayoutGuide(slot)
         textField = title
 
@@ -216,7 +210,6 @@ final class SessionRowView: NSTableCellView, SidebarCell {
         time.alignment = .right
         time.setContentHuggingPriority(.required, for: .horizontal)
         time.setContentCompressionResistancePriority(.required, for: .horizontal)
-        agentGlyph.size = 11
         closeButton.symbolWeight = .bold
         // Row buttons are pointer affordances (⌘W and the menus are the keyboard paths). Out of the
         // key-view loop, so hiding a terminal doesn't have to sort them all as key-view candidates.
@@ -228,8 +221,6 @@ final class SessionRowView: NSTableCellView, SidebarCell {
         slotTime = slot.leadingAnchor.constraint(lessThanOrEqualTo: time.leadingAnchor)
         slotClose = slot.widthAnchor.constraint(greaterThanOrEqualToConstant: 16)
         slotHint = slot.leadingAnchor.constraint(lessThanOrEqualTo: hint.leadingAnchor)
-        subToGlyph = subtitle.trailingAnchor.constraint(lessThanOrEqualTo: agentGlyph.leadingAnchor, constant: -6)
-        agentGlyphWidth = agentGlyph.widthAnchor.constraint(equalToConstant: 11)
         let slotMin = slot.widthAnchor.constraint(equalToConstant: 0)
         slotMin.priority = .init(250)
 
@@ -254,11 +245,6 @@ final class SessionRowView: NSTableCellView, SidebarCell {
             subtitle.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 24),
             subtitle.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 1),
             subtitle.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-
-            agentGlyph.trailingAnchor.constraint(equalTo: trailingAnchor),
-            agentGlyph.centerYAnchor.constraint(equalTo: subtitle.centerYAnchor),
-            agentGlyphWidth,
-            agentGlyph.heightAnchor.constraint(equalToConstant: 11),
 
             closeButton.trailingAnchor.constraint(equalTo: trailingAnchor),
             closeButton.centerYAnchor.constraint(equalTo: title.centerYAnchor),
@@ -306,28 +292,6 @@ final class SessionRowView: NSTableCellView, SidebarCell {
         subtitle.setIfChanged(color: subColor)
         time.setIfChanged(color: timeColor)
         refreshTime(now: Date())
-
-        // Calm: the app's icon is the status glyph; otherwise it stays here, beside the status.
-        let calm = m.activity == .idle || (m.activity == .done && !m.unread)
-        let showGlyph = m.icon != nil ? !calm : (m.agent != .shell && m.activity != .idle)
-        let tag = Self.agentTag(m.agent)
-        agentGlyph.toolTip = tag.isEmpty ? nil : tag
-        if agentGlyph.isHidden == showGlyph { agentGlyph.isHidden = !showGlyph }
-        agentGlyph.image = showGlyph ? m.icon.flatMap { AppIcons.image($0, size: 11, tint: r.tertiary) } : nil
-        if agentGlyph.image != nil {
-            glyphSymbol = nil
-            if agentGlyphWidth.constant != 11 { agentGlyphWidth.constant = 11 }
-        } else if showGlyph {
-            let symbol = Self.agentSymbol(m.agent)
-            if glyphSymbol != symbol {
-                glyphSymbol = symbol
-                agentGlyph.symbol = symbol
-                let w = Self.glyphWidth(symbol)
-                if agentGlyphWidth.constant != w { agentGlyphWidth.constant = w }
-            }
-            if agentGlyph.color != r.tertiary { agentGlyph.color = r.tertiary }
-        }
-        subToGlyph.set(active: showGlyph)
 
         icon.apply(StatusVisual(activity: m.activity, unread: m.unread, agent: m.agent, logo: m.icon), session: id,
                    animated: animated && sameSession)
@@ -393,31 +357,6 @@ final class SessionRowView: NSTableCellView, SidebarCell {
         hovered = false
         hintText = nil
         applyAccessory(animated: false)
-    }
-
-    static func agentSymbol(_ agent: AgentKind) -> String { GlyphCache.agentSymbol(agent) }
-
-    private static var glyphWidths: [String: CGFloat] = [:]
-
-    /// Width of an 11 pt high glyph box that keeps the symbol's aspect ratio (cached per symbol).
-    static func glyphWidth(_ symbol: String) -> CGFloat {
-        if let hit = glyphWidths[symbol] { return hit }
-        var w: CGFloat = 11
-        if let img = GlyphCache.image(symbol, size: 11, weight: .medium, colors: [Theme.ramp(.chrome).tertiary]),
-           img.size.height > 0 {
-            w = max(11, ceil(11 * img.size.width / img.size.height))
-        }
-        glyphWidths[symbol] = w
-        return w
-    }
-
-    static func agentTag(_ agent: AgentKind) -> String {
-        switch agent {
-        case .shell: return ""
-        case .claude: return "Claude"
-        case .opencode: return "OpenCode"
-        case .pi: return "PI"
-        }
     }
 }
 

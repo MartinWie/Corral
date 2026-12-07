@@ -1,4 +1,4 @@
-import CorralCore
+@testable import CorralCore
 @testable import CorralServer
 import Foundation
 import Testing
@@ -72,6 +72,111 @@ struct HostInstallerTests {
         #expect(!fm.fileExists(atPath: home.install.path))
         #expect(await eventually { !UnixSocket.answers(socket) })
         #expect(try await installer.probe().get().installed == nil)
+    }
+
+    #if os(macOS)
+    @Test func installsOnlyPinnedCompressedLinuxPackage() async throws {
+        let home = try Home(), fm = FileManager.default
+        let app = home.url.appendingPathComponent("Test.app"), contents = app.appendingPathComponent("Contents")
+        let resources = contents.appendingPathComponent("Resources")
+        try fm.createDirectory(at: resources, withIntermediateDirectories: true)
+        let info = ["CFBundleIdentifier": "test.corral.artifact", "CFBundlePackageType": "APPL", "CFBundleVersion": "7", "CFBundleShortVersionString": "9.7"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: contents.appendingPathComponent("Info.plist"))
+        let bundle = try #require(Bundle(url: app)), platform = "linux-x86_64"
+        let pin = resources.appendingPathComponent(platform + ".sha256")
+        let archive = home.url.appendingPathComponent("Corral-\(platform).tar.gz")
+        let tree = home.url.appendingPathComponent("tree")
+        for dir in ["bin", "share"] { try fm.createDirectory(at: tree.appendingPathComponent(dir), withIntermediateDirectories: true) }
+        let server = tree.appendingPathComponent("bin/corral-server")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: server)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: server.path)
+        try JSONEncoder().encode(InstallManifest(build: 7, version: "9.7")).write(to: tree.appendingPathComponent("bin/VERSION"))
+        let tar = await Subprocess.run(["/usr/bin/tar", "-czf", archive.path, "-C", tree.path, "."], environment: [:], timeout: 10)
+        #expect(tar.status == 0)
+        let installer = HostInstaller(host: host, environment: home.environment)
+        try String(repeating: "0", count: 64).write(to: pin, atomically: true, encoding: .utf8)
+        guard case .failure(.failed(let message)) = await installer.installLinux(platform: platform, bundle: bundle) else { Issue.record("accepted corrupt package"); return }
+        #expect(message.contains("Checksum mismatch"))
+        #expect(!fm.fileExists(atPath: home.install.path))
+        try LinuxArtifact.digest(archive).write(to: pin, atomically: true, encoding: .utf8)
+        let served = home.url.appendingPathComponent("served.tar.gz")
+        try fm.moveItem(at: archive, to: served)
+        // A partial transfer, even of a plausible archive, must not reach the host or leave its private copy.
+        var stage: URL?
+        let interrupted = await installer.installLinux(platform: platform, bundle: bundle) { _, destination in
+            stage = destination.deletingLastPathComponent()
+            try? Data([0x1f, 0x8b]).write(to: destination)
+            return false
+        }
+        guard case .failure = interrupted else { Issue.record("installed partial download"); return }
+        #expect(!fm.fileExists(atPath: try #require(stage).path))
+        let oversized = await installer.installLinux(platform: platform, bundle: bundle) { _, destination in
+            stage = destination.deletingLastPathComponent()
+            guard fm.createFile(atPath: destination.path, contents: nil), let f = try? FileHandle(forWritingTo: destination) else { return false }
+            defer { try? f.close() }
+            return (try? f.truncate(atOffset: UInt64(LinuxArtifact.limit + 1))) != nil
+        }
+        guard case .failure(.failed(let why)) = oversized else { Issue.record("installed oversized download"); return }
+        #expect(why.contains("Couldn't prepare"))
+        #expect(!fm.fileExists(atPath: try #require(stage).path))
+        #expect(!fm.fileExists(atPath: home.install.path))
+        fm.createFile(atPath: archive.path, contents: nil)
+        let oversizedLocal = try FileHandle(forWritingTo: archive)
+        try oversizedLocal.truncate(atOffset: UInt64(LinuxArtifact.limit + 1))
+        try oversizedLocal.close()
+        let local = await installer.installLinux(platform: platform, bundle: bundle) { _, _ in Issue.record("fetched despite adjacent archive"); return false }
+        guard case .failure(.failed(let localError)) = local else { Issue.record("installed oversized adjacent archive"); return }
+        #expect(localError.contains("Couldn't prepare"))
+        #expect(!fm.fileExists(atPath: home.install.path))
+        try fm.removeItem(at: archive)
+        try await installer.installLinux(platform: platform, bundle: bundle) { url, destination in
+            stage = destination.deletingLastPathComponent()
+            #expect(url == "https://github.com/MartinWie/Corral/releases/download/v9.7/Corral-linux-x86_64.tar.gz")
+            return (try? fm.copyItem(at: served, to: destination)) != nil
+        }.get()
+        #expect(!fm.fileExists(atPath: try #require(stage).path))
+        #expect(try await installer.probe().get().installed == InstallManifest(build: 7, version: "9.7"))
+    }
+    #endif
+
+    @Test func competingPromotionWaitsAndInterruptedPromotionRollsBack() async throws {
+        let home = try Home(), fm = FileManager.default
+        let installer = HostInstaller(host: host, environment: home.environment)
+        func fixture(_ build: Int) throws -> HostInstaller.Payload {
+            let marker = home.url.appendingPathComponent("marker-\(build)")
+            try Data("\(build)".utf8).write(to: marker)
+            return .init(files: [(URL(fileURLWithPath: "/usr/bin/true"), "bin/corral-server"), (marker, "share/build")],
+                         manifest: .init(build: build, version: "1"))
+        }
+        try await installer.install(fixture(1)).get()
+        // Stop the updater between its two promotions. A competing invalid archive must wait,
+        // then recover the killed updater's journal before attempting extraction.
+        let mv = home.url.appendingPathComponent("mv"), ready = home.url.appendingPathComponent("ready")
+        try Data("#!/bin/sh\ncase $1 in */new/bin) touch \"$HOME/ready\"; sleep 15;; esac\nexec /bin/mv \"$@\"\n".utf8).write(to: mv)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: mv.path)
+        var env = home.environment; env["PATH"] = home.url.path + ":/usr/bin:/bin"
+        let paused = HostInstaller(host: host, environment: env), second = try fixture(2)
+        let update = Task { await paused.install(second) }
+        defer { update.cancel() }
+        try #require(await eventually { fm.fileExists(atPath: ready.path) })
+        let invalid = home.url.appendingPathComponent("truncated")
+        try Data([0x1f, 0x8b]).write(to: invalid)
+        let blocked = await installer.installArchive(invalid, timeout: 0.3)
+        guard case .failure(.failed("The host took too long")) = blocked else { Issue.record("competing install did not wait: \(blocked)"); return }
+        update.cancel(); _ = await update.value
+        let retry = await installer.installArchive(invalid, timeout: 5)
+        guard case .failure = retry else { Issue.record("accepted truncated archive"); return }
+        #expect(try await installer.probe().get().installed?.build == 1)
+        #expect(try String(contentsOf: home.install.appendingPathComponent("share/build"), encoding: .utf8) == "1")
+        #expect(try fm.contentsOfDirectory(atPath: home.install.path).sorted() == ["bin", "hooks", "share"])
+        // A normal promotion failure rolls back immediately, without a retry.
+        try Data("#!/bin/sh\ncase $1 in */new/bin) exit 33;; esac\nexec /bin/mv \"$@\"\n".utf8).write(to: mv)
+        guard case .failure = await paused.install(second) else { Issue.record("accepted failed rename"); return }
+        #expect(try await installer.probe().get().installed?.build == 1)
+        #expect(try String(contentsOf: home.install.appendingPathComponent("share/build"), encoding: .utf8) == "1")
+        #expect(try fm.contentsOfDirectory(atPath: home.install.path).sorted() == ["bin", "hooks", "share"])
+        try await installer.install(second).get()
+        #expect(try await installer.probe().get().installed?.build == 2)
     }
 
     @Test func aMissingFileIsNeverSent() async throws {

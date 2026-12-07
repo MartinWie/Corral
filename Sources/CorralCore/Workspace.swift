@@ -49,6 +49,10 @@ public struct Workspace: Codable, Equatable, Sendable {
         splits = (try? c.decodeIfPresent([UUID: PaneLayout].self, forKey: .splits)) ?? [:]
         foundUntil = (try? c.decodeIfPresent([String: Date].self, forKey: .foundUntil)) ?? [:]
         foundHeld = (try? c.decodeIfPresent([String: [String]].self, forKey: .foundHeld)) ?? [:]
+        for (device, keys) in foundHeld {
+            guard let host = UUID(uuidString: device) else { continue }
+            foundHeld[device] = keys.map { $0.hasPrefix("host:") ? $0 : SessionRecord.scopedKey($0, host: host) }
+        }
         rebuildClosedOrder()
     }
 
@@ -513,6 +517,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var control = false
     /// A session may approve, type into and close any session, not only the ones it started.
     public var controlAll = false
+    public var allowRemoteIO = false
     /// Models per agent (`AgentKind.rawValue`); agents without an entry use `AgentModels.defaults`.
     public var models: [String: AgentModels] = [:]
     /// Text added to the prompt of every session `corral spawn` starts, while `spawnNoteOn`.
@@ -564,7 +569,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.notifications = notifications
     }
 
-    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, resumePrograms }
+    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, allowRemoteIO, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, resumePrograms }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -573,6 +578,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         notifications = (try? c.decodeIfPresent(NotificationSettings.self, forKey: .notifications)) ?? NotificationSettings()
         hooksRemoved = (try? c.decodeIfPresent(Set<AgentKind>.self, forKey: .hooksRemoved)) ?? []
         control = (try? c.decodeIfPresent(Bool.self, forKey: .control)) ?? false
+        allowRemoteIO = (try? c.decode(Bool.self, forKey: .allowRemoteIO)) ?? false
         controlAll = (try? c.decodeIfPresent(Bool.self, forKey: .controlAll)) ?? false
         models = (try? c.decodeIfPresent([String: AgentModels].self, forKey: .models)) ?? [:]
         spawnNote = (try? c.decodeIfPresent(String.self, forKey: .spawnNote)) ?? AppSettings.defaultSpawnNote

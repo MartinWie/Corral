@@ -106,13 +106,14 @@ final class HostManager {
     func installServer(on host: RemoteHost, probe: HostInstaller.Probe) async -> Result<Void, HostInstaller.Failure> {
         guard installing.insert(host.id).inserted else { return .failure(.failed("Corral is already copying its server there")) }
         defer { installing.remove(host.id) }
-        guard let platform = probe.platform, let payload = HostInstaller.Payload.app(platform: platform) else {
-            return .failure(.failed("This build of Corral runs outside its app, which holds the server to copy"))
-        }
-        guard FileManager.default.isExecutableFile(atPath: payload.files[0].source.path) else {
-            return .failure(.failed("This Corral has no server for \(platform)"))
-        }
-        let result = await HostInstaller(host: host, environment: environment(for: host)).install(payload)
+        guard let platform = probe.platform else { return .failure(.failed("Unsupported server platform")) }
+        let installer = HostInstaller(host: host, environment: environment(for: host))
+        let result: Result<Void, HostInstaller.Failure>
+        if platform.hasPrefix("linux-") {
+            result = await installer.installLinux(platform: platform)
+        } else if let payload = HostInstaller.Payload.app() {
+            result = await installer.install(payload)
+        } else { return .failure(.failed("This build of Corral runs outside its app, which holds the server to copy")) }
         // Until a connection reports the bundled build (the old server may keep running meanwhile).
         if case .success = result { updated.insert(host.id) }
         return result

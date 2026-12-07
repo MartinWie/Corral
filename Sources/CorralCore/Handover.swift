@@ -69,8 +69,6 @@ extension SearchIndex {
         var h = Handover()
         if hit.agent == .opencode {
             h.source = "OpenCode session \(hit.sessionId) in \(roots.opencodeDB.path) (SQLite; tables session, message, part)"
-        } else if hit.agent == .pi, hit.sessionId.hasPrefix("/") {
-            h.source = "\(hit.sessionId) (JSON lines, one message per line)"
         }
         guard let db = readDB else { return h }
         try db.prepare("SELECT first_prompt FROM sessions WHERE key = ?").bind(hit.key).rows { h.firstPrompt = $0.string(0) }
@@ -87,10 +85,12 @@ extension SearchIndex {
             h.recent = picks.map { SearchSnippet(role: $0.role, text: texts[$0.id] ?? "",
                                                  date: $0.ts > 0 ? Date(timeIntervalSince1970: $0.ts) : nil) }
         }
-        // A host's conversation: the copy on this Mac.
+        // Only the indexed source identifies a local transcript; a Pi session ID can be a remote path.
         if hit.agent == .claude || hit.agent == .pi {
             try db.prepare("SELECT path FROM sources WHERE session_key = ? LIMIT 1").bind(hit.key).rows {
-                if let path = $0.string(0) { h.source = "\(path) (JSON lines, one message per line)" }
+                if let path = $0.string(0), FileManager.default.fileExists(atPath: path) {
+                    h.source = "\(path) (JSON lines, one message per line)"
+                }
             }
         }
         return h

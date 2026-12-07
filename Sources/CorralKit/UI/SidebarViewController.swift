@@ -219,15 +219,12 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
                 self.reconfigureVisibleRows(animated: false)
             case .settings:
                 // An application's icon (or the agent it stands for) may have changed.
-                let icons = self.manager.workspace.settings.appIcons ? self.manager.applications : []
-                if icons != self.shownAppIcons {
-                    self.shownAppIcons = icons
-                    self.reconfigureVisibleRows(animated: false)
-                }
+                self.refreshAppIcons()
             case .appearance: break
             }
         }
         reload()
+        refreshAppIcons()
         updateBanner(animated: false)
         // Re-renders relative times only; no data polling.
         clockTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
@@ -730,7 +727,15 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     // MARK: Row models
 
     static let childMark = "↳ "
-    private var shownAppIcons: [TerminalApp] = []
+    private var shownAppIcons: (Bool, [TerminalApp])?
+
+    private func refreshAppIcons() {
+        let enabled = manager.workspace.settings.appIcons
+        let apps = enabled ? manager.applications : []
+        if let shownAppIcons, shownAppIcons.0 == enabled, shownAppIcons.1 == apps { return }
+        shownAppIcons = (enabled, apps)
+        reconfigureVisibleRows(animated: false)
+    }
 
     /// A server's name on a Closed row, short enough to leave the title room.
     static func shortServer(_ name: String) -> String { name.count > 14 ? name.prefix(13) + "…" : name }
@@ -1247,15 +1252,22 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         return true
     }
 
-    /// Single click: section headers toggle anywhere on the row (§3.8). A click on the selected session
-    /// focuses its terminal; on another one the selection change does.
+    /// Let AppKit finish tracking the click before handing off keyboard focus. Otherwise the outline
+    /// can reclaim it after the selection callback, leaving Return and the arrow keys in the sidebar.
     @objc func rowClicked() { handleClick(row: outline.clickedRow) }
 
     func handleClick(row: Int) {
         guard row >= 0, let n = outline.item(atRow: row) as? SidebarNode else { return }
         switch n.kind {
         case .backgroundHeader, .closedHeader, .device, .closedDevice: toggle(n, animated: true)
-        case .session(let id) where id == manager.workspace.selected: delegate?.sidebarFocusTerminal()
+        case .session(let id) where id == manager.workspace.selected:
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.revealing, self.manager.workspace.selected == id,
+                      let terminal = self.manager.focusedTerminal(id)?.view, let window = self.outline.window,
+                      terminal.window === window, !terminal.isHiddenOrHasHiddenAncestor,
+                      window.firstResponder === self.outline else { return }
+                self.delegate?.sidebarFocusTerminal()
+            }
         default: break
         }
     }

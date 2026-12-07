@@ -54,7 +54,7 @@ struct RemoteReadyTests {
         let hello = try #require(c.waitReply(c.request(["t": "hello", "version": ServerWire.version])))
         #expect(hello["os"] as? String == SessionServer.os && hello["home"] as? String == home.path)
         #expect(hello["shell"] as? String == "/bin/zsh")
-        #expect(Set(hello["features"] as? [String] ?? []) == ["terminal", "watch", "ls", "transcripts", "control", "skills"])
+        #expect(Set(hello["features"] as? [String] ?? []) == ["terminal", "watch", "ls", "transcripts", "control", "skills", RemoteIO.feature])
     }
 
     /// The server's own environment minus what isn't true for a session, Ghostty's variables, its hook

@@ -142,6 +142,8 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     /// Name set inside the agent (Claude's /rename, PI's session name); below `customName`. "" once
     /// synced while the conversation has none, nil before (`Workspace.setAgentName`).
     public var agentName: String?
+    /// An automatic fallback from the first prompt of a local PI conversation.
+    public var promptTitle: String?
     /// Latest title reported by the agent or terminal.
     public var autoTitle: String
     public var cwd: String
@@ -199,8 +201,22 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     }
 
     /// The search index's key for the agent conversation (Claude, OpenCode: session id; PI: session file).
+    /// Comparable without filesystem I/O while filtering or discovering local Pi transcripts.
+    public static func transcriptKey(agent: AgentKind, id: String, host: UUID?) -> String {
+        let path = host == nil && agent == .pi && id.hasPrefix("/private/var/") ? String(id.dropFirst(8)) : id
+        return scopedKey("\(agent.rawValue):\(path)", host: host)
+    }
+
+    static func scopedKey(_ key: String, host: UUID?) -> String {
+        host.map { "host:\($0.uuidString):\(key)" } ?? key
+    }
+
+    public var matchingTranscriptKey: String? {
+        agentSessionId.map { Self.transcriptKey(agent: agent, id: $0, host: host) }
+    }
+
     public var searchKey: String? {
-        agentSessionId.map { "\(agent.rawValue):\($0)" }
+        agentSessionId.map { Self.scopedKey("\(agent.rawValue):\($0)", host: host) }
     }
 
     /// A name someone picked: the user's in Corral, else the one given inside the agent.
@@ -212,6 +228,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
 
     public var displayTitle: String {
         if let givenName { return givenName }
+        if let promptTitle { return promptTitle }
         if !autoTitle.isEmpty { return autoTitle }
         return cwd.pathLeaf
     }

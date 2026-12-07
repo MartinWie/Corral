@@ -6,7 +6,7 @@ import Foundation
 /// only where Corral looks things up itself. Never exported: terminals start login shells of their own.
 public enum ShellEnvironment {
     public static let keys = ["PATH", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
-                              "SSH_AUTH_SOCK"]
+                              "SSH_AUTH_SOCK", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"]
 
     private static let lock = NSLock()
     private static var values: [String: String] = [:]

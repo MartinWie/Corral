@@ -11,17 +11,20 @@ public struct TerminalApp: Codable, Equatable, Identifiable, Sendable {
     /// "builtin:<name>", "symbol:<SF Symbol>", "image:<file in the icons folder>" or "text:<emoji>".
     public var icon: String
     public var agent: AgentKind?
+    /// Optional working directory, instead of the normal session defaults.
+    public var directory: String?
     /// Its menu item's tag: what its shortcut is stored under, so it stays with the app across renames.
     public var tag: Int
 
     public init(id: String = UUID().uuidString, name: String, command: String, icon: String,
-                agent: AgentKind? = nil, tag: Int) {
+                agent: AgentKind? = nil, tag: Int, directory: String? = nil) {
         self.id = id
         self.name = name
         self.command = command
         self.icon = icon
         self.agent = agent
         self.tag = tag
+        self.directory = directory
     }
 
     public static let defaults: [TerminalApp] = [

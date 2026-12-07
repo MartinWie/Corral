@@ -5,7 +5,7 @@ import Foundation
 public enum CorralCLI {
     public static let commands: Set<String> = [
         "spawn", "list", "status", "wait", "approve", "deny", "send", "output", "capture", "close", "report", "stats", "folder", "events",
-        "debug", "skill", "help",
+        "debug", "skill", "cp", "forward", "help",
     ]
     /// Exit status of `wait` and `spawn --wait`, by what the session did, so a script can branch on it.
     public static func exitStatus(state: String?, failed: Bool) -> Int32 {
@@ -77,6 +77,8 @@ public enum CorralCLI {
                     | rename PATH NAME | delete PATH
                                            sidebar folders; PATH is names from the top, like Monitoring/Disk
                                            (move makes missing folders, / is the top level; delete keeps the sessions)
+      corral cp SOURCE DESTINATION         copy one regular file to/from SERVER:PATH (Mac only; no overwrite)
+      corral forward SERVER REMOTE_PORT[:LOCAL_PORT]   forward remote localhost to Mac localhost (Ctrl-C stops)
       corral skill install [claude|opencode|FOLDER]
       corral debug [ID]                    how a terminal is drawn right now (the shown session without ID)
 
@@ -394,6 +396,10 @@ public enum CorralCLI {
     static func notReachable(_ io: IO) -> String { io.controlOn() ? controlUnreachable : controlOff }
 
     public static func run(_ args: [String], io: IO = IO()) -> Int32 {
+        if let command = args.first, command == "cp" || command == "forward" {
+            if args.dropFirst().first == "--help" { io.out(usage); return 0 }
+            return remoteIO(command, args: Array(args.dropFirst()), io: io)
+        }
         let call: Invocation
         do {
             switch try parse(args, env: io.env, cwd: io.cwd) {
@@ -499,7 +505,7 @@ public enum CorralCLI {
     }
 
     /// Asks the app, starting it first when it isn't running.
-    private static func ask(_ request: [String: Any], timeout: TimeInterval?, io: IO) -> [String: Any]? {
+    static func ask(_ request: [String: Any], timeout: TimeInterval?, io: IO) -> [String: Any]? {
         var result = io.request(request, timeout)
         if result == .failure(.notRunning), let message = io.unreachable {
             io.err(message)

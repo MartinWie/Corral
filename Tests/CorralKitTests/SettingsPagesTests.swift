@@ -135,6 +135,14 @@ struct SettingsPagesTests {
         w.installIntegration(try #require(w.installButtons[.claude]))
         w.installIntegration(try #require(w.installButtons[.pi]))
         #expect(f.manager.integrations.allInstalled)
+        let custom = Data((Integrations.piExtension + "\n// customized").utf8)
+        let file = f.env.integrationPaths.piExtensionDir.appendingPathComponent("corral.ts")
+        try custom.write(to: file)
+        f.manager.refreshIntegrations()
+        #expect(f.manager.integrations.piHook == .custom)
+        #expect(w.installButtons[.pi]?.isHidden == true && w.installedLabels[.pi]?.isHidden == true)
+        #expect(!f.manager.missingIntegrations.contains(.pi))
+        #expect(try Data(contentsOf: file) == custom)
         // A write that fails is reported.
         let g = Fixture { $0.integrationPaths.piExtensionDir = URL(fileURLWithPath: "/dev/null/ext") }
         defer { g.cleanup() }

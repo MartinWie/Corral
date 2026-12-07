@@ -113,6 +113,43 @@ struct MainWindowTests {
         #expect(w.container.placeholder.isHidden && w.container.shownSession == open)
     }
 
+    @Test func clickingAnAgentSessionReturnsKeyboardFocusAfterTheSidebarTracksTheClick() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let w = MainWindowController(manager: f.manager)
+        let window = try #require(w.window)
+        let pi = f.manager.newSession(agent: .pi, cwd: f.dir.path)
+        let oc = f.manager.newSession(agent: .opencode, cwd: f.dir.path)
+        f.manager.apply(.hook(HookEvent(agent: .pi, event: "needs_input")), to: pi)
+        f.manager.apply(.hook(HookEvent(agent: .opencode, event: "question.asked")), to: oc)
+        for id in [pi, oc] {
+            f.manager.select(id, focus: false)
+            let target: NSView
+            if id == oc {
+                f.manager.split(id, direction: .right)
+                target = try #require(f.manager.panes.values.first?.terminal.view)
+            } else {
+                target = try #require(f.terminal(id)?.view)
+            }
+            let outline = w.sidebar.outline
+            let row = outline.row(forItem: w.sidebar.node(.session(id)))
+            #expect(row >= 0)
+            w.sidebar.handleClick(row: row)
+            // AppKit's tracking can restore sidebar focus before the click finishes.
+            #expect(window.makeFirstResponder(outline))
+            await waitUntil { window.firstResponder === target }
+            #expect(window.firstResponder === target)
+        }
+        let outline = w.sidebar.outline
+        w.sidebar.handleClick(row: outline.row(forItem: w.sidebar.node(.session(oc))))
+        let field = NSSearchField(frame: .zero)
+        window.contentView?.addSubview(field)
+        #expect(window.makeFirstResponder(field))
+        let editor = window.firstResponder
+        await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+        #expect(window.firstResponder === editor, "a delayed click must not steal focus back from search")
+    }
+
     @Test func actionsAndTitle() {
         let f = Fixture()
         defer { f.cleanup() }

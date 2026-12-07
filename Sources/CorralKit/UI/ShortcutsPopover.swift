@@ -159,12 +159,21 @@ final class ShortcutsView: NSView {
         return sheet + "Hold ⌘ to see the session numbers in the sidebar."
     }
 
+    /// Space the modifiers, not the characters of a named key (F12, Space) or a range (1–8).
+    static func spacedKeys(_ keys: String) -> String {
+        let fn = keys.hasPrefix("fn ")
+        let rest = fn ? keys.dropFirst(3) : keys[...]
+        let modifiers = rest.prefix { "⌃⌥⇧⌘".contains($0) }
+        let parts = (fn ? ["fn"] : []) + modifiers.map(String.init) + [String(rest.dropFirst(modifiers.count))]
+        return parts.joined(separator: "\u{2009}")
+    }
+
     private func addSection(_ section: ShortcutSection, to stack: NSStackView, last: Bool) {
         let header = NSTextField(labelWithAttributedString: Fonts.sectionString(section.title, color: .tertiaryLabelColor))
         stack.addArrangedSubview(header)
         let grid = NSGridView()
-        grid.rowSpacing = 4
-        grid.columnSpacing = 12
+        grid.rowSpacing = 6
+        grid.columnSpacing = 16
         grid.rowAlignment = .none
         for r in section.rows {
             let name = NSTextField(labelWithString: r.name)
@@ -172,7 +181,7 @@ final class ShortcutsView: NSView {
             name.textColor = .labelColor
             name.lineBreakMode = .byTruncatingTail
             name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            let cap = KeyCap(r.keys, surface: .elevated)
+            let cap = KeyCap(Self.spacedKeys(r.keys), surface: .elevated)
             grid.addRow(with: [name, cap])
             rowLabels.append(name)
             keyCaps.append(cap)

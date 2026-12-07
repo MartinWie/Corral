@@ -2,7 +2,7 @@
 # Security checks release.sh runs; any failure stops the release.
 #   scripts/security-check.sh               source checks only
 #   scripts/security-check.sh <Corral.app>  also the built bundle (entitlements, hardened runtime, updates,
-#                                           the Linux servers it ships)
+#                                           adjacent Linux assets and their signed pins)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 fail=0
@@ -16,11 +16,15 @@ hits() {
     [[ -n "$HITS" ]] && echo "$HITS"
 }
 
-# Every socket Corral listens on takes only this user's processes: connections are accepted in
-# UnixListener alone, which checks the peer's uid.
+# Unix control sockets require same-UID peers. The separate TCP data port is loopback-only.
 hits -l '\baccept\(' Sources >/dev/null || true
 for f in $HITS; do
-    [[ "$f" == Sources/CorralCore/UnixListener.swift ]] || problem "$f accepts connections itself (use UnixListener)"
+    if [[ "$f" == Sources/CorralCore/RemoteIO.swift ]]; then
+        [[ $(rg '\baccept\(' "$f") == '            let client = accept(fd, nil, nil)' ]] || problem "unexpected TCP accept site"
+        hits -F 'address.sin_addr = in_addr(s_addr: UInt32(0x7f000001).bigEndian)' "$f" >/dev/null || problem "TCP listener must bind loopback"
+    elif [[ "$f" != Sources/CorralCore/UnixListener.swift ]]; then
+        problem "$f accepts connections itself (use UnixListener)"
+    fi
 done
 hits 'peerUID\(client\) == getuid\(\)' Sources/CorralCore/UnixListener.swift >/dev/null || problem "UnixListener doesn't check the peer's uid"
 # SessionManager's state is internal for its extension files only.
@@ -70,15 +74,7 @@ if [[ -n "$APP" ]]; then
         fi
     done < <(find "$APP/Contents" -type f -perm -u+x)
 
-    # The Linux servers hosts get, one per architecture, built for it.
-    for arch in aarch64 x86_64; do
-        dir="$APP/Contents/Resources/linux-$arch"
-        [[ -x "$dir/corral-server" && -x "$dir/corral-hook" ]] || { problem "no Linux $arch server in the app"; continue; }
-        want=$([[ $arch == aarch64 ]] && echo 'ARM aarch64' || echo 'x86-64')
-        for b in corral-server corral-hook; do
-            [[ "$(file -b "$dir/$b")" == "ELF 64-bit"*"$want"* ]] || problem "$dir/$b isn't a Linux $arch binary"
-        done
-    done
+    python3 -I scripts/linux-assets.py check "$APP" || problem "Linux release assets or app size invalid"
 fi
 
 [[ $fail == 0 ]] && echo "security checks passed${APP:+ ($APP)}"

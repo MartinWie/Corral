@@ -736,7 +736,10 @@ enum StatusIconArt {
         let origin = (canvas(slot) - side) / 2
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
-        image.draw(in: NSRect(x: origin, y: origin, width: side, height: side), from: .zero, operation: .sourceOver,
+        let fit = min(side / image.size.width, side / image.size.height)
+        let w = image.size.width * fit, h = image.size.height * fit
+        image.draw(in: NSRect(x: origin + (side - w) / 2, y: origin + (side - h) / 2, width: w, height: h),
+                   from: .zero, operation: .sourceOver,
                    fraction: faded ? 0.5 : 1)
         NSGraphicsContext.restoreGraphicsState()
         return ctx.makeImage()
