@@ -79,16 +79,32 @@ public struct TranscriptFiles: Sendable {
         var out: [Entry] = []
         for agent in Self.agents {
             guard let root = root(agent), let dirs = try? fm.contentsOfDirectory(atPath: root) else { continue }
-            func append(_ rel: String) {
-                guard let st = withFile(agent, rel, { _, _, _, st in st }) else { return }
+            let flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW
+            let rootFD = open(root, flags)
+            guard rootFD >= 0 else { continue }
+            defer { close(rootFD) }
+            func append(_ rel: String, name: String, in dirFD: Int32) {
+                guard Self.isTranscript(rel, flat: agent == "pi" && piFlat) else { return }
+                var st = stat()
+                if agent == "pi" {
+                    let fd = openat(dirFD, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+                    guard fd >= 0 else { return }
+                    defer { close(fd) }
+                    guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, Self.piHeader(fd) else { return }
+                } else {
+                    guard fstatat(dirFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0, st.st_mode & S_IFMT == S_IFREG else { return }
+                }
                 out.append(Entry(agent: agent, path: rel, size: Int64(st.st_size), modified: Self.mtime(st), inode: Int64(st.st_ino)))
             }
             if agent == "pi" && piFlat {
-                dirs.forEach(append)
+                for name in dirs { append(name, name: name, in: rootFD) }
             } else {
                 for dir in dirs where !dir.hasPrefix(".") {
+                    let dirFD = openat(rootFD, dir, flags)
+                    guard dirFD >= 0 else { continue }
+                    defer { close(dirFD) }
                     guard let files = try? fm.contentsOfDirectory(atPath: root + "/" + dir) else { continue }
-                    for file in files where file.hasSuffix(".jsonl") { append(dir + "/" + file) }
+                    for file in files where file.hasSuffix(".jsonl") { append(dir + "/" + file, name: file, in: dirFD) }
                 }
             }
         }

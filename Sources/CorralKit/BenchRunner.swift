@@ -276,7 +276,7 @@ final class BenchRunner {
             let dir = home.appendingPathComponent(pi ? ".pi/agent/sessions/--srv--" : ".claude/projects/-srv-p\(i % 10)")
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let url = dir.appendingPathComponent(pi ? "2025-12-01T10-00-00-000Z_\(i).jsonl" : "\(UUID().uuidString.lowercased()).jsonl")
-            let head = pi ? #"{"type":"session","cwd":"/srv","timestamp":"2025-12-01T10:00:00.000Z"}"# + "\n" : ""
+            let head = pi ? #"{"type":"session","id":"\#(UUID().uuidString)","cwd":"/srv","timestamp":"2025-12-01T10:00:00.000Z"}"# + "\n" : ""
             try? Data((head + body).utf8).write(to: url)
             out.append(url)
         }
