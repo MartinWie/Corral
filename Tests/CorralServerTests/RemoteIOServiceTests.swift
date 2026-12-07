@@ -42,7 +42,8 @@ struct RemoteIOServiceTests {
     }
 
     @Test func saturatedFileLaneDoesNotDelayWireControlOrAnotherClient() throws {
-        let s = SessionServer(path: "./.remote-\(UUID()).sock")
+        // Docker's source bind mount need not support Unix sockets.
+        let s = SessionServer(path: "/tmp/corral-remote-\(UUID()).sock")
         let entered = DispatchSemaphore(value: 0), gate = DispatchSemaphore(value: 0)
         let first = DispatchSemaphore(value: 0)
         first.signal()
