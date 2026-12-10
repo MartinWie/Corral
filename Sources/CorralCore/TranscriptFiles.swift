@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 #if canImport(Glibc)
 import Glibc
 #endif
@@ -90,7 +91,8 @@ public struct TranscriptFiles: Sendable {
                     let fd = openat(dirFD, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
                     guard fd >= 0 else { return }
                     defer { close(fd) }
-                    guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, Self.piHeader(fd) else { return }
+                    guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, Self.knownPi(st) || Self.piHeader(fd) else { return }
+                    Self.notePi(st)
                 } else {
                     guard fstatat(dirFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0, st.st_mode & S_IFMT == S_IFREG else { return }
                 }
@@ -110,11 +112,6 @@ public struct TranscriptFiles: Sendable {
         }
         out.sort { $0.modified > $1.modified }
         return (Array(out.prefix(Self.maxFiles)), out.count > Self.maxFiles)
-    }
-
-    /// Descriptive path only; never reopen it for a validated operation.
-    public func resolve(agent: String, rel: String) -> String? {
-        withFile(agent, rel) { _, _, _, _ in root(agent)! + "/" + rel }
     }
 
     private func withFile<T>(_ agent: String, _ rel: String, _ body: (Int32, String, Int32, stat) -> T?) -> T? {
@@ -138,6 +135,19 @@ public struct TranscriptFiles: Sendable {
         guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG,
               agent != "pi" || Self.piHeader(fd) else { return nil }
         return body(dir, name, fd, st)
+    }
+
+    /// Files whose PI header was seen (device, inode): a header never changes, so listings skip re-reading
+    /// it. Only for listing; reads and removals check again. Cleared past `maxFiles` × 2.
+    private static let seenPi = Mutex<Set<[Int64]>>([])
+
+    private static func knownPi(_ st: stat) -> Bool { seenPi.withLock { $0.contains([Int64(st.st_dev), Int64(st.st_ino)]) } }
+
+    private static func notePi(_ st: stat) {
+        seenPi.withLock {
+            if $0.count >= 2 * maxFiles { $0.removeAll() }
+            $0.insert([Int64(st.st_dev), Int64(st.st_ino)])
+        }
     }
 
     private static func piHeader(_ fd: Int32) -> Bool {

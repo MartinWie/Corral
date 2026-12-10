@@ -98,6 +98,13 @@ struct WorkspaceTests {
             #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings)).keepClosed == keep)
         }
         #expect(try JSONDecoder().decode(AppSettings.self, from: Data(#"{"keepClosed":"weekly"}"#.utf8)).keepClosed == .all)
+        // The one-of form saved before both limits could apply.
+        for (json, keep) in [(#"{"last":{"_0":250}}"#, KeepClosed.last(250)), (#"{"days":{"_0":30}}"#, .days(30)), (#"{"all":{}}"#, .all)] {
+            #expect(try JSONDecoder().decode(AppSettings.self, from: Data((#"{"keepClosed":"# + json + "}").utf8)).keepClosed == keep)
+        }
+        settings.keepClosed = KeepClosed(count: 100, days: 7)
+        #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings)).keepClosed == settings.keepClosed)
+        #expect(ws.pastKeeping(KeepClosed(count: 10, days: 2), now: now) == [ids[2], ids[3]])
         #expect(try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8)).keepClosed == .all)
     }
 

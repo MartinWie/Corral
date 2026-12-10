@@ -110,6 +110,7 @@ final class BenchRunner {
         env.store = WorkspaceStore(url: dir.appendingPathComponent("state.json"))
         env.indexPath = dir.appendingPathComponent("index.sqlite").path
         env.socketPath = NSTemporaryDirectory() + "corral-bench-\(getpid()).sock"
+        env.asksForDirectory = false
         // Never the running app's control socket, session server or skill link.
         env.controlPath = nil
         env.skillHome = nil

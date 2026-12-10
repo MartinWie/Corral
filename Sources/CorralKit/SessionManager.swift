@@ -9,6 +9,8 @@ final class LiveSession {
     var status = LiveStatus()
     /// Set while a directly launched agent has not shown anything yet (launch cover, "Starting…").
     var launch: LaunchState?
+    /// The PI session file its hooks reported and its canonical path (resolved once per file).
+    var piFile: (reported: String, canonical: String)?
 
     init(id: UUID, terminal: TerminalSurface) {
         self.id = id
@@ -197,6 +199,12 @@ public struct ManagerEnvironment {
     public var agentPresent: (AgentKind, Integrations.Paths) -> Bool = { Integrations.toolPresent($0, paths: $1) }
     /// Whether an agent is installed (command or config folder); menus offer only those.
     public var agentInstalled: (AgentKind, Integrations.Paths) -> Bool = { Integrations.installed($0, paths: $1) }
+    /// New agent sessions with nowhere to start ask for a folder (`asksForDirectory`); off in test fixtures.
+    public var asksForDirectory = true
+    /// Whether a command is on the login shell's PATH (or a usual install folder).
+    public var commandInstalled: (String) -> Bool = {
+        BackgroundAgents.command($0, path: ShellEnvironment.value("PATH"), fallbacks: BackgroundAgents.defaultFallbacks) != nil
+    }
 
     /// getpwuid's shell, else $SHELL, else /bin/zsh (the macOS default).
     public static func defaultLoginShell() -> String {
@@ -330,6 +338,7 @@ final class SessionManager: TerminalActionHandler {
     private(set) lazy var mirrors: HostMirrorSync = {
         let m = HostMirrorSync(root: URL(fileURLWithPath: env.socketPath).deletingLastPathComponent().appendingPathComponent("hosts"))
         m.manager = self
+        m.onUsage = { [weak self] _ in self?.emit(.hosts) }
         return m
     }()
 
@@ -343,6 +352,7 @@ final class SessionManager: TerminalActionHandler {
         workspace.keepDevicesApart(adopt: true)
         integrations = Integrations.status(paths: env.integrationPaths)
         installedAgents = Self.detectInstalled(env)
+        installedCommands = Self.detectCommands(env)
         terminals.actionHandler = self
         // Closed sessions whose conversation doesn't exist ("No conversation found") can't be resumed.
         // Listed off the main thread: thousands of files on a long-used Mac.
@@ -615,8 +625,37 @@ final class SessionManager: TerminalActionHandler {
         Set(AgentKind.allCases.filter { $0 == .shell || env.agentInstalled($0, env.integrationPaths) })
     }
 
-    /// Re-checks which agents are installed (cheap: a few file lookups). Emits `.integrations` on a change.
+    /// The shipped applications' commands found on this Mac (agents excluded: `installedAgents`).
+    private(set) var installedCommands: Set<String> = []
+
+    static func detectCommands(_ env: ManagerEnvironment) -> Set<String> {
+        Set(TerminalApp.defaults.filter { $0.agent == nil }.map(\.command).filter(env.commandInstalled))
+    }
+
+    private func refreshInstalledCommands() {
+        let commands = Self.detectCommands(env)
+        guard commands != installedCommands else { return }
+        installedCommands = commands
+        emit(.settings)
+    }
+
+    /// This Mac's PI sessions under their canonical session file, as the index keys them.
+    private func canonicalizePiRecords() {
+        let paths = Set(workspace.sessions.values.compactMap { $0.agent == .pi && $0.host == nil ? $0.agentSessionId : nil })
+        guard !paths.isEmpty else { return }
+        index.canonicalPiPaths(Array(paths)) { [weak self] changed in
+            guard let self, !changed.isEmpty else { return }
+            for (id, r) in self.workspace.sessions where r.agent == .pi && r.host == nil {
+                if let old = r.agentSessionId, let new = changed[old] { self.workspace.sessions[id]?.agentSessionId = new }
+            }
+            self.scheduleSave()
+        }
+    }
+
+    /// Re-checks which agents and shipped applications are installed (cheap: a few file lookups).
+    /// Emits `.integrations` on an agent change, `.settings` on an application change.
     func refreshInstalledAgents() {
+        refreshInstalledCommands()
         let now = Self.detectInstalled(env)
         guard now != installedAgents else { return }
         installedAgents = now
@@ -638,6 +677,7 @@ final class SessionManager: TerminalActionHandler {
             dropStaleScrollback()
             pruneClosed()
             recoverSessionIds()
+            canonicalizePiRecords()
             index.onIndexed = { [weak self] in
                 self?.syncAgentNames()
                 self?.addFoundConversations(on: nil)
@@ -1249,7 +1289,15 @@ final class SessionManager: TerminalActionHandler {
             }
             r.agent = s.agent
             r.agentRunning = s.activity != .exited
-            if let sid = s.agentSessionId, sid != r.agentSessionId {
+            // PI's is its session file here: one spelling, as the index has it.
+            let sid = s.agentSessionId.map { raw -> String in
+                guard s.agent == .pi, r.host == nil else { return raw }
+                if let known = live[id]?.piFile, known.reported == raw { return known.canonical }
+                let canonical = PiPaths.canonical(raw)
+                live[id]?.piFile = (raw, canonical)
+                return canonical
+            }
+            if let sid, sid != r.agentSessionId {
                 // Another conversation (/clear, /resume): its name is its own, synced afresh.
                 r.agentSessionId = sid
                 r.agentName = nil
@@ -1573,6 +1621,7 @@ final class SessionManager: TerminalActionHandler {
     func refreshIntegrations() {
         integrations = Integrations.status(paths: env.integrationPaths)
         installedAgents = Self.detectInstalled(env)
+        refreshInstalledCommands()
         emit(.integrations)
     }
 

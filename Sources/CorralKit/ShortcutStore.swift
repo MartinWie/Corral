@@ -142,7 +142,7 @@ final class ShortcutStore {
 
     /// Standard macOS commands keep their shortcuts; their combos can't be taken.
     static let fixed: Set<Selector> = [
-        #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+        #selector(AppDelegate.showAbout(_:)),
         #selector(NSText.copy(_:)), #selector(NSText.paste(_:)), #selector(NSResponder.selectAll(_:)),
         #selector(NSApplication.hide(_:)), #selector(NSApplication.hideOtherApplications(_:)),
         #selector(NSApplication.terminate(_:)), #selector(NSWindow.performMiniaturize(_:)),
@@ -225,6 +225,17 @@ final class ShortcutStore {
     private func sanitize() {
         var dirty = false
         var dropped: [KeyCombo] = []
+        // Start Claude Code/PI/OpenCode left the menu (New <Agent> Session is theirs): their shortcut moves there.
+        if appsKnown {
+            for (tag, agent) in [(1, "newClaude:"), (2, "newPi:"), (3, "newOpenCode:")] {
+                let id = Self.appPrefix + "\(tag)"
+                guard let o = overrides[id], !actions.contains(where: { $0.id == id }), overrides[agent] == nil,
+                      actions.contains(where: { $0.id == agent }) else { continue }
+                overrides[agent] = o
+                overrides[id] = nil
+                dirty = true
+            }
+        }
         for (id, o) in overrides {
             let known = actions.contains { $0.id == id } || (!appsKnown && id.hasPrefix(Self.appPrefix))
             guard !known || { if case .set(let c) = o { return problem(c, for: id) != nil } else { return false } }() else { continue }

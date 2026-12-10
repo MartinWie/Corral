@@ -167,6 +167,8 @@ final class Fixture {
                                 })
         env.agentPresent = { _, _ in true }
         env.agentInstalled = { _, _ in true }
+        env.commandInstalled = { _ in true }
+        env.asksForDirectory = false
         // No real process tree: tests that need background commands set their own.
         env.backgroundShells = { _ in [] }
         env.backgroundWork = { work, done in done(work()) }
@@ -288,13 +290,13 @@ struct OwnsGlobals: TestTrait, SuiteTrait, TestScoping {
                       performing function: @Sendable () async throws -> Void) async throws {
         await Self.turn.take()
         let saved = await MainActor.run {
-            (Presenter.alert, Presenter.openPanel, Presenter.popover,
+            (Presenter.alert, Presenter.openPanel, Presenter.popover, Presenter.panel,
              Motion.enabled, Motion.assumeVisible, Motion.displaysAsleep, SidebarFX.forceAnimations)
         }
         var failure: Error?
         do { try await function() } catch { failure = error }
         await MainActor.run {
-            (Presenter.alert, Presenter.openPanel, Presenter.popover,
+            (Presenter.alert, Presenter.openPanel, Presenter.popover, Presenter.panel,
              Motion.enabled, Motion.assumeVisible, Motion.displaysAsleep, SidebarFX.forceAnimations) = saved
         }
         await Self.turn.give()

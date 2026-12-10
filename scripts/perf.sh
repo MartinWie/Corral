@@ -42,6 +42,8 @@ if [[ "${1:-}" == "--app" ]]; then
         [[ -s "$out" ]] || echo '[]' >"$out"
         echo "$out"
     }
+    # macOS checks a newly signed binary on its first run (~600 ms on launch_to_ready): not ours to time.
+    "$APP" help >/dev/null 2>&1 || true
     RUN1=$(bench)
     if [[ "${2:-}" == "--check" ]]; then
         # Budgets plus the last release's numbers (machine-local, kept in dist/).

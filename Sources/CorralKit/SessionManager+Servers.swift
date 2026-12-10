@@ -588,16 +588,14 @@ extension SessionManager {
     /// rename lands in the transcript, FSEvents re-index it, this runs after every refresh.
     func syncAgentNames(for only: [UUID]? = nil, completion: (() -> Void)? = nil) {
         var ids: [String: [UUID]] = [:]
-        var localPiKeys: Set<String> = []
         func collect(_ r: SessionRecord) {
             guard r.agent == .claude || r.agent == .pi, let key = r.searchKey else { return }
             ids[key, default: []].append(r.id)
-            if r.agent == .pi, r.host == nil { localPiKeys.insert(key) }
         }
         if let only { only.compactMap { workspace.sessions[$0] }.forEach(collect) }
         else { workspace.sessions.values.forEach(collect) }
         guard !ids.isEmpty else { completion?(); return }
-        index.agentTitles(keys: Set(ids.keys), localPiKeys: localPiKeys) { [weak self] names in
+        index.agentTitles(keys: Set(ids.keys)) { [weak self] names in
             guard let self, let names else { completion?(); return }
             var changed = false
             for (key, title) in names {
@@ -737,6 +735,40 @@ extension SessionManager {
         }
     }
 
+    /// Nothing says where a new local agent session starts: no default directory, no folder directory
+    /// (a shown session doesn't count).
+    func asksForDirectory(_ agent: AgentKind, folder: UUID??) -> Bool {
+        guard env.asksForDirectory, agent != .shell, workspace.defaults(for: agent).directory == nil else { return false }
+        let placed = workspace.placement(for: agent, folder: folder, cwd: nil, currentDirectory: nil, home: "")
+        return placed.directory.isEmpty && placed.folder.flatMap { workspace.folders[$0]?.host } == nil
+    }
+
+    /// Folders this Mac's sessions ran in, for the folder question: the shown one's first, then open ones,
+    /// then closed ones, each by last use; only ones that still exist.
+    func recentDirectories(limit: Int = 30) -> [String] {
+        var latest: [String: Date] = [:]
+        for r in workspace.sessions.values where r.host == nil {
+            let path = r.closedAt == nil ? live[r.id]?.status.cwd ?? r.cwd : r.cwd
+            // Closed ones rank after open ones.
+            let used = r.closedAt.map { $0.addingTimeInterval(-1e9) } ?? r.lastActiveAt
+            if !path.isEmpty, used > latest[path] ?? .distantPast { latest[path] = used }
+        }
+        let byUse = latest.sorted { $0.value > $1.value }.map(\.key)
+        var seen = Set<String>(), out: [String] = []
+        // Unmounted shares would block the stat: skipped.
+        for path in [currentDirectory].compactMap({ $0 }) + byUse where !path.hasPrefix("/Volumes/") && !path.hasPrefix("/net/") {
+            guard out.count < limit - 1, seen.count < 400 else { break }
+            if seen.insert(path).inserted, Self.isDirectory(path) { out.append(path) }
+        }
+        if !out.contains(NSHomeDirectory()) { out.append(NSHomeDirectory()) }
+        return out
+    }
+
+    nonisolated static func isDirectory(_ path: String) -> Bool {
+        var dir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &dir) && dir.boolValue
+    }
+
     var currentDirectory: String? {
         guard let sel = workspace.selected, workspace.sessions[sel]?.host == nil else { return nil }
         return live[sel]?.status.cwd ?? workspace.sessions[sel]?.cwd
@@ -862,7 +894,7 @@ extension SessionManager {
 
     func forgetAllClosed() { forgetClosed(workspace.closedSessions.map(\.id)) }
 
-    /// Closed sessions past what Settings › General keeps (at launch, after a close, on a change).
+    /// Closed sessions past what Settings › Sessions keeps (at launch, after a close, on a change).
     func pruneClosed(now: Date = Date()) { forgetClosed(workspace.pastKeeping(workspace.settings.keepClosed, now: now)) }
 
     private func forgetClosed(_ ids: [UUID]) {
@@ -892,6 +924,15 @@ extension SessionManager {
         workspace.settings.formerHosts = workspace.settings.formerHosts.filter { used.contains($0.key) && !saved.contains($0.key) }
     }
 
+    /// Per-server size of copied conversations; a raised or removed limit copies what was left out.
+    func setMirrorLimit(gigabytes: Int?) {
+        guard workspace.settings.mirrorLimitGB != gigabytes else { return }
+        workspace.settings.mirrorLimitGB = gigabytes
+        scheduleSave()
+        emit(.settings)
+        for h in workspace.settings.hosts { mirrors.sync(h.id) }
+    }
+
     func setKeepClosed(_ keep: KeepClosed) {
         guard workspace.settings.keepClosed != keep else { return }
         workspace.settings.keepClosed = keep
@@ -915,7 +956,7 @@ extension SessionManager {
             return
         }
         if let match = workspace.sessions.values
-            .filter({ $0.host == hit.origin && $0.matchingTranscriptKey == hit.matchingTranscriptKey })
+            .filter({ $0.host == hit.origin && $0.searchKey == hit.matchingTranscriptKey })
             .sorted(by: { ($0.closedAt == nil ? 1 : 0, $0.lastActiveAt) > ($1.closedAt == nil ? 1 : 0, $1.lastActiveAt) })
             .first {
             if live[match.id] != nil { select(match.id) } else { reopen(match.id) }
@@ -976,7 +1017,7 @@ extension SessionManager {
             guard !rows.isEmpty || !held.isEmpty else { return }
             if let host, !self.workspace.settings.hosts.contains(where: { $0.id == host }) { return }
             let quiet = Date().addingTimeInterval(-self.foundQuiet)
-            let known = Set(self.workspace.sessions.values.lazy.filter { $0.host == host }.compactMap(\.matchingTranscriptKey))
+            let known = Set(self.workspace.sessions.values.lazy.filter { $0.host == host }.compactMap(\.searchKey))
             // Open sessions without an id, by agent and folder: when the first started (older conversations
             // can't be theirs).
             var unnamed: [String: Date] = [:]

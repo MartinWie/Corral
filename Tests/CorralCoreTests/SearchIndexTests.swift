@@ -194,7 +194,7 @@ struct SearchIndexTests {
 
     func agentNames(_ index: SearchIndex, _ keys: Set<String>) async -> [String: String]? {
         index.queue.sync {}
-        return await withCheckedContinuation { c in index.agentNames(keys: keys) { c.resume(returning: $0) } }
+        return await withCheckedContinuation { c in index.agentTitles(keys: keys) { c.resume(returning: $0?.mapValues(\.name)) } }
     }
 
     /// The agent's own name (Claude's /rename) is kept apart from Corral's rename and follows new renames.
@@ -241,8 +241,10 @@ struct SearchIndexTests {
         """)
         let index = SearchIndex(path: path)
         try index.open()
-        #expect(await agentNames(index, ["claude:s1", "pi:\(pi.path)", "claude:s3"])
-            == ["claude:s1": "HEIC thumbs", "pi:\(pi.path)": "Garden beds", "claude:s3": ""])
+        // Its PI row moved to the canonical path on the way.
+        let piKey = "pi:" + PiPaths.canonical(pi.path)
+        #expect(await agentNames(index, ["claude:s1", piKey, "claude:s3"])
+            == ["claude:s1": "HEIC thumbs", piKey: "Garden beds", "claude:s3": ""])
         // Done once: the flag is gone, a reopen doesn't scan again.
         var pending = false
         try index.queue.sync { try #require(index.db).prepare("SELECT 1 FROM meta WHERE k = 'agent_names'").rows { _ in pending = true } }
@@ -373,10 +375,42 @@ struct SearchIndexTests {
         }
     }
 
-    @Test func piTitlesBatchMissingKeysWithoutTouchingTranscriptFiles() async throws {
+    /// A PI header (its folder) finds the session but doesn't rank it with title matches; tool output is cut short.
+    @Test func piFolderMatchesRankByRelevanceAndToolOutputIsCapped() async throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.dir) }
-        let local = "pi:/var/example/local", remote = "pi:/var/example/remote"
+        let dir = f.roots.piSessions.appendingPathComponent("--walrus--")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let long = String(repeating: "filler ", count: 1000) + "tailword"
+        let text = line(["type": "session", "id": "w1", "cwd": "/walrus", "timestamp": "2026-12-01T10:00:00.000Z"])
+            + line(["type": "message", "message": ["role": "user", "content": [["type": "text", "text": "tune the cache"]]]])
+            + line(["type": "message", "message": ["role": "toolResult", "content": [["type": "text", "text": long]]]])
+        try Data(text.utf8).write(to: dir.appendingPathComponent("2026_w1.jsonl"))
+        _ = try writeClaude(f, sid: "s1", lines: claudeLines)
+        await refresh(f)
+        f.index.setCustomTitle(key: "claude:s1", title: "walrus plan")
+        // The named (older) Claude session first, though the PI one is newer.
+        let hits = try search(f, "walrus")
+        #expect(hits.map(\.agent) == [.claude, .pi], "\(hits.map(\.key))")
+        #expect(try search(f, "tailword").isEmpty)
+    }
+
+    /// A rename before the conversation's first index pass is found once it's indexed.
+    @Test func earlyRenameIsFoundAfterIndexing() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.dir) }
+        f.index.setCustomTitle(key: "claude:s1", title: "Pelican migration")
+        #expect(try search(f, "pelican").isEmpty)
+        _ = try writeClaude(f, sid: "s1", lines: claudeLines)
+        await refresh(f, [.claude])
+        #expect(try search(f, "pelican").first?.key == "claude:s1")
+        #expect(try search(f, "pelican").first?.title == "Pelican migration")
+    }
+
+    @Test func piTitlesBatchMissingKeys() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.dir) }
+        let local = "pi:/private/var/example/local"
         try f.index.queue.sync {
             try f.index.db?.exec("""
             INSERT INTO sessions(key, first_prompt, host) VALUES
@@ -384,12 +418,54 @@ struct SearchIndexTests {
                 ('pi:/private/var/example/remote', 'Other device', 'host');
             """)
         }
-        let keys = Set((0..<1100).map { "pi:/var/example/missing-\($0)" }).union([local, remote])
+        let keys = Set((0..<1100).map { "pi:/var/example/missing-\($0)" }).union([local])
         let titles = await withCheckedContinuation { c in
-            f.index.agentTitles(keys: keys, localPiKeys: keys) { c.resume(returning: $0) }
+            f.index.agentTitles(keys: keys) { c.resume(returning: $0) }
         }
         #expect(titles?.count == 1)
         #expect(titles?[local]?.firstPrompt == "Short prompt")
+    }
+
+    /// Rows indexed before paths were canonical move to the canonical key once, docs and source with them.
+    @Test func piRowsMoveToCanonicalKeys() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.dir) }
+        let raw = f.dir.appendingPathComponent("s.jsonl").path, canonical = PiPaths.canonical(raw)
+        try #require(raw != canonical, "temp folders sit under /var → /private/var")
+        try f.index.queue.sync {
+            let db = try #require(f.index.db)
+            try db.prepare("INSERT INTO sessions(key, agent, session_id) VALUES (?, 'pi', ?)").bind("pi:" + raw, raw).run()
+            try db.prepare("INSERT INTO sources(path, session_key, offset) VALUES (?, ?, 0)").bind(raw, "pi:" + raw).run()
+            try SearchIndex.insertDoc(db: db, key: "pi:" + raw, role: "user", ts: 1, text: "ibis")
+            try db.exec("DELETE FROM meta WHERE k = 'pi_canonical'")
+        }
+        try f.index.open()
+        #expect(try search(f, "ibis").map(\.key) == ["pi:" + canonical])
+        try f.index.queue.sync {
+            try f.index.db?.prepare("SELECT path, session_key FROM sources").rows {
+                #expect($0.string(0) == canonical && $0.string(1) == "pi:" + canonical)
+            }
+        }
+        let changed = await withCheckedContinuation { c in f.index.canonicalPiPaths([raw, canonical]) { c.resume(returning: $0) } }
+        #expect(changed == [raw: canonical])
+    }
+
+    /// A linked PI folder indexes under the real path, the spelling hooks get through `PiPaths.canonical`.
+    @Test func symlinkedPiFolderMatchesHookPaths() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.dir) }
+        let real = f.dir.appendingPathComponent("real-pi")
+        let dir = real.appendingPathComponent("--repo--")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: f.roots.piSessions, withDestinationURL: real)
+        let file = dir.appendingPathComponent("2026_abc.jsonl")
+        try Data((line(["type": "session", "id": "abc", "cwd": "/repo", "timestamp": "2026-11-01T10:00:00.000Z"])
+            + line(["type": "message", "message": ["role": "user", "content": [["type": "text", "text": "heron"]]]])).utf8).write(to: file)
+        await refresh(f, [.pi])
+        let hook = f.roots.piSessions.appendingPathComponent("--repo--/2026_abc.jsonl").path
+        let key = SessionRecord.transcriptKey(agent: .pi, id: PiPaths.canonical(hook), host: nil)
+        #expect(try search(f, "heron").first?.key == key)
+        #expect(PiPaths.canonical(f.roots.piSessions.appendingPathComponent("--repo--/new.jsonl").path).hasSuffix("/real-pi/--repo--/new.jsonl"))
     }
 
     @Test func flatPiSessionDirectory() async throws {

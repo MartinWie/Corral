@@ -25,6 +25,9 @@ enum Presenter {
         }
     }
 
+    /// Puts one of Corral's own panels (the launch picker) in front, key.
+    static var panel: (NSWindow) -> Void = { $0.makeKeyAndOrderFront(nil) }
+
     /// Shows `popover` anchored to `rect` in `view`.
     static var popover: (NSPopover, NSRect, NSView, NSRectEdge) -> Void = { popover, rect, view, edge in
         popover.show(relativeTo: rect, of: view, preferredEdge: edge)

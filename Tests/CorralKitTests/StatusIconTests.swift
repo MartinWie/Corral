@@ -881,11 +881,11 @@ struct StatusIconPerformanceTests {
         }
         let snap = BenchRunner.Metric.percentile(snaps, 0.95)
         let transition = BenchRunner.Metric.percentile(transitions, 0.95)
-        print("PERF status icon snap p95 ms: \(String(format: "%.3f", snap)) (budget 0.25)")
-        print("PERF status icon transition p95 ms: \(String(format: "%.3f", transition)) (budget 0.5)")
+        print("PERF status icon snap p95 ms: \(String(format: "%.3f", snap)) (budget 0.05)")
+        print("PERF status icon transition p95 ms: \(String(format: "%.3f", transition)) (budget 0.1)")
         if Self.enforce {
-            #expect(snap < 0.25)
-            #expect(transition < 0.5)
+            #expect(snap < 0.05)
+            #expect(transition < 0.1)
         }
     }
 }

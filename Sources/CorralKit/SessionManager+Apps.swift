@@ -7,6 +7,17 @@ extension SessionManager {
 
     func application(_ id: String) -> TerminalApp? { applications.first { $0.id == id } }
 
+    /// What menus, the runner and Settings list: the user's own always, a shipped one once installed
+    /// (an agent also when a server may run it).
+    var shownApplications: [TerminalApp] {
+        applications.filter { app in
+            // An edited one is the user's own.
+            guard TerminalApp.defaults.contains(where: { $0.id == app.id && $0.command == app.command }) else { return true }
+            if let agent = app.agent { return offeredAgents.contains(agent) }
+            return installedCommands.contains(app.command)
+        }
+    }
+
     /// Starts `app` as a new session (in `folder`, else where new sessions go). Returns its id.
     @discardableResult
     func launch(_ app: TerminalApp, folder: UUID?? = nil) -> UUID {
@@ -44,6 +55,7 @@ extension SessionManager {
     func removeApplication(_ id: String) {
         guard let app = application(id) else { return }
         setApplications(applications.filter { $0.id != id })
+        if let p = app.program, !applications.contains(where: { $0.program == p }) { setResumes(p, false) }
         removeIconFile(app.icon)
     }
 
@@ -97,6 +109,12 @@ extension SessionManager {
             guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { return nil }
         }
         return c
+    }
+
+    /// An application's "Start again after a restart": its program in `resumePrograms`.
+    func setResumes(_ program: String, _ on: Bool) {
+        let list = workspace.settings.resumePrograms
+        setResumePrograms(on ? list + [program] : list.filter { $0 != program })
     }
 
     func setResumePrograms(_ names: [String]) {

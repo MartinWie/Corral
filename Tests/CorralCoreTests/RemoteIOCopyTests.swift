@@ -36,8 +36,8 @@ struct RemoteIOCopyTests {
     private final class BundleMarker {}
     private static let cli = Bundle(for: BundleMarker.self).bundleURL.deletingLastPathComponent().appendingPathComponent("Corral")
 
-    @MainActor @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: cli.path)), arguments: [false, true])
-    func interruptClosesChannelWithoutPublishing(upload: Bool) async throws {
+    @MainActor @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: cli.path)), arguments: [(false, SIGINT), (true, SIGINT), (false, SIGHUP), (false, SIGTERM)])
+    func interruptClosesChannelWithoutPublishing(upload: Bool, signal: Int32) async throws {
         let fm = FileManager.default, root = try Self.scratch()
         defer { try? fm.removeItem(at: root) }
         let dir = root.appendingPathComponent("dir"), moved = root.appendingPathComponent("moved")
@@ -55,7 +55,7 @@ struct RemoteIOCopyTests {
             if op == "read" && ops.count == 2 { conn.reply(["ok": true, "data": "YQ=="]); return }
             if op == "read" || op == "write" {
                 do { try fm.moveItem(at: dir, to: moved) } catch { Issue.record(error) }
-                if process.isRunning { kill(process.processIdentifier, SIGINT) }
+                if process.isRunning { kill(process.processIdentifier, signal) }
             }
             conn.reply(["ok": true, "data": ""])
         }
@@ -85,8 +85,8 @@ struct RemoteIOCopyTests {
         let start = ProcessInfo.processInfo.systemUptime
         #expect(CorralCLI.run(["cp", "Box:source", dest.path], io: io) == 0)
         let rate = 32 / (ProcessInfo.processInfo.systemUptime - start)
-        print("RemoteIO mock download: \(Int(rate)) MiB/s")
-        if ProcessInfo.processInfo.environment["CORRAL_PERF"] == "1" { #expect(rate > 20) }
+        print("PERF RemoteIO mock download MiB/s: \(Int(rate)) (budget >300)")
+        if ProcessInfo.processInfo.environment["CORRAL_PERF"] == "1" { #expect(rate > 300) }
         var writes = 0
         io.request = { request, _ in
             if request["op"] as? String == "write" {
@@ -99,7 +99,7 @@ struct RemoteIOCopyTests {
         #expect(CorralCLI.run(["cp", dest.path, "Box:back"], io: io) == 0)
         #expect(writes == chunks)
         let uploadRate = 32 / (ProcessInfo.processInfo.systemUptime - uploadStart)
-        print("RemoteIO mock upload: \(Int(uploadRate)) MiB/s")
-        if ProcessInfo.processInfo.environment["CORRAL_PERF"] == "1" { #expect(uploadRate > 20) }
+        print("PERF RemoteIO mock upload MiB/s: \(Int(uploadRate)) (budget >300)")
+        if ProcessInfo.processInfo.environment["CORRAL_PERF"] == "1" { #expect(uploadRate > 300) }
     }
 }

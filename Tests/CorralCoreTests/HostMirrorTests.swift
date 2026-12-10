@@ -47,6 +47,8 @@ struct HostMirrorTests {
     }
 
     /// A rewrite there is a new file here (the index starts it over); what a host can't make this Mac do.
+    let limit: Int64 = 4 << 30
+
     @Test func boundsWhatAHostCanAsk() throws {
         let dir = try tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -61,9 +63,9 @@ struct HostMirrorTests {
 
         // Too large, past the total, names only differing in case (one copy here), empty ones noted once.
         needs = m.plan(claude: nil, pi: nil, files: [entry("claude", "-r/big.jsonl", HostMirror.maxFile + 1),
-                                                      entry("claude", "-r/huge.jsonl", HostMirror.maxTotal),
+                                                      entry("claude", "-r/huge.jsonl", limit),
                                                       entry("pi", "d/X.jsonl", 3), entry("pi", "d/x.jsonl", 3),
-                                                      entry("pi", "d/empty.jsonl", 0)])
+                                                      entry("pi", "d/empty.jsonl", 0)], limit: limit)
         #expect(needs.map(\.path) == ["d/X.jsonl"])
         #expect(m.plan(claude: nil, pi: nil, files: [entry("pi", "d/empty.jsonl", 0)]).isEmpty)
 
@@ -117,9 +119,22 @@ struct HostMirrorTests {
             }
         }
         try index.open()
+        index.queue.sync {}
         #expect(await list(host, after: rows.map(\.indexed).max())?.isEmpty == true)
         let one = await withCheckedContinuation { done in index.lookup(key: keys[0]) { done.resume(returning: $0) } }
         #expect(one?.origin == host && one?.title == "Release checklist")
+        // Written again under the old key (an older build): the duplicate goes, the scoped row stays.
+        try index.queue.sync {
+            let db = try #require(index.db)
+            try db.prepare("INSERT INTO sessions(key, agent, session_id, host) VALUES ('claude:c1', 'claude', 'c1', ?)").bind(host.uuidString).run()
+        }
+        try index.open()
+        index.queue.sync {}
+        try index.queue.sync {
+            var left: [String] = []
+            try index.db?.prepare("SELECT key FROM sessions WHERE session_id = 'c1'").rows { left.append($0.string(0) ?? "") }
+            #expect(left == [keys[0]])
+        }
         // Handover reads the copy here.
         let handover = try index.readQueue.sync { try index.handoverSync(for: hits[1], roots: .standard) }
         #expect(handover.source?.contains("/hosts/\(host.uuidString)/pi/\(relative)") == true, "\(handover.source ?? "")")
@@ -176,6 +191,37 @@ struct HostMirrorTests {
             try index.queue.sync { try index.db?.prepare("DELETE FROM sources WHERE session_key = ?").bind(key).run() }
             #expect(try index.handoverSync(for: hit, roots: .standard).source == nil)
         }
+    }
+
+    /// Old PI folders' copies fill the budget: the limit shows, and deleting them (the user's choice) frees it.
+    @Test func copyLimitAndOldCopies() async throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let host = UUID(), folder = dir.appendingPathComponent("hosts/\(host.uuidString)")
+        let old = folder.appendingPathComponent("pi/old.jsonl")
+        try FileManager.default.createDirectory(at: old.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data((#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"oldcopyword"}]}}"# + "\n").utf8).write(to: old)
+        try Data("{\"pi\":\"/one\",\"files\":{\"pi/old.jsonl\":{\"inode\":7,\"size\":\(limit)}}}".utf8)
+            .write(to: folder.appendingPathComponent("state.json"))
+        let index = SearchIndex(path: dir.appendingPathComponent("index.sqlite").path)
+        try index.open()
+        var mirror = HostMirror(dir: folder)
+        await withCheckedContinuation { done in
+            index.refreshMirror(claude: mirror.claudeRoot, pi: mirror.piRoot, piRemote: "/one", host: host) { done.resume() }
+        }
+        #expect(try index.readQueue.sync { try index.searchSync("oldcopyword") }.count == 1)
+        #expect(mirror.plan(claude: nil, pi: "/two", files: [entry("pi", "new.jsonl", 10, inode: 8)], limit: limit).isEmpty)
+        #expect(mirror.usage == HostMirror.Usage(full: true, old: limit))
+        mirror.save()
+        mirror = HostMirror(dir: folder)
+        #expect(mirror.usage.full)
+        let folders = mirror.deleteOldCopies()
+        #expect(Set(folders.map(\.lastPathComponent)) == ["pi"], "\(folders)")
+        #expect(!FileManager.default.fileExists(atPath: old.path))
+        #expect(mirror.usage == HostMirror.Usage(full: false, old: 0))
+        #expect(mirror.plan(claude: nil, pi: "/two", files: [entry("pi", "new.jsonl", 10, inode: 8)], limit: limit).count == 1)
+        await withCheckedContinuation { done in index.forgetSources(under: folders) { done.resume() } }
+        #expect(try index.readQueue.sync { try index.searchSync("oldcopyword") }.isEmpty)
     }
 
     @Test func foundOnesJoinClosedByDate() throws {

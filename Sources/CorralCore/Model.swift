@@ -201,22 +201,16 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     }
 
     /// The search index's key for the agent conversation (Claude, OpenCode: session id; PI: session file).
-    /// Comparable without filesystem I/O while filtering or discovering local Pi transcripts.
     public static func transcriptKey(agent: AgentKind, id: String, host: UUID?) -> String {
-        let path = host == nil && agent == .pi && id.hasPrefix("/private/var/") ? String(id.dropFirst(8)) : id
-        return scopedKey("\(agent.rawValue):\(path)", host: host)
+        scopedKey("\(agent.rawValue):\(id)", host: host)
     }
 
     static func scopedKey(_ key: String, host: UUID?) -> String {
         host.map { "host:\($0.uuidString):\(key)" } ?? key
     }
 
-    public var matchingTranscriptKey: String? {
-        agentSessionId.map { Self.transcriptKey(agent: agent, id: $0, host: host) }
-    }
-
     public var searchKey: String? {
-        agentSessionId.map { Self.scopedKey("\(agent.rawValue):\($0)", host: host) }
+        agentSessionId.map { Self.transcriptKey(agent: agent, id: $0, host: host) }
     }
 
     /// A name someone picked: the user's in Corral, else the one given inside the agent.

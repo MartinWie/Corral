@@ -49,6 +49,7 @@ protocol SidebarDelegate: AnyObject {
     func sidebarShowClosed(_ id: UUID)
     func sidebarShowBackground(_ agent: BackgroundAgent)
     func sidebarFocusTerminal()
+    func sidebarNewSession(_ agent: AgentKind, folder: UUID)
 }
 
 /// Session list: folders and sessions (drag and drop), background agents, recently closed.
@@ -223,8 +224,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             case .appearance: break
             }
         }
+        refreshAppIcons()  // first: no rows yet, so reload draws them once
         reload()
-        refreshAppIcons()
         updateBanner(animated: false)
         // Re-renders relative times only; no data polling.
         clockTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
@@ -1252,8 +1253,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         return true
     }
 
-    /// Let AppKit finish tracking the click before handing off keyboard focus. Otherwise the outline
-    /// can reclaim it after the selection callback, leaving Return and the arrow keys in the sidebar.
+    /// Headers fold; a click on the shown session hands keyboard focus back to its terminal.
     @objc func rowClicked() { handleClick(row: outline.clickedRow) }
 
     func handleClick(row: Int) {
@@ -1261,6 +1261,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         switch n.kind {
         case .backgroundHeader, .closedHeader, .device, .closedDevice: toggle(n, animated: true)
         case .session(let id) where id == manager.workspace.selected:
+            // After AppKit finishes tracking the click: else the outline takes focus back after the
+            // selection callback, leaving Return and the arrow keys in the sidebar.
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.revealing, self.manager.workspace.selected == id,
                       let terminal = self.manager.focusedTerminal(id)?.view, let window = self.outline.window,
@@ -1843,7 +1845,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
 
     @objc func newClaudeInFolder(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID else { return }
-        manager.newSession(agent: .claude, folder: .some(id))
+        if let delegate { delegate.sidebarNewSession(.claude, folder: id) } else { manager.newSession(agent: .claude, folder: .some(id)) }
     }
 
     @objc func setFolderDirectory(_ sender: NSMenuItem) {

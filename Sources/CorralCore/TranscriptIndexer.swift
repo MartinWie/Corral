@@ -144,7 +144,7 @@ enum TranscriptIndexer {
             for file in files where file.pathExtension == "jsonl" && (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
                 let relative = dir == root ? file.lastPathComponent : dir.lastPathComponent + "/" + file.lastPathComponent
                 let path = remoteRoot.map { URL(fileURLWithPath: $0).appendingPathComponent(relative).path } ?? file.path
-                try indexJSONL(db: db, file: file, agent: .pi, sessionId: path, chunkSize: chunkSize, host: host)
+                try autoreleasepool { try indexJSONL(db: db, file: file, agent: .pi, sessionId: path, chunkSize: chunkSize, host: host) }
             }
         }
     }
@@ -184,7 +184,9 @@ enum TranscriptIndexer {
                 }
                 guard !text.isEmpty else { continue }
                 if role == "user", state.firstPrompt == nil { state.firstPrompt = firstLine(text) }
-                try SearchIndex.insertDoc(db: db, key: key, role: role == "toolResult" ? "terminal" : role, ts: ts, text: text)
+                // Tool output is mostly file dumps: its start is enough to find a session by.
+                try SearchIndex.insertDoc(db: db, key: key, role: role == "toolResult" ? "terminal" : role, ts: ts,
+                                          text: role == "toolResult" ? String(text.prefix(2000)) : text)
             default:
                 continue
             }

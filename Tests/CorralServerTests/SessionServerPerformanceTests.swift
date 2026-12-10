@@ -90,7 +90,7 @@ struct SessionServerPerformanceTests {
             _ = try spawn(c)
             spawns.append(Date().timeIntervalSince(t0) * 1000)
         }
-        budget("server spawn p95 ms (shell on a PTY)", p(spawns, 0.95), below: 20)
+        budget("server spawn p95 ms (shell on a PTY)", p(spawns, 0.95), below: 15)
         // Keystroke → PTY echo → back to the attached client: the path every typed key takes.
         let cat = try spawn(c, "/bin/cat", [])
         _ = c.waitReply(c.request(["t": "attach", "session": cat.uuidString]))
@@ -102,8 +102,8 @@ struct SessionServerPerformanceTests {
             #expect(c.until(timeout: 2) { _ in c.output(cat).contains(marker) })
             trips.append(Date().timeIntervalSince(t0) * 1000)
         }
-        budget("server keystroke round trip p50 ms", p(trips, 0.5), below: 2)
-        budget("server keystroke round trip p95 ms", p(trips, 0.95), below: 5)
+        budget("server keystroke round trip p50 ms", p(trips, 0.5), below: 1.5)
+        budget("server keystroke round trip p95 ms", p(trips, 0.95), below: 2)
     }
 
     /// Keys typed in one session while another on the same client prints as fast as it can: a host's
@@ -129,7 +129,7 @@ struct SessionServerPerformanceTests {
             trips.append(Date().timeIntervalSince(t0) * 1000)
         }
         for flood in flooding { c.send(ServerWire.input(session: flood, bytes: Data([3]))) }
-        budget("server echo under load p50 ms (\(floods) other session(s) flooding the same client)", p(trips, 0.5), below: 20)
+        budget("server echo under load p50 ms (\(floods) other session(s) flooding the same client)", p(trips, 0.5), below: 6)
         budget("server echo under load p95 ms (\(floods) flooding)", p(trips, 0.95), below: 60)
     }
 
@@ -149,8 +149,8 @@ struct SessionServerPerformanceTests {
         // The same output read straight off a PTY: what this Mac's terminals manage at all.
         let raw = rawPTYThroughput()
         print("PERF raw PTY throughput MB/s (same 20 MB, no server): \(String(format: "%.1f", raw))")
-        budget("server output throughput MB/s (20 MB, parsed + streamed)", server, above: 10)
-        budget("server throughput vs raw PTY %", 100 * server / max(raw, 0.001), above: 60)
+        budget("server output throughput MB/s (20 MB, parsed + streamed)", server, above: 12)
+        budget("server throughput vs raw PTY %", 100 * server / max(raw, 0.001), above: 65)
     }
 
     /// `head | tr` on a PTY of our own, drained as fast as possible.
@@ -195,8 +195,8 @@ struct SessionServerPerformanceTests {
             times.append(Date().timeIntervalSince(t0) * 1000)
             size = other.frames.filter { $0.kind == .output }.map(\.payload.count).reduce(0, +)
         }
-        budget("server attach to first frame p50 ms (10k-line scrollback)", p(times, 0.5), below: 50)
-        budget("server snapshot MB (10k lines)", Double(size) / 1_048_576, below: 2)
+        budget("server attach to first frame p50 ms (10k-line scrollback)", p(times, 0.5), below: 6)
+        budget("server snapshot MB (10k lines)", Double(size) / 1_048_576, below: 0.15)
         let small = try spawn(c)
         var quick: [Double] = []
         for _ in 0..<10 {
@@ -206,7 +206,7 @@ struct SessionServerPerformanceTests {
             #expect(other.until(timeout: 5) { $0.contains { $0.kind == .output } })
             quick.append(Date().timeIntervalSince(t0) * 1000)
         }
-        budget("server attach to first frame p95 ms (one screen)", p(quick, 0.95), below: 5)
+        budget("server attach to first frame p95 ms (one screen)", p(quick, 0.95), below: 1)
     }
 
     /// Twenty idle sessions: what each costs to keep, and that nothing runs while they sit there.
@@ -221,13 +221,13 @@ struct SessionServerPerformanceTests {
         for _ in 0..<20 { ids.append(try spawn(c)) }
         for id in ids { c.send(ServerWire.input(session: id, bytes: Data("echo ready\n".utf8))) }
         usleep(800_000)
-        budget("server memory per idle session MB", (Self.footprintMB() - before) / 20, below: 6)
+        budget("server memory per idle session MB", (Self.footprintMB() - before) / 20, below: 0.5)
         _ = c.waitReply(c.request(["t": "attach", "session": ids[0].uuidString]))
         usleep(300_000)
         let cpu0 = Self.cpuSeconds(), t0 = Date()
         usleep(3_000_000)
         budget("server idle CPU % (20 sessions, one attached, incl. test process)",
-               100 * (Self.cpuSeconds() - cpu0) / Date().timeIntervalSince(t0), below: 1)
+               100 * (Self.cpuSeconds() - cpu0) / Date().timeIntervalSince(t0), below: 0.2)
     }
 }
 

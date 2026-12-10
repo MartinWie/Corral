@@ -37,6 +37,15 @@ public struct TerminalApp: Codable, Equatable, Identifiable, Sendable {
     ]
 
     public static let maxApps = 64
+
+    /// The program its command runs, as a resume report names it (`AppSettings.resumePrograms`). Nil for
+    /// agents and for a path, which resume never trusts.
+    public static func program(of command: String) -> String? {
+        guard let first = command.split(whereSeparator: \.isWhitespace).first.map(String.init), !first.contains("/") else { return nil }
+        return first
+    }
+
+    public var program: String? { agent == nil ? Self.program(of: command) : nil }
 }
 
 extension [TerminalApp] {

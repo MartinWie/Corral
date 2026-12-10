@@ -11,11 +11,9 @@ final class ApplicationsPane: NSObject {
     let addButton = QuietButton(title: "Add Application", kind: .prominent)
     let restoreButton = QuietButton(title: "Restore Defaults")
     let iconsSwitch = NSSwitch()
-    /// Settings › resumePrograms, comma separated.
-    let resumeField = NSTextField()
     /// The Add or Edit form while it shows.
     private(set) var form: AppForm?
-    private var shown: [TerminalApp]?
+    private var shown: ([TerminalApp], [String])?
 
     init(manager: SessionManager) {
         self.manager = manager
@@ -38,39 +36,47 @@ final class ApplicationsPane: NSObject {
         buttons.orientation = .horizontal
         buttons.spacing = 8
         page.addSection(nil, SettingsList([SettingsRow(title: "Something else that runs in a terminal", accessory: buttons)]))
-
-        resumeField.controlSize = .small
-        resumeField.font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .small))
-        resumeField.placeholderString = "nvim, vim"
-        resumeField.target = self
-        resumeField.action = #selector(resumeChanged(_:))
-        resumeField.setAccessibilityLabel("Programs that may start again")
-        resumeField.widthAnchor.constraint(equalToConstant: 200).isActive = true
-        page.addSection("After a restart", SettingsList([SettingsRow(
-            title: "Programs that may start again", caption: Self.resumeCaption, accessory: resumeField)]))
         refresh()
     }
 
-    static let resumeCaption = "When a shell session's process is gone, these come back as they last reported (OSC 7577)."
-
     @objc func iconsChanged(_ sender: NSSwitch) { manager.setAppIcons(sender.state == .on) }
-
-    @objc func resumeChanged(_ sender: NSTextField) {
-        manager.setResumePrograms(sender.stringValue.split(separator: ",").map(String.init))
-        resumeField.stringValue = manager.workspace.settings.resumePrograms.joined(separator: ", ")
-    }
 
     func refresh() {
         let icons: NSControl.StateValue = manager.workspace.settings.appIcons ? .on : .off
         if iconsSwitch.state != icons { iconsSwitch.state = icons }
-        if resumeField.currentEditor() == nil {
-            resumeField.stringValue = manager.workspace.settings.resumePrograms.joined(separator: ", ")
-        }
-        let apps = manager.applications
-        restoreButton.isHidden = TerminalApp.defaults.allSatisfy { d in apps.contains { $0.id == d.id } }
-        guard apps != shown else { return }
-        shown = apps
-        list.setRows(apps.isEmpty ? [emptyRow] : apps.map(row))
+        restoreButton.isHidden = TerminalApp.defaults.allSatisfy { d in manager.applications.contains { $0.id == d.id } }
+        let apps = manager.shownApplications, others = otherResumes
+        if let shown, shown.0 == apps, shown.1 == others { return }
+        shown = (apps, others)
+        let rows = apps.map(row) + others.enumerated().map { resumeRow($1, index: $0) }
+        list.setRows(rows.isEmpty ? [emptyRow] : rows)
+    }
+
+    /// Programs that start again after a restart without an application of their own (typed in before
+    /// applications had the checkbox).
+    var otherResumes: [String] {
+        let programs = Set(manager.shownApplications.compactMap(\.program))
+        return manager.workspace.settings.resumePrograms.filter { !programs.contains($0) }
+    }
+
+    private func resumeRow(_ program: String, index: Int) -> SettingsRow {
+        let remove = GhostButton(symbol: "minus.circle", size: 12, frame: NSRect(x: 0, y: 0, width: 20, height: 20),
+                                 target: self, action: #selector(removeResumeClicked(_:)))
+        remove.surface = .card
+        remove.tag = index
+        remove.toolTip = "Remove"
+        remove.setAccessibilityLabel("Stop starting \(program) again")
+        let icon = NSImageView(image: AppIcons.image("symbol:arrow.clockwise", size: 20) ?? NSImage())
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([icon.widthAnchor.constraint(equalToConstant: 20), icon.heightAnchor.constraint(equalToConstant: 20)])
+        return SettingsRow(title: program, caption: "Starts again after a restart", leading: icon, accessory: remove)
+    }
+
+    @objc func removeResumeClicked(_ sender: NSButton) {
+        let others = otherResumes
+        guard others.indices.contains(sender.tag) else { return }
+        manager.setResumes(others[sender.tag], false)
+        refresh()
     }
 
     private func row(_ app: TerminalApp) -> SettingsRow {
@@ -133,6 +139,10 @@ final class ApplicationsPane: NSObject {
             let result = f.result
             if r == .alertFirstButtonReturn, let result {
                 self.manager.saveApplication(result)
+                if let old = app.program, old != result.program, !self.manager.applications.contains(where: { $0.program == old }) {
+                    self.manager.setResumes(old, false)
+                }
+                if let program = result.program { self.manager.setResumes(program, f.restarts.state == .on) }
             }
             // A picked image the app didn't keep.
             for icon in f.imported where icon != result?.icon || r != .alertFirstButtonReturn { self.manager.removeIconFile(icon) }
@@ -150,6 +160,8 @@ final class AppForm: NSObject, NSTextFieldDelegate {
     /// An emoji, a letter or two, or an SF Symbol's name.
     let iconText = NSTextField()
     let preview = NSImageView()
+    /// Its program comes back in a restored session (`AppSettings.resumePrograms`); not for agents.
+    let restarts = NSButton(checkboxWithTitle: "Start again after a restart", target: nil, action: nil)
     private(set) var view: NSView!
     private(set) var icon: String
     /// Images copied in while the form showed.
@@ -191,6 +203,8 @@ final class AppForm: NSObject, NSTextFieldDelegate {
         for (field, label) in [(name, "Name"), (command, "Command"), (directory, "Default working directory"),
                                (iconText, "Emoji or SF Symbol")] { field.setAccessibilityLabel(label) }
         iconMenu.setAccessibilityLabel("Icon")
+        restarts.state = app.program.map(manager.workspace.settings.resumePrograms.contains) == true ? .on : .off
+        restarts.toolTip = "When its session's process is gone after a restart, it starts again where it was."
         let iconRow = NSStackView(views: [iconMenu, preview])
         iconRow.spacing = 8
         let grid = NSGridView(views: [
@@ -199,14 +213,17 @@ final class AppForm: NSObject, NSTextFieldDelegate {
             [NSTextField(labelWithString: "Default path:"), directory],
             [NSTextField(labelWithString: "Icon:"), iconRow],
             [NSTextField(labelWithString: ""), iconText],
-        ])
+        ] + (app.agent == nil ? [[NSTextField(labelWithString: ""), restarts]] : []))
         grid.column(at: 0).xPlacement = .trailing
         grid.rowAlignment = .firstBaseline
         grid.rowSpacing = 8
         grid.columnSpacing = 8
         for f in [name, command, directory, iconText] { f.widthAnchor.constraint(equalToConstant: 260).isActive = true }
-        grid.frame = NSRect(x: 0, y: 0, width: 360, height: grid.fittingSize.height)
-        view = grid
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: grid.fittingSize.height + 12))
+        grid.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(grid)
+        NSLayoutConstraint.activate([grid.topAnchor.constraint(equalTo: box.topAnchor), grid.leadingAnchor.constraint(equalTo: box.leadingAnchor)])
+        view = box
         showIcon()
     }
 

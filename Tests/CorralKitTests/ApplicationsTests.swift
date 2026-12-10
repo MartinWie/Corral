@@ -123,6 +123,26 @@ struct ApplicationsTests {
         #expect(store.overrides[id] == nil && store.action(id) == nil)
     }
 
+    /// A shortcut given to Start Claude Code (before agents lost their Start items) moves to New Claude Session.
+    @Test func agentStartShortcutsMoveToNewSession() {
+        let suite = scratchSuite("corral-apps-agents")
+        defer { removeSuite(suite) }
+        let defaults = UserDefaults(suiteName: suite)!
+        let combo = KeyCombo(key: "k", mods: [.command, .option])
+        defaults.set([ShortcutStore.appPrefix + "1": combo.encoded], forKey: ShortcutStore.defaultsKey)
+        let store = ShortcutStore(defaults: defaults)
+        let bar = NSMenu(), top = NSMenuItem(title: "Session", action: nil, keyEquivalent: ""), session = NSMenu(title: "Session")
+        top.submenu = session
+        bar.addItem(top)
+        let claude = NSMenuItem(title: "New Claude Session", action: #selector(MainWindowController.newClaude(_:)), keyEquivalent: "c")
+        claude.keyEquivalentModifierMask = [.command, .control]
+        session.addItem(claude)
+        store.register(bar)
+        store.refreshApps()
+        #expect(store.overrides[ShortcutStore.appPrefix + "1"] == nil)
+        #expect(claude.keyEquivalent == "k" && claude.keyEquivalentModifierMask == [.command, .option])
+    }
+
     @Test(.ownsGlobals) func settingsPageAddsEditsAndRemoves() throws {
         let f = Fixture()
         defer { f.cleanup() }
@@ -215,6 +235,89 @@ struct ApplicationsTests {
         }
         report(nil, shell)
         #expect(m.workspace.sessions[shell]?.resume == nil)
+    }
+
+    /// Shipped applications show once installed; the user's always. Agents get no Start item: New <Agent> Session is theirs.
+    @Test(.ownsGlobals) func uninstalledShippedAppsHide() throws {
+        var found: Set<String> = ["nvim"]
+        let f = Fixture {
+            $0.agentInstalled = { agent, _ in agent != .pi }
+            $0.commandInstalled = { found.contains($0) }
+        }
+        defer { f.cleanup() }
+        let m: SessionManager = f.manager
+        m.refreshInstalledAgents()
+        #expect(m.shownApplications.map(\.id) == ["claude", "opencode", "nvim"])
+        m.saveApplication(TerminalApp(id: "own", name: "Lazygit", command: "lazygit", icon: "symbol:terminal", tag: 7))
+        found.insert("vim")
+        m.refreshInstalledAgents()
+        #expect(m.shownApplications.map(\.id) == ["claude", "opencode", "vim", "nvim", "own"])
+        #expect(AppDelegate.sessionMenuApps(m).map(\.id) == ["vim", "nvim", "own"])
+        let pane = ApplicationsPane(manager: m)
+        #expect(pane.list.rows.count == 5)
+
+        // The Applications button shows an agent's New Session shortcut.
+        let bar = NSMenu(), top = NSMenuItem(title: "Session", action: nil, keyEquivalent: ""), session = NSMenu(title: "Session")
+        top.submenu = session
+        bar.addItem(top)
+        let newClaude = NSMenuItem(title: "New Claude Session", action: #selector(MainWindowController.newClaude(_:)), keyEquivalent: "c")
+        session.addItem(newClaude)
+        #expect(MainWindowController.appItem(in: bar, app: try #require(m.application("claude"))) === newClaude)
+        #expect(MainWindowController.appItem(in: bar, app: try #require(m.application("vim"))) == nil)
+
+        // Start again after a restart: the program joins resumePrograms, unticked it leaves.
+        Presenter.alert = { _, _, done in
+            pane.form?.restarts.state = .off
+            done(.alertFirstButtonReturn)
+        }
+        let edit = NSButton()
+        edit.tag = 4
+        pane.editClicked(edit)
+        #expect(m.workspace.settings.resumePrograms == ["nvim"])
+        Presenter.alert = { _, _, done in
+            #expect(pane.form?.restarts.state == .off)
+            pane.form?.restarts.state = .on
+            done(.alertFirstButtonReturn)
+        }
+        edit.tag = 7
+        pane.editClicked(edit)
+        #expect(m.workspace.settings.resumePrograms == ["nvim", "lazygit"])
+        // A changed command takes the old program out; removing the app takes its program out.
+        Presenter.alert = { _, _, done in
+            pane.form?.command.stringValue = "lazygit2"
+            done(.alertFirstButtonReturn)
+        }
+        pane.editClicked(edit)
+        #expect(m.workspace.settings.resumePrograms == ["nvim", "lazygit2"])
+        m.removeApplication("own")
+        #expect(m.workspace.settings.resumePrograms == ["nvim"])
+        // An edited shipped app is the user's: shown whatever is installed.
+        var pi = try #require(m.application("pi"))
+        pi.command = "pi --verbose"
+        m.saveApplication(pi)
+        var grok = try #require(m.application("grok"))
+        grok.command = "grok --fast"
+        m.saveApplication(grok)
+        #expect(m.shownApplications.contains { $0.id == "grok" } && m.shownApplications.contains { $0.id == "pi" })
+        // Hidden ones are disabled in the menu (they stay in it, keeping their shortcuts).
+        let w = MainWindowController(manager: m)
+        let hidden = NSMenuItem(title: "Start Vim", action: ShortcutStore.appAction, keyEquivalent: "")
+        hidden.tag = 4
+        #expect(w.validateMenuItem(hidden))
+        found.remove("vim")
+        m.refreshInstalledAgents()
+        #expect(!w.validateMenuItem(hidden))
+        // One typed in before the checkbox (no application of its own) shows, and can go.
+        pane.refresh()
+        let before = pane.list.rows.count
+        m.setResumePrograms(["nvim", "htop"])
+        pane.refresh()
+        #expect(pane.otherResumes == ["htop"] && pane.list.rows.count == before + 1)
+        let gone = NSButton()
+        gone.tag = 0
+        pane.removeResumeClicked(gone)
+        #expect(m.workspace.settings.resumePrograms == ["nvim"] && pane.list.rows.count == before)
+        #expect(TerminalApp.program(of: "/usr/bin/vim x") == nil && TerminalApp.program(of: " htop -d 5") == "htop")
     }
 
     /// Run… (⌘R): agents, applications, other open sessions and enabled menu commands, best matches first.

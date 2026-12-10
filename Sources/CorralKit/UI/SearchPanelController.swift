@@ -513,7 +513,7 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
     private func agentPlaces() -> [String: SessionRecord] {
         var out: [String: SessionRecord] = [:]
         for r in manager.workspace.sessions.values {
-            guard let key = r.matchingTranscriptKey else { continue }
+            guard let key = r.searchKey else { continue }
             if let old = out[key], (old.closedAt == nil ? 1 : 0, old.lastActiveAt) >= (r.closedAt == nil ? 1 : 0, r.lastActiveAt) { continue }
             out[key] = r
         }

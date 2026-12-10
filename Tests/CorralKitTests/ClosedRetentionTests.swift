@@ -3,8 +3,8 @@ import AppKit
 @testable import CorralKit
 import Testing
 
-/// Settings › General › Closed sessions to keep: all by default; otherwise the newest N or those of
-/// the last N days, forgotten like "Remove from List" (record and last screen, never transcripts).
+/// Settings › Sessions › Closed sessions: all by default; otherwise at most N and/or the last N days,
+/// forgotten like "Remove from List" (record and last screen, never transcripts).
 @MainActor
 struct ClosedRetentionTests {
     /// Four closed OpenCode sessions (kept at launch, their last screen searchable), the newest first;
@@ -72,33 +72,67 @@ struct ClosedRetentionTests {
         let (closed, _) = closedSessions(f)
         let w = SettingsWindowController(manager: f.manager)
         w.refresh()
-        let popup = w.keepClosedPopup
-        #expect(popup.titleOfSelectedItem == "All")
-        #expect(popup.itemTitles == ["All", "The last 100", "The last 250", "The last 1000", "From the last 7 days",
-                                     "From the last 30 days", "From the last 90 days", "From the last 365 days"])
+        let days = w.keepForPopup, count = w.keepAtMostPopup
+        #expect(days.titleOfSelectedItem == "Forever" && count.titleOfSelectedItem == "No limit")
+        #expect(days.itemTitles == ["Forever", "7 days", "30 days", "90 days", "1 year", "", "Custom…"])
+        #expect(count.itemTitles == ["No limit", "100", "250", "1000", "", "Custom…"])
 
         // Nothing to forget: no question.
         var asked: [String] = []
         var answer = NSApplication.ModalResponse.alertSecondButtonReturn
         Presenter.alert = { alert, _, done in asked.append(alert.messageText); done(answer) }
-        popup.selectItem(withTitle: "The last 100")
-        w.keepClosedChanged(popup)
+        count.selectItem(withTitle: "100")
+        w.keepClosedChanged(count)
         #expect(asked.isEmpty && f.manager.workspace.settings.keepClosed == .last(100))
 
-        // Some would go: asked; Cancel keeps them and the popup goes back.
-        f.manager.setKeepClosed(.all)
+        // A value set some other way is listed.
         f.manager.workspace.settings.keepClosed = .last(1)
         f.manager.emit(.settings)
-        #expect(popup.titleOfSelectedItem == "The last 1" && popup.numberOfItems == 9)
-        popup.selectItem(withTitle: "From the last 7 days")
+        #expect(count.titleOfSelectedItem == "1" && count.numberOfItems == 7)
+        f.manager.setKeepClosed(.all)
+        #expect(count.titleOfSelectedItem == "No limit" && count.numberOfItems == 6)
+
+        // Some would go: asked; Cancel keeps them and the popup goes back.
         f.manager.workspace.sessions[closed[3]]?.closedAt = Date().addingTimeInterval(-8 * 86_400)
-        w.keepClosedChanged(popup)
-        #expect(asked == ["Forget 1 closed session?"] && f.manager.workspace.settings.keepClosed == .last(1))
-        #expect(f.manager.workspace.sessions[closed[3]] != nil && popup.titleOfSelectedItem == "The last 1")
+        days.selectItem(withTitle: "7 days")
+        w.keepClosedChanged(days)
+        #expect(asked == ["Forget 1 closed session?"] && f.manager.workspace.settings.keepClosed == .all)
+        #expect(f.manager.workspace.sessions[closed[3]] != nil && days.titleOfSelectedItem == "Forever")
         answer = .alertFirstButtonReturn
-        popup.selectItem(withTitle: "From the last 7 days")
-        w.keepClosedChanged(popup)
+        days.selectItem(withTitle: "7 days")
+        w.keepClosedChanged(days)
         #expect(f.manager.workspace.settings.keepClosed == .days(7) && f.manager.workspace.sessions[closed[3]] == nil)
-        #expect(popup.titleOfSelectedItem == "From the last 7 days" && popup.numberOfItems == 8)
+        #expect(days.titleOfSelectedItem == "7 days")
+
+        // Both at once: whichever forgets first.
+        count.selectItem(withTitle: "100")
+        w.keepClosedChanged(count)
+        #expect(f.manager.workspace.settings.keepClosed == KeepClosed(count: 100, days: 7))
+
+        // Custom…: a typed number; Cancel or nonsense changes nothing.
+        func custom(_ popup: NSPopUpButton, _ text: String, _ response: NSApplication.ModalResponse = .alertFirstButtonReturn,
+                    _ changed: (NSPopUpButton) -> Void) {
+            Presenter.alert = { alert, _, done in
+                (alert.accessoryView as? NSTextField)?.stringValue = text
+                done(response)
+            }
+            popup.selectItem(withTitle: "Custom…")
+            changed(popup)
+        }
+        custom(days, "45") { w.keepClosedChanged($0) }
+        #expect(f.manager.workspace.settings.keepClosed == KeepClosed(count: 100, days: 45) && days.titleOfSelectedItem == "45 days")
+        custom(count, "abc") { w.keepClosedChanged($0) }
+        custom(count, "500", .alertSecondButtonReturn) { w.keepClosedChanged($0) }
+        #expect(f.manager.workspace.settings.keepClosed.count == 100 && count.titleOfSelectedItem == "100")
+        custom(w.copyLimitPopup, "7") { w.copyLimitChanged($0) }
+        #expect(f.manager.workspace.settings.mirrorLimitGB == 7 && w.copyLimitPopup.titleOfSelectedItem == "7 GB")
+        w.copyLimitPopup.selectItem(withTitle: "No limit")
+        w.copyLimitChanged(w.copyLimitPopup)
+
+        // Copies of server conversations: no limit by default.
+        #expect(w.copyLimitPopup.titleOfSelectedItem == "No limit")
+        w.copyLimitPopup.selectItem(withTitle: "10 GB")
+        w.copyLimitChanged(w.copyLimitPopup)
+        #expect(f.manager.workspace.settings.mirrorLimitGB == 10)
     }
 }

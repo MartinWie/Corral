@@ -64,6 +64,8 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
         let action = QuietButton(title: "", kind: .prominent)
         let retry = QuietButton(title: "Retry", target: nil, action: nil)
         let edit = QuietButton(title: "Edit", target: nil, action: nil)
+        /// Deletes copies of PI folders the host no longer uses, once its copy limit is reached.
+        let free = QuietButton(title: "Free Up Space…", target: nil, action: nil)
         let remove: GhostButton
         var kind: Action?
 
@@ -172,8 +174,12 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
             guard let r = rows[host.id] else { continue }
             let s = state(host.id), busy = installing.contains(host.id) || manager.hosts.installing.contains(host.id)
             let behind = manager.hosts.behind(host.id), restart = manager.hosts.awaitsRestart(host.id)
+            let usage = manager.mirrors.usage[host.id]
             r.row.caption = host.target + " · " + Self.status(s, installing: busy, sessions: counts[host.id] ?? 0)
                 + (busy ? "" : restart ? " · Updated: restart its server to switch over" : behind ? " · Update available" : "")
+                + (usage?.full == true ? " · Copy limit reached (Settings › Sessions): newer conversations aren't copied here" : "")
+            r.free.isHidden = usage?.full != true || (usage?.old ?? 0) == 0
+            r.free.setAccessibilityLabel("Free up space for \(host.name)")
             r.kind = busy ? nil : Self.action(s, host: host, behind: behind, awaitsRestart: restart)
             r.action.title = r.kind?.title ?? ""
             r.action.isHidden = r.kind == nil
@@ -199,7 +205,9 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
         small(r.action, #selector(actionClicked(_:)))
         small(r.retry, #selector(retryClicked(_:)))
         small(r.edit, #selector(editClicked(_:)))
-        for v in [r.action, r.retry, r.edit, remove] { accessory.addArrangedSubview(v) }
+        small(r.free, #selector(freeClicked(_:)))
+        r.free.isHidden = true
+        for v in [r.free, r.action, r.retry, r.edit, remove] { accessory.addArrangedSubview(v) }
         return r
     }
 
@@ -393,6 +401,21 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
     @objc func retryClicked(_ sender: NSButton) {
         guard let host = host(for: sender, { $0.retry }) else { return }
         manager.hosts.retry(host.id)
+    }
+
+    @objc func freeClicked(_ sender: NSButton) {
+        guard let host = host(for: sender, { $0.free }), let old = manager.mirrors.usage[host.id]?.old, old > 0 else { return }
+        let size = ByteCountFormatter.string(fromByteCount: old, countStyle: .file)
+        let a = NSAlert("Delete old copies from \(host.name)?",
+                        "\(size) of PI conversations copied from folders \(host.name) no longer uses. Search here stops finding them; "
+                        + "nothing changes on \(host.name).", buttons: ["Delete", "Cancel"])
+        Presenter.alert(a, page.window) { [weak self] r in
+            guard r == .alertFirstButtonReturn, let self else { return }
+            self.manager.mirrors.deleteOldCopies(host.id) { [weak self] in
+                self?.manager.mirrors.sync(host.id)
+                self?.refresh()
+            }
+        }
     }
 
     @objc func removeClicked(_ sender: NSButton) {
@@ -625,7 +648,8 @@ final class HostForm: NSObject {
             let s = grid.fittingSize
             size = NSSize(width: max(size.width, s.width), height: max(size.height, s.height))
         }
-        let box = NSView(frame: NSRect(origin: .zero, size: size))
+        // Room below the last row: the alert puts its buttons right under the accessory.
+        let box = NSView(frame: NSRect(origin: .zero, size: NSSize(width: size.width, height: size.height + 12)))
         grid.translatesAutoresizingMaskIntoConstraints = false
         box.addSubview(grid)
         NSLayoutConstraint.activate([grid.topAnchor.constraint(equalTo: box.topAnchor), grid.leadingAnchor.constraint(equalTo: box.leadingAnchor)])

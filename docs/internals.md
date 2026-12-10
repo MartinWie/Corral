@@ -209,7 +209,7 @@ when Corral isn't running it starts it with `open -g`.
 - Server conversations: Corral copies each saved server's Claude and PI conversations to this Mac in
   the background (only what was added since the last pass) and indexes them, so search finds them and
   Closed lists them with that server's sessions. Conversations Corral never opened, here or there, join
-  Closed too, under Settings › General › Closed sessions to keep. Once a server is removed its sessions
+  Closed too, under Settings › Sessions › Closed sessions. Once a server is removed its sessions
   open as "Continue here": a new session on this Mac told what the old one was about. Removing a server
   can also forget its sessions here and delete its conversations there (two checkboxes).
 - `corral` on a server: Corral's skill there links `~/.local/bin/corral` to the server binary, which

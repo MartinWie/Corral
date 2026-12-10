@@ -836,7 +836,7 @@ struct ServerWirePerformanceTests {
         }
         let mbps = Double(stream.count) / 1_048_576 / Date().timeIntervalSince(t0)
         #expect(frames == 1024)
-        print("PERF wire decode MB/s (32 MB in 64 KB reads): \(String(format: "%.0f", mbps)) (budget >300)")
-        if ProcessInfo.processInfo.environment["CORRAL_PERF"] != nil { #expect(mbps > 300) }
+        print("PERF wire decode MB/s (32 MB in 64 KB reads): \(String(format: "%.0f", mbps)) (budget >1500)")
+        if ProcessInfo.processInfo.environment["CORRAL_PERF"] != nil { #expect(mbps > 1500) }
     }
 }

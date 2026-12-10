@@ -252,8 +252,8 @@ struct SessionNameTests {
         // The first index refresh beat the session-start hook to the app.
         await refresh()
         m.apply(.hook(HookEvent(agent: .pi, event: "session_start", sessionId: pi.path)), to: id)
-        #expect(m.workspace.sessions[id]?.searchKey == "pi:\(pi.path)")
-        // On macOS, the hook's /var path can differ from the index's /private/var path.
+        // The hook's /var path is kept as the index has it (/private/var).
+        #expect(m.workspace.sessions[id]?.searchKey == "pi:\(PiPaths.canonical(pi.path))")
         await waitUntil { m.workspace.sessions[id]?.displayTitle == "Fix the upload retry" }
         #expect(m.workspace.sessions[id]?.displayTitle == "Fix the upload retry")
         m.rename(id, to: "My label")

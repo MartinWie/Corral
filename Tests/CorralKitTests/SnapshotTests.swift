@@ -83,6 +83,21 @@ struct SnapshotTests {
         }
     }
 
+    @Test(.enabled(if: dir != nil)) func about() throws {
+        let out = URL(fileURLWithPath: Self.dir!)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let c = AboutWindowController()
+        let window = try #require(c.window)
+        for (name, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
+            window.appearance = NSAppearance(named: appearance)
+            let v = try #require(window.contentView?.superview)
+            v.layoutSubtreeIfNeeded()
+            let rep = try #require(v.bitmapImageRepForCachingDisplay(in: v.bounds))
+            v.cacheDisplay(in: v.bounds, to: rep)
+            try rep.representation(using: .png, properties: [:])?.write(to: out.appendingPathComponent("about-\(name).png"))
+        }
+    }
+
     /// A session per shipped application, each with its icon in the sidebar.
     @Test(.ownsGlobals, .enabled(if: dir != nil)) func applicationIcons() throws {
         let out = URL(fileURLWithPath: Self.dir!)
@@ -144,6 +159,11 @@ struct SnapshotTests {
             runner.filter()
             RunLoop.main.run(until: Date().addingTimeInterval(0.2))
             Self.render(runner.window!.contentView!, to: out.appendingPathComponent("runner-\(name).png"))
+            // The folder question.
+            runner.askFolder(over: window, .init(agent: .pi, folder: nil),
+                             recent: ["/Users/example/Code/corral", "/Users/example/Code/website", "/Users/example/Notes", "/Users/example"])
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            Self.render(runner.window!.contentView!, to: out.appendingPathComponent("folder-\(name).png"))
         }
     }
 

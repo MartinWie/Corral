@@ -398,6 +398,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
         launchPickerLoaded = true
         let p = LaunchPickerController(manager: manager)
         p.onChoose = { [weak self] o in self?.run(o) }
+        p.onFolder = { [weak self] ask, path, keep in self?.start(ask, in: path, keep: keep) }
         return p
     }()
 
@@ -411,7 +412,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     func run(_ o: LaunchPickerController.Option) {
         switch o.kind {
         case .agent(let agent, let host):
+            if host == nil, manager.asksForDirectory(agent, folder: targetFolder) {
+                // The picker just ordered out: ask once that settled.
+                let folder = targetFolder
+                return RunLoop.main.perform { [weak self] in MainActor.assumeIsolated { self?.askDirectory(agent, folder: folder) } }
+            }
             manager.newSession(agent: agent, folder: targetFolder, host: .some(host))
+        case .folder, .browse: break
         case .app(let id):
             if let app = manager.application(id) { _ = manager.launch(app, folder: targetFolder) }
         case .session(let id):
@@ -441,6 +448,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
             manager.newSession(agent: agent, folder: targetFolder, host: .some(h))
         } else if manager.installedAgents.contains(agent) || targetFolder?.flatMap({ manager.workspace.folders[$0]?.host }) != nil {
             // This Mac, unless the folder it lands in belongs to a server.
+            if manager.asksForDirectory(agent, folder: targetFolder) { return askDirectory(agent, folder: targetFolder) }
             manager.newSession(agent: agent, folder: targetFolder)
         } else if !servers.isEmpty {
             showLaunchPicker(agent: agent)
@@ -449,15 +457,40 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
         }
     }
 
+    /// No default or folder directory says where a new session starts: the launch picker asks (recent
+    /// folders, a typed path, Finder's panel), optionally keeping the answer as the agent's default.
+    func askDirectory(_ agent: AgentKind, folder: UUID??, application: String? = nil) {
+        launchPicker.askFolder(over: window, .init(agent: agent, folder: folder, application: application),
+                               recent: manager.recentDirectories())
+    }
+
+    func start(_ ask: LaunchPickerController.FolderAsk, in path: String, keep: Bool) {
+        if keep {
+            var d = manager.workspace.defaults(for: ask.agent)
+            d.directory = path
+            manager.setAgentDefaults(d, for: ask.agent)
+        }
+        manager.newSession(agent: ask.agent, cwd: path, folder: ask.folder, application: ask.application)
+    }
+
+    /// A new agent session in a sidebar folder's menu: asks when nothing says where.
+    func sidebarNewSession(_ agent: AgentKind, folder: UUID) {
+        if manager.asksForDirectory(agent, folder: .some(folder)) { return askDirectory(agent, folder: .some(folder)) }
+        manager.newSession(agent: agent, folder: .some(folder))
+    }
+
     /// An application's menu item (its tag names it).
     @objc func launchApp(_ sender: Any?) {
         guard let tag = (sender as? NSMenuItem)?.tag, let app = manager.applications.first(where: { $0.tag == tag }) else { return }
+        if let agent = app.agent, app.directory == nil, manager.asksForDirectory(agent, folder: targetFolder) {
+            return askDirectory(agent, folder: targetFolder, application: app.id)
+        }
         manager.launch(app, folder: targetFolder)
     }
 
     /// The sidebar's Applications button: every application, then the way to manage them.
     @objc func showApplicationsMenu(_ sender: Any?) {
-        let menu = Self.applicationsMenu(manager.applications, target: self)
+        let menu = Self.applicationsMenu(manager.shownApplications, target: self)
         if let view = sender as? NSView {
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.maxY + 4), in: view)
         }
@@ -470,7 +503,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
             item.tag = app.tag
             item.target = target
             item.image = AppIcons.image(app.icon, size: 16)
-            if let main = NSApplication.shared.mainMenu.flatMap({ Self.appItem(in: $0, tag: app.tag) }) {
+            if let main = NSApplication.shared.mainMenu.flatMap({ Self.appItem(in: $0, app: app) }) {
                 item.keyEquivalent = main.keyEquivalent
                 item.keyEquivalentModifierMask = main.keyEquivalentModifierMask
             }
@@ -482,9 +515,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
         return menu
     }
 
-    static func appItem(in menu: NSMenu, tag: Int) -> NSMenuItem? {
+    /// The main menu item whose shortcut starts `app`: its own, or New <Agent> Session for an agent.
+    static func appItem(in menu: NSMenu, app: TerminalApp) -> NSMenuItem? {
+        let action = app.agent?.newSessionAction ?? ShortcutStore.appAction
         for top in menu.items {
-            if let hit = top.submenu?.items.first(where: { $0.action == ShortcutStore.appAction && $0.tag == tag }) { return hit }
+            if let hit = top.submenu?.items.first(where: { $0.action == action && (app.agent != nil || $0.tag == app.tag) }) { return hit }
         }
         return nil
     }
@@ -801,6 +836,7 @@ extension AgentKind {
 extension MainWindowController: NSMenuItemValidation {
     /// Agents that aren't installed can't be started, also not through their (hidden) items' shortcuts.
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == ShortcutStore.appAction { return manager.shownApplications.contains { $0.tag == item.tag } }
         guard let agent = AgentKind.startedBy(item.action) else { return true }
         return manager.offeredAgents.contains(agent)
     }

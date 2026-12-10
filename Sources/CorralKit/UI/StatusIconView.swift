@@ -728,7 +728,7 @@ enum StatusIconArt {
     /// An application icon centered on the glyph canvas, 12/16 of the slot.
     static func logo(_ icon: String, tint: NSColor, faded: Bool, slot: CGFloat, scale: CGFloat) -> CGImage? {
         let side = slot * 0.75
-        guard let image = AppIcons.image(icon, size: side, tint: tint) else { return nil }
+        guard let image = AppIcons.image(icon, size: side, tint: tint), image.size.width > 0, image.size.height > 0 else { return nil }
         let px = Int((canvas(slot) * scale).rounded())
         guard let ctx = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }

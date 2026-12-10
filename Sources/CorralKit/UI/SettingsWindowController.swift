@@ -1,9 +1,9 @@
 import AppKit
 import CorralCore
 
-/// The Settings pages, in nav order.
+/// The Settings pages, in nav order: General first, the rest alphabetical.
 enum SettingsPane: String, CaseIterable {
-    case general, notifications, agents, applications, skills, servers, shortcuts, terminal
+    case general, agents, applications, notifications, servers, sessions, shortcuts, skills, terminal
 
     var title: String {
         switch self {
@@ -13,6 +13,7 @@ enum SettingsPane: String, CaseIterable {
         case .applications: return "Applications"
         case .skills: return "Skills"
         case .servers: return "Servers"
+        case .sessions: return "Sessions"
         case .shortcuts: return "Shortcuts"
         case .terminal: return "Terminal"
         }
@@ -26,6 +27,7 @@ enum SettingsPane: String, CaseIterable {
         case .applications: return "square.grid.2x2"
         case .skills: return "puzzlepiece.extension"
         case .servers: return "server.rack"
+        case .sessions: return "clock.arrow.circlepath"
         case .shortcuts: return "keyboard"
         case .terminal: return "terminal"
         }
@@ -38,6 +40,7 @@ enum SettingsPane: String, CaseIterable {
         case .agents: return "Where new sessions start, which folder they join, and the hooks that report their status."
         case .applications: return "What the Applications button and the Session menu start. Give each a shortcut in Shortcuts."
         case .skills: return "The skills your agents load, on this Mac and your servers, turned on per agent, and the sources they come from."
+        case .sessions: return "Sessions that keep running without Corral, how long closed ones stay, and what search keeps."
         case .servers: return "Macs and Linux machines Corral reaches over SSH, with your ssh config and keys. Their sessions show in the sidebar."
         case .shortcuts: return ShortcutSettingsView.introText
         case .terminal: return "Corral's terminals run on Ghostty and use your Ghostty config."
@@ -114,18 +117,22 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     let quietSwitch = NSSwitch()
     static let tidyChoices: [(title: String, minutes: Int)] = [("Never", 0), ("After 5 minutes", 5), ("After 30 minutes", 30),
                                                                ("After 2 hours", 120)]
-    /// Closed sessions kept (Settings › General); a value set some other way is listed too.
-    let keepClosedPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    static let keepClosedChoices: [KeepClosed] = [.all, .last(100), .last(250), .last(1000), .days(7), .days(30), .days(90), .days(365)]
-    private var keepClosedShown: [KeepClosed] = []
+    /// Closed sessions kept (Settings › Sessions): for how long and how many; a value set some other way
+    /// is listed too.
+    let keepForPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let keepAtMostPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    static let keepDaysChoices: [Int?] = [nil, 7, 30, 90, 365]
+    static let keepCountChoices: [Int?] = [nil, 100, 250, 1000]
+    private var keepDaysShown: [Int?] = []
+    private var keepCountShown: [Int?] = []
+    /// Per server, gigabytes of copied conversations (`AppSettings.mirrorLimitGB`).
+    let copyLimitPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    static let copyLimitChoices: [Int?] = [nil, 1, 4, 10, 25, 100]
+    private var copyLimitShown: [Int?] = []
 
-    static func title(_ keep: KeepClosed) -> String {
-        switch keep {
-        case .all: return "All"
-        case .last(let n): return "The last \(n)"
-        case .days(let n): return n == 1 ? "From the last day" : "From the last \(n) days"
-        }
-    }
+    static func daysTitle(_ days: Int?) -> String { days.map { $0 == 1 ? "1 day" : $0 == 365 ? "1 year" : "\($0) days" } ?? "Forever" }
+    static func countTitle(_ count: Int?) -> String { count.map(String.init) ?? "No limit" }
+    static func gigabytesTitle(_ gb: Int?) -> String { gb.map { "\($0) GB" } ?? "No limit" }
 
     private var folderIds: [UUID?] = []
     /// Folder list the popup menus were built from; menus are rebuilt only when it changes.
@@ -234,10 +241,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             case .structure:
                 self.refresh()
                 if self.window?.isVisible == true { self.servers.refresh() }
-            case .integrations: self.refreshIntegrations()
+            case .integrations:
+                self.refreshIntegrations()
+                self.applications.refresh()
             case .settings:
                 self.refreshKeepAwake()
                 self.refreshKeepClosed()
+                self.refreshCopyLimit()
                 self.refreshDiagnostics()
                 self.notifications.refresh()
                 self.applications.refresh()
@@ -245,6 +255,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 if self.window?.isVisible == true { self.servers.refresh() }
             case .hosts:
                 self.servers.refresh()
+                self.applications.refresh()
                 if self.window?.isVisible == true, self.pane == .skills { self.skills.hostsDidChange() }
                 self.rebuildShortcutsIfChoicesChanged()
                 self.refresh()
@@ -291,6 +302,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             card.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -Self.cardInset),
         ])
         pages[.general] = buildGeneral()
+        pages[.sessions] = buildSessions()
         notifications = NotificationsPane(manager: manager)
         pages[.notifications] = notifications.page
         pages[.agents] = buildAgents()
@@ -326,6 +338,62 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         b.setContentCompressionResistancePriority(.required, for: .horizontal)
     }
 
+    private func buildSessions() -> SettingsPage {
+        let page = SettingsPage(title: SettingsPane.sessions.title, subtitle: SettingsPane.sessions.subtitle)
+        keepRunningSwitch.target = self
+        keepRunningSwitch.action = #selector(keepRunningChanged(_:))
+        keepRunningSwitch.controlSize = .small
+        keepRunningSwitch.setAccessibilityLabel("Run sessions in the background")
+        let keepRunning = SettingsRow(title: "Run sessions in the background", caption: Self.keepRunningCaption,
+                                      accessory: keepRunningSwitch)
+        keepRunningRow = keepRunning
+        button(restartServerButton, #selector(restartServer(_:)))
+        let serverRow = SettingsRow(title: "Server", caption: Self.serverCaption(nil), accessory: restartServerButton)
+        self.serverRow = serverRow
+        undoClosePopup.addItems(withTitles: Self.undoCloseChoices.map(\.title))
+        undoClosePopup.target = self
+        undoClosePopup.action = #selector(undoCloseChanged(_:))
+        undoClosePopup.controlSize = .small
+        undoClosePopup.font = Self.smallFont
+        undoClosePopup.setAccessibilityLabel("Keep closed sessions for Undo Close")
+        undoClosePopup.widthAnchor.constraint(equalToConstant: Self.popupWidth).isActive = true
+        let undoClose = SettingsRow(title: "Keep closed sessions for Undo Close", accessory: undoClosePopup)
+        page.addSection("Background sessions", SettingsList([keepRunning, undoClose, serverRow]))
+
+        for (popup, label, action) in [(keepForPopup, "Keep closed sessions for", #selector(keepClosedChanged(_:))),
+                                       (keepAtMostPopup, "Closed sessions to keep at most", #selector(keepClosedChanged(_:))),
+                                       (copyLimitPopup, "Copies of server conversations", #selector(copyLimitChanged(_:)))] {
+            popup.target = self
+            popup.action = action
+            popup.controlSize = .small
+            popup.font = Self.smallFont
+            popup.setAccessibilityLabel(label)
+            popup.widthAnchor.constraint(equalToConstant: Self.popupWidth).isActive = true
+        }
+        let keepFor = SettingsRow(title: "Keep closed sessions for", accessory: keepForPopup)
+        let keepAtMost = SettingsRow(title: "At most", caption: Self.keepClosedCaption, accessory: keepAtMostPopup)
+        page.addSection("Closed sessions", SettingsList([keepFor, keepAtMost]))
+        refreshKeepClosed()
+
+        let copies = SettingsRow(title: "Copies of server conversations", caption: Self.copyLimitCaption, accessory: copyLimitPopup)
+        page.addSection("Servers", SettingsList([copies]))
+        refreshCopyLimit()
+
+        button(rebuildButton, #selector(rebuildIndex(_:)))
+        searchRow = SettingsRow(title: "Search index", caption: Self.searchCaption(), accessory: rebuildButton)
+        page.addSection("Search", SettingsList([searchRow]))
+
+        if manager.env.trackerBinary != nil {
+            button(importButton, #selector(AppDelegate.importFromTracker(_:)), chain: true)
+            let tracker = SettingsRow(title: "Take over from claude-sessions",
+                                      caption: "Sessions the Ghostty restore tracker would reopen move into Corral.",
+                                      accessory: importButton)
+            page.addSection("Import", SettingsList([tracker]))
+        }
+
+        return page
+    }
+
     private func buildGeneral() -> SettingsPage {
         let page = SettingsPage(title: SettingsPane.general.title, subtitle: SettingsPane.general.subtitle)
         keepAwakeSwitch.target = self
@@ -341,52 +409,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                                      accessory: keepDisplaySwitch)
         page.addSection("Power", SettingsList([keepAwakeRow, keepDisplayRow]))
 
-        keepRunningSwitch.target = self
-        keepRunningSwitch.action = #selector(keepRunningChanged(_:))
-        keepRunningSwitch.controlSize = .small
-        keepRunningSwitch.setAccessibilityLabel("Run sessions in the background")
-        let keepRunning = SettingsRow(title: "Run sessions in the background", caption: Self.keepRunningCaption,
-                                      accessory: keepRunningSwitch)
-        keepRunningRow = keepRunning
-        button(restartServerButton, #selector(restartServer(_:)))
-        let serverRow = SettingsRow(title: "Server", caption: Self.serverCaption(nil), accessory: restartServerButton)
-        self.serverRow = serverRow
         menuBarSwitch.target = self
         menuBarSwitch.action = #selector(menuBarChanged(_:))
         menuBarSwitch.controlSize = .small
         menuBarSwitch.setAccessibilityLabel("Show Corral in the menu bar")
-        let menuBar = SettingsRow(title: "Show Corral in the menu bar", accessory: menuBarSwitch)
-        undoClosePopup.addItems(withTitles: Self.undoCloseChoices.map(\.title))
-        undoClosePopup.target = self
-        undoClosePopup.action = #selector(undoCloseChanged(_:))
-        undoClosePopup.controlSize = .small
-        undoClosePopup.font = Self.smallFont
-        undoClosePopup.setAccessibilityLabel("Keep closed sessions for Undo Close")
-        undoClosePopup.widthAnchor.constraint(equalToConstant: Self.popupWidth).isActive = true
-        let undoClose = SettingsRow(title: "Keep closed sessions for Undo Close", accessory: undoClosePopup)
-        page.addSection("Background sessions", SettingsList([keepRunning, undoClose, menuBar, serverRow]))
-
-        keepClosedPopup.target = self
-        keepClosedPopup.action = #selector(keepClosedChanged(_:))
-        keepClosedPopup.controlSize = .small
-        keepClosedPopup.font = Self.smallFont
-        keepClosedPopup.setAccessibilityLabel("Closed sessions to keep")
-        keepClosedPopup.widthAnchor.constraint(equalToConstant: Self.popupWidth).isActive = true
-        let keepClosed = SettingsRow(title: "Closed sessions to keep", caption: Self.keepClosedCaption, accessory: keepClosedPopup)
-        page.addSection("Closed sessions", SettingsList([keepClosed]))
-        refreshKeepClosed()
-
-        button(rebuildButton, #selector(rebuildIndex(_:)))
-        searchRow = SettingsRow(title: "Search index", caption: Self.searchCaption(), accessory: rebuildButton)
-        page.addSection("Search", SettingsList([searchRow]))
-
-        if manager.env.trackerBinary != nil {
-            button(importButton, #selector(AppDelegate.importFromTracker(_:)), chain: true)
-            let tracker = SettingsRow(title: "Take over from claude-sessions",
-                                      caption: "Sessions the Ghostty restore tracker would reopen move into Corral.",
-                                      accessory: importButton)
-            page.addSection("Sessions", SettingsList([tracker]))
-        }
+        page.addSection("Menu bar", SettingsList([SettingsRow(title: "Show Corral in the menu bar", accessory: menuBarSwitch)]))
 
         if updater != nil {
             autoUpdateSwitch.target = self
@@ -1125,23 +1152,81 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     static let keepClosedCaption = "Older ones leave the Closed list and their last screen leaves search. "
         + "Agent conversations stay on disk and in search."
 
+    static let customTitle = "Custom…"
+
+    /// Lists `choices` (plus `value` when set some other way), then Custom…, and selects `value`.
+    private func fill(_ popup: NSPopUpButton, _ choices: [Int?], _ value: Int?, _ shown: inout [Int?], _ title: (Int?) -> String) {
+        let list = choices.contains(value) ? choices : choices + [value]
+        if list != shown {
+            shown = list
+            popup.removeAllItems()
+            popup.addItems(withTitles: list.map(title))
+            popup.menu?.addItem(.separator())
+            popup.addItem(withTitle: Self.customTitle)
+        }
+        if let i = list.firstIndex(of: value), popup.indexOfSelectedItem != i { popup.selectItem(at: i) }
+    }
+
+    /// The popup's value: a listed one, or (Custom…) a number typed in; nil when cancelled.
+    private func chosen(_ popup: NSPopUpButton, _ shown: [Int?], unit: String, done: @escaping (Int?) -> Void) -> Int?? {
+        if shown.indices.contains(popup.indexOfSelectedItem) { return .some(shown[popup.indexOfSelectedItem]) }
+        guard popup.titleOfSelectedItem == Self.customTitle else { return nil }
+        let field = NSTextField(string: "")
+        field.placeholderString = unit
+        field.frame = NSRect(x: 0, y: 0, width: 200, height: 24)
+        let alert = NSAlert(popup.accessibilityLabel() ?? "Custom", "A whole number of \(unit).", buttons: ["OK", "Cancel"])
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        Presenter.alert(alert, window) { answer in
+            let n = Int(field.stringValue.trimmingCharacters(in: .whitespaces)).flatMap { $0 > 0 ? $0 : nil }
+            done(answer == .alertFirstButtonReturn ? n : nil)
+        }
+        return nil
+    }
+
     func refreshKeepClosed() {
         let current = manager.workspace.settings.keepClosed
-        let shown = Self.keepClosedChoices.contains(current) ? Self.keepClosedChoices : Self.keepClosedChoices + [current]
-        if shown != keepClosedShown {
-            keepClosedShown = shown
-            keepClosedPopup.removeAllItems()
-            keepClosedPopup.addItems(withTitles: shown.map(Self.title))
+        fill(keepForPopup, Self.keepDaysChoices, current.days, &keepDaysShown, Self.daysTitle)
+        fill(keepAtMostPopup, Self.keepCountChoices, current.count, &keepCountShown, Self.countTitle)
+    }
+
+    static let copyLimitCaption = "Kept on this Mac so search and Continue Here work offline. Past the limit, newer ones "
+        + "aren't copied; nothing copied is deleted."
+
+    func refreshCopyLimit() {
+        fill(copyLimitPopup, Self.copyLimitChoices, manager.workspace.settings.mirrorLimitGB, &copyLimitShown, Self.gigabytesTitle)
+    }
+
+    @objc func copyLimitChanged(_ sender: NSPopUpButton) {
+        let apply: (Int?) -> Void = { [weak self] gb in self?.manager.setMirrorLimit(gigabytes: gb) }
+        let typed: (Int?) -> Void = { [weak self] gb in
+            if let gb { apply(gb) }
+            self?.refreshCopyLimit()
         }
-        if let i = shown.firstIndex(of: current), keepClosedPopup.indexOfSelectedItem != i { keepClosedPopup.selectItem(at: i) }
+        if let gb = chosen(copyLimitPopup, copyLimitShown, unit: "gigabytes", done: typed) { apply(gb) }
     }
 
     /// Asks first when the choice forgets closed sessions now.
     @objc func keepClosedChanged(_ sender: NSPopUpButton) {
-        guard keepClosedShown.indices.contains(sender.indexOfSelectedItem) else { return }
-        let keep = keepClosedShown[sender.indexOfSelectedItem]
+        let current = manager.workspace.settings.keepClosed
+        let days = sender === keepForPopup
+        let typed: (Int?) -> Void = { [weak self] n in
+            guard let self else { return }
+            guard let n else { return self.refreshKeepClosed() }
+            self.applyKeepClosed(days ? KeepClosed(count: current.count, days: n) : KeepClosed(count: n, days: current.days))
+        }
+        let value = days ? chosen(keepForPopup, keepDaysShown, unit: "days", done: typed)
+                         : chosen(keepAtMostPopup, keepCountShown, unit: "sessions", done: typed)
+        guard let value else { return }
+        applyKeepClosed(days ? KeepClosed(count: current.count, days: value) : KeepClosed(count: value, days: current.days))
+    }
+
+    private func applyKeepClosed(_ keep: KeepClosed) {
         let n = manager.workspace.pastKeeping(keep).count
-        guard n > 0 else { return manager.setKeepClosed(keep) }
+        guard n > 0 else {
+            manager.setKeepClosed(keep)
+            return refreshKeepClosed()
+        }
         let alert = NSAlert(n == 1 ? "Forget 1 closed session?" : "Forget \(n) closed sessions?",
                             "They leave the Closed list and their last screen leaves search. Agent conversations stay on disk and in search.",
                             buttons: ["Forget", "Cancel"])

@@ -18,6 +18,45 @@ public final class HostMirror {
         var piLayout: PiLayout?
         /// Local relative path → what was copied of it.
         public var files: [String: Copied] = [:]
+        /// The last pass left something out for the size limit.
+        public var full: Bool?
+    }
+
+    /// What this copy holds, for Settings › Servers.
+    public struct Usage: Equatable, Sendable {
+        public var full: Bool
+        /// Bytes copied from PI folders the host no longer uses (`deleteOldCopies`).
+        public var old: Int64
+    }
+
+    public var usage: Usage {
+        Usage(full: state.full == true, old: state.files.filter { isOld($0.key) }.values.reduce(0) { $0 + $1.size })
+    }
+
+    private func isOld(_ key: String) -> Bool {
+        (key.hasPrefix("pi/") || key.hasPrefix("pi-roots/")) && !key.hasPrefix(piNamespace + "/")
+    }
+
+    /// Deletes the copies of PI folders the host no longer uses (asked by the user); returns their folders,
+    /// symlinks resolved while they still exist, so the index forgets them.
+    @discardableResult
+    public func deleteOldCopies() -> [URL] {
+        var folders = Set<String>()
+        for key in state.files.keys where isOld(key) {
+            folders.insert(key.hasPrefix("pi/") ? "pi" : key.split(separator: "/").prefix(2).joined(separator: "/"))
+        }
+        state.files = state.files.filter { !isOld($0.key) }
+        // As named and resolved (realpath, not resolvingSymlinksInPath: that one drops /private): the
+        // index has whichever its walk saw.
+        let urls = folders.sorted().flatMap { f -> [URL] in
+            let url = dir.appendingPathComponent(f)
+            let real = URL(fileURLWithPath: PiPaths.canonical(url.path))
+            return real == url ? [url] : [url, real]
+        }
+        for f in folders { try? FileManager.default.removeItem(at: dir.appendingPathComponent(f)) }
+        state.full = nil
+        save()
+        return urls
     }
 
     struct PiLayout: Codable, Equatable, Sendable {
@@ -78,12 +117,11 @@ public final class HostMirror {
     /// What a listing has that isn't here yet; records the host's folders.
     /// A file past this isn't copied (a host can't fill this Mac's disk).
     public static let maxFile: Int64 = 512 << 20
-    /// Nor more than this per host.
-    public static let maxTotal: Int64 = 4 << 30
-
     /// What a listing has that isn't here yet; records the host's folders. A complete listing also
     /// drops what the host no longer has from the state (the copies stay).
-    public func plan(claude: String?, pi: String?, files: [TranscriptFiles.Entry], complete: Bool = false) -> [Need] {
+    /// `limit`: bytes copied per host at most, nil for no limit.
+    public func plan(claude: String?, pi: String?, files: [TranscriptFiles.Entry], complete: Bool = false,
+                     limit: Int64? = nil) -> [Need] {
         state.claude = claude ?? state.claude
         if let pi, pi != state.pi { selectPi(pi) }
         if complete {
@@ -92,9 +130,11 @@ public final class HostMirror {
                 listed.contains(path) || !(path.hasPrefix("claude/") || path.hasPrefix(piNamespace + "/"))
             }
         }
-        var budget = Self.maxTotal - state.files.values.reduce(0) { $0 + $1.size }
+        var budget = limit.map { $0 - state.files.values.reduce(0) { $0 + $1.size } } ?? .max
         // This Mac's file names ignore case: two names that differ only so would share one copy.
         var names: Set<String> = []
+        var full = false
+        defer { state.full = full ? true : nil }
         return files.compactMap { e in
             let key = key(e.agent, e.path)
             guard local(e.agent, e.path) != nil, e.size <= Self.maxFile, names.insert(key.lowercased()).inserted else { return nil }
@@ -103,7 +143,7 @@ public final class HostMirror {
             // Nothing in it yet: noted, so it isn't planned again.
             if e.size == 0 { state.files[key] = Copied(inode: e.inode, size: 0); return nil }
             let offset = have.map { $0.inode == e.inode && $0.size < e.size ? $0.size : 0 } ?? 0
-            guard e.size - offset <= budget else { return nil }
+            guard e.size - offset <= budget else { full = true; return nil }
             budget -= e.size - offset
             return Need(agent: e.agent, path: e.path, offset: offset, size: e.size, inode: e.inode)
         }

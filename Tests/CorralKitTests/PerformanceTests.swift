@@ -105,7 +105,7 @@ struct PerformanceTests {
         #expect(f.manager.live.isEmpty)
         // No polling: idle CPU is ~0. In-test this includes the test harness's own threads;
         // the real number comes from `scripts/perf.sh --app`.
-        budget("idle CPU % (incl. test harness)", byName["idle_cpu"]?.p50 ?? 100, below: 2)
+        budget("idle CPU % (incl. test harness)", byName["idle_cpu"]?.p50 ?? 100, below: 0.5)
         print("PERF bench(fake terminals):", metrics.map { "\($0.name)=p50 \(String(format: "%.2f", $0.p50)) p95 \(String(format: "%.2f", $0.p95))\($0.unit)" }.joined(separator: ", "))
 
         // Benchmark environment never touches real state.
@@ -133,7 +133,7 @@ struct PerformanceTests {
         for _ in 0..<150 {
             samples.append(time { f.manager.newSession(agent: .shell, cwd: f.dir.path) })
         }
-        budget("create session p95 ms (150 sessions, sidebar+container live)", p95(samples), below: 5)
+        budget("create session p95 ms (150 sessions, sidebar+container live)", p95(samples), below: 2.5)
     }
 
     @Test func switchingSessionsIsInstant() {
@@ -146,7 +146,7 @@ struct PerformanceTests {
                 w.window?.contentView?.layoutSubtreeIfNeeded()
             })
         }
-        budget("switch session p95 ms (120 sessions)", p95(samples), below: 4)
+        budget("switch session p95 ms (120 sessions)", p95(samples), below: 3)
     }
 
     @Test func statusUpdatesAreCheap() {
@@ -159,7 +159,7 @@ struct PerformanceTests {
             let id = ids[i % ids.count]
             samples.append(time { f.manager.apply(.progress(i % 2 == 0 ? .active : .removed), to: id) })
         }
-        budget("status update p95 ms", p95(samples), below: 1)
+        budget("status update p95 ms", p95(samples), below: 0.3)
     }
 
     @Test func sidebarFullReloadScales() {
@@ -169,7 +169,7 @@ struct PerformanceTests {
         for _ in 0..<30 {
             samples.append(time { w.sidebar.reload() })
         }
-        budget("sidebar in-place refresh p95 ms (200 open, 20 folders, 40 closed)", p95(samples), below: 16)
+        budget("sidebar in-place refresh p95 ms (200 open, 20 folders, 40 closed)", p95(samples), below: 2)
 
         // Structural change through the animated diff path (one row in, one row out).
         var ops: [Double] = []
@@ -179,7 +179,7 @@ struct PerformanceTests {
                 f.manager.deleteFolder(id)
             })
         }
-        budget("sidebar insert+remove via diff p95 ms (2 structural updates)", p95(ops), below: 16)
+        budget("sidebar insert+remove via diff p95 ms (2 structural updates)", p95(ops), below: 7)
 
         // Worst case: the diff gives up and the outline reloads everything.
         w.sidebar.planner = { _, _ in .reload }
@@ -190,7 +190,7 @@ struct PerformanceTests {
                 f.manager.deleteFolder(id)
             })
         }
-        budget("sidebar full reloadData p95 ms (2 full reloads, 280 rows)", p95(full), below: 32)
+        budget("sidebar full reloadData p95 ms (2 full reloads, 280 rows)", p95(full), below: 7)
     }
 
     @Test func closingSessionsIncludingScrollback() {
@@ -203,7 +203,7 @@ struct PerformanceTests {
         for id in f.manager.workspace.openSessionsInOrder {
             samples.append(time { f.manager.close(id) })
         }
-        budget("close session p95 ms (10k-line scrollback, indexed off-main)", p95(samples), below: 8)
+        budget("close session p95 ms (10k-line scrollback, indexed off-main)", p95(samples), below: 2.5)
     }
 
     @Test func hookToStatusLatency() async throws {
@@ -226,7 +226,7 @@ struct PerformanceTests {
             await waitUntil(timeout: 2) { changedAt != 0 }
             samples.append(Double(changedAt &- t0) / 1e6)
         }
-        budget("hook→status p95 ms (socket → reducer → sidebar)", p95(samples), below: 5)
+        budget("hook→status p95 ms (socket → reducer → sidebar)", p95(samples), below: 4)
     }
 
     @Test func workspaceSaveAndLoad() throws {
@@ -264,6 +264,23 @@ struct PerformanceTests {
             samples.append(BenchRunner.ms(since: t0))
         }
         budget("search p95 ms (300 sessions × 200 lines)", p95(samples), below: 15)
+    }
+
+    /// Opening Settings builds every page and checks which apps are installed; switching pages refreshes one.
+    @Test func settingsOpenAndSwitchPages() {
+        let (f, _) = makeApp(sessions: 50, closed: 200)
+        defer { f.cleanup() }
+        var w: SettingsWindowController?
+        let open = time {
+            w = SettingsWindowController(manager: f.manager)
+            w?.refresh()
+        }
+        var switches: [Double] = []
+        for _ in 0..<3 {
+            for pane in SettingsPane.allCases { switches.append(time { w?.show(pane, animated: false) }) }
+        }
+        budget("settings open ms (every page built)", open, below: 200)
+        budget("settings page switch p95 ms", p95(switches), below: 5)
     }
 
     @Test func hookProcessOverhead() throws {

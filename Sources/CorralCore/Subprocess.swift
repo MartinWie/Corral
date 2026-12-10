@@ -87,7 +87,11 @@ enum Subprocess {
                     }
                     if child == nil && feeder == nil { break }
                 }
-                let count = poll(&fds, nfds_t(fds.count), 20)
+                // Output wakes it at once; the timeout only bounds how late a cancel or the deadline is seen.
+                let open = fds.contains { $0.fd >= 0 }
+                let now = DispatchTime.now().uptimeNanoseconds, end = deadline.uptimeNanoseconds
+                let left = Int32(clamping: end > now ? (end - now) / 1_000_000 : 0)
+                let count = poll(&fds, nfds_t(fds.count), max(1, min(open ? 100 : 20, left)))
                 if count < 0 && errno != EINTR { result.status = -1; break }
                 guard count > 0 else { continue }
                 for i in fds.indices where fds[i].revents != 0 {

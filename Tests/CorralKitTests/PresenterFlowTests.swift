@@ -18,6 +18,79 @@ struct PresenterFlowTests {
         Presenter.openPanel = { _, _, done in done(url) }
     }
 
+    /// Nothing says where an agent session starts: Corral asks, and can keep the answer as the default.
+    @Test func newAgentSessionAsksForADirectoryOnce() throws {
+        let f = Fixture { $0.asksForDirectory = true }
+        defer { f.cleanup() }
+        let w = MainWindowController(manager: f.manager)
+        var shownPanels = 0
+        Presenter.panel = { _ in shownPanels += 1 }
+        let picker = w.launchPicker
+        #expect(f.manager.asksForDirectory(.claude, folder: nil) && !f.manager.asksForDirectory(.shell, folder: nil))
+        // A shown session doesn't answer it: asked, that one's folder first.
+        let shown = f.dir.appendingPathComponent("shown"), typed = f.dir.appendingPathComponent("typed")
+        for d in [shown, typed] { try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
+        f.manager.newSession(agent: .shell, cwd: shown.path)
+        w.startNew(.claude)
+        #expect(shownPanels == 1 && picker.folderAsk?.agent == .claude)
+        #expect(picker.shown.first?.kind == .folder(shown.path) && picker.shown.last?.kind == .browse)
+        picker.choose(0)
+        #expect(f.terminal(f.selected)?.launch.cwd == shown.path && f.manager.workspace.defaults(for: .claude).directory == nil)
+
+        // ⌘R's agents ask too; a typed path is offered, ⌥↩ keeps it as the default.
+        w.run(LaunchPickerController.Option.agent(.claude, host: nil, place: "This Mac", status: ""))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        #expect(shownPanels == 2 && picker.folderAsk?.agent == .claude)
+        picker.field.stringValue = typed.path + "/"
+        picker.filter()
+        #expect(picker.shown.first?.kind == .folder(typed.path))
+        picker.choose(0, keep: true)
+        #expect(f.terminal(f.selected)?.launch.cwd == typed.path && f.manager.workspace.defaults(for: .claude).directory == typed.path)
+        w.startNew(.claude)
+        #expect(shownPanels == 2, "the default now says where")
+
+        // Choose Folder…: Finder's panel, with the checkbox's answer; cancelled, back to the list.
+        var panels = 0, answer: URL? = nil
+        Presenter.openPanel = { _, _, done in panels += 1; done(answer) }
+        w.askDirectory(.pi, folder: nil)
+        picker.keepDefault.state = .on
+        picker.choose(picker.shown.count - 1)
+        #expect(panels == 1 && picker.folderAsk?.agent == .pi && shownPanels == 4)
+        answer = shown
+        picker.keepDefault.state = .on
+        picker.choose(picker.shown.count - 1)
+        #expect(panels == 2 && f.manager.workspace.defaults(for: .pi).directory == shown.path)
+
+        // OpenCode as an application and from a folder's menu ask too; the app keeps its icon.
+        let open = try #require(f.manager.applications.first { $0.agent == .opencode })
+        let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        item.tag = open.tag
+        w.launchApp(item)
+        #expect(picker.folderAsk == .init(agent: .opencode, folder: nil, application: open.id))
+        picker.choose(0)
+        #expect(f.manager.workspace.sessions[f.selected!]?.app == open.id)
+        let folder = f.manager.newFolder(name: "Plain")
+        w.sidebarNewSession(.opencode, folder: folder)
+        #expect(picker.folderAsk?.folder == .some(folder))
+        // Run…'s own list comes back without the folder footer.
+        w.showRunner(nil)
+        #expect(picker.folderAsk == nil && picker.runner)
+    }
+
+    @Test func folderOptionsTakeTypedPaths() {
+        let home = "/Users/example", dirs: Set = ["/Users/example", "/Users/example/a", "/tmp"]
+        func kinds(_ q: String) -> [LaunchPickerController.Option.Kind] {
+            LaunchPickerController.folderOptions(recent: ["/Users/example/a", "/Users/example/b"], query: q, home: home,
+                                                 isDirectory: dirs.contains).map(\.kind)
+        }
+        #expect(kinds("~") == [.folder(home), .folder("/Users/example/a"), .folder("/Users/example/b"), .browse])
+        #expect(kinds("~/a/") == [.folder("/Users/example/a"), .browse])
+        #expect(kinds("/tmp/../tmp") == [.folder("/tmp"), .browse])
+        #expect(kinds("/nope") == [.browse])
+        #expect(kinds("~bob") == [.browse], "~user is filter text")
+        #expect(kinds("b") == [.folder("/Users/example/b"), .browse])
+    }
+
     @Test func newSessionInChosenDirectory() {
         let f = Fixture()
         defer { f.cleanup() }

@@ -3,7 +3,7 @@ import CorralServer
 import Foundation
 
 // corral-server [--socket PATH] [--idle-exit SECONDS]  (hooks: ServerWire.hookPath next to the socket)
-// Owns terminal sessions so they outlive the app (Settings › General, off by default). Started by the
+// Owns terminal sessions so they outlive the app (Settings › Sessions). Started by the
 // app, detached from it; quits when it has had no session and no client for the idle time.
 // corral-server attach --session ID [--socket PATH] [--wait] [--terminal [--cwd DIR]] [--spawn -- COMMAND]: a terminal pane's side of a
 // session it owns (started first with --spawn).

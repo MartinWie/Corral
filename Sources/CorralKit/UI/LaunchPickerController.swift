@@ -3,7 +3,8 @@ import CorralCore
 
 /// New Session… (and a new-session shortcut set to ask): each agent on each place it can start, this Mac
 /// and the saved servers, narrowed by typing ("pi het"); ↩ starts it. Looks like Search.
-/// Run… (⌘R) adds the applications, the open sessions and the menu's commands.
+/// Run… (⌘R) adds the applications, the open sessions and the menu's commands. A new agent session with
+/// nowhere to start asks for its folder here too (`askFolder`): recent ones, a typed path, or Finder's panel.
 final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate,
     NSWindowDelegate {
     struct Option: Equatable {
@@ -14,6 +15,9 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
             case session(UUID)
             /// A menu item: its action's name, tag and title (several share an action and tag).
             case command(String, tag: Int, title: String)
+            case folder(String)
+            /// Choose Folder…: the open panel.
+            case browse
         }
 
         var kind: Kind
@@ -50,6 +54,26 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
     private(set) var agent: AgentKind?
     /// Starts the chosen one (the window's folder decides where it lands in the sidebar).
     var onChoose: (Option) -> Void = { _ in }
+
+    /// The folder question: which agent, landing in which sidebar folder.
+    struct FolderAsk: Equatable {
+        var agent: AgentKind
+        var folder: UUID??
+        /// The application it was started as (its icon).
+        var application: String? = nil
+    }
+    private(set) var folderAsk: FolderAsk?
+    private var recent: [String] = []
+    private weak var parent: NSWindow?
+    /// Starts it in the path; true: also the agent's default from now on.
+    var onFolder: (FolderAsk, String, Bool) -> Void = { _, _, _ in }
+    let keepDefault = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let footer = NSView()
+    private let footerRule = HairlineView()
+    private let footerHint = NSTextField(labelWithString: "⌥↩ start and keep")
+    private var scrollToSurface: NSLayoutConstraint!
+    private var scrollToFooter: NSLayoutConstraint!
+    static let footerHeight: CGFloat = 36
 
     init(manager: SessionManager) {
         self.manager = manager
@@ -93,6 +117,26 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
         return out
     }
 
+    /// `recent` folders matching `query`; a typed path that exists first; Choose Folder… always last.
+    static func folderOptions(recent: [String], query: String, home: String,
+                              isDirectory: (String) -> Bool = SessionManager.isDirectory) -> [Option] {
+        func option(_ path: String) -> Option {
+            let name = path == home ? "Home" : (path as NSString).lastPathComponent
+            return Option(kind: .folder(path), title: name, detail: SearchHitCell.abbreviateHome(path), symbol: "folder")
+        }
+        let q = query
+        var out: [Option] = []
+        // A path: absolute, `~` or `~/…` (`~user` stays filter text).
+        if q.hasPrefix("/") || q == "~" || q.hasPrefix("~/") {
+            let path = ((q.hasPrefix("~") ? home + q.dropFirst() : q) as NSString).standardizingPath
+            if isDirectory(path) { out.append(option(path)) }
+            out += recent.filter { $0 != path && $0.lowercased().hasPrefix(path.lowercased()) }.map(option)
+        } else {
+            out = ranked(recent.map(option), query: q)
+        }
+        return out + [Option(kind: .browse, title: "Choose Folder…", detail: "Any folder, in Finder's panel", symbol: "ellipsis.circle")]
+    }
+
     /// Every typed word starts a word of the option's agent or place.
     static func matches(_ o: Option, query: String) -> Bool {
         let words = o.words.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
@@ -101,7 +145,7 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
 
     /// Applications, open sessions (not `current`) and the menu's enabled commands.
     static func extras(_ m: SessionManager, menu: NSMenu?, current: UUID?) -> [Option] {
-        var out = m.applications.filter { $0.agent == nil }.map {
+        var out = m.shownApplications.filter { $0.agent == nil }.map {
             Option(kind: .app($0.id), title: $0.name, detail: "Start on \(thisMac) · \($0.command)", icon: $0.icon)
         }
         for id in m.workspace.openSessionsInOrder where id != current {
@@ -148,6 +192,7 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
 
     func present(over parent: NSWindow?, agent: AgentKind? = nil, runner: Bool = false, current: UUID? = nil) {
         guard let panel = window else { return }
+        setFolderMode(nil)
         self.agent = agent
         self.runner = runner && agent == nil
         options = Self.options(installed: manager.installedAgents,
@@ -156,9 +201,40 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
         field.stringValue = ""
         applyTheme()
         filter()
+        show(panel, over: parent)
+    }
+
+    /// Where should a new `agent` session start: recent folders (the shown session's first), a typed path, or Choose Folder….
+    func askFolder(over parent: NSWindow?, _ ask: FolderAsk, recent: [String]) {
+        guard let panel = window else { return }
+        let agent = ask.agent
+        setFolderMode(ask)
+        self.agent = nil
+        runner = false
+        self.recent = recent
+        self.parent = parent
+        options = []
+        keepDefault.title = "Set as the default folder"
+        keepDefault.state = .off
+        field.stringValue = ""
+        applyTheme()
+        filter()
+        show(panel, over: parent)
+    }
+
+    private func setFolderMode(_ ask: FolderAsk?) {
+        folderAsk = ask
+        footer.isHidden = ask == nil
+        scrollToFooter.isActive = ask != nil
+        scrollToSurface.isActive = ask == nil
+        field.setAccessibilityLabel(ask == nil ? "Agent and place" : "Folder")
+        table.setAccessibilityLabel(ask == nil ? "Places" : "Folders")
+    }
+
+    private func show(_ panel: NSWindow, over parent: NSWindow?) {
         panel.setFrameOrigin(SearchPanelController.origin(size: panel.frame.size, parent: parent?.frame,
                                                           screen: (parent?.screen ?? NSScreen.main)?.visibleFrame))
-        panel.makeKeyAndOrderFront(nil)
+        Presenter.panel(panel)
         panel.makeFirstResponder(field)
     }
 
@@ -166,7 +242,7 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
 
     /// Servers changed or connected while it's up: places and statuses again, the typed filter kept.
     func refresh() {
-        guard window?.isVisible == true else { return }
+        guard window?.isVisible == true, folderAsk == nil else { return }
         let selected = table.selectedRow >= 0 && table.selectedRow < shown.count ? shown[table.selectedRow] : nil
         let extras = options.filter { $0.agent == nil }
         options = Self.options(installed: manager.installedAgents,
@@ -181,7 +257,8 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
 
     func filter() {
         let q = field.stringValue.trimmingCharacters(in: .whitespaces)
-        shown = Self.ranked(options, query: q)
+        shown = folderAsk == nil ? Self.ranked(options, query: q)
+            : Self.folderOptions(recent: recent, query: q, home: NSHomeDirectory())
         table.reloadData()
         if !shown.isEmpty {
             table.selectRowIndexes([0], byExtendingSelection: false)
@@ -189,11 +266,25 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
         }
     }
 
-    func choose(_ row: Int) {
+    func choose(_ row: Int, keep: Bool = false) {
         guard row >= 0, row < shown.count else { return NSSound.beep() }
         let o = shown[row]
         dismiss()
-        onChoose(o)
+        guard let ask = folderAsk else { return onChoose(o) }
+        let keep = keep || keepDefault.state == .on
+        switch o.kind {
+        case .folder(let path): onFolder(ask, path, keep)
+        case .browse:
+            let recent = recent, parent = parent
+            Presenter.chooseDirectory(start: recent.first ?? NSHomeDirectory(), prompt: "Start Here",
+                                      message: "Where should this \(ask.agent.displayName) session start?", window: parent) { [weak self] url in
+                guard let self else { return }
+                // Cancelled: back to the list.
+                guard let url else { return self.askFolder(over: parent, ask, recent: recent) }
+                self.onFolder(ask, url.path, keep)
+            }
+        default: break
+        }
     }
 
     @objc private func chooseClicked() { choose(table.clickedRow >= 0 ? table.clickedRow : table.selectedRow) }
@@ -213,6 +304,11 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
             return true
         case #selector(NSResponder.insertNewline(_:)):
             choose(table.selectedRow)
+            return true
+        case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+            // ⌥↩: a folder kept as the default too.
+            guard folderAsk != nil else { return false }
+            choose(table.selectedRow, keep: true)
             return true
         case #selector(NSResponder.cancelOperation(_:)):
             dismiss()
@@ -287,10 +383,21 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
         scroll.automaticallyAdjustsContentInsets = false
         scroll.contentInsets = NSEdgeInsets(top: 4, left: 0, bottom: 8, right: 0)
 
-        for v: NSView in [field, headerRule, scroll] {
+        keepDefault.controlSize = .small
+        keepDefault.font = Fonts.caption
+        keepDefault.refusesFirstResponder = true
+        footerHint.font = Fonts.caption
+        for v: NSView in [footerRule, keepDefault, footerHint] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            footer.addSubview(v)
+        }
+        for v: NSView in [field, headerRule, scroll, footer] {
             v.translatesAutoresizingMaskIntoConstraints = false
             surface.addSubview(v)
         }
+        scrollToSurface = scroll.bottomAnchor.constraint(equalTo: surface.bottomAnchor)
+        scrollToFooter = scroll.bottomAnchor.constraint(equalTo: footer.topAnchor)
+        footer.isHidden = true
         NSLayoutConstraint.activate([
             field.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 18),
             field.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -18),
@@ -302,7 +409,20 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
             scroll.topAnchor.constraint(equalTo: headerRule.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 8),
             scroll.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -8),
-            scroll.bottomAnchor.constraint(equalTo: surface.bottomAnchor),
+            scrollToSurface,
+            footer.leadingAnchor.constraint(equalTo: surface.leadingAnchor),
+            footer.trailingAnchor.constraint(equalTo: surface.trailingAnchor),
+            footer.bottomAnchor.constraint(equalTo: surface.bottomAnchor),
+            footer.heightAnchor.constraint(equalToConstant: Self.footerHeight),
+            footerRule.topAnchor.constraint(equalTo: footer.topAnchor),
+            footerRule.leadingAnchor.constraint(equalTo: footer.leadingAnchor),
+            footerRule.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
+            footerRule.heightAnchor.constraint(equalToConstant: 1),
+            keepDefault.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 18),
+            keepDefault.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            footerHint.leadingAnchor.constraint(greaterThanOrEqualTo: keepDefault.trailingAnchor, constant: 12),
+            footerHint.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -18),
+            footerHint.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
         ])
     }
 
@@ -311,8 +431,11 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
         window?.appearance = t.chromeAppearance
         surface.needsDisplay = true
         headerRule.needsDisplay = true
+        footerRule.needsDisplay = true
         field.textColor = r.primary
-        let prompt = agent.map { "Where should \($0.displayName) start?" }
+        footerHint.textColor = r.tertiary
+        keepDefault.attributedTitle = NSAttributedString(string: keepDefault.title, attributes: [.font: Fonts.caption, .foregroundColor: r.secondary])
+        let prompt = folderAsk.map { "Where should \($0.agent.displayName) start? Filter or type a path…" } ?? agent.map { "Where should \($0.displayName) start?" }
             ?? (runner ? "Run: agent, application, session or command…" : "New session: agent and place…")
         field.placeholderAttributedString = NSAttributedString(string: prompt, attributes: [.font: Fonts.query, .foregroundColor: r.tertiary])
     }

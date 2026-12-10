@@ -17,6 +17,10 @@ final class HostMirrorSync {
     private var soon: [UUID: DispatchWorkItem] = [:]
     /// Hosts removed while a pass ran: its end deletes their copy instead.
     private var dropping: Set<UUID> = []
+    /// Each host's copy after its last pass (Settings › Servers). Main queue.
+    private(set) var usage: [UUID: HostMirror.Usage] = [:]
+    /// A host's usage changed.
+    var onUsage: ((UUID) -> Void)?
     /// After a pass: bytes copied and how long it took (benches, tests).
     var onPass: ((UUID, Int64, TimeInterval) -> Void)?
     /// How long hooks are gathered before a pass (a turn's end brings several).
@@ -56,10 +60,11 @@ final class HostMirrorSync {
             let claude = reply?["claude"] as? String, pi = reply?["pi"] as? String
             let complete = reply?["truncated"] as? Bool == false
             let dir = self.dir(host)
+            let limit = self.manager?.workspace.settings.mirrorLimitGB.map { Int64($0) << 30 }
             self.io.async {
                 let mirror = self.mirrors[host] ?? HostMirror(dir: dir)
                 self.mirrors[host] = mirror
-                let needs = mirror.plan(claude: claude, pi: pi, files: entries, complete: complete)
+                let needs = mirror.plan(claude: claude, pi: pi, files: entries, complete: complete, limit: limit)
                 DispatchQueue.main.async { self.fetch(host, needs, 0, needs.first?.offset ?? 0, started, 0) }
             }
         }
@@ -102,8 +107,9 @@ final class HostMirrorSync {
         io.async {
             guard let mirror = self.mirrors[host] else { return DispatchQueue.main.async { self.finish(host, started, copied) } }
             mirror.save()
-            let piRemote = mirror.state.pi, claude = mirror.claudeRoot, pi = mirror.piRoot
+            let piRemote = mirror.state.pi, claude = mirror.claudeRoot, pi = mirror.piRoot, usage = mirror.usage
             DispatchQueue.main.async {
+                self.note(host, usage)
                 guard copied > 0, let manager = self.manager, !self.dropping.contains(host) else {
                     // Nothing new, but ones held back last time (or a reset mark) still get their look.
                     if let manager = self.manager, !self.dropping.contains(host) { manager.addFoundConversations(on: host) }
@@ -124,8 +130,29 @@ final class HostMirrorSync {
         if again.remove(host) != nil { sync(host) }
     }
 
+    private func note(_ host: UUID, _ now: HostMirror.Usage?) {
+        guard usage[host] != now else { return }
+        usage[host] = now
+        onUsage?(host)
+    }
+
+    /// Deletes the copies of PI folders the host no longer uses and what the index has of them.
+    func deleteOldCopies(_ host: UUID, done: @escaping () -> Void) {
+        let dir = dir(host)
+        io.async {
+            let mirror = self.mirrors[host] ?? HostMirror(dir: dir)
+            self.mirrors[host] = mirror
+            let folders = mirror.deleteOldCopies(), usage = mirror.usage
+            DispatchQueue.main.async {
+                self.note(host, usage)
+                self.manager?.index.forgetSources(under: folders) { done() }
+            }
+        }
+    }
+
     /// Deletes the copy (after a running pass ends).
     func delete(_ host: UUID) {
+        note(host, nil)
         soon.removeValue(forKey: host)?.cancel()
         again.remove(host)
         if running.contains(host) { dropping.insert(host); return }
@@ -140,6 +167,7 @@ final class HostMirrorSync {
     func keep(_ hosts: Set<UUID>) {
         for (h, w) in soon where !hosts.contains(h) { w.cancel(); soon[h] = nil }
         again = again.intersection(hosts)
+        for h in usage.keys where !hosts.contains(h) { note(h, nil) }
         io.async { self.mirrors = self.mirrors.filter { hosts.contains($0.key) } }
     }
 

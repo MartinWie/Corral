@@ -155,28 +155,24 @@ public struct Workspace: Codable, Equatable, Sendable {
 
     public var closedSessions: [SessionRecord] { closedOrder.compactMap { sessions[$0] } }
 
-    /// Closed sessions `keep` lets go: past the newest `n`, or closed more than `n` days before `now`.
+    /// Closed sessions `keep` lets go: past the newest `count`, or closed more than `days` days before `now`.
     public func pastKeeping(_ keep: KeepClosed, now: Date = Date()) -> [UUID] {
-        switch keep {
-        case .all: return []
-        case .last(let n): return Array(closedOrder.dropFirst(max(0, n)))
-        case .days(let n):
-            let cutoff = now.addingTimeInterval(-Double(max(0, n)) * 86_400)
-            return closedOrder.filter { (sessions[$0]?.closedAt ?? now) < cutoff }
+        let cutoff = keep.days.map { now.addingTimeInterval(-Double(max(0, $0)) * 86_400) }
+        return closedOrder.enumerated().compactMap { i, id in
+            let old = cutoff.map { (sessions[id]?.closedAt ?? now) < $0 } ?? false
+            let over = keep.count.map { i >= max(0, $0) } ?? false
+            return old || over ? id : nil
         }
     }
 
     /// Whether a session closed at `closedAt` would stay under `keep` (found conversations that wouldn't
     /// are never added: forgotten at once, they'd come back on every look).
     public func wouldKeep(closedAt: Date, _ keep: KeepClosed, now: Date = Date()) -> Bool {
-        switch keep {
-        case .all: return true
-        case .last(let n):
-            guard n > 0 else { return false }
-            guard closedOrder.count >= n, let nth = sessions[closedOrder[n - 1]]?.closedAt else { return true }
-            return closedAt > nth
-        case .days(let n): return closedAt >= now.addingTimeInterval(-Double(max(0, n)) * 86_400)
-        }
+        if let n = keep.days, closedAt < now.addingTimeInterval(-Double(max(0, n)) * 86_400) { return false }
+        guard let n = keep.count else { return true }
+        guard n > 0 else { return false }
+        guard closedOrder.count >= n, let nth = sessions[closedOrder[n - 1]]?.closedAt else { return true }
+        return closedAt > nth
     }
 
     /// The `limit` most recently closed sessions (O(limit)).
@@ -466,11 +462,35 @@ public struct WorkspaceStore: Sendable {
     }()
 }
 
-/// How many closed sessions Corral keeps: all (the default), the newest `n`, or those closed in the last `n` days.
-public enum KeepClosed: Codable, Equatable, Sendable {
-    case all
-    case last(Int)
-    case days(Int)
+/// Which closed sessions stay listed: at most `count`, closed within `days` (nil: no limit). Both apply.
+public struct KeepClosed: Codable, Equatable, Hashable, Sendable {
+    public var count: Int?
+    public var days: Int?
+
+    public init(count: Int? = nil, days: Int? = nil) {
+        self.count = count
+        self.days = days
+    }
+
+    public static let all = KeepClosed()
+    public static func last(_ n: Int) -> KeepClosed { KeepClosed(count: n) }
+    public static func days(_ n: Int) -> KeepClosed { KeepClosed(days: n) }
+
+    private enum CodingKeys: String, CodingKey { case count, days, last }
+    private struct Legacy: Decodable { let _0: Int }
+
+    /// Also reads the one-of form saved before both could apply ({"last":{"_0":n}}, {"days":{"_0":n}}, {"all":{}}).
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        count = (try? c.decodeIfPresent(Int.self, forKey: .count)) ?? (try? c.decodeIfPresent(Legacy.self, forKey: .last))??._0
+        days = (try? c.decodeIfPresent(Int.self, forKey: .days)) ?? (try? c.decodeIfPresent(Legacy.self, forKey: .days))??._0
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(count, forKey: .count)
+        try c.encodeIfPresent(days, forKey: .days)
+    }
 }
 
 public enum CorralPaths {
@@ -555,6 +575,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var applications: [TerminalApp] = TerminalApp.defaults
     /// Programs that come back in their session after a restart when they reported how (OSC 7577).
     public var resumePrograms: [String] = AppSettings.defaultResumePrograms
+    /// Gigabytes of each server's conversations copied here (Settings › Sessions); nil: no limit.
+    public var mirrorLimitGB: Int?
     public static let defaultResumePrograms = ["nvim", "vim"]
     /// Sidebar device groups folded away (`Workspace.deviceKey`).
     public var collapsedDevices: [String] = []
@@ -569,7 +591,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.notifications = notifications
     }
 
-    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, allowRemoteIO, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, resumePrograms }
+    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, allowRemoteIO, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, resumePrograms, mirrorLimitGB }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -598,6 +620,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         skillSources = (try? c.decodeIfPresent([SkillSource].self, forKey: .skillSources)) ?? []
         applications = (try? c.decodeIfPresent([TerminalApp].self, forKey: .applications)) ?? TerminalApp.defaults
         resumePrograms = (try? c.decodeIfPresent([String].self, forKey: .resumePrograms)) ?? AppSettings.defaultResumePrograms
+        mirrorLimitGB = (try? c.decodeIfPresent(Int.self, forKey: .mirrorLimitGB)) ?? nil
         collapsedDevices = (try? c.decodeIfPresent([String].self, forKey: .collapsedDevices)) ?? []
         keepClosed = (try? c.decodeIfPresent(KeepClosed.self, forKey: .keepClosed)) ?? .all
     }

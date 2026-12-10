@@ -83,7 +83,6 @@ struct TranscriptFilesTests {
         let secret = dir.appendingPathComponent("secret.jsonl")
         try Data("key".utf8).write(to: secret)
         try FileManager.default.createSymbolicLink(atPath: files.claude + "/-srv-app/link.jsonl", withDestinationPath: secret.path)
-        #expect(files.resolve(agent: "claude", rel: "-srv-app/link.jsonl") == nil)
         #expect(files.read(agent: "claude", rel: "-srv-app/link.jsonl", offset: 0, length: 3) == nil)
 
         #expect(files.remove([("claude", "-srv-app/link.jsonl"), ("pi", "../secret.jsonl"), ("pi", "--root--/s.jsonl")]) == 1)

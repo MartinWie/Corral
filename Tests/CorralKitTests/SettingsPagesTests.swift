@@ -36,7 +36,7 @@ struct SettingsPagesTests {
         #expect(w.card.frame.maxX == window.contentView!.bounds.maxX - SettingsWindowController.cardInset)
         #expect(w.nav.items.map(\.pane) == SettingsPane.allCases)
         #expect(w.nav.items.allSatisfy { !$0.isHidden })
-        #expect(w.pages.count == 8 && w.pane == .general)
+        #expect(w.pages.count == 9 && w.pane == .general)
         #expect(w.pages[.general]?.isHidden == false)
         #expect(w.pages.filter { !$0.value.isHidden }.count == 1)
         #expect(w.nav.items.first?.selected == true && w.nav.items.first?.accessibilityValue() as? String == "selected")
@@ -64,7 +64,8 @@ struct SettingsPagesTests {
             #expect(w.pages.filter { !$0.value.isHidden }.count == 1)
             #expect(item.selected && w.nav.items.filter(\.selected).count == 1)
         }
-        _ = w.nav.items[2].accessibilityPerformPress()
+        #expect(w.nav.items.map(\.pane.title) == ["General", "Agents", "Applications", "Notifications", "Servers", "Sessions", "Shortcuts", "Skills", "Terminal"])
+        _ = w.nav.items[1].accessibilityPerformPress()
         #expect(w.pane == .agents)
         let view = try #require(w.shortcutsView)
         #expect(w.pages[.shortcuts]?.header.arrangedSubviews.last === view.restoreButton)
@@ -158,7 +159,7 @@ struct SettingsPagesTests {
         let f = Fixture { $0.trackerBinary = nil }
         defer { f.cleanup() }
         let w = SettingsWindowController(manager: f.manager)
-        #expect(w.pages[.general]?.lists.count == 5)
+        #expect(w.pages[.general]?.lists.count == 3 && w.pages[.sessions]?.lists.count == 4)
         #expect(w.diagnosticsSwitch.state == .off)
         w.diagnosticsSwitch.state = .on
         w.diagnosticsChanged(w.diagnosticsSwitch)
@@ -170,7 +171,7 @@ struct SettingsPagesTests {
         let g = Fixture { $0.trackerBinary = "/usr/bin/true" }
         defer { g.cleanup() }
         let t = SettingsWindowController(manager: g.manager)
-        #expect(t.pages[.general]?.lists.count == 6)
+        #expect(t.pages[.sessions]?.lists.count == 5)
         #expect(t.importButton.action == #selector(AppDelegate.importFromTracker(_:)) && t.importButton.target == nil)
     }
 
@@ -244,8 +245,9 @@ struct SettingsPagesTests {
             let row = try #require(list.rows.first as? SettingsRow)
             #expect(row.titleLabel.textColor == r.primary && row.captionLabel.textColor == r.secondary)
             let general = try #require(w.pages[.general])
-            #expect(general.sectionLabels.map(\.1) == ["Power", "Background sessions", "Closed sessions", "Search", "Troubleshooting"]
-                || general.sectionLabels.map(\.1) == ["Power", "Background sessions", "Closed sessions", "Search", "Sessions", "Troubleshooting"])
+            #expect(general.sectionLabels.map(\.1) == ["Power", "Menu bar", "Troubleshooting"])
+            let sessions = try #require(w.pages[.sessions])
+            #expect(sessions.sectionLabels.map(\.1).prefix(4) == ["Background sessions", "Closed sessions", "Servers", "Search"])
         }
         NotificationCenter.default.post(name: .corralThemeDidChange, object: nil)
         // "system" follows macOS: no forced appearance on the window.

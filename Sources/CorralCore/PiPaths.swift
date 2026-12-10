@@ -2,7 +2,23 @@ import Foundation
 
 /// Machine-wide PI paths. Relative session overrides depend on the terminal's cwd,
 /// so they do not identify a machine-wide transcript root.
-enum PiPaths {
+public enum PiPaths {
+    /// One spelling per transcript: symlinks resolved (a linked ~/.pi, /var → /private/var), so the index's
+    /// keys and the hooks' session files match. What doesn't exist yet keeps its name under the deepest
+    /// folder that does, resolved.
+    public static func canonical(_ path: String) -> String {
+        var head = URL(fileURLWithPath: path), tail: [String] = []
+        while head.path != "/" {
+            if let r = realpath(head.path, nil) {
+                defer { free(r) }
+                return ([String(cString: r)] + tail.reversed()).joined(separator: "/")
+            }
+            tail.append(head.lastPathComponent)
+            head.deleteLastPathComponent()
+        }
+        return path
+    }
+
     static func agent(home: URL, value: (String) -> String?) -> URL {
         guard let path = value("PI_CODING_AGENT_DIR"), !path.isEmpty else {
             return home.appendingPathComponent(".pi/agent")

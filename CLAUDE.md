@@ -87,7 +87,8 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   (seen late one evening: create/close growing ~2 ms per open session, last release alike, not
   reproduced since) moves every build's numbers. `session_create_model` and `session_close_free`
   (no budgets) split create/close into session + terminal vs drawing, and terminal free vs rest. It benches
-  `dist/Corral.app` as built (refuses one older than Sources): `scripts/bundle.sh` first. Never edit
+  `dist/Corral.app` as built (refuses one older than Sources): `scripts/bundle.sh` first. A warm-up `Corral help` runs first: macOS checks a
+  freshly signed binary once (~600 ms that landed on `launch_to_ready`). Never edit
   perf.sh while it runs (bash reads it as it goes). Idle is measured
   after `settle` (hidden frames dropped): idle CPU, `idle_watch_events` (file-watch batches, must be 0:
   catches self-triggering watchers like 0.2.8's OpenCode -shm loop, which the bench's WAL database
@@ -98,7 +99,9 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   server), `server_memory`, `server_idle_cpu`, `server_hook_delivery` (hook socket → subscription →
   app). `SessionServerPerformanceTests` (CorralServerTests):
   spawn, keystroke round trip, throughput relative to a raw PTY (macOS PTYs cap it ~21 MB/s), snapshot
-  at 10k lines, attach to first frame, memory per idle session, idle CPU; `ServerWirePerformanceTests`. Tests must never put UI on screen: sheets/panels go through
+  at 10k lines, attach to first frame, memory per idle session, idle CPU; `ServerWirePerformanceTests`; `CorePerformanceTests` (CorralCoreTests: PI first index and its size, search,
+  no-op passes with early renames waiting, the canonical-key migration, transcript listing, Subprocess
+  round trip, closed pruning at 10k). Tests must never put UI on screen: sheets/panels go through
   `Presenter`, never call `showWindow`/`present`. Tests that set its handlers, `Motion` or `SidebarFX`
   use `@Test(.ownsGlobals)`: they're global, suites run in parallel, and run-loop spins start other tests.
 
@@ -109,7 +112,7 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   separate: CorralNative (C: `corral_pty_spawn`, forkpty + execve since Swift can't fork; libghostty-vt
   headers via include/ghostty, its own module map) → CorralServer (`SessionServer`, `AttachClient`,
   `VTScreen` on libghostty-vt.a, linked by path: the folder also has a dylib) → `corral-server`.
-- Session server (Settings › General › Run sessions in the background, `AppSettings.keepSessionsRunning`, on by
+- Session server (Settings › Sessions › Run sessions in the background, `AppSettings.keepSessionsRunning`, on by
   default since 0.3.1; zsh login shells only): `corral-server` owns the PTYs so sessions outlive the app (quit,
   update, crash). Sessions open in the app move there on the next start: switching it on offers
   "Restart Corral?" (`AppDelegate.restartCorral`; the relaunch helper waits for the old process, and
@@ -152,7 +155,7 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   background commands saves as done; resumed ones only done/error). An app's subscription alone
   doesn't keep an empty server. Turning the setting off with server sessions asks:
   keep them (until closed, also across quits) or `endServerSessions` (close there, resume in the app).
-  Settings › Background sessions › Server shows its state (`hello`: sessions, memory) and restarts it (`quit`:
+  Settings › Sessions › Background sessions › Server shows its state (`hello`: sessions, memory) and restarts it (`quit`:
   sockets go first, then sessions; panes resume through `recoverServerPane`). Agent detection asks the server for the foreground pid (the pane's is
   the attach client). For clients on another machine (remote servers, iOS): `corral-server stdio`
   bridges stdin/stdout to the socket (starting a server if none answers); `spawn` with `terminal` has
@@ -188,7 +191,8 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   CorralServerTests there. `bundle.sh` packages the binaries with `bin/VERSION`, shell integration and
   Linux-compatible terminfo in `$CORRAL_DIST/Corral-linux-<arch>.tar.gz` (default `dist/`). Only the
   hex digest `Contents/Resources/linux-<arch>.sha256` is inside the signed app. Linux installs use
-  the asset from tag `v<VERSION>` or a matching archive beside the app, verified against that pin.
+  the asset from tag `v<VERSION>` or a matching archive beside the app, verified against that pin (a
+  stale one beside it, e.g. an old build left in /Applications, is skipped for the download).
   Missing, wrong-arch or stale inputs omit the developer pin with a warning; releases require both,
   and `release.sh` rebuilds both even with `CORRAL_SKIP_TESTS=1`. `python3 scripts/linux-assets.py check <app>` checks both adjacent
   assets, manifests, architecture, pins and size limits. On the Mac,
@@ -214,6 +218,11 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   (`standardUserDriverWillShowReleaseNotesText`) → `UpdateText.releaseNotes`, laid out by `styled`
   (headings, spaced hanging bullets, `code`); the installed app does the styling, so a change shows
   from the update after the one shipping it. HTML notes skip that hook.
+- New agent session on this Mac with no default directory and no folder directory (a shown session doesn't
+  count; New Session item, shortcut, Run…, an agent application, a sidebar folder's menu): `asksForDirectory` → `LaunchPickerController.askFolder`, the same panel
+  in folder mode (`recentDirectories`: the shown session's first, then open and closed ones by last use, existing
+  only; a typed `/` or `~` path; Choose Folder… opens Finder's panel). A footer checkbox or ⌥↩ keeps it as the
+  agent's default. Off in fixtures and benches (`ManagerEnvironment.asksForDirectory`); tests stub `Presenter.panel`.
 - Agents offered: `SessionManager.installedAgents` (`env.agentInstalled`: command on the login shell's
   PATH or fallback dirs, or config folder; refreshed on app activation and when Settings opens). Hooks
   are offered by the stricter `agentPresent` (config folder: the agent has run here). New-session items
@@ -350,7 +359,14 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   `hosts/<id>/` beside the relay sockets (`HostMirrorSync`: server requests `transcripts`, `read`,
   `forget` over `TranscriptFiles`, paths two plain parts under the agent's folder, symlinks out refused;
   appended parts only, a rewritten file again whole; one pass per host, on connect, activation and its
-  hooks; off in kit fixtures, since a `via` host lists this Mac's own). Mirrored index keys start with `host:<UUID>:`; the agent session id (PI's path there) remains unchanged for resume. Legacy keys with several source files replay from those files, not the mixed search documents. Those and this Mac's own that no record names
+  hooks; off in kit fixtures, since a `via` host lists this Mac's own). No size limit by default; Settings ›
+  Sessions › Copies of server conversations sets one per host (`AppSettings.mirrorLimitGB`, raising it copies
+  what was left out), old PI folders' copies included: past it Settings › Servers says so (`HostMirrorSync.usage`) and
+  offers Free Up Space…, which deletes only those old copies (the user's choice) and what the index has of them.
+  Local PI transcript paths are realpath'd on both sides (`PiPaths.canonical`: index root and hook session
+  file, resolved once per reported file in `LiveSession.piFile`), so a symlinked ~/.pi and /var vs /private/var
+  match without aliases. Older indexes and records move once (`canonicalizePiKeys`, meta `pi_canonical`;
+  `canonicalizePiRecords` at start, on the index queue ahead of the first refresh). Mirrored index keys start with `host:<UUID>:`; the agent session id (PI's path there) remains unchanged for resume. Legacy keys with several source files replay from those files, not the mixed search documents. Those and this Mac's own that no record names
   join Closed once quiet for `foundQuiet` (`addFoundConversations`, `Workspace.foundUntil` per device: a
   forgotten one comes back only when used again; one KeepClosed would drop isn't added). Every mirror pass
   looks, also one that copied nothing. One that may belong to an open session without an id (same agent and
@@ -375,9 +391,10 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   Changes run one at a time per skill and agent (`SkillManager.run`): later flips replace queued ones, puts
   are never dropped, and a switch shows the last wish (`wanted`) until the next listing of that device.
   Rows stay in name order and are rebuilt only when their shape changes (else switches update in place).
-- Closed sessions: kept all by default; Settings › General › Closed sessions to keep (`KeepClosed`:
-  last N or last N days) forgets the rest like "Remove from List" (record and last-screen index entry;
-  transcripts stay). Applied at launch, after each close and on a change (Settings asks when that forgets any).
+- Closed sessions: kept all by default; Settings › Sessions › Closed sessions (`KeepClosed`: `days` and
+  `count`, both optional and both applied; the older one-of form still decodes) forgets the rest like
+  "Remove from List" (record and last-screen index entry; transcripts stay). Applied at launch, after each
+  close and on a change (Settings asks when that forgets any).
 - Agent input reaches the terminal two ways (`SessionManager.spawn`): zsh gets it as the terminal's
   command (`AgentLaunch.command`, argv, quoted by `shellQuote`); other login shells get it typed in at
   the first prompt (`LaunchSpec.initialInput`, Ghostty's initial input) via `AgentLaunch.typed`: POSIX
@@ -499,12 +516,14 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   (SHA-256 mac, 60 s window, per-pid order, sender descends from the session's process) and forwarded
   as `ProgramResume` hook lines; the app keeps the command on shell sessions only (`SessionRecord.resume`)
   and types it (`\command env -- argv…`, each quoted) into a restored shell whose server session is gone,
-  only for programs in `AppSettings.resumePrograms` (Settings › Applications, default nvim, vim).
+  only for programs in `AppSettings.resumePrograms` (an application's "Start again after a restart", default nvim, vim).
   Neither works without the server (libghostty drops unknown OSCs).
 - Applications (`TerminalApp`, `AppSettings.applications`, Settings › Applications): agents start as
   their agent, anything else types its command into a shell. The sidebar's grid button and the Session
-  menu ("Start …", one item per app with `tag` = `TerminalApp.tag`, so shortcuts survive renames:
-  `ShortcutStore.refreshApps`, which keeps app shortcuts until the workspace loaded) start them.
+  menu ("Start …", one item per non-agent app with `tag` = `TerminalApp.tag`, so shortcuts survive renames:
+  `ShortcutStore.refreshApps`, which keeps app shortcuts until the workspace loaded; agents use New <Agent>
+  Session's) start them. Shipped apps show only once installed (`shownApplications`: agents by
+  `offeredAgents`, others by `installedCommands`); the user's always.
   `SessionRecord.app` picks the row's icon (`AppIcons`: the shipped apps' real logos as embedded SVG,
   credited in THIRD_PARTY_NOTICES; SF Symbol, emoji, or an image copied into `icons/` next to the state;
   files no app uses are removed). Idle and seen-done rows show it as their status glyph; working rows

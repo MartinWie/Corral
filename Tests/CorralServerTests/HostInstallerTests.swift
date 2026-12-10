@@ -95,7 +95,8 @@ struct HostInstallerTests {
         #expect(tar.status == 0)
         let installer = HostInstaller(host: host, environment: home.environment)
         try String(repeating: "0", count: 64).write(to: pin, atomically: true, encoding: .utf8)
-        guard case .failure(.failed(let message)) = await installer.installLinux(platform: platform, bundle: bundle) else { Issue.record("accepted corrupt package"); return }
+        let corrupt = await installer.installLinux(platform: platform, bundle: bundle) { _, d in (try? fm.copyItem(at: archive, to: d)) != nil }
+        guard case .failure(.failed(let message)) = corrupt else { Issue.record("accepted corrupt package"); return }
         #expect(message.contains("Checksum mismatch"))
         #expect(!fm.fileExists(atPath: home.install.path))
         try LinuxArtifact.digest(archive).write(to: pin, atomically: true, encoding: .utf8)
@@ -124,11 +125,15 @@ struct HostInstallerTests {
         let oversizedLocal = try FileHandle(forWritingTo: archive)
         try oversizedLocal.truncate(atOffset: UInt64(LinuxArtifact.limit + 1))
         try oversizedLocal.close()
-        let local = await installer.installLinux(platform: platform, bundle: bundle) { _, _ in Issue.record("fetched despite adjacent archive"); return false }
+        // An oversized one beside the app is skipped too.
+        var fetched = false
+        let local = await installer.installLinux(platform: platform, bundle: bundle) { _, _ in fetched = true; return false }
         guard case .failure(.failed(let localError)) = local else { Issue.record("installed oversized adjacent archive"); return }
-        #expect(localError.contains("Couldn't prepare"))
+        #expect(fetched && localError.contains("Couldn't fetch"))
         #expect(!fm.fileExists(atPath: home.install.path))
+        // A stale archive beside the app (an older local build) is skipped: the release's is fetched.
         try fm.removeItem(at: archive)
+        try Data("stale".utf8).write(to: archive)
         try await installer.installLinux(platform: platform, bundle: bundle) { url, destination in
             stage = destination.deletingLastPathComponent()
             #expect(url == "https://github.com/MartinWie/Corral/releases/download/v9.7/Corral-linux-x86_64.tar.gz")

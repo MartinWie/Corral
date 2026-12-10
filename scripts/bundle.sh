@@ -98,8 +98,8 @@ VERSION=$(cat VERSION 2>/dev/null || echo 0.1.0)
 BUILD=$(git rev-list --count HEAD 2>/dev/null || echo 1)
 COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 [[ -z "$(git status --porcelain 2>/dev/null)" ]] || COMMIT="$COMMIT-dirty"
-# Licenses of what the binary links (Ghostty, its libraries, fonts), and the About panel's credits.
-cp Resources/app/THIRD_PARTY_NOTICES.txt Resources/app/Credits.html "$APP/Contents/Resources/"
+# Licenses of what the binary links (Ghostty, its libraries, fonts).
+cp Resources/app/THIRD_PARTY_NOTICES.txt "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

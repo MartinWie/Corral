@@ -355,7 +355,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
             return mi
         }
 
-        var appItems = [item("About Corral", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))]
+        var appItems = [item("About Corral", #selector(showAbout(_:)))]
         if updater != nil { appItems.append(item("Check for Updates…", #selector(checkForUpdates(_:)))) }
         menu("Corral", appItems + [
             .separator(),
@@ -481,23 +481,33 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
             }
         }
     }
+    private var about: AboutWindowController?
+    @objc func showAbout(_ sender: Any?) {
+        let c = about ?? AboutWindowController()
+        about = c
+        NSApp.activate(ignoringOtherApps: true)
+        c.showWindow(sender)
+    }
+
     @objc func showSettings(_ sender: Any?) { settings.present() }
     @objc func showApplicationsSettings(_ sender: Any?) { settings.present(pane: .applications) }
 
-    private var appItemsShown: [TerminalApp]?
+    private var appItemsShown: ([TerminalApp], [String])?
 
     /// Session menu: one item per application, after New Folder (their shortcuts live with these items).
+    /// Uninstalled ones stay in it hidden, as the agents' do, so their shortcuts are kept.
     func refreshAppItems(in menu: NSMenu) {
-        let apps = manager.applications
-        guard apps != appItemsShown,
+        let apps = manager.applications.filter { $0.agent == nil }
+        let shown = Self.sessionMenuApps(manager).map(\.id)
+        guard appItemsShown.map({ $0.0 != apps || $0.1 != shown }) ?? true,
               let session = menu.items.first(where: { $0.submenu?.items.contains { $0.action == #selector(MainWindowController.newFolder(_:)) } == true })?.submenu,
               let anchor = session.items.firstIndex(where: { $0.action == #selector(MainWindowController.newFolder(_:)) }) else { return }
-        appItemsShown = apps
+        appItemsShown = (apps, shown)
         for item in session.items where item.action == ShortcutStore.appAction || item.representedObject as? String == "apps" {
             session.removeItem(item)
         }
         var at = anchor + 1
-        if !apps.isEmpty {
+        if !shown.isEmpty {
             let gap = NSMenuItem.separator()
             gap.representedObject = "apps"
             session.insertItem(gap, at: at)
@@ -506,11 +516,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         for app in apps {
             let item = NSMenuItem(title: "Start \(app.name)", action: ShortcutStore.appAction, keyEquivalent: "")
             item.tag = app.tag
+            item.isHidden = !shown.contains(app.id)
             session.insertItem(item, at: at)
             at += 1
         }
         shortcuts.refreshApps()
     }
+
+    /// Agents have theirs already: New <Agent> Session.
+    static func sessionMenuApps(_ m: SessionManager) -> [TerminalApp] { m.shownApplications.filter { $0.agent == nil } }
 
     /// Settings › Shortcuts (Customize… in the ⌘/ sheet).
     @objc func customizeShortcuts(_ sender: Any?) {

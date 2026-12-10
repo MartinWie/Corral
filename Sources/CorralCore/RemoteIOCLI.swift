@@ -6,12 +6,13 @@ import Glibc
 import Darwin
 #endif
 
-// SIGINT must unwind the CLI's file/channel scopes, not terminate inside a chunk.
+// SIGINT, SIGHUP (tab closed) and SIGTERM must unwind the CLI's file/channel scopes, not terminate inside a chunk.
 private enum TransferInterrupt {
     static let interrupted = Atomic(false)
     private static let lock = NSLock()
     private static var users = 0
-    private static var previous = sigaction()
+    private static let signals = [SIGINT, SIGHUP, SIGTERM]
+    private static var previous: [Int32: sigaction] = [:]
 
     static func begin() {
         lock.withLock {
@@ -24,7 +25,19 @@ private enum TransferInterrupt {
                 action.__sigaction_u.__sa_handler = { _ in TransferInterrupt.interrupted.store(true, ordering: .relaxed) }
                 #endif
                 sigemptyset(&action.sa_mask)
-                sigaction(SIGINT, &action, &previous)
+                for s in signals {
+                    // An ignored one stays ignored (nohup).
+                    var old = sigaction()
+                    sigaction(s, nil, &old)
+                    #if os(Linux)
+                    let ignored = unsafeBitCast(old.__sigaction_handler.sa_handler, to: Int.self) == unsafeBitCast(SIG_IGN, to: Int.self)
+                    #else
+                    let ignored = unsafeBitCast(old.__sigaction_u.__sa_handler, to: Int.self) == unsafeBitCast(SIG_IGN, to: Int.self)
+                    #endif
+                    if ignored { continue }
+                    sigaction(s, &action, nil)
+                    previous[s] = old
+                }
             }
             users += 1
         }
@@ -33,7 +46,10 @@ private enum TransferInterrupt {
     static func end() {
         lock.withLock {
             users -= 1
-            if users == 0 { sigaction(SIGINT, &previous, nil) }
+            if users == 0 {
+                for (s, var old) in previous { sigaction(s, &old, nil) }
+                previous.removeAll()
+            }
         }
     }
 
