@@ -188,8 +188,10 @@ struct CorePerformanceTests {
     }
 
     @Test func shortCommandsReturnPromptly() async throws {
+        // A warm-up, then enough runs that p95 isn't simply the slowest (one late process launch).
+        _ = await Subprocess.run(["/usr/bin/true"], environment: [:], timeout: 5)
         var samples: [Double] = []
-        for _ in 0..<20 {
+        for _ in 0..<60 {
             samples.append(await measure { _ = await Subprocess.run(["/usr/bin/true"], environment: [:], timeout: 5) })
         }
         budget("short command round trip p95 ms (Subprocess)", p95(samples), below: 10)
