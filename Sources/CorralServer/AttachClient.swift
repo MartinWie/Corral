@@ -80,6 +80,10 @@ public enum AttachClient {
                 spawn["terminal"] = [:] as [String: Any]
                 if let command { spawn["command"] = command }
                 if let cwd { spawn["cwd"] = cwd }
+                if let json = ProcessInfo.processInfo.environment[ServerWire.spawnEnvVariable],
+                   let vars = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: String] {
+                    spawn["env"] = vars
+                }
             } else if let command {
                 spawn["path"] = "/bin/sh"
                 spawn["args"] = ["-c", "exec " + command]

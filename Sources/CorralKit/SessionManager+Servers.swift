@@ -476,6 +476,11 @@ extension SessionManager {
             if !dir.isEmpty { pane += " --cwd " + shellQuote(dir) }
             if let command = spec.command { pane += " --spawn -- " + shellQuote(command) }
         }
+        // `--env` values reach the host's server in the spawn (the attach client reads them), not in argv.
+        if !attachOnly, let vars = record.env, !vars.isEmpty,
+           let data = try? JSONSerialization.data(withJSONObject: vars) {
+            spec.env[ServerWire.spawnEnvVariable] = String(decoding: data, as: UTF8.self)
+        }
         spec.command = pane
     }
 
@@ -625,7 +630,7 @@ extension SessionManager {
     /// it would only print "No conversation found".
     func relaunch(_ record: SessionRecord, input: String?) -> (input: String?, resuming: Bool) {
         if input != nil, record.bgJobId == nil, let sid = record.agentSessionId, missingTranscript(record),
-           let fresh = record.agent.startCommand(sessionId: sid, model: record.model) {
+           record.agent == .claude, let fresh = record.agent.startInput(sessionId: sid, model: record.model, extra: record.extra ?? []) {
             return (fresh, false)
         }
         return (input, input != nil)
@@ -643,7 +648,7 @@ extension SessionManager {
                     input: String? = nil, agentSessionId: String? = nil, bgJobId: String? = nil,
                     model: String? = nil, prompt: String? = nil, extra: [String] = [], parent: UUID? = nil,
                     name: String? = nil, spawned: Bool = false, select: Bool = true, host: UUID?? = nil,
-                    application: String? = nil) -> UUID {
+                    application: String? = nil, vars: [String: String] = [:]) -> UUID {
         let placed = workspace.placement(for: agent, folder: folder, cwd: cwd,
                                          currentDirectory: currentDirectory, home: NSHomeDirectory())
         var targetFolder = placed.folder, index = placed.index
@@ -673,6 +678,8 @@ extension SessionManager {
         record.app = application
         record.bgJobId = bgJobId
         record.model = model
+        if !extra.isEmpty { record.extra = extra }
+        if !vars.isEmpty { record.env = vars }
         record.parent = parent
         record.host = host
         if spawned { record.spawned = true }

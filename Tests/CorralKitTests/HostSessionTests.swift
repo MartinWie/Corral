@@ -36,6 +36,11 @@ struct HostSessionTests {
         let shell = try #require(f.selected)
         #expect(f.terminal(shell)?.launch.command?.hasSuffix("--terminal --cwd \(shellQuote("/srv/app"))") == true, "\(f.terminal(shell)?.launch.command ?? "")")
 
+        // --env values go to the host's server through the pane's environment, never its command line.
+        f.manager.newSession(agent: .shell, cwd: "/srv/app", host: host.id, vars: ["RUN_ID": "42"])
+        let withVars = try #require(f.terminal(f.selected)?.launch)
+        #expect(withVars.env[ServerWire.spawnEnvVariable] == #"{"RUN_ID":"42"}"# && withVars.command?.contains("RUN_ID") == false)
+
         // Back on this Mac: no relay.
         f.manager.setFolderHost(folder, nil)
         f.manager.newSession(agent: .shell, folder: folder)

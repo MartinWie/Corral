@@ -46,9 +46,10 @@ public enum AgentKind: String, Codable, CaseIterable, Sendable {
 
     /// Command that resumes an existing agent session; the terminal falls back to a shell when the
     /// agent exits.
-    public func resumeCommand(sessionId: String, model: String? = nil) -> String? {
+    public func resumeCommand(sessionId: String, model: String? = nil, extra: [String] = []) -> String? {
         let id = shellQuote(sessionId)
-        let on = model.flatMap { $0.isEmpty ? nil : " --model \(shellQuote($0))" } ?? ""
+        let on = (model.flatMap { $0.isEmpty ? nil : " --model \(shellQuote($0))" } ?? "")
+            + extra.map { " " + shellQuote($0) }.joined()
         switch self {
         case .shell: return nil
         case .claude: return "claude --resume \(id)\(on)"
@@ -157,6 +158,10 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var bgJobId: String?
     /// Model the session was started on (a tier's or one named to `corral spawn`): resumes keep it.
     public var model: String?
+    /// Agent arguments given to `corral spawn`: resumes pass them again.
+    public var extra: [String]?
+    /// Variables given to `corral spawn --env`, set again whenever the session's terminal starts.
+    public var env: [String: String]?
     /// Session that started this one through `corral spawn`; it hears about this one's prompts and end.
     public var parent: UUID?
     /// Started through `corral spawn` (by a session or a script): what auto-close and quiet notifications apply to.
@@ -239,7 +244,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         guard agentRunning else { return nil }
         if let job = bgJobId { return Self.attachOrResume(job: job, sessionId: agentSessionId) }
         guard let sid = agentSessionId else { return nil }
-        return agent.resumeCommand(sessionId: sid, model: model)
+        return agent.resumeCommand(sessionId: sid, model: model, extra: extra ?? [])
     }
 
     /// Working directory for a new terminal that runs `input`.
@@ -251,7 +256,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var reopenInput: String? {
         if let job = bgJobId { return Self.attachOrResume(job: job, sessionId: agentSessionId) }
         guard let sid = agentSessionId else { return nil }
-        return agent.resumeCommand(sessionId: sid, model: model)
+        return agent.resumeCommand(sessionId: sid, model: model, extra: extra ?? [])
     }
 
     /// Attach to a background job; after a reboot the job is gone, so restart it in the background first.

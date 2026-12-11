@@ -8,6 +8,8 @@ public enum ServerWire {
     public static let version = 1
     /// Reads a socket's handler does before it yields (its source fires again).
     public static let readsPerWakeup = 4
+    /// A host pane's `--env` values as JSON, for `attach --terminal` to put in its spawn (kept out of argv).
+    public static let spawnEnvVariable = "CORRAL_SPAWN_ENV"
 
     /// The server's hook socket next to its socket (`server.sock` → `server-hooks.sock`): what its
     /// sessions get as CORRAL_SOCKET, so their hooks reach it also while no app runs.

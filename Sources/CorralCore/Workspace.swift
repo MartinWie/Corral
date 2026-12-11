@@ -524,6 +524,11 @@ public enum CorralPaths {
     public static var scrollback: URL { support.appendingPathComponent("scrollback", isDirectory: true) }
 }
 
+/// What `corral spawn` does with what could get around an agent's permission prompts.
+public enum SpawnGate: String, Codable, CaseIterable, Sendable {
+    case off, ask, allow
+}
+
 /// App-wide preferences, stored with the workspace. Every field decodes optionally.
 public struct AppSettings: Codable, Equatable, Sendable {
     /// Hold off idle sleep while an agent is working (not while it waits for the user).
@@ -537,6 +542,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var control = false
     /// A session may approve, type into and close any session, not only the ones it started.
     public var controlAll = false
+    /// `corral spawn --command` and agent arguments that skip permission prompts.
+    public var unrestrictedSpawn = SpawnGate.off
     public var allowRemoteIO = false
     /// Models per agent (`AgentKind.rawValue`); agents without an entry use `AgentModels.defaults`.
     public var models: [String: AgentModels] = [:]
@@ -591,7 +598,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.notifications = notifications
     }
 
-    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, allowRemoteIO, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, resumePrograms, mirrorLimitGB }
+    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, resumePrograms, mirrorLimitGB }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -602,6 +609,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         control = (try? c.decodeIfPresent(Bool.self, forKey: .control)) ?? false
         allowRemoteIO = (try? c.decode(Bool.self, forKey: .allowRemoteIO)) ?? false
         controlAll = (try? c.decodeIfPresent(Bool.self, forKey: .controlAll)) ?? false
+        unrestrictedSpawn = (try? c.decodeIfPresent(SpawnGate.self, forKey: .unrestrictedSpawn)) ?? .off
         models = (try? c.decodeIfPresent([String: AgentModels].self, forKey: .models)) ?? [:]
         spawnNote = (try? c.decodeIfPresent(String.self, forKey: .spawnNote)) ?? AppSettings.defaultSpawnNote
         spawnNoteOn = (try? c.decodeIfPresent(Bool.self, forKey: .spawnNoteOn)) ?? false

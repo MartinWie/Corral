@@ -62,8 +62,8 @@ import Testing
         #expect(f.selected == boss)
         #expect(f.manager.workspace.openSessionsInOrder == [boss, id, other])
         #expect(state(f, id) == "starting")
-        // Resumed after a restart, it stays on its model.
-        #expect(record.restoreInput == "claude --resume \(sid) --model haiku")
+        // Resumed after a restart, it stays on its model and keeps its arguments.
+        #expect(record.restoreInput == "claude --resume \(sid) --model haiku --permission-mode plan")
         // --focus shows it; an exact model name is passed on; no model leaves it to the agent.
         let shown = try spawn(f, from: boss, ["focus": true, "model": "claude-x-9"])
         #expect(f.selected == shown && f.terminal(shown)?.launch.agentInput?.hasSuffix("--model claude-x-9") == true)
@@ -83,7 +83,116 @@ import Testing
         let below = try spawn(f, from: boss, ["beside": "down", "focus": true])
         #expect(f.manager.sideBySide(boss).contains(below) && f.selected == below)
         let answer = ask(f, ["cmd": "spawn", "agent": "claude", "cwd": f.dir.path, "beside": "right"])
-        #expect(answer["error"] as? String == "--beside and --below work inside a Corral session.")
+        #expect(answer["error"] as? String == "--beside and --below work inside a Corral session, or with --target ID.")
+        // --target: on that session's card, also from a script.
+        let lead = f.manager.newSession(agent: .claude, cwd: f.dir.path)
+        let helper = try spawn(f, from: nil, ["beside": "right", "target": String(lead.uuidString.prefix(8))])
+        #expect(f.manager.sideBySide(lead).contains(helper) && !f.manager.sideBySide(boss).contains(helper))
+        let closed = f.manager.newSession(agent: .shell, cwd: f.dir.path)
+        f.manager.close(closed)
+        #expect(ask(f, ["cmd": "spawn", "agent": "claude", "cwd": f.dir.path, "beside": "right", "target": closed.uuidString])["error"]
+            as? String == "No open session with id \(closed.uuidString).")
+    }
+
+    /// Off (default) refuses --command and loosening arguments; Ask shows them; Allow lets them through.
+    /// Arguments are kept for resumes either way.
+    @Test func commandsAndArgumentsFollowTheSetting() throws {
+        let (f, boss) = try setup()
+        defer { f.cleanup() }
+        #expect(f.manager.workspace.settings.unrestrictedSpawn == .off)
+        #expect(ask(f, ["cmd": "spawn", "command": "npm run dev", "cwd": f.dir.path])["error"] as? String == SessionManager.gatedOff)
+        #expect(f.manager.live.count == 1)
+
+        f.manager.setUnrestrictedSpawn(.ask)
+        f.ui.chooseAnswer = 0  // Don't Allow: the default button
+        #expect(ask(f, ["cmd": "spawn", "command": "npm run dev", "cwd": f.dir.path, "caller": boss.uuidString])["error"]
+            as? String == "Not allowed in Corral.")
+        #expect(f.ui.choices == ["Allow this?"] && f.manager.live.count == 1)
+        f.ui.chooseAnswer = 1
+        let dev = try spawn(f, from: boss, ["command": "npm run dev"])
+        let record = try #require(f.manager.workspace.sessions[dev])
+        #expect(record.agent == .shell && record.parent == boss && f.ui.choices.count == 2)
+        #expect(f.terminal(dev)?.launch.agentInput == "npm run dev" || f.terminal(dev)?.launch.initialInput?.contains("npm run dev") == true
+            || f.terminal(dev)?.launch.command?.contains("npm run dev") == true)
+
+        // Loosening arguments: asked, then stored and passed again on resume.
+        let worker = try spawn(f, from: boss, ["extra": ["--settings", "guard.json"]])
+        #expect(f.ui.choices.count == 3)
+        let w = try #require(f.manager.workspace.sessions[worker])
+        #expect(w.extra == ["--settings", "guard.json"])
+        #expect(w.restoreInput == "claude --resume \(w.agentSessionId!) --settings guard.json")
+
+        // Allow: no question.
+        f.manager.setUnrestrictedSpawn(.allow)
+        _ = try spawn(f, from: boss, ["extra": ["--permission-mode", "acceptEdits"]])
+        #expect(f.ui.choices.count == 3)
+        // Arguments that don't loosen never ask, and are kept too.
+        f.manager.setUnrestrictedSpawn(.ask)
+        let plan = try spawn(f, from: boss, ["extra": ["--permission-mode", "plan"]])
+        #expect(f.ui.choices.count == 3 && f.manager.workspace.sessions[plan]?.extra == ["--permission-mode", "plan"])
+        // Back to Off: what was allowed isn't passed again on resume; checked arguments stay.
+        f.manager.setUnrestrictedSpawn(.off)
+        #expect(f.manager.workspace.sessions[worker]?.extra == nil)
+        #expect(f.manager.workspace.sessions[plan]?.extra == ["--permission-mode", "plan"])
+        // One question at a time.
+        f.manager.setUnrestrictedSpawn(.ask)
+        f.manager.control.spawnAsking = true
+        #expect(ask(f, ["cmd": "spawn", "command": "ls", "cwd": f.dir.path])["error"] as? String
+            == "Another request is waiting for an answer in Corral.")
+        f.manager.control.spawnAsking = false
+    }
+
+    /// The dialog's text can't hide what runs: control and direction characters show, long text is cut.
+    @Test func askTextShowsWhatRuns() {
+        #expect(SessionManager.shown("a\u{202E}b\rc\nd") == "a\u{FFFD}b\u{FFFD}c\nd")
+        #expect(SessionManager.shown(String(repeating: "x", count: 700)).hasSuffix("… (100 more characters)"))
+        #expect(SessionManager.plainName("phase\n2\u{200B} · PR") == "phase 2 · PR")
+    }
+
+    @Test func spawnStartsApplicationsAndSetsVariables() throws {
+        let (f, boss) = try setup()
+        defer { f.cleanup() }
+        f.manager.saveApplication(TerminalApp(id: "logs", name: "Log Tail", command: "tail -f app.log", icon: "symbol:doc", tag: 90))
+        // Off: shipped applications start; the user's own and variables need the setting (they can run anything).
+        let vim = try spawn(f, from: boss, ["app": "Vim"])
+        #expect(f.manager.workspace.sessions[vim]?.app == "vim")
+        #expect(ask(f, ["cmd": "spawn", "app": "Log Tail", "cwd": f.dir.path])["error"] as? String == SessionManager.gatedOff)
+        #expect(ask(f, ["cmd": "spawn", "app": "Vim", "cwd": f.dir.path, "env": ["VIMINIT": ":!id"]])["error"] as? String
+            == SessionManager.gatedOff)
+        #expect(ask(f, ["cmd": "spawn", "app": "Vim", "command": "ls", "cwd": f.dir.path])["error"] as? String == "--app or --command, not both.")
+        // A shipped app the user changed counts as theirs.
+        f.manager.saveApplication(TerminalApp(id: "nvim", name: "Neovim", command: "./deploy.sh prod", icon: "builtin:nvim", tag: 5))
+        #expect(ask(f, ["cmd": "spawn", "app": "Neovim", "cwd": f.dir.path])["error"] as? String == SessionManager.gatedOff)
+        f.manager.setUnrestrictedSpawn(.allow)
+        let tail = try spawn(f, from: boss, ["app": "log tail", "env": ["RUN_ID": "42", "ROLE": "watcher"]])
+        let record = try #require(f.manager.workspace.sessions[tail])
+        #expect(record.agent == .shell && record.app == "logs" && record.env == ["RUN_ID": "42", "ROLE": "watcher"])
+        let launch = try #require(f.terminal(tail)?.launch)
+        #expect(launch.env["RUN_ID"] == "42" && launch.env[CorralCLI.sessionVariable] == tail.uuidString)
+        #expect(f.ui.choices.isEmpty)
+        #expect(ask(f, ["cmd": "spawn", "app": "nope", "cwd": f.dir.path])["error"] as? String
+            == "No application named nope. See Corral › Settings › Applications.")
+        for bad in ["PATH", "DYLD_INSERT_LIBRARIES", "CORRAL_SESSION", "ld_preload", "HOME"] {
+            #expect((ask(f, ["cmd": "spawn", "agent": "claude", "cwd": f.dir.path, "env": [bad: "x"]])["error"] as? String)?
+                .hasPrefix("\(bad) can't be set") == true)
+        }
+        // Agents keep theirs across a restart too: the record carries them to every spawn.
+        let agent = try spawn(f, from: boss, ["env": ["RUN_ID": "7"]])
+        #expect(f.terminal(agent)?.launch.env["RUN_ID"] == "7" && f.manager.workspace.sessions[agent]?.env == ["RUN_ID": "7"])
+    }
+
+    @Test func renameFollowsTheSteeringRule() throws {
+        let (f, boss) = try setup()
+        defer { f.cleanup() }
+        let child = try spawn(f, from: boss)
+        #expect(ask(f, ["cmd": "rename", "id": child.uuidString, "name": "phase 2", "caller": boss.uuidString])["ok"] as? Bool == true)
+        #expect(f.manager.workspace.sessions[child]?.customName == "phase 2")
+        // Not its own child: refused unless steering any session is allowed; scripts always may.
+        let stranger = f.manager.newSession(agent: .claude, cwd: f.dir.path)
+        #expect(ask(f, ["cmd": "rename", "id": stranger.uuidString, "name": "x", "caller": child.uuidString])["error"]
+            as? String == SessionManager.notYours)
+        #expect(ask(f, ["cmd": "rename", "id": stranger.uuidString, "name": "From a script"])["ok"] as? Bool == true)
+        #expect(f.manager.workspace.sessions[stranger]?.customName == "From a script")
     }
 
     /// No agent named: the caller's own, else Claude.
@@ -114,11 +223,20 @@ import Testing
                       ["--permission-mode", "auto"], ["--permission-mode=dontAsk"], ["--permission-mode"], ["--add-dir", "/"],
                       ["--plugin-dir", "p"], ["--agents", "{}"]] {
             #expect(ask(f, ["cmd": "spawn", "agent": "claude", "cwd": f.dir.path, "extra": extra])["error"] as? String
-                == "Sessions started through corral keep their permission prompts.")
+                == SessionManager.gatedOff, "\(extra)")
         }
-        // Tightening is fine.
-        for arg in ["--disallowedTools", "--disallowed-tools=Bash", "--permission-mode=plan"] { #expect(!SessionManager.loosens(arg)) }
-        #expect(SessionManager.loosens("--allowedTools=Bash") && SessionManager.loosens("--ALLOWED-TOOLS"))
+        // Only options known not to widen anything pass unasked; a subcommand or an unknown option doesn't.
+        for args in [["--permission-mode=plan"], ["--permission-mode", "default"], ["--effort", "high", "--verbose"],
+                     ["--append-system-prompt", "be brief"], ["--append-system-prompt=be brief"], []] {
+            #expect(SessionManager.checkedArguments(args, agent: .claude), "\(args)")
+        }
+        for args in [["mcp", "add", "x", "--", "sh"], ["--effort", "high", "mcp", "add"], ["--setting-sources", "project"],
+                     ["--resume", "abc"], ["--verbose=1"], ["--effort"], ["--ALLOWED-TOOLS"], ["-p"], ["update"],
+                     ["--append-system-prompt=", "plugin", "--append-system-prompt=", "marketplace"], ["--effort="],
+                     ["--append-system-prompt", "--dangerously-skip-permissions"], ["--disallowedTools", "Bash"]] {
+            #expect(!SessionManager.checkedArguments(args, agent: .claude), "\(args)")
+        }
+        #expect(!SessionManager.checkedArguments(["--model", "x"], agent: .pi) && SessionManager.checkedArguments([], agent: .opencode))
         let long = String(repeating: "a", count: SessionManager.maxPrompt + 1)
         #expect((ask(f, ["cmd": "spawn", "agent": "claude", "cwd": f.dir.path, "prompt": long])["error"] as? String)?
             .hasPrefix("The prompt is too long") == true)

@@ -485,8 +485,20 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   `controlPublish` (pushed lines on a connection that stays open, `Connection.push`). Auto-close
   (`scheduleTidy`, one timer per finished spawned session, cancelled by any status change) and quiet
   notifications (`control.quiet`, in `notifyIfNeeded`) apply to `SessionRecord.spawned` only.
-  `mayAct` limits approve/send/close to the caller's descendants
-  unless `AppSettings.controlAll`. Folders are addressed by path (`resolveFolder`); a folder
+  `mayAct` limits approve/send/close/rename to the caller's descendants
+  unless `AppSettings.controlAll`. What could start code outside an agent's permission prompts follows
+  `AppSettings.unrestrictedSpawn` (`SpawnGate`: off by default refuses with `gatedOff`, ask shows
+  `authorizeSpawn`'s dialog to every caller, scripts too, since `CORRAL_SESSION` can be unset; allow):
+  `--command`, `--env` (VIMINIT, NODE_OPTIONS, GIT_CONFIG_* run code: no denylist can be complete), the
+  user's own applications (shipped ones and agents start freely) and agent arguments outside
+  `checkedOptions` (an allowlist: a subcommand like `claude mcp add` or an unknown option is unchecked).
+  The dialog: Don't Allow is the Return default, text through `shown` (control/bidi characters visible,
+  capped), one ask at a time (`spawnAsking`), a client that leaves gets nothing started (`LeftFlag`).
+  Switching to off drops stored unchecked arguments and variables. `settableVariable` still refuses what
+  the shell, terminal or Corral rely on. `SessionRecord.extra`/`env` are kept: resumes pass the arguments again
+  (`resumeCommand(extra:)`), every spawn sets the variables; a host pane gets them as `ServerWire.spawnEnvVariable`
+  JSON in its environment (not argv), which `attach --terminal` sends as the spawn's `env`. `--target ID` puts
+  `--beside/--below` on that session's card (scripts too). Folders are addressed by path (`resolveFolder`); a folder
   opened or closed outside the sidebar (`showFolder`) needs the reload `reload` now does when the
   outline's expansion differs from the model (AppKit keeps an item's expansion across `reloadData`, so
   `expand` also collapses). A spawn without `--folder` always lands in a folder (`spawnFolder`: the

@@ -5,6 +5,12 @@
 A macOS app for your Claude Code, OpenCode and PI sessions. Every session is a real Ghostty terminal,
 and the sidebar shows which agent is working, done or waiting for input.
 
+- **See which session needs you.** Working, waiting and done for every session.
+- **Search everything.** ⌘K finds any Claude Code, OpenCode or PI conversation, recent ones first. Resume it, or continue it in another agent.
+- **Side by side.** Two sessions on one card, splits, folders per project.
+- **Your servers.** Run agents on Linux or Mac servers over SSH from the same sidebar.
+- **Agents can start agents.** A `corral` command for sessions and scripts.
+
 ## Install
 
 1. Download `Corral-<version>.dmg` from [Releases](https://github.com/MartinWie/Corral/releases/latest).
@@ -24,8 +30,9 @@ only network request it makes.
 
 | Keys | Action |
 |---|---|
-| ⌃⌘C | New Claude Code session |
+| ⌃⌘C / ⌃⌘O / ⌃⌘P | New Claude Code / OpenCode / PI session |
 | ⌘T | New shell |
+| ⌘R | Run any command, session or application by name |
 | ⌘I | Next session waiting for input |
 | ⌘K | Search all sessions and conversations |
 | ⌘1 … ⌘9 | Go to a session |
@@ -52,6 +59,18 @@ corral stats       # token use per session and flagged waste (Settings › Agent
 ```
 
 Scripts get the outcome as exit status (`corral spawn --wait --done …`) or as `--json`.
+
+More for scripts and lead agents:
+
+```sh
+corral spawn --app Neovim --beside --target ID       # an application from Settings › Applications, on that session's card
+corral spawn --env RUN_ID=42 --name "Worker 1" "…"   # variables for the session, kept across restarts
+corral rename ID "phase 2 · PR #123"
+```
+
+Agent arguments after `--` are kept and passed again when a session resumes. Anything that could run code
+outside an agent's permission prompts is off by default: `--command`, `--env`, your own applications, and
+agent arguments other than `--permission-mode plan`, `--append-system-prompt` and `--effort`. **Settings › Agents › Commands and agent arguments** allows them, or asks you each time.
 
 `easy`, `medium` and `high` are the models you set per agent in Settings. The command is the app
 itself (`~/.local/bin/corral`), so there is nothing else to install.

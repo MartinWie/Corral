@@ -524,6 +524,21 @@ final class SessionManager: TerminalActionHandler {
         emit(.integrations)
     }
 
+    /// Off also takes back what was allowed before: unchecked arguments and variables aren't passed again
+    /// when those sessions resume or restart.
+    func setUnrestrictedSpawn(_ gate: SpawnGate) {
+        guard workspace.settings.unrestrictedSpawn != gate else { return }
+        workspace.settings.unrestrictedSpawn = gate
+        if gate == .off {
+            for (id, r) in workspace.sessions {
+                if let extra = r.extra, !SessionManager.checkedArguments(extra, agent: r.agent) { workspace.sessions[id]?.extra = nil }
+                if r.env != nil { workspace.sessions[id]?.env = nil }
+            }
+        }
+        scheduleSave()
+        emit(.integrations)
+    }
+
     func setControlAll(_ on: Bool) {
         guard workspace.settings.controlAll != on else { return }
         workspace.settings.controlAll = on
@@ -836,7 +851,9 @@ final class SessionManager: TerminalActionHandler {
         if record.host != nil || !FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir) || !isDir.boolValue {
             cwd = NSHomeDirectory()
         }
-        var vars = ["CORRAL_SOCKET": env.socketPath, CorralCLI.sessionVariable: record.id.uuidString]
+        var vars = record.env ?? [:]
+        vars["CORRAL_SOCKET"] = env.socketPath
+        vars[CorralCLI.sessionVariable] = record.id.uuidString
         if let hook = env.hookBinary { vars["CORRAL_HOOK"] = hook }
         var spec = LaunchSpec(cwd: cwd, agentInput: input, env: vars)
         var launch: LaunchState?

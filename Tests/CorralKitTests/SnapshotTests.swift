@@ -243,4 +243,150 @@ struct SnapshotTests {
             Self.render(p.window!.contentView!, to: out.appendingPathComponent("search-details-\(name).png"))
         }
     }
+
+    /// Opt-in: CORRAL_SITE_SHOTS=<dir> renders the website's pictures: made-up projects under ~/code,
+    /// terminals with a sample conversation drawn in (the fake terminals have no screen).
+    nonisolated static let siteDir = ProcessInfo.processInfo.environment["CORRAL_SITE_SHOTS"]
+
+    @Test(.ownsGlobals, .enabled(if: siteDir != nil)) func siteShots() throws {
+        let out = URL(fileURLWithPath: Self.siteDir!)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        Motion.enabled = false
+        defer { Motion.enabled = true }
+        let code = NSHomeDirectory() + "/code"
+        let palettes: [(String, NSAppearance.Name, UInt32, UInt32)] = [("dark", .darkAqua, 0x1E1E2E, 0xCDD6F4), ("light", .aqua, 0xFDF6E3, 0x657B83)]
+        for (name, appearance, bg, fg) in palettes {
+            let f = Fixture { $0.agentPresent = { _, _ in false } }  // no hooks banner
+            defer { f.cleanup() }
+            f.factory.backgroundColor = RGB(hex: bg).color
+            f.factory.foregroundColor = RGB(hex: fg).color
+            Theme.update(background: f.factory.backgroundColor, foreground: f.factory.foregroundColor, windowTheme: nil)
+            let w = MainWindowController(manager: f.manager)
+            let window = w.window!
+            window.appearance = NSAppearance(named: appearance)
+            window.setContentSize(NSSize(width: 1240, height: 720))
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.orderFrontRegardless()
+            defer { window.orderOut(nil) }
+            if let item = w.split.splitViewItems.first, item.isCollapsed { item.isCollapsed = false }
+
+            let m = f.manager!
+            let garden = m.newFolder(name: "Garden Planner", directory: code + "/garden-planner")
+            let photos = m.newFolder(name: "Photo Library", directory: code + "/photo-library")
+            var ids: [String: UUID] = [:]
+            func add(_ title: String, _ agent: AgentKind, _ dir: String, in folder: UUID?, _ signals: [Signal]) {
+                m.newSession(agent: agent, cwd: code + "/" + dir, folder: .some(folder))
+                let id = m.workspace.selected!
+                m.launchReady(id)
+                // The folders don't exist: the shell's reported directory makes the rows show them.
+                if let t = f.factory.made.last { _ = m.perform(.pwd(code + "/" + dir), terminal: t) }
+                m.rename(id, to: title)
+                for s in signals { m.apply(s, to: id) }
+                ids[title] = id
+            }
+            f.effects.active = false
+            let done: [Signal] = [.hook(HookEvent(agent: .claude, event: "UserPromptSubmit")), .hook(HookEvent(agent: .claude, event: "Stop"))]
+            add("Watering schedule API", .claude, "garden-planner", in: garden, done)
+            add("HEIC thumbnails", .claude, "photo-library", in: photos,
+                [.hook(HookEvent(agent: .claude, event: "PermissionRequest", message: "Bash: npm test -- thumbnails"))])
+            add("Upload retry queue", .opencode, "photo-library", in: photos, [.hook(HookEvent(agent: .opencode, event: "session.status", status: "busy"))])
+            add("EXIF metadata import", .pi, "photo-library", in: photos, [.hook(HookEvent(agent: .pi, event: "agent_start"))])
+            add("Plant search index", .claude, "garden-planner", in: garden, [.hook(HookEvent(agent: .claude, event: "UserPromptSubmit"))])
+            add("npm run dev", .shell, "garden-planner", in: garden, [])
+            add("websocket refactor", .pi, "chat-server", in: nil, [.hook(HookEvent(agent: .pi, event: "agent_start"))])
+            m.applyBackground([BackgroundAgent(id: "5f2a91c3", sessionId: "5f2a91c3-x", name: "Nightly thumbnail refresh",
+                                               cwd: code + "/photo-library", state: "working", needs: nil)])
+            m.select(ids["Watering schedule API"]!)
+
+            let dark = name == "dark"
+            let colors = (dim: RGB(hex: dark ? 0x7F849C : 0x93A1A1).color, accent: RGB(hex: dark ? 0xF38BA8 : 0xCB4B16).color,
+                          green: RGB(hex: dark ? 0xA6E3A1 : 0x859900).color, text: RGB(hex: fg).color)
+            func draw(_ id: UUID, _ lines: [[(String, NSColor)]]) {
+                guard let t = f.factory.made.first(where: { $0.sessionId == id }) else { return }
+                t.view.wantsLayer = true
+                t.view.layer?.backgroundColor = RGB(hex: bg).color.cgColor
+                let text = NSMutableAttributedString()
+                let para = NSMutableParagraphStyle()
+                para.lineSpacing = 3
+                for line in lines {
+                    for (part, color) in line {
+                        text.append(NSAttributedString(string: part, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular),
+                                                                                  .foregroundColor: color, .paragraphStyle: para]))
+                    }
+                    text.append(NSAttributedString(string: "\n"))
+                }
+                let label = NSTextField(labelWithAttributedString: text)
+                label.translatesAutoresizingMaskIntoConstraints = false
+                label.cell?.wraps = false
+                t.view.layer?.masksToBounds = true
+                t.view.subviews.forEach { $0.removeFromSuperview() }
+                t.view.addSubview(label)
+                NSLayoutConstraint.activate([label.leadingAnchor.constraint(equalTo: t.view.leadingAnchor, constant: 14),
+                                             label.topAnchor.constraint(equalTo: t.view.topAnchor, constant: 12)])
+            }
+            for t in f.factory.made {
+                t.view.wantsLayer = true
+                t.view.layer?.backgroundColor = RGB(hex: bg).color.cgColor
+            }
+            draw(ids["Watering schedule API"]!, [
+                [("> ", colors.dim), ("Add an endpoint for this week's watering schedule", colors.text)], [],
+                [("● ", colors.accent), ("GET /api/schedule returns each plant's watering days,", colors.text)],
+                [("  ", colors.text), ("computed from its interval and the last watering.", colors.text)],
+                [("  └ ", colors.dim), ("Write src/routes/schedule.ts", colors.dim)],
+                [("  └ ", colors.dim), ("Bash curl -s localhost:3000/api/schedule", colors.dim)], [],
+                [("> ", colors.dim), ("Skip days with rain in the forecast", colors.text)], [],
+                [("● ", colors.accent), ("Days with more than 5 mm of forecast rain are skipped;", colors.text)],
+                [("  ", colors.text), ("the next watering moves one day later.", colors.text)],
+                [("  └ ", colors.dim), ("Edit src/schedule/plan.ts ", colors.dim), ("+18 ", colors.green), ("-2", colors.accent)],
+                [("  └ ", colors.dim), ("Bash npm test -- schedule", colors.dim)],
+                [("      Tests: ", colors.dim), ("12 passed", colors.green), (", 12 total", colors.dim)], [],
+                [("● ", colors.accent), ("Done. The schedule now follows the forecast.", colors.text)],
+            ])
+            draw(ids["HEIC thumbnails"]!, [
+                [("> ", colors.dim), ("HEIC thumbnails come out rotated. Fix it.", colors.text)], [],
+                [("● ", colors.accent), ("EXIF orientation was read after the resize.", colors.text)],
+                [("  └ ", colors.dim), ("Edit src/thumbs/resize.ts ", colors.dim), ("+6 ", colors.green), ("-3", colors.accent)], [],
+                [("  Bash command", colors.text)],
+                [("    npm test -- thumbnails", colors.dim)],
+                [("  Do you want to proceed?", colors.text)],
+                [("  ❯ 1. Yes", colors.accent)],
+                [("    2. No, and tell Claude what to do", colors.dim)],
+            ])
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            Self.render(w.window!.contentView!.superview ?? w.window!.contentView!, to: out.appendingPathComponent("main-\(name).png"))
+
+            // Two sessions on one card.
+            m.showBeside(ids["HEIC thumbnails"]!, of: ids["Watering schedule API"]!)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            Self.render(w.window!.contentView!.superview ?? w.window!.contentView!, to: out.appendingPathComponent("split-\(name).png"))
+
+            let p = SearchPanelController(manager: f.manager)
+            p.window?.appearance = NSAppearance(named: appearance)
+            p.window?.alphaValue = 0
+            p.window?.ignoresMouseEvents = true
+            p.window?.orderFrontRegardless()
+            defer { p.window?.orderOut(nil) }
+            let now = Date()
+            p.hits = [
+                SearchHit(key: "claude:a", agent: .claude, sessionId: "a", cwd: code + "/garden-planner", title: "Watering schedule API",
+                          updated: now.addingTimeInterval(-1_200),
+                          snippets: [SearchSnippet(role: "user", text: "Skip days with \u{1}rain\u{2} in the forecast", date: now.addingTimeInterval(-1_500)),
+                                     SearchSnippet(role: "assistant", text: "Days with more than 5 mm of forecast \u{1}rain\u{2} are skipped", date: now.addingTimeInterval(-1_400))]),
+                SearchHit(key: "opencode:b", agent: .opencode, sessionId: "b", cwd: code + "/garden-planner", title: "Weather provider fallback",
+                          updated: now.addingTimeInterval(-3 * 86_400),
+                          snippets: [SearchSnippet(role: "assistant", text: "When the first provider has no \u{1}rain\u{2} data, the second one is asked", date: now.addingTimeInterval(-3 * 86_400))]),
+                SearchHit(key: "pi:c", agent: .pi, sessionId: "c", cwd: code + "/photo-library", title: "Album covers for trips",
+                          updated: now.addingTimeInterval(-12 * 86_400),
+                          snippets: [SearchSnippet(role: "user", text: "pick the cover from the photos taken in the \u{1}rain\u{2}", date: now.addingTimeInterval(-12 * 86_400))]),
+            ]
+            p.hits[0].matchCount = 6
+            p.hits[1].matchCount = 2
+            p.hits[2].matchCount = 1
+            p.field.stringValue = "rain"
+            p.applyFilter()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            Self.render(p.window!.contentView!, to: out.appendingPathComponent("search-\(name).png"))
+        }
+    }
 }

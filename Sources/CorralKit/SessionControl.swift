@@ -2,6 +2,9 @@ import AppKit
 import CorralCore
 
 /// Per-session facts the `corral` command reports that the status doesn't carry, and who waits for what.
+/// Set when a `corral` client leaves before its request was answered.
+final class LeftFlag { var gone = false }
+
 final class ControlState {
     /// What `corral wait` already reported for a session: each event goes out once.
     struct Token: Equatable {
@@ -48,6 +51,8 @@ final class ControlState {
     var quit: Set<UUID> = []
     /// Started with `corral spawn --trust`: Claude's folder trust question is answered with yes.
     var trusted: Set<UUID> = []
+    /// A `corral spawn` waiting for the user's Allow or Deny: one at a time, so asks can't pile up.
+    var spawnAsking = false
     /// `corral events` listeners, and the state each session was last announced in.
     final class Subscriber {
         let scope: Waiter.Scope?
@@ -433,17 +438,56 @@ extension SessionManager {
             return nil
         case "spawn":
             let callerAgent = caller.flatMap { workspace.sessions[$0]?.agent }.flatMap { $0 == .shell ? nil : $0 }
-            guard let agent = (request["agent"] as? String).flatMap(AgentKind.init(rawValue:)) ?? (request["agent"] == nil ? callerAgent ?? .claude : nil),
-                  agent != .shell else {
-                return fail("Unknown agent. Use claude, opencode or pi.")
+            let shellCommand = request["command"] as? String
+            var application: TerminalApp?
+            if let name = request["app"] as? String {
+                guard shellCommand == nil else { return fail("--app or --command, not both.") }
+                guard let app = applications.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame || $0.id == name }) else {
+                    return fail("No application named \(name). See Corral › Settings › Applications.")
+                }
+                application = app
+            }
+            let agent: AgentKind
+            if shellCommand != nil || (application != nil && application?.agent == nil) {
+                agent = .shell
+            } else if let appAgent = application?.agent {
+                agent = appAgent
+            } else {
+                guard let a = (request["agent"] as? String).flatMap(AgentKind.init(rawValue:)) ?? (request["agent"] == nil ? callerAgent ?? .claude : nil),
+                      a != .shell else {
+                    return fail("Unknown agent. Use claude, opencode or pi.")
+                }
+                agent = a
             }
             let extra = request["extra"] as? [String] ?? []
-            // A guard rail, not a boundary: a session asked for through here keeps its permission prompts.
-            if extra.contains(where: Self.loosens)
-                || !Self.permissionModes(extra).allSatisfy({ ["plan", "default"].contains($0.lowercased()) }) {
-                return fail("Sessions started through corral keep their permission prompts.")
+            guard extra.count <= 64, extra.reduce(0, { $0 + $1.utf8.count }) <= 8192 else {
+                return fail("Too many agent arguments.")
             }
-            let prompt = Self.spawnPrompt(request["prompt"] as? String, settings: workspace.settings)
+            if let shellCommand, shellCommand.utf8.count > Self.maxPrompt { return fail("The command is too long.") }
+            let vars = request["env"] as? [String: String] ?? [:]
+            if let bad = vars.keys.sorted().first(where: { !Self.settableVariable($0) }) {
+                return fail("\(bad) can't be set with --env: Corral or the shell needs it.")
+            }
+            guard vars.count <= 32, vars.values.allSatisfy({ $0.utf8.count <= 4096 && !$0.contains("\0") }) else {
+                return fail("--env takes at most 32 variables of up to 4 KB each.")
+            }
+            // A guard rail, not a boundary: what corral starts keeps its permission prompts, unless the user
+            // lets it (Settings › Agents › Commands and agent arguments). Variables can run code too
+            // (VIMINIT, NODE_OPTIONS, GIT_CONFIG_*), and the user's own applications run anything.
+            var asks: [String] = []
+            if let shellCommand { asks.append("run this command in a new terminal:\n\(Self.shown(shellCommand))") }
+            if let app = application, app.agent == nil, !TerminalApp.defaults.contains(where: { $0.id == app.id && $0.command == app.command }) {
+                asks.append("start your application “\(Self.shown(app.name, limit: 60))”:\n\(Self.shown(app.command))")
+            }
+            if agent != .shell, !Self.checkedArguments(extra, agent: agent) {
+                asks.append("start \(agent.displayName) with arguments Corral can't check (they may skip its permission prompts):\n"
+                    + Self.shown(extra.joined(separator: " ")))
+            }
+            if !vars.isEmpty {
+                asks.append("set these variables:\n" + Self.shown(vars.keys.sorted().map { "\($0)=\(vars[$0]!)" }.joined(separator: "\n")))
+            }
+            if workspace.settings.unrestrictedSpawn == .off, !asks.isEmpty { return fail(Self.gatedOff) }
+            let prompt = agent == .shell ? nil : Self.spawnPrompt(request["prompt"] as? String, settings: workspace.settings)
             if let prompt, prompt.utf8.count > Self.maxPrompt {
                 return fail("The prompt is too long for a command line. Put it in a file and tell the session to read it.")
             }
@@ -467,14 +511,24 @@ extension SessionManager {
                 host = h
                 cwd = nil
             }
+            if application != nil, request["cwdDefault"] as? Bool == true, host == nil {
+                cwd = application?.directory.map { TerminalEnvironment.resolve($0, home: NSHomeDirectory()) } ?? cwd
+            }
             if host == nil {
-                guard installedAgents.contains(agent) else { return fail("\(agent.displayName) isn't installed on this Mac.") }
+                guard agent == .shell || installedAgents.contains(agent) else { return fail("\(agent.displayName) isn't installed on this Mac.") }
                 var isDir: ObjCBool = false
                 if let cwd, !FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir) || !isDir.boolValue {
                     return fail("No such directory: \(cwd)")
                 }
             }
-            if request["beside"] != nil, caller == nil { return fail("--beside and --below work inside a Corral session.") }
+            var anchor = caller
+            if let raw = request["target"] as? String {
+                switch resolveSession(raw, on: origin) {
+                case .success(let id): anchor = id
+                case .failure(let error): return fail(error.message)
+                }
+            }
+            if request["beside"] != nil, anchor == nil { return fail("--beside and --below work inside a Corral session, or with --target ID.") }
             if let folderPath, folderPath.split(separator: "/").allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty }) {
                 return fail("--folder needs a name, like Monitoring/Disk.")
             }
@@ -488,8 +542,9 @@ extension SessionManager {
                     return refuse("\(host.name) was removed from Settings › Servers.")
                 }
                 if let caller, self.live[caller] == nil { return refuse("The session that asked has closed.") }
+                if let anchor, request["beside"] != nil, self.live[anchor] == nil { return refuse("That session isn't open anymore.") }
                 // Trust only where the user already works: a spawned session can't vouch for a folder it picked.
-                if request["trust"] as? Bool == true {
+                if request["trust"] as? Bool == true, agent != .shell {
                     let place = dir ?? self.workspace.placement(for: agent, folder: .none, cwd: nil,
                                                                 currentDirectory: self.currentDirectory, home: NSHomeDirectory()).directory
                     guard self.userWorks(in: place, on: host?.id) else {
@@ -499,44 +554,65 @@ extension SessionManager {
                 let folder = folderPath.flatMap { self.resolveFolder($0, create: true, for: caller, server: origin) }
                     ?? self.spawnFolder(for: caller, server: origin)
                 var note: String?
-                if host == nil, !self.integrations.installed(agent) {
+                if host == nil, agent != .shell, !self.integrations.installed(agent) {
                     note = "\(agent.displayName)'s status hooks aren't installed, so Corral can't tell when this session needs "
                         + "you or is done. Install them in Corral › Settings › Agents."
                 }
                 let named = request["model"] as? String
-                let id = self.newSession(agent: agent, cwd: dir, folder: folder,
+                let select = origin == nil && request["focus"] as? Bool == true
+                let id: UUID
+                if agent == .shell {
+                    let input = shellCommand ?? application?.command
+                    id = self.newSession(agent: .shell, cwd: dir, folder: folder,
+                                         title: application?.name ?? input.map { String($0.prefix(40)) } ?? "",
+                                         input: input, parent: caller, name: (request["name"] as? String).map(Self.plainName), spawned: true,
+                                         select: select, host: .some(host?.id), application: application?.id, vars: vars)
+                } else {
+                    id = self.newSession(agent: agent, cwd: dir, folder: folder,
                                          model: self.workspace.settings.model(for: agent, named: named),
-                                         prompt: prompt, extra: extra, parent: caller, name: request["name"] as? String,
-                                         spawned: true, select: origin == nil && request["focus"] as? Bool == true,
-                                         host: .some(host?.id))
-                // On the caller's card; what the user looked at stays in front unless --focus.
-                if let caller, let side = request["beside"] as? String {
+                                         prompt: prompt, extra: extra, parent: caller, name: (request["name"] as? String).map(Self.plainName),
+                                         spawned: true, select: select, host: .some(host?.id), application: application?.id,
+                                         vars: vars)
+                }
+                // On the caller's (or --target's) card; what the user looked at stays in front unless --focus.
+                if let anchor, let side = request["beside"] as? String {
                     let shown = self.workspace.selected
-                    self.showBeside(id, of: caller, direction: side == "down" ? .down : .right)
+                    self.showBeside(id, of: anchor, direction: side == "down" ? .down : .right)
                     if request["focus"] as? Bool != true, let shown { self.select(shown) }
                 }
                 self.controlPublish(id)
-                if request["trust"] as? Bool == true { self.control.trusted.insert(id) }
+                if request["trust"] as? Bool == true, agent != .shell { self.control.trusted.insert(id) }
                 var answer = self.controlReport(id)
                 answer["screen"] = nil
                 if let note { answer["note"] = note }
                 reply(answer)
             }
-            guard let host else {
-                start(cwd)
-                return nil
-            }
-            // On a server: it must be up, and the directory must be there (its own check, `ls`).
-            guard case .connected = hosts.state(host.id) else {
-                return fail("\(host.name) isn't connected: \(ServersPane.status(hosts.state(host.id))) See corral hosts.")
-            }
-            hosts.request(host.id, ["t": "ls", "path": cwd ?? "~"]) { answer in
-                guard let answer else { return reply(["ok": false, "error": "\(host.name) didn't answer. See corral hosts."]) }
-                guard answer["t"] as? String == "ls", let path = answer["path"] as? String, path.hasPrefix("/") else {
-                    return reply(["ok": false, "error": "No such directory on \(host.name): \(cwd ?? "~")"])
+            if let host {
+                guard case .connected = hosts.state(host.id) else {
+                    return fail("\(host.name) isn't connected: \(ServersPane.status(hosts.state(host.id))) See corral hosts.")
                 }
-                start(path)
             }
+            // Asked first: the user answers what runs, before anything is made for it. A client that leaves
+            // meanwhile gets nothing started.
+            if !asks.isEmpty, workspace.settings.unrestrictedSpawn == .ask, control.spawnAsking {
+                return fail("Another request is waiting for an answer in Corral.")
+            }
+            let left = LeftFlag()
+            authorizeSpawn(asks, caller: caller, host: host) { [weak self] allowed in
+                guard let self, !left.gone else { return }
+                guard allowed else { return reply(["ok": false, "error": "Not allowed in Corral."]) }
+                guard let host else { return start(cwd) }
+                // On a server: the directory must be there (its own check, `ls`).
+                self.hosts.request(host.id, ["t": "ls", "path": cwd ?? "~"]) { answer in
+                    guard !left.gone else { return }
+                    guard let answer else { return reply(["ok": false, "error": "\(host.name) didn't answer. See corral hosts."]) }
+                    guard answer["t"] as? String == "ls", let path = answer["path"] as? String, path.hasPrefix("/") else {
+                        return reply(["ok": false, "error": "No such directory on \(host.name): \(cwd ?? "~")"])
+                    }
+                    start(path)
+                }
+            }
+            return { left.gone = true }
         case "list":
             let mine = request["mine"] as? Bool == true
             if mine, caller == nil { return fail("--mine works inside a Corral session.") }
@@ -625,6 +701,14 @@ extension SessionManager {
                 }
                 DispatchQueue.main.async { reply(["ok": true, "stats": stats]) }
             }
+        case "rename":
+            guard let target else { return fail("Which session?") }
+            guard mayAct(caller, on: target) else { return fail(Self.notYours) }
+            guard let name = (request["name"] as? String).map(Self.plainName), !name.isEmpty,
+                  name.count <= 200 else { return fail("corral rename ID NAME (up to 200 characters)") }
+            rename(target, to: name)
+            controlPublish(target)
+            reply(["ok": true, "note": "Renamed."])
         case "close":
             guard let target else { return fail("Which session?") }
             guard target != caller else { return fail("A session can't close itself this way.") }
@@ -639,7 +723,7 @@ extension SessionManager {
 
     /// What a `corral` on a server may ask: its own sessions only (no folders, hosts, stats or debug).
     static let serverCommands: Set<String> = ["spawn", "list", "status", "wait", "approve", "deny", "send", "output",
-                                              "events", "report", "close"]
+                                              "events", "report", "close", "rename"]
 
     static func names(_ host: RemoteHost, _ raw: String) -> Bool {
         host.name.caseInsensitiveCompare(raw) == .orderedSame || host.target == raw
@@ -984,22 +1068,90 @@ extension SessionManager {
         return out
     }
 
-    /// Arguments that would drop or widen a spawned agent's permission prompts, lowercased: options (`--…`)
-    /// from the start, so `--disallowedTools` stays allowed; values anywhere.
-    static let loosening = ["dangerously", "bypasspermissions", "acceptedits", "--allowedtools", "--allowed-tools",
-                            "--settings", "--mcp-config", "--permission-prompt-tool", "--add-dir", "--plugin-dir",
-                            "--agents", "dontask"]
+    static let gateHint = "To allow it, change Corral › Settings › Agents › Commands and agent arguments."
+    static let gatedOff = "Sessions started through corral keep their permission prompts: --command, --env, your own "
+        + "applications and agent arguments beyond --permission-mode plan, --append-system-prompt and --effort are off. " + gateHint
 
-    static func loosens(_ arg: String) -> Bool {
-        let a = arg.lowercased()
-        return loosening.contains { $0.hasPrefix("--") ? a.hasPrefix($0) : a.contains($0) }
+    /// Agent options known not to widen what a session may do, and whether each takes a value. Anything
+    /// else (another option, a subcommand like `mcp add`) is unchecked and goes through the setting.
+    static let checkedOptions: [AgentKind: [String: Bool]] = [
+        .claude: ["--permission-mode": true, "--append-system-prompt": true, "--effort": true, "--verbose": false],
+    ]
+
+    static func checkedArguments(_ args: [String], agent: AgentKind) -> Bool {
+        let known = checkedOptions[agent] ?? [:]
+        var i = 0
+        while i < args.count {
+            // `--x=` is an empty value, not a missing one: the next word would be a subcommand.
+            let parts = args[i].split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            guard args[i].hasPrefix("--"), let takesValue = known[parts[0]] else { return false }
+            var value = parts.count == 2 ? parts[1] : nil
+            if takesValue, value == nil {
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else { return false }
+                i += 1
+                value = args[i]
+            } else if !takesValue, value != nil {
+                return false
+            }
+            if takesValue, value?.isEmpty != false { return false }
+            if parts[0] == "--permission-mode", !["plan", "default"].contains(value?.lowercased() ?? "") { return false }
+            i += 1
+        }
+        return true
     }
 
-    /// Values given to `--permission-mode` (as the next argument or after `=`); a missing one reads "".
-    static func permissionModes(_ args: [String]) -> [String] {
-        args.enumerated().compactMap { i, arg in
-            if arg == "--permission-mode" { return i + 1 < args.count ? args[i + 1] : "" }
-            return arg.hasPrefix("--permission-mode=") ? String(arg.dropFirst("--permission-mode=".count)) : nil
+    /// Text for the Ask dialog: line breaks and tabs kept visible, control and direction characters shown
+    /// as �, cut at `limit` with what was left out counted.
+    static func shown(_ text: String, limit: Int = 600) -> String {
+        var out = ""
+        for scalar in text.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .control where scalar == "\n": out += "\n"
+            case .control where scalar == "\t": out += "    "
+            case .control, .format, .lineSeparator, .paragraphSeparator: out += "\u{FFFD}"
+            default: out.unicodeScalars.append(scalar)
+            }
+        }
+        guard out.count > limit else { return out }
+        return String(out.prefix(limit)) + "… (\(out.count - limit) more characters)"
+    }
+
+    /// A session name: one line, no control or direction characters.
+    static func plainName(_ name: String) -> String {
+        let kept = name.unicodeScalars.map { s -> String in
+            switch s.properties.generalCategory {
+            case .control, .lineSeparator, .paragraphSeparator: return " "
+            case .format: return ""
+            default: return String(s)
+            }
+        }.joined()
+        return kept.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// Variables `--env` may set: not the ones the shell, the terminal or Corral itself rely on.
+    static func settableVariable(_ name: String) -> Bool {
+        let upper = name.uppercased()
+        let fixed: Set<String> = ["PATH", "HOME", "SHELL", "USER", "LOGNAME", "TERM", "TERMINFO", "COLORTERM", "ZDOTDIR",
+                                  "PWD", "OLDPWD", "TMPDIR"]
+        let prefixes = ["DYLD_", "LD_", "CORRAL_", "GHOSTTY_", "OSC7577", "__CF", "BASH_FUNC_"]
+        return CorralCLI.validEnvName(name) && !fixed.contains(upper) && !prefixes.contains { upper.hasPrefix($0) }
+    }
+
+    /// `asks` (empty: nothing to ask about) per Settings › Agents › Commands and agent arguments: Ask shows
+    /// them to the user (Return denies), Allow lets them through, Off never gets here.
+    func authorizeSpawn(_ asks: [String], caller: UUID?, host: RemoteHost?, completion: @escaping (Bool) -> Void) {
+        guard !asks.isEmpty, workspace.settings.unrestrictedSpawn != .allow else { return completion(true) }
+        guard workspace.settings.unrestrictedSpawn == .ask, let ui else { return completion(false) }
+        let who = caller.flatMap { id in workspace.sessions[id].map { (id, $0) } }
+            .map { "A session (\(Self.shown($0.1.displayTitle, limit: 60)), \($0.0.uuidString.prefix(8).lowercased()))" }
+            ?? "A script or program"
+        let place = host.map { "\n\nOn \(Self.shown($0.name, limit: 60))." } ?? ""
+        control.spawnAsking = true
+        ui.choose(title: "Allow this?", message: "\(who) wants to:\n\n" + asks.map { "• " + $0 }.joined(separator: "\n\n") + place,
+                  buttons: ["Don't Allow", "Allow"]) { [weak self] answer in
+            self?.control.spawnAsking = false
+            // Turned off while the dialog was up: Off wins.
+            completion(answer == 1 && self?.workspace.settings.unrestrictedSpawn != .off)
         }
     }
 

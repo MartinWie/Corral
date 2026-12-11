@@ -4,7 +4,7 @@ import Foundation
 /// parses, asks the running app over `ControlServer` and prints; it never starts any UI itself.
 public enum CorralCLI {
     public static let commands: Set<String> = [
-        "spawn", "list", "status", "wait", "approve", "deny", "send", "output", "capture", "close", "report", "stats", "folder", "events",
+        "spawn", "list", "status", "wait", "approve", "deny", "send", "output", "capture", "close", "rename", "report", "stats", "folder", "events",
         "debug", "skill", "cp", "forward", "help",
     ]
     /// Exit status of `wait` and `spawn --wait`, by what the session did, so a script can branch on it.
@@ -54,11 +54,16 @@ public enum CorralCLI {
     corral: start and steer sessions in the Corral app
 
       corral spawn [--agent claude|opencode|pi] [--model easy|medium|high|NAME] [--host NAME] [--cwd DIR]
-                   [--name NAME] [--folder PATH] [--focus] [--trust] [--beside | --below] [--wait [--done]]
-                   [PROMPT | --prompt-file FILE|-] [-- AGENT ARGS]
+                   [--name NAME] [--folder PATH] [--focus] [--trust] [--beside | --below [--target ID]]
+                   [--env KEY=VALUE…] [--wait [--done]] [PROMPT | --prompt-file FILE|-] [-- AGENT ARGS]
+      corral spawn --app NAME | --command CMD  [same options, no prompt or agent arguments]
                                            --host: on that server (Settings › Servers), --cwd is a path there
                                            (default: its home; a folder that runs on a server picks it too)
                                            --beside, --below: on this session's card, right of or below it
+                                           (--target ID: on that session's card instead)
+                                           --app: an application from Settings › Applications
+                                           --command, and agent arguments that skip permission prompts:
+                                           Settings › Agents › Commands and agent arguments
       corral list [--mine] [--host NAME]   open sessions (--mine: the ones this session started)
       corral hosts                         servers, their state and open sessions
       corral hosts retry NAME | restart NAME   connect now | restart its server (its sessions restart, agents resume)
@@ -70,6 +75,7 @@ public enum CorralCLI {
       corral output ID [--screen] [--lines N]   the last answer, or the terminal's screen
       corral capture ID [--lines N]        the terminal's screen as text
       corral close ID
+      corral rename ID NAME
       corral report [--fail] TEXT          from a started session: hand its result to whoever waits for it
       corral stats [ID]                    token use and flagged inefficiencies (Settings › Agents)
       corral events [ID…] [--mine]         every state change as it happens, one line each, until interrupted
@@ -102,6 +108,7 @@ public enum CorralCLI {
         }
         var flags: Set<String> = []
         var values: [String: String] = [:]
+        var envPairs: [String: String] = [:]
         var positional: [String] = []
         let (takesValue, switches) = options(command)
         var i = 0
@@ -112,6 +119,12 @@ public enum CorralCLI {
             let name = String(arg.dropFirst(2))
             if name == "json" || switches.contains(name) {
                 flags.insert(name)
+            } else if command == "spawn", name == "env" {
+                guard i < rest.count else { throw UsageError("--env needs KEY=VALUE") }
+                let pair = rest[i].split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                guard pair.count == 2, validEnvName(String(pair[0])) else { throw UsageError("--env takes KEY=VALUE, like RUN_ID=42") }
+                envPairs[String(pair[0])] = String(pair[1])
+                i += 1
             } else if takesValue.contains(name) {
                 guard i < rest.count else { throw UsageError("--\(name) needs a value") }
                 values[name] = rest[i]
@@ -154,11 +167,30 @@ public enum CorralCLI {
             if flags.contains("focus") { request["focus"] = true }
             if flags.contains("trust") { request["trust"] = true }
             if flags.contains("beside") && flags.contains("below") { throw UsageError("--beside or --below, not both") }
+            if let target = values["target"] {
+                guard flags.contains("beside") || flags.contains("below") else { throw UsageError("--target goes with --beside or --below") }
+                request["target"] = target
+            }
             if flags.contains("beside") || flags.contains("below") {
-                guard request["caller"] != nil else { throw UsageError("--beside and --below work inside a Corral session") }
+                guard request["caller"] != nil || request["target"] != nil else {
+                    throw UsageError("--beside and --below work inside a Corral session, or with --target ID")
+                }
                 request["beside"] = flags.contains("below") ? "down" : "right"
             }
             if !extra.isEmpty { request["extra"] = extra }
+            if !envPairs.isEmpty { request["env"] = envPairs }
+            if values["app"] != nil || values["command"] != nil {
+                guard values["app"] == nil || values["command"] == nil else { throw UsageError("--app or --command, not both") }
+                guard values["agent"] == nil, values["model"] == nil, values["prompt-file"] == nil, positional.isEmpty, extra.isEmpty else {
+                    throw UsageError("--app and --command take no agent, model, prompt or agent arguments")
+                }
+                guard !flags.contains("wait") else { throw UsageError("--wait works with agents: a terminal is never done") }
+                if let app = values["app"] { request["app"] = app }
+                if let cmd = values["command"] {
+                    guard !cmd.trimmingCharacters(in: .whitespaces).isEmpty else { throw UsageError("--command needs a command") }
+                    request["command"] = cmd
+                }
+            }
             var prompt = positional.isEmpty ? nil : positional.joined(separator: " ")
             if let file = values["prompt-file"] {
                 guard prompt == nil else { throw UsageError("Give the prompt as text or with --prompt-file, not both") }
@@ -185,6 +217,12 @@ public enum CorralCLI {
             }
         case "status", "approve", "deny", "close":
             request["id"] = try oneId()
+        case "rename":
+            guard positional.count >= 2 else { throw UsageError("corral rename ID NAME") }
+            let name = positional.dropFirst().joined(separator: " ").trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty else { throw UsageError("corral rename ID NAME") }
+            request["id"] = positional[0]
+            request["name"] = name
         case "wait":
             if !positional.isEmpty { request["ids"] = positional }
             if let t = values["timeout"] {
@@ -258,7 +296,8 @@ public enum CorralCLI {
 
     private static func options(_ command: String) -> (values: Set<String>, switches: Set<String>) {
         switch command {
-        case "spawn": return (["agent", "model", "host", "cwd", "name", "folder", "prompt-file"], ["focus", "trust", "beside", "below", "wait", "done"])
+        case "spawn": return (["agent", "model", "host", "cwd", "name", "folder", "prompt-file", "app", "command", "target"],
+                              ["focus", "trust", "beside", "below", "wait", "done"])
         case "list": return (["host"], ["mine"])
         case "events": return ([], ["mine"])
         case "wait": return (["timeout"], ["done"])
@@ -268,6 +307,12 @@ public enum CorralCLI {
         case "capture": return (["lines"], [])
         default: return ([], [])
         }
+    }
+
+    /// A shell variable name: letters, digits and _, not starting with a digit.
+    public static func validEnvName(_ name: String) -> Bool {
+        guard let first = name.unicodeScalars.first, !CharacterSet.decimalDigits.contains(first) else { return false }
+        return name.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "_") }
     }
 
     private static func absolute(_ path: String, cwd: String) -> String {

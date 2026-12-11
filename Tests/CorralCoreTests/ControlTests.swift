@@ -99,13 +99,22 @@ import Testing
         for command in ["approve", "deny", "close"] {
             #expect(try request([command, "1f"]).request["cmd"] as? String == command)
         }
+        let rename = try request(["rename", "1f", "phase", "2"]).request
+        #expect(rename["id"] as? String == "1f" && rename["name"] as? String == "phase 2")
+        let spawn = try request(["spawn", "--env", "RUN_ID=42", "--env", "EMPTY=", "--env", "EQ=a=b", "--beside", "--target", "9c"]).request
+        #expect(spawn["env"] as? [String: String] == ["RUN_ID": "42", "EMPTY": "", "EQ": "a=b"])
+        #expect(spawn["target"] as? String == "9c" && spawn["beside"] as? String == "right")
+        #expect(try request(["spawn", "--command", "npm run dev"]).request["command"] as? String == "npm run dev")
+        #expect(try request(["spawn", "--app", "Log Tail"]).request["app"] as? String == "Log Tail")
     }
 
     @Test func mistakesAreUsageErrors() {
         for args in [["status"], ["approve", "a", "b"], ["send", "1f"], ["wait", "--timeout", "soon"], ["wait", "--timeout"],
                      ["output", "1f", "--lines", "0"], ["list", "extra"], ["spawn", "--colour", "red"], ["skill"],
                      ["skill", "remove"], ["capture"], ["spawn", "--beside"],
-                     ["spawn", "--beside", "--below"]] {
+                     ["spawn", "--beside", "--below"], ["rename", "1f"], ["spawn", "--env", "1X=a"], ["spawn", "--env", "NOEQ"],
+                     ["spawn", "--target", "9c"], ["spawn", "--app", "a", "--command", "b"], ["spawn", "--command", "x", "hello"],
+                     ["spawn", "--app", "a", "--", "--settings", "x"], ["spawn", "--command", " "], ["spawn", "--command", "x", "--wait"]] {
             #expect(throws: CorralCLI.UsageError.self, "\(args)") { _ = try CorralCLI.parse(args, env: [:], cwd: "/") }
         }
     }

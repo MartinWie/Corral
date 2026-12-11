@@ -114,6 +114,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     let remoteIOSwitch = NSSwitch()
     /// Sessions started through `corral`: closed some time after they finish, and quiet unless they fail or wait.
     let tidyPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let gatePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    static let gateChoices: [(SpawnGate, String)] = [(.off, "Off"), (.ask, "Ask each time"), (.allow, "Allow")]
+    static let gateCaption = "corral spawn --command, --env, your own applications and unchecked agent arguments "
+        + "can run code outside an agent's permission prompts. Ask shows each one to you first."
     let quietSwitch = NSSwitch()
     static let tidyChoices: [(title: String, minutes: Int)] = [("Never", 0), ("After 5 minutes", 5), ("After 30 minutes", 30),
                                                                ("After 2 hours", 120)]
@@ -584,11 +588,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         tidyPopup.toolTip = "They stay in Closed and can be reopened. Folders corral made go once they are empty."
         tidyPopup.widthAnchor.constraint(equalToConstant: Self.popupWidth).isActive = true
         let tidy = SettingsRow(title: "Close finished started sessions", accessory: tidyPopup)
+        gatePopup.addItems(withTitles: Self.gateChoices.map(\.1))
+        gatePopup.target = self
+        gatePopup.action = #selector(gateChanged(_:))
+        gatePopup.controlSize = .small
+        gatePopup.font = Self.smallFont
+        gatePopup.setAccessibilityLabel("Commands and agent arguments")
+        gatePopup.widthAnchor.constraint(equalToConstant: Self.popupWidth).isActive = true
+        let gate = SettingsRow(title: "Commands and agent arguments", caption: Self.gateCaption, accessory: gatePopup)
         let quiet = SettingsRow(title: "Quiet started sessions", caption: Self.quietCaption, accessory: quietSwitch)
         let remoteIO = SettingsRow(title: "Allow file copies and port forwarding",
                                    caption: "With command line control on, you and any agent or script running as your user on this Mac can use corral cp and forward with connected servers. Commands from servers cannot use either.",
                                    accessory: remoteIOSwitch)
-        page.addSection("Command line", SettingsList([control, remoteIO, all, skillRow, note, noteText, tidy, quiet, measure]))
+        page.addSection("Command line", SettingsList([control, remoteIO, all, gate, skillRow, note, noteText, tidy, quiet, measure]))
         return page
     }
 
@@ -903,6 +915,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         }
         spawnNoteField.isEnabled = settings.spawnNoteOn
         remoteIOSwitch.isEnabled = settings.control
+        gatePopup.isEnabled = settings.control
+        let gate = Self.gateChoices.firstIndex { $0.0 == settings.unrestrictedSpawn } ?? 0
+        if gatePopup.indexOfSelectedItem != gate { gatePopup.selectItem(at: gate) }
         remoteIOSwitch.state = settings.allowRemoteIO ? .on : .off
         let all: NSControl.StateValue = settings.controlAll ? .on : .off
         if controlAllSwitch.state != all { controlAllSwitch.state = all }
@@ -1147,6 +1162,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     @objc func controlAllChanged(_ sender: NSSwitch) {
         manager.setControlAll(sender.state == .on)
+    }
+
+    @objc func gateChanged(_ sender: NSPopUpButton) {
+        guard Self.gateChoices.indices.contains(sender.indexOfSelectedItem) else { return }
+        manager.setUnrestrictedSpawn(Self.gateChoices[sender.indexOfSelectedItem].0)
     }
 
     static let keepClosedCaption = "Older ones leave the Closed list and their last screen leaves search. "

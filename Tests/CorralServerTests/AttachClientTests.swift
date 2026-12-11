@@ -31,10 +31,10 @@ final class Pane {
     let pid: pid_t
     private(set) var output = Data()
 
-    init(binary: URL, socket: String, session: UUID, cols: UInt16, rows: UInt16) throws {
-        let args = [binary.path, "attach", "--socket", socket, "--session", session.uuidString]
+    init(binary: URL, socket: String, session: UUID, cols: UInt16, rows: UInt16, more: [String] = [], env: [String] = []) throws {
+        let args = [binary.path, "attach", "--socket", socket, "--session", session.uuidString] + more
         let argv = args.map { strdup($0) } + [nil]
-        let envp: [UnsafeMutablePointer<CChar>?] = [strdup("PATH=/usr/bin:/bin"), nil]
+        let envp: [UnsafeMutablePointer<CChar>?] = (["PATH=/usr/bin:/bin"] + env).map { strdup($0) } + [nil]
         defer { (argv + envp).forEach { free($0) } }
         var m: Int32 = -1, p: pid_t = 0
         guard corral_pty_spawn(binary.path, argv, envp, "/", cols, rows, &m, &p) == 0 else { throw POSIXError(.EIO) }
@@ -119,6 +119,19 @@ struct AttachClientTests {
         #expect(again.until { $0.contains("via-pane-5") })
         again.type("exit 5\r")
         #expect(again.exitStatus() == 5)
+    }
+
+    /// A host pane's `--env` values: read from its environment, sent with the terminal spawn.
+    @Test func aTerminalSpawnCarriesThePanesVariables() throws {
+        let binary = try #require(ServerBinary.path, "build corral-server first (scripts/test.sh does)")
+        let path = NSTemporaryDirectory() + "cs-\(UInt32.random(in: 0...UInt32.max)).sock"
+        let server = SessionServer(path: path)
+        try server.start()
+        defer { server.stop() }
+        let pane = try Pane(binary: binary, socket: path, session: UUID(), cols: 80, rows: 24,
+                            more: ["--terminal", "--spawn", "--", "/bin/sh -c 'echo run-$RUN_ID; sleep 3'"],
+                            env: [ServerWire.spawnEnvVariable + #"={"RUN_ID":"42"}"#])
+        #expect(pane.until { $0.contains("run-42") }, "\(pane.text)")
     }
 
     @Test func noServerOrNoSessionEndsThePaneAtOnce() throws {
