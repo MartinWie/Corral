@@ -122,7 +122,9 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   with `--spawn` it starts CMD in the server with its own environment, which is the one Ghostty set
   up for the pane (TERM, terminfo, login, shell features) plus the zsh integration (`ZDOTDIR`) the app
   adds because Ghostty can't see zsh in that command (`serverPane`). Attach = RIS + libghostty-vt
-  snapshot (cut into `snapshotChunk` frames), then live bytes. Snapshots wait (up to `boundaryWait`)
+  snapshot (cut into `snapshotChunk` frames), then live bytes. The snapshot sends only palette entries a program
+  set (`VTScreen.changedPalette`): the server's palette is Ghostty's default, and sending all 256 replaced the
+  user's configured palette (and Corral's light theme) in every server pane until 0.3.4. Snapshots wait (up to `boundaryWait`)
   until the output sits between terminal sequences (`SequenceTracker`), else the rest of a cut sequence
   would arrive after the reset as text. A client reading slower than its sessions print loses its live
   backlog past `maxBacklog`, never its connection: each session concerned gets a fresh snapshot at once
@@ -427,6 +429,12 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   `.working` or a background job is; tests swap `ManagerEnvironment.power` for a fake. "Keep the
   display on too" makes it a display-sleep assertion (that also blocks idle sleep); a type can't be
   changed, so toggling it while held releases and takes a new one.
+- Search ranking (`SearchIndex.searchSync`): title/name matches first (newest on top), the rest by `score`: best
+  bm25 weighted by role (`roleWeight`: commands 0.6, output 0.4), match count (log), recency (`halfLifeDays` 14,
+  floor 0.3: an old session needs ~3x the match), exact phrase x1.5 (one more MATCH, multi-word only), open
+  sessions x1.3 and the shown session's folder x1.2 (`SearchContext`, from `searchContext()`). All matches are
+  scored before the limit cuts. bm25 is most of the cost (~45 ms per 80k matching docs; `CORRAL_SEARCH_PHASES=1`
+  on `searchRankingCost` prints each step). `rankingPrefersRecentAndMeaningfulMatches` pins the order.
 - Agent names (Claude's `/rename` writes `custom-title` to the transcript, PI's session name; not
   Claude's `agent-name`, which it writes on its own from the AI title): the index keeps them in
   `sessions.title_agent`, apart from `title_custom` (which Corral's own rename also writes). After every

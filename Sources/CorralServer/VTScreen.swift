@@ -42,9 +42,34 @@ final class VTScreen {
     }
 
     /// Scrollback and screen as terminal sequences with what a fresh terminal needs to look the same:
-    /// styles, cursor, modes, palette, working directory. A client clears its screen, then writes this.
+    /// styles, cursor, modes, colors programs set, working directory. A client clears its screen, then
+    /// writes this.
     func snapshot() -> Data {
-        format(GHOSTTY_FORMATTER_FORMAT_VT, extras: true)
+        changedPalette() + format(GHOSTTY_FORMATTER_FORMAT_VT, extras: true)
+    }
+
+    /// OSC 4 for the palette entries a program set (one set to Ghostty's default value reads as unset), and
+    /// OSC 10/11/12 for a foreground, background or cursor it set (this terminal has no defaults for those).
+    /// Not the whole palette: this terminal's is Ghostty's default, and sent as-is it replaced the palette of
+    /// the user's Ghostty config in every pane.
+    func changedPalette() -> Data {
+        guard let terminal else { return Data() }
+        var current = [GhosttyColorRgb](repeating: GhosttyColorRgb(), count: 256)
+        var defaults = current
+        guard current.withUnsafeMutableBytes({ ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_COLOR_PALETTE, $0.baseAddress) }) == GHOSTTY_SUCCESS,
+              defaults.withUnsafeMutableBytes({ ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT, $0.baseAddress) }) == GHOSTTY_SUCCESS
+        else { return Data() }
+        func rgb(_ c: GhosttyColorRgb) -> String { "rgb:" + [c.r, c.g, c.b].map { String(format: "%02x", $0) }.joined(separator: "/") }
+        var out = ""
+        for i in 0..<256 where (current[i].r, current[i].g, current[i].b) != (defaults[i].r, defaults[i].g, defaults[i].b) {
+            out += "\u{1B}]4;\(i);\(rgb(current[i]))\u{1B}\\"
+        }
+        for (data, osc) in [(GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND, 10), (GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND, 11),
+                            (GHOSTTY_TERMINAL_DATA_COLOR_CURSOR, 12)] {
+            var c = GhosttyColorRgb()
+            if ghostty_terminal_get(terminal, data, &c) == GHOSTTY_SUCCESS { out += "\u{1B}]\(osc);\(rgb(c))\u{1B}\\" }
+        }
+        return Data(out.utf8)
     }
 
     private func format(_ emit: GhosttyFormatterFormat, extras: Bool) -> Data {
@@ -55,7 +80,6 @@ final class VTScreen {
         options.extra.size = MemoryLayout<GhosttyFormatterTerminalExtra>.size
         options.extra.screen.size = MemoryLayout<GhosttyFormatterScreenExtra>.size
         if extras {
-            options.extra.palette = true
             options.extra.modes = true
             options.extra.scrolling_region = true
             options.extra.tabstops = true

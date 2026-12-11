@@ -769,6 +769,16 @@ extension SessionManager {
         return FileManager.default.fileExists(atPath: path, isDirectory: &dir) && dir.boolValue
     }
 
+    /// What Search ranks up: open sessions (their transcripts and screens) and the shown session's folder.
+    func searchContext() -> SearchIndex.SearchContext {
+        var open = Set<String>()
+        for id in workspace.openSessionsInOrder {
+            open.insert("corral:\(id.uuidString)")
+            if let key = workspace.sessions[id]?.searchKey { open.insert(key) }
+        }
+        return SearchIndex.SearchContext(open: open, cwd: currentDirectory)
+    }
+
     var currentDirectory: String? {
         guard let sel = workspace.selected, workspace.sessions[sel]?.host == nil else { return nil }
         return live[sel]?.status.cwd ?? workspace.sessions[sel]?.cwd

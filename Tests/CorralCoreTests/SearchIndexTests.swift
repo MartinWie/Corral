@@ -480,6 +480,56 @@ struct SearchIndexTests {
         #expect(try search(f, "flatfixture").first?.agent == .pi)
     }
 
+    /// Ranking: recent before old unless the old match is clearly better; prompts over output; the exact
+    /// phrase, open sessions and the shown session's folder up; names first.
+    @Test func rankingPrefersRecentAndMeaningfulMatches() throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.dir) }
+        let now = Date()
+        let filler = (0..<120).map { "word\($0)" }.joined(separator: " ")
+        func add(_ key: String, days: Double, cwd: String = "/r", title: String? = nil, _ docs: [(String, String)]) throws {
+            try f.index.queue.sync {
+                let db = try #require(f.index.db)
+                let ts = now.timeIntervalSince1970 - days * 86_400
+                try SearchIndex.upsertSession(db: db, key: key, agent: .claude, sessionId: key, cwd: cwd, custom: title, ai: nil,
+                                              firstPrompt: nil, created: ts, updated: ts)
+                if let title { try SearchIndex.insertDoc(db: db, key: key, role: "title", ts: ts, text: title) }
+                for (role, text) in docs { try SearchIndex.insertDoc(db: db, key: key, role: role, ts: ts, text: text) }
+            }
+        }
+        func order(_ q: String, _ context: SearchIndex.SearchContext = .init()) throws -> [String] {
+            f.index.queue.sync {}
+            return try f.index.readQueue.sync { try f.index.searchSync(q, context: context) }.map(\.key)
+        }
+        // A dense year-old line loses to yesterday's session that mentions it in passing.
+        try add("claude:old-dense", days: 365, [("user", "kafka kafka kafka")])
+        try add("claude:new-passing", days: 1, [("assistant", "the kafka consumer sits behind " + filler)])
+        #expect(try order("kafka") == ["claude:new-passing", "claude:old-dense"])
+
+        // Clearly better wins anyway: an old session about it versus one line of build output.
+        try add("claude:old-about", days: 200, [("user", "heron"), ("assistant", "heron setup"), ("user", "heron again"),
+                                                ("assistant", "heron done"), ("user", "more heron")])
+        try add("claude:new-log", days: 60, [("terminal", filler + " heron " + filler)])
+        #expect(try order("heron") == ["claude:old-about", "claude:new-log"])
+
+        // Same age: a prompt over output.
+        try add("claude:in-log", days: 3, [("terminal", "ibis migration step " + filler)])
+        try add("claude:in-prompt", days: 3, [("user", "ibis migration step " + filler)])
+        #expect(try order("ibis") == ["claude:in-prompt", "claude:in-log"])
+
+        // The exact phrase over the same words apart.
+        try add("claude:apart", days: 2, [("user", "lag in the consumer " + filler)])
+        try add("claude:phrase", days: 2, [("user", "the consumer lag " + filler)])
+        #expect(try order("consumer lag").prefix(2) == ["claude:phrase", "claude:apart"])
+
+        // Open sessions and the shown session's folder go up; names stay first.
+        try add("claude:twin-a", days: 5, cwd: "/a", [("user", "pelican " + filler)])
+        try add("claude:twin-b", days: 5, cwd: "/b", [("user", "pelican " + filler)])
+        try add("claude:named", days: 300, title: "Pelican plan", [("assistant", "x")])
+        #expect(try order("pelican", .init(open: ["claude:twin-b"]))  == ["claude:named", "claude:twin-b", "claude:twin-a"])
+        #expect(try order("pelican", .init(cwd: "/a")) == ["claude:named", "claude:twin-a", "claude:twin-b"])
+    }
+
     @Test func ftsQueryEscaping() {
         #expect(SearchIndex.ftsQuery("foo bar") == #""foo"* "bar"*"#)
         #expect(SearchIndex.ftsQuery(#"a"b"#) == #""a""b"*"#)

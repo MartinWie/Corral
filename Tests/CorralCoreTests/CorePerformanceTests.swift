@@ -95,6 +95,59 @@ struct CorePerformanceTests {
         budget("index no-op pass ms (+256 early renames waiting)", pending, below: noop + 15)
     }
 
+    /// 2000 sessions over a year, 40 docs each (prompts, answers, commands, output): broad, multi-word,
+    /// narrow and empty-result queries, as typed into Search.
+    @Test func searchRankingCost() throws {
+        let s = try setup()
+        defer { try? FileManager.default.removeItem(at: s.dir) }
+        let now = Date().timeIntervalSince1970
+        let words = ["kafka", "consumer", "lag", "thumb", "resize", "heic", "deploy", "garden", "beds", "invoice",
+                     "parser", "cache", "retry", "socket", "render", "sidebar", "index", "query", "token", "build"]
+        try s.index.queue.sync {
+            let db = try #require(s.index.db)
+            try db.transaction {
+                for i in 0..<2000 {
+                    let key = "claude:bench-\(i)"
+                    let ts = now - Double(i) * 15_000  // ~1 year spread
+                    try SearchIndex.upsertSession(db: db, key: key, agent: .claude, sessionId: "bench-\(i)", cwd: "/r\(i % 30)",
+                                                  custom: nil, ai: "Session \(i)", firstPrompt: "work \(i)", created: ts, updated: ts)
+                    for d in 0..<40 {
+                        let role = ["user", "assistant", "command", "terminal"][d % 4]
+                        let text = (0..<24).map { words[(i &* 7 &+ d &* 13 &+ $0 &* 3) % words.count] }.joined(separator: " ")
+                            + (i % 9 == 0 && d == 3 ? " consumer lag spike" : "")
+                        try SearchIndex.insertDoc(db: db, key: key, role: role, ts: ts + Double(d), text: text)
+                    }
+                }
+            }
+        }
+        var single: [Double] = [], multi: [Double] = []
+        for _ in 0..<15 {
+            for q in ["kafka", "ren", "invoice"] { single.append(try ms { _ = try s.index.readQueue.sync { try s.index.searchSync(q) } }) }
+            for q in ["consumer lag", "thumb resize heic", "garden beds deploy"] {
+                multi.append(try ms { _ = try s.index.readQueue.sync { try s.index.searchSync(q) } })
+            }
+        }
+        if ProcessInfo.processInfo.environment["CORRAL_SEARCH_PHASES"] != nil {
+            try s.index.readQueue.sync {
+                let db = try #require(s.index.readDB)
+                func time(_ name: String, _ sql: String, _ arg: String) throws {
+                    var n = 0
+                    let t = try ms { try db.prepare(sql).bind(arg).scan({ _ in n += 1; return true }) }
+                    print("PHASE \(name): \(String(format: "%.1f", t)) ms, \(n) rows")
+                }
+                for q in ["kafka", "consumer lag"] {
+                    let m = SearchIndex.ftsQuery(q)
+                    try time("\(q) match only", "SELECT rowid FROM docs WHERE docs MATCH ?", m)
+                    try time("\(q) match+bm25", "SELECT rowid, bm25(docs) FROM docs WHERE docs MATCH ?", m)
+                    try time("\(q) match+bm25+join", "SELECT m.session_key, docs.rowid, m.role, bm25(docs) FROM docs JOIN doc_map m ON m.id = docs.rowid WHERE docs MATCH ?", m)
+                }
+                try time("phrase", "SELECT DISTINCT m.session_key FROM docs JOIN doc_map m ON m.id = docs.rowid WHERE docs MATCH ?", "\"consumer lag\"*")
+            }
+        }
+        budget("search p95 ms (2000 sessions × 40 docs, one word)", p95(single), below: 200)
+        budget("search p95 ms (2000 sessions × 40 docs, several words)", p95(multi), below: 260)
+    }
+
     @Test func canonicalKeyMigration() throws {
         let s = try setup()
         defer { try? FileManager.default.removeItem(at: s.dir) }

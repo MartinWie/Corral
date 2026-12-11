@@ -550,59 +550,140 @@ public final class SearchIndex {
 
     // MARK: Search
 
+    /// What the person searching is looking at: their open sessions' keys and the shown session's folder.
+    public struct SearchContext: Sendable {
+        public var open: Set<String>
+        public var cwd: String?
+        public var now: Date
+
+        public init(open: Set<String> = [], cwd: String? = nil, now: Date = Date()) {
+            self.open = open
+            self.cwd = cwd
+            self.now = now
+        }
+    }
+
     /// Full-text search. Empty query lists the most recent sessions.
-    public func search(_ query: String, limit: Int = 60, completion: @escaping ([SearchHit]) -> Void) {
+    public func search(_ query: String, limit: Int = 60, context: SearchContext = SearchContext(),
+                       completion: @escaping ([SearchHit]) -> Void) {
         readQueue.async { [weak self] in
             var hits: [SearchHit] = []
-            if let self { hits = (try? self.searchSync(query, limit: limit)) ?? [] }
+            if let self { hits = (try? self.searchSync(query, limit: limit, context: context)) ?? [] }
             DispatchQueue.main.async { completion(hits) }
         }
     }
 
+    /// Recency halves a session's score's time-dependent part every this many days.
+    static let halfLifeDays = 14.0
+
+    /// How much a match in this kind of message says the session is about it.
+    static func roleWeight(_ role: String) -> Double {
+        switch role {
+        case "command": return 0.6
+        case "terminal": return 0.4
+        case "metadata": return 0.3
+        default: return 1
+        }
+    }
+
+    /// A session's rank; an old session needs ~3x the match to beat a new one.
+    static func score(relevance: Double, count: Int, age: TimeInterval, phrase: Bool, open: Bool, sameFolder: Bool) -> Double {
+        let recency = 0.3 + 0.7 * pow(0.5, max(0, age) / (halfLifeDays * 86_400))
+        let depth = 1 + 0.15 * log(1 + Double(count))
+        return relevance * depth * recency * (phrase ? 1.5 : 1) * (open ? 1.3 : 1) * (sameFolder ? 1.2 : 1)
+    }
+
+    /// Per matching session while walking the matches.
+    private struct Candidate {
+        var best = 0.0
+        var count = 0
+        var titled = false
+        /// Up to two of each, best first: (bm25 score, rowid).
+        var prose: [(Double, Int64)] = []
+        var other: [(Double, Int64)] = []
+
+        mutating func add(role: String, score: Double, rowid: Int64) {
+            // Sessions whose title or name holds every term: what someone typing a name is after.
+            if role == "title" || role == "name" {
+                titled = true
+            } else {
+                // A PI header (folder, id) finds the session but isn't counted as a message.
+                if role != "metadata" { count += 1 }
+                best = max(best, score * SearchIndex.roleWeight(role))
+            }
+            if role == "user" || role == "assistant" { Self.keep(&prose, (score, rowid)) } else { Self.keep(&other, (score, rowid)) }
+        }
+
+        static func keep(_ list: inout [(Double, Int64)], _ item: (Double, Int64)) {
+            if list.count < 2 { list.append(item) } else if item.0 > list[1].0 { list[1] = item } else { return }
+            if list.count == 2, list[1].0 > list[0].0 { list.swapAt(0, 1) }
+        }
+    }
+
     /// Call on `readQueue`.
-    public func searchSync(_ query: String, limit: Int = 60) throws -> [SearchHit] {
+    public func searchSync(_ query: String, limit: Int = 60, context: SearchContext = SearchContext()) throws -> [SearchHit] {
         guard let db = readDB else { return [] }
         let match = Self.ftsQuery(query)
         if match.isEmpty { return try recent(db: db, limit: limit) }
 
-        // Phase 1: walk matches best-first; the first `limit` sessions keep their 2 best prose docs and 2 best others and
-        // count their matching messages. No fixed row cap: a few sessions with many short matching
-        // docs must not crowd out the rest. bm25 ordering has already found every match, so walking
-        // the rest for the counts is cheap (a second MATCH to count would not be).
-        var order: [String] = []
-        // Sessions whose title or name holds every term: what someone typing a name is after.
-        var titled = Set<String>()
-        var picked: [String: [Int64]] = [:]
-        var counts: [String: Int] = [:]
-        var proseIds = Set<Int64>()
+        // Phase 1: every match once (no ORDER BY: scores go per session), its two best prose and two
+        // best other docs kept for snippets.
+        var cands: [String: Candidate] = [:]
         try db.cached("""
-        SELECT m.session_key, docs.rowid, m.role FROM docs JOIN doc_map m ON m.id = docs.rowid
-        WHERE docs MATCH ? ORDER BY bm25(docs)
+        SELECT m.session_key, docs.rowid, m.role, bm25(docs) FROM docs JOIN doc_map m ON m.id = docs.rowid WHERE docs MATCH ?
         """).bind(match).scan({ row in
             guard let key = row.string(0) else { return true }
-            let role = row.string(2) ?? ""
-            // A PI header (folder, id) finds the session but isn't a name: ranked by relevance, not counted.
-            let title = role == "title" || role == "name"
-            if title { titled.insert(key) } else if role != "metadata" { counts[key, default: 0] += 1 }
-            if picked[key] == nil {
-                // Past the limit only for title matches (they go first below), at most `limit` more.
-                guard order.count < limit || (title && order.count < 2 * limit) else { return true }
-                order.append(key)
-                picked[key] = []
-            }
-            let prose = role == "user" || role == "assistant"
-            let kept = picked[key]!.filter { proseIds.contains($0) == prose }.count
-            if kept < 2 {
-                picked[key]!.append(row.int(1))
-                if prose { proseIds.insert(row.int(1)) }
-            }
+            cands[key, default: Candidate()].add(role: row.string(2) ?? "", score: -row.double(3), rowid: row.int(1))
             return true
         })
-        // Phase 2: fetch the picked docs by rowid (no second MATCH) and cut snippets here.
+        guard !cands.isEmpty else { return [] }
+
+        // The exact phrase (several words): one more MATCH, sessions only; only a boost, so it may fail.
+        let terms = Self.terms(query)
+        var phrased = Set<String>()
+        if terms.count > 1 {
+            let phrase = "\"" + terms.map { $0.replacingOccurrences(of: "\"", with: "\"\"") }.joined(separator: " ") + "\"*"
+            try? db.cached("""
+            SELECT DISTINCT m.session_key FROM docs JOIN doc_map m ON m.id = docs.rowid WHERE docs MATCH ?
+            """).bind(phrase).scan({ row in
+                if let key = row.string(0) { phrased.insert(key) }
+                return true
+            })
+        }
+
+        // Phase 2: rank. Title matches first, the latest on top; the rest by score.
+        let keys = Array(cands.keys)
+        var updated: [String: Double] = [:], localCwds: [String: String] = [:]
+        for start in stride(from: 0, to: keys.count, by: 500) {
+            let chunk = Array(keys[start..<min(start + 500, keys.count)])
+            try db.prepare("SELECT key, updated, cwd, host FROM sessions WHERE key IN (\(Array(repeating: "?", count: chunk.count).joined(separator: ",")))")
+                .bindAll(chunk).rows { row in
+                    guard let key = row.string(0) else { return }
+                    updated[key] = row.double(1)
+                    if row.string(3) == nil, let cwd = row.string(2) { localCwds[key] = cwd }
+                }
+        }
+        let now = context.now.timeIntervalSince1970
+        // Without a sessions row there is nothing to show: not ranked. Ties: newer, then by key (stable).
+        var ranked: [(key: String, titled: Bool, score: Double, updated: Double)] = []
+        for (key, c) in cands {
+            guard let u = updated[key] else { continue }
+            ranked.append((key, c.titled, Self.score(relevance: c.best, count: c.count, age: now - u, phrase: phrased.contains(key),
+                                                     open: context.open.contains(key),
+                                                     sameFolder: context.cwd != nil && localCwds[key] == context.cwd), u))
+        }
+        func newer(_ a: (key: String, titled: Bool, score: Double, updated: Double), _ b: (key: String, titled: Bool, score: Double, updated: Double)) -> Bool {
+            a.updated != b.updated ? a.updated > b.updated : a.key < b.key
+        }
+        let titled = ranked.filter(\.titled).sorted(by: newer).prefix(limit)
+        let rest = ranked.filter { !$0.titled }.sorted { $0.score != $1.score ? $0.score > $1.score : newer($0, $1) }
+            .prefix(max(0, limit - titled.count))
+        let order = (titled + rest).map(\.key)
+
+        // Phase 3: the chosen sessions' picked docs by rowid (no second MATCH), snippets cut here.
         var snippets: [Int64: SearchSnippet] = [:]
-        let ids = picked.values.flatMap { $0 }
+        let ids = order.flatMap { key in (cands[key]!.prose + cands[key]!.other).map(\.1) }
         if !ids.isEmpty {
-            let terms = Self.terms(query)
             let list = ids.map(String.init).joined(separator: ",")
             try db.prepare("""
             SELECT docs.rowid, m.role, m.ts, docs.text FROM docs JOIN doc_map m ON m.id = docs.rowid
@@ -615,21 +696,12 @@ public final class SearchIndex {
                                                      date: ts > 0 ? Date(timeIntervalSince1970: ts) : nil)
             }
         }
-        var grouped: [String: [SearchSnippet]] = [:]
-        for (key, rowids) in picked {
-            // Prompts and answers before commands and output: they say what the session was about.
-            let ordered = rowids.filter(proseIds.contains) + rowids.filter { !proseIds.contains($0) }
-            grouped[key] = Self.distinct(ordered.compactMap { snippets[$0] }, limit: 3)
-        }
         let meta = try sessionMeta(db: db, keys: order)
-        // Title matches first, the latest on top; then the rest by relevance (bm25), within `limit`.
-        let first = order.filter(titled.contains)
-            .sorted { (meta[$0]?.updated ?? .distantPast) > (meta[$1]?.updated ?? .distantPast) }.prefix(limit)
-        order = Array(first) + order.filter { !titled.contains($0) }.prefix(max(0, limit - first.count))
         return order.compactMap { key in
-            guard var hit = meta[key] else { return nil }
-            hit.snippets = grouped[key] ?? []
-            hit.matchCount = counts[key] ?? hit.snippets.count
+            guard var hit = meta[key], let c = cands[key] else { return nil }
+            // Prompts and answers before commands and output: they say what the session was about.
+            hit.snippets = Self.distinct((c.prose + c.other).compactMap { snippets[$0.1] }, limit: 3)
+            hit.matchCount = c.count > 0 ? c.count : hit.snippets.count
             return hit
         }
     }
