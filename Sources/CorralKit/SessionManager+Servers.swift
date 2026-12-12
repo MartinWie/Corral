@@ -243,7 +243,7 @@ extension SessionManager {
     /// The agent a host session was started with, from its command (the host's foreground check corrects it).
     static func agent(running command: String) -> AgentKind {
         let words = command.split(whereSeparator: { " '\";|&".contains($0) }).map { $0.split(separator: "/").last.map(String.init) ?? "" }
-        return [AgentKind.claude, .opencode, .pi].first { kind in kind.launchCommand.map { words.contains($0) } ?? false } ?? .shell
+        return AgentKind.allCases.first { kind in kind.launchCommand.map { words.contains($0) } ?? false } ?? .shell
     }
 
     /// At most `serverRecoveryLimit` recoveries of a session's pane in `recoveryWindow`.
@@ -449,7 +449,9 @@ extension SessionManager {
         spec.command = pane
         spec.initialInput = nil
         // Its hooks go to the server, which holds them while Corral is closed.
-        spec.env["CORRAL_SOCKET"] = ServerWire.hookPath(forSocket: socket)
+        if workspace.sessions[session]?.agent != .codex || subscription?.features.contains("codex") == true {
+            spec.env["CORRAL_SOCKET"] = ServerWire.hookPath(forSocket: socket)
+        }
         let process = ProcessInfo.processInfo.environment
         if let resources = process["GHOSTTY_RESOURCES_DIR"] {
             if let old = process["ZDOTDIR"] { spec.env["GHOSTTY_ZSH_ZDOTDIR"] = old }
@@ -1006,7 +1008,7 @@ extension SessionManager {
     /// In its own agent when this Mac has it; otherwise the user picks one of those it has.
     func continueHere(_ hit: SearchHit) {
         if installedAgents.contains(hit.agent) { return continueElsewhere(hit, in: hit.agent) }
-        let agents = [AgentKind.claude, .opencode, .pi].filter(installedAgents.contains)
+        let agents = AgentKind.allCases.filter { $0 != .shell && installedAgents.contains($0) }
         guard !agents.isEmpty, let ui else { return NSSound.beep() }
         ui.choose(title: "Continue in another agent?",
                   message: "\(hit.agent.displayName) isn't installed on this Mac. A new session in the agent you pick is told what this one was about.",
@@ -1155,7 +1157,7 @@ extension SessionManager {
     }
 
     func continuationAgents(for hit: SearchHit) -> [SearchPreviewView.Continuation] {
-        let all: [AgentKind] = [.claude, .opencode, .pi]
+        let all = AgentKind.allCases.filter { $0 != .shell }
         var out: [SearchPreviewView.Continuation] = []
         if let host = hit.hostId {
             out += all.filter { $0 != hit.agent && hostHas($0, host) }.map { .init(agent: $0, host: host) }

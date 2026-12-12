@@ -5,7 +5,7 @@ import Foundation
 /// runs), CLAUDE_CONFIG_DIR and XDG_*. Read through `$SHELL -lic`, cached for the next launch, and used
 /// only where Corral looks things up itself. Never exported: terminals start login shells of their own.
 public enum ShellEnvironment {
-    public static let keys = ["PATH", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+    public static let keys = ["PATH", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
                               "SSH_AUTH_SOCK", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"]
 
     private static let lock = NSLock()
@@ -143,15 +143,20 @@ public enum ShellEnvironment {
         return out
     }
 
+    private struct Cache: Codable {
+        let keys: [String]
+        let values: [String: String]
+    }
+
     static func load(_ url: URL) -> [String: String]? {
         guard let data = try? Data(contentsOf: url),
-              let values = try? JSONDecoder().decode([String: String].self, from: data) else { return nil }
-        return values
+              let cache = try? JSONDecoder().decode(Cache.self, from: data), cache.keys == keys else { return nil }
+        return cache.values
     }
 
     static func save(_ values: [String: String], to url: URL) {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? JSONEncoder().encode(values).write(to: url, options: .atomic)
+        try? JSONEncoder().encode(Cache(keys: keys, values: values)).write(to: url, options: .atomic)
     }
 
     private static func nonEmpty(_ s: String?) -> String? {

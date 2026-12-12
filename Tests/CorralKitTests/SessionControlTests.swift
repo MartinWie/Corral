@@ -210,6 +210,15 @@ import Testing
         }
     }
 
+    @Test func codexSpawnKeepsThePromptSeparateFromCheckedOptions() throws {
+        let (f, boss) = try setup()
+        defer { f.cleanup() }
+        let args = ["--sandbox", "read-only", "-a", "on-request", "--no-alt-screen"]
+        let id = try spawn(f, from: boss, ["agent": "codex", "extra": args, "prompt": "--yolo"])
+        #expect(f.manager.workspace.sessions[id]?.agent == .codex)
+        #expect(f.terminal(id)?.launch.agentInput == "codex --sandbox read-only -a on-request --no-alt-screen -- --yolo")
+    }
+
     @Test func spawnRefusesWhatCannotStart() throws {
         let f = Fixture { $0.agentInstalled = { agent, _ in agent != .pi } }
         defer { f.cleanup() }
@@ -224,6 +233,11 @@ import Testing
                       ["--plugin-dir", "p"], ["--agents", "{}"]] {
             #expect(ask(f, ["cmd": "spawn", "agent": "claude", "cwd": f.dir.path, "extra": extra])["error"] as? String
                 == SessionManager.gatedOff, "\(extra)")
+        }
+        for args in [["--yolo"], ["--full-auto"], ["-a", "never"], ["--ask-for-approval=never"], ["-anever"],
+                     ["-s", "danger-full-access"], ["-c", "approval_policy='never'"], ["--approve-for-me"], ["exec", "run"]] {
+            #expect(ask(f, ["cmd": "spawn", "agent": "codex", "cwd": f.dir.path, "extra": args])["error"] as? String
+                == SessionManager.gatedOff, "\(args)")
         }
         // Only options known not to widen anything pass unasked; a subcommand or an unknown option doesn't.
         for args in [["--permission-mode=plan"], ["--permission-mode", "default"], ["--effort", "high", "--verbose"],
@@ -846,7 +860,7 @@ import Testing
         defer { f.cleanup() }
         let hit = SearchHit(key: "opencode:ses_1", agent: .opencode, sessionId: "ses_1", cwd: f.dir.path, title: "Lag hunt",
                             updated: nil, snippets: [])
-        #expect(f.manager.continuationAgents(for: hit) == [.init(agent: .claude), .init(agent: .pi)])
+        #expect(f.manager.continuationAgents(for: hit) == [.init(agent: .claude), .init(agent: .pi), .init(agent: .codex)])
         var made: UUID?
         f.manager.continueElsewhere(hit, in: .claude) { made = $0 }
         await waitUntil(timeout: 30) { made != nil }
@@ -860,8 +874,8 @@ import Testing
         preview.onAction = { chosen = $0 }
         preview.show(hit, place: .outside, detail: nil, searched: false, continueIn: f.manager.continuationAgents(for: hit))
         let continues = preview.items.filter { if case .continueIn = $0.action { return true } else { return false } }
-        #expect(continues.map(\.title) == ["Continue in Claude Code", "Continue in PI"])
-        #expect(continues.map(\.key) == ["⌘1", "⌘2"])
+        #expect(continues.map(\.title) == ["Continue in Claude Code", "Continue in PI", "Continue in Codex"])
+        #expect(continues.map(\.key) == ["⌘1", "⌘2", "⌘3"])
         let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0, context: nil,
                                    characters: "2", charactersIgnoringModifiers: "2", isARepeat: false, keyCode: 19)!
         #expect(preview.performKeyEquivalent(with: key))
@@ -880,11 +894,11 @@ import Testing
         hit.server = "Hetzner"
         hit.hostId = host.id
         let options = f.manager.continuationAgents(for: hit)
-        #expect(options == [.init(agent: .claude, host: host.id), .init(agent: .opencode, host: host.id),
-                            .init(agent: .claude), .init(agent: .opencode), .init(agent: .pi)])
+        #expect(options == [.init(agent: .claude, host: host.id), .init(agent: .opencode, host: host.id), .init(agent: .codex, host: host.id),
+                            .init(agent: .claude), .init(agent: .opencode), .init(agent: .pi), .init(agent: .codex)])
         let items = SearchPreviewView.itemList(hit, place: .closed, continueIn: options)
-        #expect(items.map(\.title) == ["Reopen session on Hetzner", "Continue in Claude Code on Hetzner", "Continue in OpenCode on Hetzner",
-                                       "Continue in Claude Code on this Mac", "Continue in OpenCode on this Mac", "Continue in PI on this Mac",
+        #expect(items.map(\.title) == ["Reopen session on Hetzner", "Continue in Claude Code on Hetzner", "Continue in OpenCode on Hetzner", "Continue in Codex on Hetzner",
+                                       "Continue in Claude Code on this Mac", "Continue in OpenCode on this Mac", "Continue in PI on this Mac", "Continue in Codex on this Mac",
                                        "New terminal on Hetzner", "Copy session ID"])
         #expect(items[1].detail == "A new session on Hetzner, told what this one was about")
 
@@ -904,7 +918,7 @@ import Testing
         hit.hostId = nil
         hit.server = "Hetzner (removed)"
         let left = f.manager.continuationAgents(for: hit)
-        #expect(left == [.init(agent: .claude), .init(agent: .opencode)])
+        #expect(left == [.init(agent: .claude), .init(agent: .opencode), .init(agent: .codex)])
         #expect(SearchPreviewView.itemList(hit, place: .closed, continueIn: left).first?.title == "Continue on this Mac")
     }
 

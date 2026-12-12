@@ -35,7 +35,7 @@ extension SessionManager {
 
     func agentIcon(_ agent: AgentKind) -> String? {
         guard workspace.settings.appIcons, agent != .shell else { return nil }
-        return applications.first { $0.agent == agent }?.icon ?? "builtin:\(agent.rawValue)"
+        return applications.first { $0.agent == agent }?.icon ?? TerminalApp.defaults.first { $0.agent == agent }?.icon
     }
 
     /// Adds or replaces (same id) an application.

@@ -656,7 +656,7 @@ final class StatusIconView: NSView {
             let box: CGSize
             switch agent {
             case .shell: box = CGSize(width: 11, height: 9.5)
-            case .claude: box = CGSize(width: 11, height: 11)
+            case .claude, .codex: box = CGSize(width: 11, height: 11)
             case .opencode: box = CGSize(width: 11, height: 8)
             case .pi: box = CGSize(width: 10, height: 9)
             }

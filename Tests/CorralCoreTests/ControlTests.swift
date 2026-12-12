@@ -416,8 +416,9 @@ import Testing
         // Claude's config elsewhere, OpenCode's own folder.
         let custom = home.appendingPathComponent("cfg")
         #expect(AgentSkill.Target.claudeCode.skillsFolder(home: home, claudeDir: custom).path == custom.appendingPathComponent("skills").path)
+        #expect(AgentSkill.Target.codex.skillsFolder(home: home).path.hasSuffix("/.agents/skills"))
         #expect(AgentSkill.Target.openCode.skillsFolder(home: home).path.hasSuffix(".config/opencode/skills"))
-        #expect(AgentSkill.Target.allCases.map(\.title) == ["Claude Code", "OpenCode"])
+        #expect(AgentSkill.Target.allCases.map(\.title) == ["Claude Code", "OpenCode", "Codex"])
         // The skill text names nothing of this Mac.
         #expect(!AgentSkill.markdown.contains(NSHomeDirectory()) && !AgentSkill.markdown.contains(NSUserName()))
     }

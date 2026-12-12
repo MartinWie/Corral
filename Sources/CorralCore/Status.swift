@@ -258,9 +258,9 @@ public enum StatusReducer {
         if e.isSubSession { return false }
         // Only Claude gets nested runs in practice (`claude -p` from Bash, skills). OpenCode and PI
         // switch sessions inside one process (/sessions, /new), so their events always apply.
-        guard e.agent == .claude, s.agent == .claude, let current = s.agentSessionId,
+        guard s.agent == e.agent, e.agent == .claude || e.agent == .codex, let current = s.agentSessionId,
               let incoming = e.sessionId, !incoming.isEmpty, incoming != current else { return true }
-        return e.event == "SessionStart" && sessionSwitchSources.contains(e.source ?? "")
+        return e.event == "SessionStart" && (sessionSwitchSources.contains(e.source ?? "") || (e.agent == .codex && (e.source == "fork" || e.source == "startup")))
     }
 
     private static func applyHook(_ s: inout LiveStatus, _ e: HookEvent, focused: Bool) {
@@ -282,7 +282,7 @@ public enum StatusReducer {
 
         switch (e.agent, e.event) {
         // Claude Code
-        case (.claude, "SessionStart"):
+        case (.claude, "SessionStart"), (.codex, "SessionStart"):
             if e.source == "compact" {
                 // Inside a turn the agent keeps working; a compaction between turns goes back to
                 // what the session showed before (done, idle, waiting), unread kept.
@@ -309,10 +309,15 @@ public enum StatusReducer {
                 s.compactFrom = compactFrom ?? s.activity
             }
         case (.claude, "UserPromptSubmit"), (.claude, "PreToolUse"), (.claude, "PostToolUse"),
-             (.claude, "SubagentStart"):
+             (.claude, "SubagentStart"), (.codex, "UserPromptSubmit"), (.codex, "PostToolUse"):
             s.activity = .working
             s.detail = nil
             s.unread = false
+        case (.codex, "Interrupt"):
+            s.activity = .idle
+            s.detail = nil
+        case (.codex, "PermissionRequest"):
+            block(&s, e.message ?? "Permission needed", need: .permission, focused: focused)
         case (.claude, "PermissionRequest"):
             let asks = askingTools.contains(e.tool ?? "")
             block(&s, e.message ?? "Permission needed", need: asks ? .input : .permission, focused: focused)
@@ -330,13 +335,13 @@ public enum StatusReducer {
                 let permission = e.notificationType == "permission_prompt"
                 block(&s, e.message ?? "Needs input", need: permission ? .permission : .input, focused: focused)
             }
-        case (.claude, "Stop"):
+        case (.claude, "Stop"), (.codex, "Stop"):
             finish(&s, focused: focused)
         case (.claude, "StopFailure"):
             s.activity = .error
             s.detail = e.message
             if !focused { s.unread = true }
-        case (.claude, "SessionEnd"):
+        case (.claude, "SessionEnd"), (.codex, "SessionEnd"):
             s.agent = .shell
             s.activity = .idle
             s.detail = nil
@@ -462,10 +467,12 @@ public enum AgentDetector {
         let exe = (path as NSString).lastPathComponent.lowercased()
         if exe == "claude" || path.contains("/claude/versions/") { return .claude }
         if exe == "opencode" || path.contains("/.opencode/") { return .opencode }
+        if exe == "codex" || exe == "codex-aarch64-apple-darwin" || exe == "codex-x86_64-apple-darwin" { return .codex }
         if exe == "pi" { return .pi }
         if exe == "node" || exe == "bun" || exe == "deno" {
             for arg in args.dropFirst().prefix(3) {
                 let base = (arg as NSString).lastPathComponent.lowercased()
+                if base == "codex" || arg.hasSuffix("/@openai/codex/bin/codex.js") { return .codex }
                 if base == "pi" || arg.contains("pi-coding-agent") { return .pi }
                 if base == "opencode" || arg.contains("opencode-ai") { return .opencode }
                 if base == "claude" || arg.contains("@anthropic-ai/claude-code") { return .claude }

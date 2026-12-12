@@ -6,12 +6,13 @@ public enum AgentSkill {
     public static let name = "corral"
 
     public enum Target: Equatable, CaseIterable, Sendable {
-        case claudeCode, openCode
+        case claudeCode, openCode, codex
 
         public var title: String {
             switch self {
             case .claudeCode: return "Claude Code"
             case .openCode: return "OpenCode"
+            case .codex: return "Codex"
             }
         }
 
@@ -19,6 +20,7 @@ public enum AgentSkill {
         public func skillsFolder(home: URL, claudeDir: URL? = nil) -> URL {
             switch self {
             case .claudeCode: return (claudeDir ?? home.appendingPathComponent(".claude")).appendingPathComponent("skills", isDirectory: true)
+            case .codex: return home.appendingPathComponent(".agents/skills", isDirectory: true)
             case .openCode: return home.appendingPathComponent(".config/opencode/skills", isDirectory: true)
             }
         }
@@ -60,7 +62,7 @@ public enum AgentSkill {
         return file
     }
 
-    /// `corral skill install [claude|opencode|FOLDER]`, from the command line (no login-shell lookup:
+    /// `corral skill install [claude|opencode|codex|FOLDER]`, from the command line (no login-shell lookup:
     /// CLAUDE_CONFIG_DIR is in the caller's environment).
     static func install(named target: String?, env: [String: String] = ProcessInfo.processInfo.environment,
                         home: URL = FileManager.default.homeDirectoryForCurrentUser) throws -> URL {
@@ -68,6 +70,7 @@ public enum AgentSkill {
         let skills: URL
         switch target {
         case nil, "claude": skills = Target.claudeCode.skillsFolder(home: home, claudeDir: claudeDir)
+        case "codex": skills = Target.codex.skillsFolder(home: home)
         case "opencode": skills = Target.openCode.skillsFolder(home: home)
         case let folder?: skills = URL(fileURLWithPath: (folder as NSString).expandingTildeInPath, isDirectory: true)
         }
@@ -111,7 +114,7 @@ public enum AgentSkill {
     $c report [--fail] "one-line result"   # when another session started you: once, before your final answer
     ```
 
-    - Spawn: the prompt must stand alone (goal, paths, what done looks like, what to report). Pick the cheapest tier that does the job, or name a model. `--trust` answers Claude's folder trust question with yes (only in a folder the user has their own session open in). `--prompt-file F`, `--agent claude|opencode|pi` (default: your own agent), `--focus`, `--beside`/`--below` (on your card, next to you; `--target ID` on that session's card), agent arguments after `--` (kept for resumes). `--app NAME` starts an application from Settings › Applications instead of an agent. `--command CMD`, `--env KEY=VALUE`, the user's own applications and agent arguments beyond `--permission-mode plan`, `--append-system-prompt`, `--effort` work only if the user allowed them (Settings › Agents › Commands and agent arguments); don't ask them to change it.
+    - Spawn: the prompt must stand alone (goal, paths, what done looks like, what to report). Pick the cheapest tier that does the job, or name a model. `--trust` answers Claude's folder trust question with yes (only in a folder the user has their own session open in). `--prompt-file F`, `--agent claude|opencode|pi|codex` (default: your own agent), `--focus`, `--beside`/`--below` (on your card, next to you; `--target ID` on that session's card), agent arguments after `--` (kept for resumes). `--app NAME` starts an application from Settings › Applications instead of an agent. `--command CMD`, `--env KEY=VALUE`, the user's own applications and agent arguments beyond `--permission-mode plan`, `--append-system-prompt`, `--effort` work only if the user allowed them (Settings › Agents › Commands and agent arguments); don't ask them to change it.
     - In Pi with the current Corral hook loaded, use `corral_spawn_watch` if the tool is available. Otherwise use `spawn` and `wait`; on this Mac, Settings › Agents › PI offers Update Hooks for the older Corral extension. The tool provides delegation callbacks: it starts one child, reports input requests without answering them, and keeps watching until completion, error, or timeout. Don't also wait on the same child. Session switch, reload, or exit cancels the watch, not the child.
     - Wait: without ids it watches what you started. Run it as a background command, handle the event, run it again; each event comes once. `--done` returns only at the end and leaves prompts to the user.
     - Events: `needs_permission` shows `request:` (tool and input); `needs_input` is a question (read it with `output ID --screen`); `done` has `result:` and the child's `report:`. From scripts `spawn --wait --done` blocks; exit status 0 done, 3 reported failed, 10 permission, 11 input, 12 error, 13 gone, 124 timeout. An `error` whose detail names a rate or usage limit isn't a failed task: the session stays open, Claude Code usually continues it itself at the reset; if it is still idle after the reset, `send ID "continue"`.

@@ -4,7 +4,7 @@ import Foundation
 /// them, here and on a host through its server. A skill turned off moves to Corral's own folder
 /// (`off/<agent>/<name>`), so nothing is deleted; turned on it moves back.
 public struct SkillFolders: Sendable {
-    public static let agents = ["claude", "opencode", "pi"]
+    public static let agents = ["claude", "opencode", "pi", "codex"]
     /// What one skill may hold (fonts and examples make some several MB).
     public static let maxBytes = 32 << 20
     /// What a copy to a server may hold: one wire frame (`ServerWire.maxFrame`) after base64 and JSON.
@@ -16,19 +16,23 @@ public struct SkillFolders: Sendable {
     public var home: String
     /// Claude's config folder (CLAUDE_CONFIG_DIR, else ~/.claude).
     public var claude: String
+    public var codex: String
     public var off: String
 
-    public init(home: String, claude: String? = nil, off: String) {
+    public init(home: String, claude: String? = nil, codex: String? = nil, off: String) {
         self.home = home
         self.claude = claude ?? home + "/.claude"
+        self.codex = codex ?? home + "/.codex"
         self.off = off
     }
 
     public static func standard(_ environment: [String: String] = ProcessInfo.processInfo.environment,
                                 support: URL = CorralPaths.support) -> SkillFolders {
-        let home = Integrations.hostHome(environment).path
+        let home = Integrations.hostHome(environment)
         let claude = environment["CLAUDE_CONFIG_DIR"].flatMap { $0.hasPrefix("/") ? $0 : nil }
-        return SkillFolders(home: home, claude: claude, off: support.appendingPathComponent("skills-off").path)
+        let codex = CodexPaths.home(home) { environment[$0] }
+        return SkillFolders(home: home.path, claude: claude, codex: codex.path,
+                            off: support.appendingPathComponent("skills-off").path)
     }
 
     /// The agent's config folder: it has run here.
@@ -36,12 +40,16 @@ public struct SkillFolders: Sendable {
         switch agent {
         case "claude": return claude
         case "opencode": return home + "/.config/opencode"
+        case "codex": return codex
         case "pi": return home + "/.pi/agent"
         default: return nil
         }
     }
 
-    public func root(_ agent: String) -> String? { config(agent).map { $0 + "/skills" } }
+    public func root(_ agent: String) -> String? {
+        if agent == "codex" { return home + "/.agents/skills" }
+        return config(agent).map { $0 + "/skills" }
+    }
 
     public func present(_ agent: String) -> Bool {
         var isDir: ObjCBool = false

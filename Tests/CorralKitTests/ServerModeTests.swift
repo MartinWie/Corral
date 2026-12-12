@@ -71,6 +71,14 @@ struct ServerModeTests {
         #expect(!f.manager.workspace.settings.askOnQuit)
     }
 
+    @Test func oldServerSendsCodexHooksDirectlyToTheApp() throws {
+        let f = fixture(FakeServer())
+        defer { f.cleanup() }
+        let id = f.manager.newSession(agent: .codex, cwd: f.dir.path)
+        #expect(f.manager.workspace.sessions[id]?.serverHosted == true)
+        #expect(f.terminal(id)?.launch.env["CORRAL_SOCKET"] == f.env.socketPath)
+    }
+
     @Test func onByDefaultOffKeepsSessionsInTheApp() throws {
         let server = FakeServer()
         let f = fixture(server)

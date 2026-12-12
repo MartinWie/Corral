@@ -86,7 +86,7 @@ extension SearchIndex {
                                                  date: $0.ts > 0 ? Date(timeIntervalSince1970: $0.ts) : nil) }
         }
         // Only the indexed source identifies a local transcript; a Pi session ID can be a remote path.
-        if hit.agent == .claude || hit.agent == .pi {
+        if hit.agent == .claude || hit.agent == .pi || hit.agent == .codex {
             try db.prepare("SELECT path FROM sources WHERE session_key = ? LIMIT 1").bind(hit.key).rows {
                 if let path = $0.string(0), FileManager.default.fileExists(atPath: path) {
                     h.source = "\(path) (JSON lines, one message per line)"
