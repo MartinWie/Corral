@@ -138,7 +138,7 @@ struct ReducerEdgeTests {
         #expect(Activity.error.attentionRank == 2)
         #expect(Activity.idle.attentionRank == 0)
         #expect(AgentKind.shell.resumeCommand(sessionId: "x") == nil)
-        #expect(AgentKind.allCases.map(\.displayName).count == 4)
+        #expect(AgentKind.allCases.map(\.displayName).count == 5)
     }
 
     @Test func emptyTitleAndDisplayFallbacks() {

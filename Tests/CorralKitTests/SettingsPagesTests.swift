@@ -134,6 +134,7 @@ struct SettingsPagesTests {
         #expect(w.installButtons[.opencode]?.isHidden == true && w.installedLabels[.opencode]?.isHidden == false)
         #expect(w.installButtons[.claude]?.isHidden == false)
         w.installIntegration(try #require(w.installButtons[.claude]))
+        w.installIntegration(try #require(w.installButtons[.codex]))
         w.installIntegration(try #require(w.installButtons[.pi]))
         #expect(f.manager.integrations.allInstalled)
         let custom = Data((Integrations.piExtension + "\n// customized").utf8)

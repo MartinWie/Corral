@@ -95,7 +95,7 @@ public final class SessionServer {
     /// LANG for sessions it sets up when its own environment has none (an SSH login often doesn't).
     public lazy var locale: String? = SessionServer.systemLocale()
     /// What this server does beyond the first protocol (`hello`), for clients that need it.
-    static let features = ["terminal", "watch", "ls", "transcripts", "control", "skills", RemoteIO.feature]
+    static let features = ["codex", "terminal", "watch", "ls", "transcripts", "control", "skills", RemoteIO.feature]
     lazy var remoteIO = RemoteIOService(queue: queue)
     /// The agents' conversation files it hands out (`transcripts`, `read`, `forget`).
     public var transcripts = TranscriptFiles.standard()

@@ -2,13 +2,14 @@ import Foundation
 
 /// Program running in a session's terminal.
 public enum AgentKind: String, Codable, CaseIterable, Sendable {
-    case shell, claude, opencode, pi
+    case shell, claude, opencode, pi, codex
 
     public var displayName: String {
         switch self {
         case .shell: return "Shell"
         case .claude: return "Claude Code"
         case .opencode: return "OpenCode"
+        case .codex: return "Codex"
         case .pi: return "PI"
         }
     }
@@ -19,6 +20,7 @@ public enum AgentKind: String, Codable, CaseIterable, Sendable {
         case .shell: return nil
         case .claude: return "claude"
         case .opencode: return "opencode"
+        case .codex: return "codex"
         case .pi: return "pi"
         }
     }
@@ -38,8 +40,12 @@ public enum AgentKind: String, Codable, CaseIterable, Sendable {
         for arg in extra { command += " \(shellQuote(arg))" }
         if let prompt, !prompt.isEmpty {
             // A prompt starting with "-" (a list) must not read as an option.
-            let text = prompt.hasPrefix("-") ? " " + prompt : prompt
-            command += self == .opencode ? " --prompt=\(shellQuote(text))" : " \(shellQuote(text))"
+            if self == .codex {
+                command += " -- \(shellQuote(prompt))"
+            } else {
+                let text = prompt.hasPrefix("-") ? " " + prompt : prompt
+                command += self == .opencode ? " --prompt=\(shellQuote(text))" : " \(shellQuote(text))"
+            }
         }
         return command
     }
@@ -54,6 +60,7 @@ public enum AgentKind: String, Codable, CaseIterable, Sendable {
         case .shell: return nil
         case .claude: return "claude --resume \(id)\(on)"
         case .opencode: return "opencode -s \(id)\(on)"
+        case .codex: return "codex resume \(id)\(on)"
         case .pi: return "pi --session \(id)\(on)"
         }
     }
@@ -149,7 +156,22 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var autoTitle: String
     public var cwd: String
     /// Last agent seen in this session (kept after the agent exits so it can be resumed).
-    public var agent: AgentKind
+    public var agent: AgentKind {
+        get { extendedAgent ?? legacyAgent }
+        set {
+            legacyAgent = newValue == .codex ? .shell : newValue
+            extendedAgent = newValue == .codex ? .codex : nil
+        }
+    }
+    private var legacyAgent: AgentKind = .shell
+    private var extendedAgent: AgentKind?
+    var requiresCodexMigration: Bool { legacyAgent == .codex }
+    private enum CodingKeys: String, CodingKey {
+        case legacyAgent = "agent", extendedAgent
+        case id, customName, agentName, promptTitle, autoTitle, cwd, agentSessionId, agentCwd, bgJobId, model, extra, env
+        case parent, spawned, unreported, lastActivity, lastUnread, serverHosted, host, hostInstance, agentRunning
+        case createdAt, lastActiveAt, closedAt, lastFolder, app, resume
+    }
     public var agentSessionId: String?
     /// Directory the agent session started in. Claude finds conversations by project
     /// directory, so resume runs here even if the shell has moved on.
@@ -198,11 +220,11 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         self.id = id
         self.autoTitle = title
         self.cwd = cwd
-        self.agent = agent
         self.agentSessionId = agentSessionId
         self.agentRunning = agent != .shell
         self.createdAt = now
         self.lastActiveAt = now
+        self.agent = agent
     }
 
     /// The search index's key for the agent conversation (Claude, OpenCode: session id; PI: session file).

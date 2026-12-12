@@ -390,6 +390,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     @objc func newShell(_ sender: Any?) { startNew(.shell) }
     @objc func newClaude(_ sender: Any?) { startNew(.claude) }
     @objc func newOpenCode(_ sender: Any?) { startNew(.opencode) }
+    @objc func newCodex(_ sender: Any?) { startNew(.codex) }
     @objc func newPi(_ sender: Any?) { startNew(.pi) }
     @objc func newSessionPicker(_ sender: Any?) { showLaunchPicker(agent: nil) }
 
@@ -705,6 +706,7 @@ final class ToolbarDelegate: NSObject, NSToolbarDelegate {
             ("New Shell", #selector(MainWindowController.newShell(_:))),
             ("New Claude Session", #selector(MainWindowController.newClaude(_:))),
             ("New OpenCode Session", #selector(MainWindowController.newOpenCode(_:))),
+            ("New Codex Session", #selector(MainWindowController.newCodex(_:))),
             ("New PI Session", #selector(MainWindowController.newPi(_:))),
             nil,
             ("New Session in Directory…", #selector(MainWindowController.newInDirectory(_:))),
@@ -825,6 +827,7 @@ extension AgentKind {
         case .shell: return #selector(MainWindowController.newShell(_:))
         case .claude: return #selector(MainWindowController.newClaude(_:))
         case .opencode: return #selector(MainWindowController.newOpenCode(_:))
+        case .codex: return #selector(MainWindowController.newCodex(_:))
         case .pi: return #selector(MainWindowController.newPi(_:))
         }
     }

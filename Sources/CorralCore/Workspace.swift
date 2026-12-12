@@ -41,6 +41,9 @@ public struct Workspace: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
         sessions = try c.decodeIfPresent([UUID: SessionRecord].self, forKey: .sessions) ?? [:]
+        for (id, record) in sessions where record.requiresCodexMigration {
+            sessions[id]?.agent = .codex
+        }
         folders = try c.decodeIfPresent([UUID: Folder].self, forKey: .folders) ?? [:]
         tree = try c.decodeIfPresent([TreeItem].self, forKey: .tree) ?? []
         selected = try c.decodeIfPresent(UUID.self, forKey: .selected)
@@ -580,6 +583,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var skillSources: [SkillSource] = []
     /// Settings › Applications.
     public var applications: [TerminalApp] = TerminalApp.defaults
+    private var applicationDefaultsVersion = 2
     /// Programs that come back in their session after a restart when they reported how (OSC 7577).
     public var resumePrograms: [String] = AppSettings.defaultResumePrograms
     /// Gigabytes of each server's conversations copied here (Settings › Sessions); nil: no limit.
@@ -598,7 +602,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.notifications = notifications
     }
 
-    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, resumePrograms, mirrorLimitGB }
+    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, applicationDefaultsVersion, resumePrograms, mirrorLimitGB }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -627,6 +631,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
         formerHosts = (try? c.decodeIfPresent([String: String].self, forKey: .formerHosts)) ?? [:]
         skillSources = (try? c.decodeIfPresent([SkillSource].self, forKey: .skillSources)) ?? []
         applications = (try? c.decodeIfPresent([TerminalApp].self, forKey: .applications)) ?? TerminalApp.defaults
+        applicationDefaultsVersion = (try? c.decode(Int.self, forKey: .applicationDefaultsVersion)) ?? 1
+        if applicationDefaultsVersion < 2 {
+            applications = TerminalApp.migratingCodex(in: applications)
+            applicationDefaultsVersion = 2
+        }
         resumePrograms = (try? c.decodeIfPresent([String].self, forKey: .resumePrograms)) ?? AppSettings.defaultResumePrograms
         mirrorLimitGB = (try? c.decodeIfPresent(Int.self, forKey: .mirrorLimitGB)) ?? nil
         collapsedDevices = (try? c.decodeIfPresent([String].self, forKey: .collapsedDevices)) ?? []

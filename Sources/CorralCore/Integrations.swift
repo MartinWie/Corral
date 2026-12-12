@@ -8,9 +8,10 @@ public enum Integrations {
     public struct Status: Equatable, Sendable {
         public var claude: Bool
         public var opencode: Bool
+        public var codex = false
         public var piHook: PiHook
         public var pi: Bool { piHook == .current || piHook == .older }
-        public var allInstalled: Bool { claude && opencode && pi }
+        public var allInstalled: Bool { claude && opencode && pi && codex }
 
         public init(claude: Bool, opencode: Bool, pi: Bool) {
             self.claude = claude
@@ -21,6 +22,7 @@ public enum Integrations {
         public func installed(_ agent: AgentKind) -> Bool {
             switch agent {
             case .shell: return true
+            case .codex: return codex
             case .claude: return claude
             case .opencode: return opencode
             case .pi: return pi
@@ -43,11 +45,13 @@ public enum Integrations {
     public struct Paths {
         public var claudeSettings: URL
         public var opencodePluginDir: URL
+        public var codexHooks: URL
         public var piExtensionDir: URL
 
-        public init(claudeSettings: URL, opencodePluginDir: URL, piExtensionDir: URL) {
+        public init(claudeSettings: URL, opencodePluginDir: URL, piExtensionDir: URL, codexHooks: URL? = nil) {
             self.claudeSettings = claudeSettings
             self.opencodePluginDir = opencodePluginDir
+            self.codexHooks = codexHooks ?? claudeSettings.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".codex/hooks.json")
             self.piExtensionDir = piExtensionDir
         }
 
@@ -65,7 +69,8 @@ public enum Integrations {
             return Paths(
                 claudeSettings: claudeDir.appendingPathComponent("settings.json"),
                 opencodePluginDir: existing ?? ocConfig.appendingPathComponent("plugins"),
-                piExtensionDir: PiPaths.agent(home: home, value: value).appendingPathComponent("extensions"))
+                piExtensionDir: PiPaths.agent(home: home, value: value).appendingPathComponent("extensions"),
+                codexHooks: CodexPaths.home(home, value: value).appendingPathComponent("hooks.json"))
         }
     }
 
@@ -75,6 +80,7 @@ public enum Integrations {
         let fm = FileManager.default
         switch agent {
         case .shell: return true
+        case .codex: return CodexPaths.isConfigured(paths.codexHooks.deletingLastPathComponent())
         case .claude: return fm.fileExists(atPath: paths.claudeSettings.deletingLastPathComponent().path)
         case .opencode: return fm.fileExists(atPath: paths.opencodePluginDir.deletingLastPathComponent().path)
         case .pi: return fm.fileExists(atPath: paths.piExtensionDir.deletingLastPathComponent().path)
@@ -88,7 +94,7 @@ public enum Integrations {
                                  path: String? = ShellEnvironment.value("PATH"),
                                  fallbacks: [String] = BackgroundAgents.defaultFallbacks) -> Bool {
         guard let command = agent.launchCommand else { return true }
-        return toolPresent(agent, paths: paths) || BackgroundAgents.command(command, path: path, fallbacks: fallbacks) != nil
+        return (agent != .codex && toolPresent(agent, paths: paths)) || BackgroundAgents.command(command, path: path, fallbacks: fallbacks) != nil
     }
     #endif
 
@@ -99,6 +105,7 @@ public enum Integrations {
             claude: claudeEvents.allSatisfy { ev in hooksJSON(settings, event: ev) },
             opencode: fm.fileExists(atPath: paths.opencodePluginDir.appendingPathComponent("corral.js").path),
             pi: false)
+        status.codex = codexInstalled(paths.codexHooks)
         status.piHook = piHook(extensionDir: paths.piExtensionDir)
         return status
     }
@@ -151,6 +158,10 @@ public enum Integrations {
                 try fm.createDirectory(at: dir, withIntermediateDirectories: true)
                 try writePrivately(Data(text.utf8), to: file, mode: 0o644)
             }
+        }
+        let codex = CodexPaths.home(home) { environment[$0] }
+        if CodexPaths.isConfigured(codex) || fm.fileExists(atPath: codex.appendingPathComponent("hooks.json").path) {
+            attempt { try updateCodex(hooksURL: codex.appendingPathComponent("hooks.json"), remove: remove) }
         }
         let pi = PiPaths.agent(home: home) { environment[$0] }
         if fm.fileExists(atPath: pi.path) {

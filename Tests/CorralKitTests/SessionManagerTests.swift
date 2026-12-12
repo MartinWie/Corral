@@ -473,6 +473,29 @@ struct SessionManagerTests {
         f.manager.apply(.bell, to: id)
     }
 
+    @Test func searchIndexesTheFirstCodexSessionCreatedAfterLaunch() async throws {
+        let f = Fixture(start: true) { env in
+            env.roots.codexSessions = env.roots.piSessions.deletingLastPathComponent().appendingPathComponent("codex/sessions")
+        }
+        defer { f.cleanup() }
+        let root = try #require(f.env.roots.codexSessions)
+        #expect(!f.manager.watchedPaths.contains(root.path))
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let id = UUID().uuidString.lowercased()
+        let file = root.appendingPathComponent("rollout-2026-12-11T12-00-00-\(id).jsonl")
+        try #"{"type":"event_msg","payload":{"type":"user_message","message":"marigoldquartz"}}"#
+            .appending("\n").write(to: file, atomically: true, encoding: .utf8)
+        f.manager.ensureWatchers()
+        await withCheckedContinuation { done in
+            f.manager.index.refresh([], roots: f.env.roots) { done.resume() }
+        }
+        let hits = await withCheckedContinuation { continuation in
+            f.manager.index.search("marigoldquartz") { continuation.resume(returning: $0) }
+        }
+        #expect(hits.map(\.sessionId) == [id])
+        #expect(f.manager.watchedPaths.contains(root.path))
+    }
+
     @Test func watchersCoverExistingRootsAndPickUpNewOnes() {
         let f = Fixture(start: true)
         defer { f.cleanup() }

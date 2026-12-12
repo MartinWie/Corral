@@ -27,6 +27,12 @@ struct AgentAvailabilityTests {
         func installed(_ agent: AgentKind, _ path: String?, fallbacks: [String] = []) -> Bool {
             Integrations.installed(agent, paths: paths, path: path, fallbacks: fallbacks)
         }
+        try FileManager.default.createDirectory(at: paths.codexHooks.deletingLastPathComponent(), withIntermediateDirectories: true)
+        #expect(!installed(.codex, bin.path) && !Integrations.toolPresent(.codex, paths: paths))
+        let codex = bin.appendingPathComponent("codex")
+        try Data().write(to: codex)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: codex.path)
+        #expect(installed(.codex, bin.path))
         #expect(!installed(.opencode, bin.path))
         // A plain file isn't a command; an executable one is, on PATH or in a fallback folder.
         let opencode = bin.appendingPathComponent("opencode")
@@ -157,12 +163,12 @@ struct AgentAvailabilityTests {
         #expect(w.agentLists[.pi]?.isHidden == true && w.agentLists[.claude]?.isHidden == false)
         #expect(w.chooseButtons[.pi]?.isEnabled == false && w.folderPopups[.pi]?.isEnabled == false)
         #expect(w.agentHeaders[.pi]?.caption == SettingsWindowController.notInstalled)
-        #expect(w.shortcutsView?.unavailable == [NSStringFromSelector(AgentKind.opencode.newSessionAction),
+        #expect(w.shortcutsView?.unavailable == [NSStringFromSelector(AgentKind.codex.newSessionAction), NSStringFromSelector(AgentKind.opencode.newSessionAction),
                                                  NSStringFromSelector(AgentKind.pi.newSessionAction)])
         present.agents = [.claude, .pi]
         f.manager.refreshIntegrations()
         #expect(w.agentLists[.pi]?.isHidden == false && w.agentLists[.pi]?.alphaValue == 1 && w.chooseButtons[.pi]?.isEnabled == true)
-        #expect(w.shortcutsView?.unavailable == [NSStringFromSelector(AgentKind.opencode.newSessionAction)])
+        #expect(w.shortcutsView?.unavailable == [NSStringFromSelector(AgentKind.codex.newSessionAction), NSStringFromSelector(AgentKind.opencode.newSessionAction)])
     }
 
     /// Settings › Agents › Remove: asks, takes the hooks out, and the sidebar stops offering them.

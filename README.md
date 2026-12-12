@@ -2,11 +2,11 @@
 
 <img src="assets/header.png" alt="Corral, a session manager that stays out of your way" width="100%">
 
-A macOS app for your Claude Code, OpenCode and PI sessions. Every session is a real Ghostty terminal,
+A macOS app for your Claude Code, Codex CLI, OpenCode and PI sessions. Every session is a real Ghostty terminal,
 and the sidebar shows which agent is working, done or waiting for input.
 
 - **See which session needs you.** Working, waiting and done for every session.
-- **Search everything.** ⌘K finds any Claude Code, OpenCode or PI conversation, recent ones first. Resume it, or continue it in another agent.
+- **Search everything.** ⌘K finds any Claude Code, Codex CLI, OpenCode or PI conversation, recent ones first. Resume it, or continue it in another agent.
 - **Side by side.** Two sessions on one card, splits, folders per project.
 - **Your servers.** Run agents on Linux or Mac servers over SSH from the same sidebar.
 - **Agents can start agents.** A `corral` command for sessions and scripts.
@@ -16,21 +16,21 @@ and the sidebar shows which agent is working, done or waiting for input.
 1. Download `Corral-<version>.dmg` from [Releases](https://github.com/MartinWie/Corral/releases/latest).
 2. Open it and drag Corral onto Applications.
 
-Needs an Apple Silicon Mac with macOS 15 or later, and Claude Code, OpenCode or PI. Corral checks for
+Needs an Apple Silicon Mac with macOS 15 or later, and Claude Code, Codex CLI, OpenCode or PI. Corral checks for
 updates once a day and asks before installing one. No account, no analytics: the update check is the
 only network request it makes.
 
 ## Getting started
 
-1. Start an agent with **⌃⌘C** (Claude Code), **⌃⌘O** (OpenCode) or **⌃⌘P** (PI), or a plain shell with **⌘T**.
+1. Start an agent with **⌃⌘C** (Claude Code), **⌃⌘X** (Codex), **⌃⌘O** (OpenCode) or **⌃⌘P** (PI), or a plain shell with **⌘T**.
 2. Install the status hooks when Corral offers them (in the sidebar, or Settings › Agents). With them
-   the sidebar knows exactly when an agent works or waits for you.
+   the sidebar knows exactly when an agent works or waits for you. In Codex, open `/hooks` to review and trust the Corral hooks.
 3. Keep several sessions going. **⌘I** takes you to the one waiting for input, and every session comes
    back after a restart.
 
 | Keys | Action |
 |---|---|
-| ⌃⌘C / ⌃⌘O / ⌃⌘P | New Claude Code / OpenCode / PI session |
+| ⌃⌘C / ⌃⌘X / ⌃⌘O / ⌃⌘P | New Claude Code / Codex / OpenCode / PI session |
 | ⌘T | New shell |
 | ⌘R | Run any command, session or application by name |
 | ⌘I | Next session waiting for input |
