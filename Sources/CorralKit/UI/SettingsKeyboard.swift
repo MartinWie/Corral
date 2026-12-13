@@ -26,8 +26,9 @@ final class SettingsWindow: NSWindow {
 /// reach switches and popups). Two areas: the section list (↑↓ change section, Return / → / Tab go into
 /// the page) and the page, where a highlight moves row to row (↑↓, Tab), Space and Return use the row's
 /// control, ←→ step a popup's value or move between a row's controls, and Esc / ⇧Tab go back to the list.
-/// ⌘1…⌘9 and ⌘[ ⌘] change section from anywhere in the window: Settings-local keys, since the same
-/// keys in the main menu (Session 1–9, previous/next pane) act on the main window, not on Settings.
+/// ⌘1…⌘9 and ⌘[ ⌘] change section and ⌘F searches (`SettingsSearch`), from anywhere in the window:
+/// Settings-local keys, since the same keys in the main menu (Session 1–9, previous/next pane, Find in
+/// Scrollback) act on the main window, not on Settings.
 /// The highlight shows only after a key was used, like `:focus-visible`; a click hides it.
 @MainActor
 final class SettingsKeyboard {
@@ -66,6 +67,9 @@ final class SettingsKeyboard {
         guard let i = panes.firstIndex(of: owner.pane) else { return false }
         let target: SettingsPane?
         switch chars {
+        case "f":
+            owner.search.begin()
+            return true
         case "[": target = i > 0 ? panes[i - 1] : nil
         case "]": target = i + 1 < panes.count ? panes[i + 1] : nil
         default:
@@ -94,7 +98,7 @@ final class SettingsKeyboard {
     /// arrows start from; a click in the list goes back to it.
     func mouseUsed(at point: NSPoint) {
         visible = false
-        if let nav, nav.bounds.contains(nav.convert(point, from: nil)) {
+        if let nav, !nav.isHidden, nav.bounds.contains(nav.convert(point, from: nil)) {
             area = .nav
         } else if let page, page.bounds.contains(page.convert(point, from: nil)) {
             area = .page
@@ -125,6 +129,7 @@ final class SettingsKeyboard {
 
     private func select(_ pane: SettingsPane) {
         guard let owner else { return }
+        owner.search.dismiss()
         area = .nav
         stop = nil
         visible = true
@@ -217,6 +222,19 @@ final class SettingsKeyboard {
             return false
         }
         return true
+    }
+
+    /// A search match: its page, with the ring on its row (scrolled into view).
+    func jump(to pane: SettingsPane, row: NSView?) {
+        guard let owner else { return }
+        if pane != owner.pane { owner.show(pane, animated: true) }
+        owner.pages[pane]?.layoutSubtreeIfNeeded()
+        area = .page
+        visible = true
+        stop = row
+        controlIndex = 0
+        focusPage()
+        render()
     }
 
     private func backToNav() {

@@ -61,6 +61,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private(set) var pane: SettingsPane = .general
     /// Arrow keys, Tab, Space/Return, Esc and ⌘1…9 / ⌘[ ⌘] (Settings' own keys).
     private(set) var keyboard: SettingsKeyboard!
+    /// ⌘F: the search field above the section list and its results.
+    private(set) var search: SettingsSearch!
 
     // General
     let keepAwakeSwitch = NSSwitch()
@@ -242,6 +244,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
         keyboard = SettingsKeyboard(self)
         window.keyboard = keyboard
+        search = SettingsSearch(self)
         build()
         manager.observe { [weak self] change in
             guard let self else { return }
@@ -295,13 +298,26 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     // MARK: Layout
 
     private func build() {
-        for v in [nav, card] as [NSView] { root.addSubview(v) }
+        // The search field (hidden until ⌘F) above the section list; its results take the list's place.
+        let column = NSStackView(views: [search.field, nav])
+        column.orientation = .vertical
+        column.alignment = .leading
+        column.spacing = 8
+        column.translatesAutoresizingMaskIntoConstraints = false
+        let results = search.results
+        for v in [column, results, card] as [NSView] { root.addSubview(v) }
         nav.onSelect = { [weak self] in self?.show($0, animated: true) }
         NSLayoutConstraint.activate([
-            nav.topAnchor.constraint(equalTo: root.topAnchor, constant: 52),
-            nav.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
-            nav.widthAnchor.constraint(equalToConstant: Self.navWidth - 24),
-            nav.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor, constant: -12),
+            column.topAnchor.constraint(equalTo: root.topAnchor, constant: 52),
+            column.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+            column.widthAnchor.constraint(equalToConstant: Self.navWidth - 24),
+            column.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor, constant: -12),
+            nav.widthAnchor.constraint(equalTo: column.widthAnchor),
+            search.field.widthAnchor.constraint(equalTo: column.widthAnchor),
+            results.topAnchor.constraint(equalTo: search.field.bottomAnchor, constant: 8),
+            results.leadingAnchor.constraint(equalTo: column.leadingAnchor),
+            results.widthAnchor.constraint(equalTo: column.widthAnchor),
+            results.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
             // Below the titlebar (like the main window's card below its toolbar): a scroll view under a
             // transparent titlebar gets macOS's titlebar edge blur.
             card.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 2),
@@ -796,6 +812,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         shortcutsView?.endRecording()
+        search.dismiss()
         // A model name still being typed is kept.
         window?.makeFirstResponder(nil)
     }
@@ -1054,6 +1071,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         card.needsDisplay = true
         for item in nav.items { item.refresh() }
         for tile in tiles.values { tile.needsDisplay = true }
+        search.results.applyTheme()
         keyboard.render()
     }
 

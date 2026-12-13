@@ -122,6 +122,14 @@ loads after it. ⌘/ (or the keyboard icon next to the sidebar counts) shows eve
   (panes) act on the main window and stay customizable; a recording shortcut field still gets every key
   first. The ring shows only after a key, a click hides it and makes the clicked row the one arrows
   start from.
+- Search (⌘F, `SettingsSearch`, also the window's own key over Find in Scrollback): a field above the
+  section list. Its results replace the list while it has text: one list across all pages (row title,
+  then page › section), so a match on another page shows without switching, and no page re-lays out
+  around hidden rows. A row matches when every word is in its title, caption, section or page title,
+  ignoring case and accents; titles starting with the text come first, then a title word starting
+  with it, then other title matches, then the rest, in page and row order. ↑↓ pick, ↩ or a click opens
+  the page with the keyboard ring on the row, scrolled into view; esc clears the search and gives the
+  keys back to the section list. With no match it says so.
 
 **Split panes.** ⌘D splits the focused terminal to the right, ⇧⌘D down: a plain shell in the
 session's current directory, for a quick command next to an agent. ⌘] / ⌘[ move between panes, ⌘W
