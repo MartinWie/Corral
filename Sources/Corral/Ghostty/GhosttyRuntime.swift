@@ -132,10 +132,8 @@ final class GhosttyRuntime: TerminalFactory {
         }
     }
 
-    /// Corral's own light/dark theme and no `window-theme` of the user's: Ghostty turns "auto" into
-    /// "system" for any light/dark theme, which would give the chrome system grays instead of colors
-    /// from the terminal.
-    private static var keepAutoWindowTheme = false
+    /// The user's config sets `window-theme` (`GhosttyDefaults.chromeWindowTheme`).
+    private static var userSetsWindowTheme = false
 
     private static func shellFeatures(loadingUserFiles: Bool) -> UInt32? {
         guard let cfg = ghostty_config_new() else { return nil }
@@ -164,7 +162,7 @@ final class GhosttyRuntime: TerminalFactory {
     static func loadConfig() -> ghostty_config_t? {
         GhosttyDefaults.userShellFeatures = userShellFeatures()
         GhosttyDefaults.followSystemTheme = !userSetsColors()
-        keepAutoWindowTheme = GhosttyDefaults.followSystemTheme && !userSets(["window-theme"])
+        userSetsWindowTheme = userSets(["window-theme"])
         guard let cfg = ghostty_config_new() else { return nil }
         loadLayers(cfg)
         if GhosttyDefaults.lateConfig != nil, let late = GhosttyDefaults.writeLate() { ghostty_config_load_file(cfg, late) }
@@ -196,8 +194,7 @@ final class GhosttyRuntime: TerminalFactory {
         var value: UnsafePointer<CChar>?
         let key = "window-theme"
         guard ghostty_config_get(cfg, &value, key, UInt(key.utf8.count)), let value else { return nil }
-        let theme = String(cString: value)
-        return theme == "system" && Self.keepAutoWindowTheme ? "auto" : theme
+        return GhosttyDefaults.chromeWindowTheme(String(cString: value), userSetsWindowTheme: Self.userSetsWindowTheme)
     }
 
     private func color(_ key: String) -> NSColor? {

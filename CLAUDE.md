@@ -45,7 +45,9 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   dark stays Ghostty's default). Appearance changes go to the app and every surface
   (`ghostty_surface_set_color_scheme`), as in Ghostty's app. The chrome reads the resolved config from
   CONFIG_CHANGE (`effectiveConfig`), so `reloadConfig` clears it before updating, and init reloads once
-  (the scheme's reload request comes before anyone handles actions).
+  (the scheme's reload request comes before anyone handles actions). Ghostty reports `window-theme`
+  "system" for any light/dark `theme`; the chrome reads it as "auto" (colors from the terminal) unless
+  the user sets `window-theme` (`GhosttyDefaults.chromeWindowTheme`), for the user's own pair too.
 - Corral loads Ghostty's default config files only when one exists (Ghostty otherwise writes a template
   into Application Support). Fixes that must beat the user's includes go in `GhosttyDefaults.lateConfig`
   (loaded after `config-file` includes), e.g. ssh-env/ssh-terminfo off.

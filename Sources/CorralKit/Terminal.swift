@@ -129,6 +129,13 @@ public enum GhosttyDefaults {
             + unbinds.map { "keybind = \($0)=unbind\n" }.joined()
     }
 
+    /// The `window-theme` the chrome follows. Ghostty turns "auto" into "system" for any light/dark
+    /// `theme`, Corral's or the user's own, which would give the chrome system grays instead of colors
+    /// from the terminal: "auto" stays unless the user set `window-theme`.
+    public static func chromeWindowTheme(_ resolved: String, userSetsWindowTheme: Bool) -> String {
+        resolved == "system" && !userSetsWindowTheme ? "auto" : resolved
+    }
+
     /// Set when the user's Ghostty config picks no colors: terminals (and Corral's chrome, which takes
     /// its colors from them) then follow macOS light/dark. Dark keeps Ghostty's default colors.
     public static var followSystemTheme = false
