@@ -30,7 +30,7 @@ struct SideBySideTests {
         #expect(f.selected == b && m.sideBySide(a) == [a, b])
         let host = try #require(w.container.splitHosts[a])
         let split = try #require(host.subviews.first as? NSSplitView)
-        #expect(split.subviews.map { $0 } == [m.live[a]!.terminal.view, m.live[b]!.terminal.view])
+        #expect(split.subviews.map { ($0 as? PaneCell)?.terminal } == [m.live[a]!.terminal.view, m.live[b]!.terminal.view])
         #expect(!host.isHidden && w.container.shownHost == a && w.container.shownSession == b)
         #expect(w.window?.firstResponder === m.live[b]!.terminal.view)
 
