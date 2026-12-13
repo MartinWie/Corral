@@ -143,6 +143,20 @@ final class TerminalContainerViewController: NSViewController {
     private func recolor() {
         view.needsDisplay = true
         card.needsDisplay = true
+        updatePaneDimming()
+    }
+
+    /// Dims the terminals on the shown card that don't have keyboard focus, as Ghostty's own app dims
+    /// unfocused splits (`PaneDimming`). The focused one is the one that has or last had it, so the card
+    /// keeps its look while the sidebar or another window has the keyboard.
+    func updatePaneDimming() {
+        guard let owner = shownHost, splitHosts[owner] != nil else { return }
+        let dimming = manager.terminals.paneDimming
+        let fill = dimming.fill ?? manager.terminals.backgroundColor ?? .black
+        let focused = shownSession.flatMap { manager.focusedTerminal($0)?.view }
+        for t in terminals(of: owner) {
+            (t.view.superview as? PaneCell)?.dim(t.view === focused ? 0 : dimming.overlayAlpha, fill: fill)
+        }
     }
 
     // MARK: Terminals
@@ -197,6 +211,7 @@ final class TerminalContainerViewController: NSViewController {
         }
         shownSession = sel
         shownHost = host
+        updatePaneDimming()
         if let sel, let ls = manager.live[sel] {
             placeholder.isHidden = true
             var faded = false
@@ -326,10 +341,8 @@ final class TerminalContainerViewController: NSViewController {
         switch layout {
         case .leaf(let id):
             guard let v = manager.panes[id]?.terminal.view ?? manager.live[id]?.terminal.view else { return nil }
-            v.frame = frame
-            v.autoresizingMask = [.width, .height]
             v.isHidden = false
-            return v
+            return PaneCell(terminal: v, frame: frame)
         case .split(_, let a, let b) where !Self.present(a, manager) || !Self.present(b, manager):
             // A session not started yet (restoring) or gone: the other side takes the space.
             return Self.present(a, manager) ? buildPanes(a, owner: owner, frame: frame)
@@ -541,6 +554,47 @@ extension TerminalContainerViewController: CardDropTarget {
         drop(token: info.draggingPasteboard.string(forType: SidebarViewController.dragType),
              at: card.convert(info.draggingLocation, from: nil))
     }
+}
+
+/// One terminal on a split card, with the overlay that dims it while another terminal there has focus.
+/// The overlay is a sibling: Ghostty's terminal view hosts its own layer and takes no subviews.
+final class PaneCell: NSView {
+    let terminal: NSView
+    let overlay = PaneDimView()
+
+    init(terminal: NSView, frame: NSRect) {
+        self.terminal = terminal
+        super.init(frame: frame)
+        autoresizingMask = [.width, .height]
+        terminal.frame = bounds
+        terminal.autoresizingMask = [.width, .height]
+        addSubview(terminal)
+        overlay.frame = bounds
+        overlay.autoresizingMask = [.width, .height]
+        overlay.isHidden = true
+        addSubview(overlay)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// `alpha` 0 shows the terminal as it is.
+    func dim(_ alpha: CGFloat, fill: NSColor) {
+        overlay.isHidden = alpha <= 0
+        guard alpha > 0 else { return }
+        Motion.quiet { overlay.layer?.backgroundColor = fill.withAlphaComponent(alpha).cgColor }
+    }
+}
+
+/// Never takes a click, a scroll or a drop: they go to the terminal below.
+final class PaneDimView: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// Divider between split panes: a hairline in the card's colors.

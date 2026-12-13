@@ -126,6 +126,12 @@ count as looked at (no unread mark, no notification), and *Show Separately* give
 again. Closing one leaves the card to the others. Which sessions share a card is restored after a
 relaunch (they start together); shell panes are not.
 
+**Unfocused terminals dim.** On a split card, panes and sessions side by side alike, every terminal but
+the one with the keyboard (or the last one to have it, while the sidebar or another window does) gets
+an overlay, as Ghostty's own app draws its unfocused splits: Ghostty's `unfocused-split-opacity`
+(default 0.7, 1 turns it off) and `unfocused-split-fill` (default: the terminal background) set it. A
+terminal alone on its card is never dimmed.
+
 Links printed by programs (OSC 8) or detected in output follow Ghostty.app's policy: web and
 mail links open, other schemes ask first, executables and links with hidden characters are refused.
 

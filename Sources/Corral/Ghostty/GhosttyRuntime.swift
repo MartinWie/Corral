@@ -197,6 +197,15 @@ final class GhosttyRuntime: TerminalFactory {
         return GhosttyDefaults.chromeWindowTheme(String(cString: value), userSetsWindowTheme: Self.userSetsWindowTheme)
     }
 
+    var paneDimming: PaneDimming {
+        guard let cfg = effectiveConfig ?? config else { return PaneDimming() }
+        var opacity = PaneDimming().opacity
+        let key = "unfocused-split-opacity"
+        _ = ghostty_config_get(cfg, &opacity, key, UInt(key.utf8.count))
+        // Unset (Ghostty's default) reads as no color: the overlay takes the terminal background.
+        return PaneDimming(opacity: opacity, fill: color("unfocused-split-fill"))
+    }
+
     private func color(_ key: String) -> NSColor? {
         guard let cfg = effectiveConfig ?? config else { return nil }
         var color = ghostty_config_color_s()

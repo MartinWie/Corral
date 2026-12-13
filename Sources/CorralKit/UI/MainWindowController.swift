@@ -134,6 +134,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
                 break
             case .panes(let id):
                 self.container.panesChanged(id)
+            case .focus:
+                self.container.updatePaneDimming()
             }
         }
         applyChrome()

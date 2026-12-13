@@ -221,7 +221,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             case .settings:
                 // An application's icon (or the agent it stands for) may have changed.
                 self.refreshAppIcons()
-            case .appearance: break
+            case .appearance, .focus: break
             }
         }
         refreshAppIcons()  // first: no rows yet, so reload draws them once
