@@ -176,6 +176,22 @@ struct ContainerTests {
         #expect(c.cardMargins == (0, 6, 6))
     }
 
+    @Test func cardMarginsMirrorWithTheSidebarOnTheRight() {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let c = makeContainer(f)
+        c.sidebarOnRight = true
+        c.view.layoutSubtreeIfNeeded()
+        #expect(c.cardMargins == (6, 0, 6))
+        #expect(c.card.frame.minX == 6 && c.card.frame.maxX == 800)
+        c.sidebarCollapsed = true
+        #expect(c.cardMargins == (6, 6, 6))
+        c.sidebarOnRight = false
+        #expect(c.cardMargins == (6, 6, 6))
+        c.sidebarCollapsed = false
+        #expect(c.cardMargins == (0, 6, 6))
+    }
+
     @Test func themeColorsChromeCardAndPages() {
         let f = Fixture()
         defer { f.cleanup() }

@@ -798,4 +798,85 @@ struct MainWindowTests {
             SnapshotTests.render(root, to: out.appendingPathComponent("toolbar-\(name).png"))
         }
     }
+
+    /// Runs `body` with no split frames saved for the right sidebar, restoring what was there after.
+    func withoutSavedRightSplit(_ body: (String) throws -> Void) rethrows {
+        let key = "NSSplitView Subview Frames \(MainWindowController.splitAutosaveName(sidebarOnRight: true))"
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(saved, forKey: key) }
+        UserDefaults.standard.removeObject(forKey: key)
+        try body(key)
+    }
+
+    @Test func sidebarMovesSidesKeepingWidthCollapseAndKeyboard() throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        try withoutSavedRightSplit { _ in
+            let w = MainWindowController(manager: f.manager)
+            let window = try #require(w.window)
+            let item = try #require(w.sidebarItem)
+            if item.isCollapsed { w.setSidebarCollapsed(false, fade: false) }
+            #expect(!w.sidebarOnRight)
+            #expect(MainWindowController.splitAutosaveName(sidebarOnRight: false) == MainWindowController.splitAutosaveName,
+                    "the width saved before the setting existed stays the left one")
+            let width = w.sidebar.view.frame.width
+
+            window.makeFirstResponder(w.sidebar.outline)
+            f.manager.setSidebarOnRight(true) // the window follows the setting
+            #expect(w.sidebarOnRight)
+            #expect(w.split.splitViewItems.last === item && w.sidebarItem === item)
+            #expect(w.split.splitView.autosaveName == MainWindowController.splitAutosaveName(sidebarOnRight: true))
+            #expect(abs(w.sidebar.view.frame.width - width) <= 1, "nothing saved for the right: the width moves along")
+            let split = w.split.splitView
+            #expect(w.sidebar.view.convert(w.sidebar.view.bounds, to: split).minX
+                    >= w.container.view.convert(w.container.view.bounds, to: split).maxX)
+            #expect(w.container.sidebarOnRight && w.container.cardMargins == (6, 0, 6))
+            #expect((window.firstResponder as? NSView)?.isDescendant(of: w.sidebar.view) == true, "the keyboard stays in the sidebar")
+
+            // Collapse and the menu item work the same on the right.
+            w.setSidebarCollapsed(true, fade: false)
+            #expect(w.container.cardMargins == (6, 6, 6))
+            let menuItem = NSMenuItem(title: "Sidebar on Right", action: #selector(MainWindowController.toggleSidebarSide(_:)), keyEquivalent: "")
+            #expect(w.validateMenuItem(menuItem) && menuItem.state == .on)
+
+            // Moving back keeps it collapsed; focusing reveals it.
+            w.toggleSidebarSide(nil)
+            #expect(!f.manager.workspace.settings.sidebarOnRight)
+            #expect(item.isCollapsed && w.split.splitViewItems.first === item)
+            #expect(!w.container.sidebarOnRight)
+            #expect(w.split.splitView.autosaveName == MainWindowController.splitAutosaveName)
+            _ = w.validateMenuItem(menuItem)
+            #expect(menuItem.state == .off)
+            w.focusSidebar(nil)
+            #expect(!item.isCollapsed && w.container.cardMargins == (0, 6, 6))
+            w.placeSidebar(onRight: false) // already there: nothing moves
+            #expect(w.split.splitViewItems.first === item)
+        }
+    }
+
+    @Test func openingWithTheSidebarOnTheRightTakesTheWidthSavedForThatSide() throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        f.manager.setSidebarOnRight(true)
+        try withoutSavedRightSplit { key in
+            let fresh = MainWindowController(manager: f.manager)
+            if let item = fresh.sidebarItem, item.isCollapsed { fresh.setSidebarCollapsed(false, fade: false) }
+            #expect(fresh.sidebarOnRight && fresh.container.sidebarOnRight)
+            #expect(abs(fresh.sidebar.view.frame.width - MainWindowController.sidebarWidth.default) <= 1, "nothing saved: the default width")
+
+            UserDefaults.standard.set(["0.000000, 0.000000, 700.000000, 600.000000, NO, NO",
+                                       "701.000000, 0.000000, 300.000000, 600.000000, NO, NO"], forKey: key)
+            let later = MainWindowController(manager: f.manager)
+            if let item = later.sidebarItem, item.isCollapsed { later.setSidebarCollapsed(false, fade: false) }
+            #expect(abs(later.sidebar.view.frame.width - 300) <= 1)
+
+            // Moved back and forth, each side keeps its own width.
+            later.placeSidebar(onRight: false)
+            let leftWidth = later.sidebar.view.frame.width
+            later.placeSidebar(onRight: true)
+            #expect(abs(later.sidebar.view.frame.width - 300) <= 1)
+            later.placeSidebar(onRight: false)
+            #expect(abs(later.sidebar.view.frame.width - leftWidth) <= 1)
+        }
+    }
 }
