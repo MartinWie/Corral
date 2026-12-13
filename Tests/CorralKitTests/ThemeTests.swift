@@ -58,6 +58,15 @@ struct ThemeTests {
         #expect(none.isChromeDark)
     }
 
+    @Test func lightDarkThemesKeepTheChromeOnTheTerminalsColors() {
+        // Ghostty reports "system" for any `theme = light:…,dark:…`, Corral's or the user's own.
+        #expect(GhosttyDefaults.chromeWindowTheme("system", userSetsWindowTheme: false) == "auto")
+        #expect(GhosttyDefaults.chromeWindowTheme("light", userSetsWindowTheme: false) == "light")
+        for theme in ["system", "light", "dark", "ghostty", "auto"] {
+            #expect(GhosttyDefaults.chromeWindowTheme(theme, userSetsWindowTheme: true) == theme)
+        }
+    }
+
     @Test func accentNeverLooksLikeAStatus() {
         let orange = tokens(0x1E1E2E, 0xCDD6F4, accent: NSColor(srgbRed: 1, green: 0.58, blue: 0, alpha: 1))
         #expect(orange.accent == orange.ramp(.chrome).secondary)
