@@ -417,6 +417,9 @@ extension SessionManager {
 
     func setAppIcons(_ on: Bool) { update(\.appIcons, on) }
 
+    /// Settings › General › Sidebar position, View › Sidebar on Right: every main window follows.
+    func setSidebarOnRight(_ on: Bool) { update(\.sidebarOnRight, on) }
+
     func setMenuBarIcon(_ on: Bool) { update(\.menuBarIcon, on) }
 
     func setKeepSessionsRunning(_ on: Bool) { update(\.keepSessionsRunning, on) { serverStartFailed = false } }

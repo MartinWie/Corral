@@ -18,13 +18,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     lazy var searchPanel = SearchPanelController(manager: manager)
     private(set) lazy var toolbarDelegate = ToolbarDelegate(owner: self)
     var attentionView: AttentionToolbarView { toolbarDelegate.attention }
-    var sidebarItem: NSSplitViewItem? { split.splitViewItems.first }
+    var sidebarItem: NSSplitViewItem? { split.splitViewItems.first { $0.viewController === sidebar } }
     /// nil until the first occlusion/hide notification, so that one always reaches the sidebar.
     private(set) var loopsPaused: Bool?
     private var appearanceObservation: NSKeyValueObservation?
 
     static let sidebarWidth = (min: CGFloat(220), default: CGFloat(260), max: CGFloat(420))
     static let splitAutosaveName = "CorralSplit"
+    /// The split view saves its subviews' frames by position, so each side keeps its own: the left
+    /// layout's frames on a right sidebar would give the card the sidebar's width.
+    static func splitAutosaveName(sidebarOnRight: Bool) -> String {
+        sidebarOnRight ? splitAutosaveName + "Right" : splitAutosaveName
+    }
     static let frameAutosaveName = "CorralMain"
 
     init(manager: SessionManager) {
@@ -64,10 +69,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
         sideItem.titlebarSeparatorStyle = .none
         let mainItem = NSSplitViewItem(viewController: container)
         mainItem.titlebarSeparatorStyle = .none
-        split.addSplitViewItem(sideItem)
-        split.addSplitViewItem(mainItem)
-        let hasSavedSplit = UserDefaults.standard.object(forKey: "NSSplitView Subview Frames \(Self.splitAutosaveName)") != nil
-        splitView.autosaveName = Self.splitAutosaveName
+        let onRight = manager.workspace.settings.sidebarOnRight
+        for item in onRight ? [mainItem, sideItem] : [sideItem, mainItem] { split.addSplitViewItem(item) }
+        let autosaveName = Self.splitAutosaveName(sidebarOnRight: onRight)
+        let hasSavedSplit = UserDefaults.standard.object(forKey: "NSSplitView Subview Frames \(autosaveName)") != nil
+        splitView.autosaveName = autosaveName
         window.contentViewController = split
         window.minSize = NSSize(width: 720, height: 420) // after the content controller, which resets it
         split.view.wantsLayer = true // drawn chrome, so snapshots see it
@@ -83,8 +89,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
         window.setFrameAutosaveName(Self.frameAutosaveName)
         if !hasSavedSplit {
             split.view.layoutSubtreeIfNeeded()
-            splitView.setPosition(Self.sidebarWidth.default, ofDividerAt: 0)
+            setSidebarWidth(Self.sidebarWidth.default)
         }
+        container.sidebarOnRight = onRight
         container.sidebarCollapsed = sideItem.isCollapsed
         container.focusFallback = { [weak self] in
             guard let self, !self.container.sidebarCollapsed else { return nil }
@@ -130,7 +137,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
                 // Servers offer every agent; the picker's places and statuses follow.
                 self.toolbarDelegate.showInstalledAgents()
                 if self.launchPickerLoaded { self.launchPicker.refresh() }
-            case .settings, .reveal:
+            case .settings:
+                self.placeSidebar(onRight: self.manager.workspace.settings.sidebarOnRight)
+            case .reveal:
                 break
             case .panes(let id):
                 self.container.panesChanged(id)
@@ -298,6 +307,39 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
         if let r = window.firstResponder as? NSView, r.isDescendant(of: sidebar.view) {
             window.makeFirstResponder(container.view)
         }
+    }
+
+    /// The side the sidebar sits on now (Settings › General › Sidebar position).
+    var sidebarOnRight: Bool { split.splitViewItems.last?.viewController === sidebar }
+
+    /// Puts the divider so the sidebar is `width` wide, on whichever side it sits.
+    private func setSidebarWidth(_ width: CGFloat) {
+        let splitView = split.splitView
+        splitView.setPosition(sidebarOnRight ? splitView.bounds.width - width - splitView.dividerThickness : width,
+                              ofDividerAt: 0)
+    }
+
+    /// Moves the sidebar to the other side, keeping whether it is collapsed and where the keyboard is.
+    /// It takes the width last saved for that side; with none saved, the width it has now.
+    func placeSidebar(onRight: Bool) {
+        guard let item = sidebarItem, onRight != sidebarOnRight else { return }
+        let splitView = split.splitView
+        let collapsed = item.isCollapsed
+        let width = collapsed ? Self.sidebarWidth.default : sidebar.view.frame.width
+        let autosaveName = Self.splitAutosaveName(sidebarOnRight: onRight)
+        let hasSaved = UserDefaults.standard.object(forKey: "NSSplitView Subview Frames \(autosaveName)") != nil
+        let keyboard = (window?.firstResponder as? NSView)?.isDescendant(of: sidebar.view) == true
+        splitView.autosaveName = nil // the move would save its in-between frames over the other side's
+        split.removeSplitViewItem(item)
+        split.insertSplitViewItem(item, at: onRight ? split.splitViewItems.count : 0)
+        split.view.layoutSubtreeIfNeeded()
+        splitView.autosaveName = autosaveName // AppKit puts back the frames saved for this side
+        item.isCollapsed = collapsed // those carry a collapsed flag of their own
+        split.view.layoutSubtreeIfNeeded()
+        if !hasSaved, !collapsed { setSidebarWidth(width) }
+        container.sidebarOnRight = onRight
+        container.sidebarCollapsed = item.isCollapsed
+        if keyboard { window?.makeFirstResponder(sidebar.outline) }
     }
 
     /// M21: instant collapse (exactly one terminal resize) under a 0.12 s crossfade of the split view.
@@ -643,6 +685,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
         sidebar.focus()
     }
 
+    /// View › Sidebar on Right.
+    @objc func toggleSidebarSide(_ sender: Any?) { manager.setSidebarOnRight(!sidebarOnRight) }
+
     @objc func toggleSidebarAction(_ sender: Any?) {
         guard let item = sidebarItem else { return }
         setSidebarCollapsed(!item.isCollapsed, fade: Motion.full && Motion.shouldAnimate(split.view))
@@ -836,6 +881,7 @@ extension AgentKind {
 extension MainWindowController: NSMenuItemValidation {
     /// Agents that aren't installed can't be started, also not through their (hidden) items' shortcuts.
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(toggleSidebarSide(_:)) { item.state = sidebarOnRight ? .on : .off }
         if item.action == ShortcutStore.appAction { return manager.shownApplications.contains { $0.tag == item.tag } }
         guard let agent = AgentKind.startedBy(item.action) else { return true }
         return manager.offeredAgents.contains(agent)

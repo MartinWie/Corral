@@ -97,7 +97,11 @@ loads after it. ⌘/ (or the keyboard icon next to the sidebar counts) shows eve
 - *General*: keep the Mac awake while agents work (an idle-sleep assertion, like `caffeinate -i`,
   held only while a session runs an agent turn or a background job is active, never while one waits
   for permission or input). Optionally the display stays on too (no display sleep, screen saver or
-  lock, like `caffeinate -d`). Rebuild the search index.
+  lock, like `caffeinate -d`). The sidebar sits left or right of the card (also View › Sidebar on
+  Right; `sidebarOnRight` in the settings): it moves at once, collapsed or not, and keeps the keyboard
+  if it had it. Each side saves its own split frames (`CorralSplit`, `CorralSplitRight`), since AppKit
+  stores them by position; a side with none saved takes the width the sidebar has. Rebuild the search
+  index.
 - *Notifications*: on/off and sound per event (permission requests, questions, finished turns,
   errors, long shell commands) and whether they also come while Corral is in front. Never for the
   session on screen; one per session (a newer one replaces it), withdrawn once a question is answered.

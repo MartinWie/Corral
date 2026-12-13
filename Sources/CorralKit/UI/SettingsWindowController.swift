@@ -79,6 +79,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     let keepRunningSwitch = NSSwitch()
     let menuBarSwitch = NSSwitch()
     let undoClosePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let sidebarSidePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     static let undoCloseChoices: [(title: String, minutes: Int)] = [("Off", 0), ("1 minute", 1), ("5 minutes", 5),
                                                                    ("10 minutes", 10), ("30 minutes", 30)]
     let restartServerButton = QuietButton(title: "Restart", target: nil, action: nil)
@@ -416,6 +417,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         menuBarSwitch.controlSize = .small
         menuBarSwitch.setAccessibilityLabel("Show Corral in the menu bar")
         page.addSection("Menu bar", SettingsList([SettingsRow(title: "Show Corral in the menu bar", accessory: menuBarSwitch)]))
+
+        sidebarSidePopup.addItems(withTitles: ["Left", "Right"])
+        sidebarSidePopup.target = self
+        sidebarSidePopup.action = #selector(sidebarSideChanged(_:))
+        sidebarSidePopup.controlSize = .small
+        sidebarSidePopup.font = Self.smallFont
+        sidebarSidePopup.setAccessibilityLabel("Sidebar position")
+        sidebarSidePopup.widthAnchor.constraint(equalToConstant: Self.popupWidth).isActive = true
+        page.addSection("Sidebar", SettingsList([SettingsRow(title: "Sidebar position", accessory: sidebarSidePopup)]))
 
         if updater != nil {
             autoUpdateSwitch.target = self
@@ -974,6 +984,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if keepRunningSwitch.state != keep { keepRunningSwitch.state = keep }
         let bar: NSControl.StateValue = manager.workspace.settings.menuBarIcon ? .on : .off
         if menuBarSwitch.state != bar { menuBarSwitch.state = bar }
+        let side = manager.workspace.settings.sidebarOnRight ? 1 : 0
+        if sidebarSidePopup.indexOfSelectedItem != side { sidebarSidePopup.selectItem(at: side) }
         let minutes = manager.workspace.settings.undoCloseMinutes
         let undo = Self.undoCloseChoices.firstIndex { $0.minutes >= minutes } ?? Self.undoCloseChoices.count - 1
         if undoClosePopup.indexOfSelectedItem != undo { undoClosePopup.selectItem(at: undo) }
@@ -1075,6 +1087,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     var restartApp: () -> Void = {}
 
     @objc func menuBarChanged(_ sender: NSSwitch) { manager.setMenuBarIcon(sender.state == .on) }
+
+    @objc func sidebarSideChanged(_ sender: NSPopUpButton) {
+        manager.setSidebarOnRight(sender.indexOfSelectedItem == 1)
+    }
 
     @objc func undoCloseChanged(_ sender: NSPopUpButton) {
         manager.setUndoCloseMinutes(Self.undoCloseChoices[max(0, sender.indexOfSelectedItem)].minutes)

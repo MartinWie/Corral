@@ -97,9 +97,14 @@ final class TerminalContainerViewController: NSViewController {
 
     // MARK: Card geometry
 
-    /// Card leading margin is 0 next to the sidebar, 6 when it is collapsed (set by the window, instant).
+    /// The card's margin is 0 next to the sidebar, 6 when it is collapsed (set by the window, instant).
     var sidebarCollapsed = false {
         didSet { if sidebarCollapsed != oldValue { updateMargins() } }
+    }
+
+    /// The sidebar sits right of the card: the margin next to it is the trailing one.
+    var sidebarOnRight = false {
+        didSet { if sidebarOnRight != oldValue { updateMargins() } }
     }
 
     private(set) var isFullScreen = false
@@ -116,7 +121,8 @@ final class TerminalContainerViewController: NSViewController {
     var cardMargins: (leading: CGFloat, trailing: CGFloat, bottom: CGFloat) {
         let m = Self.cardMargin
         if isFullScreen { return (0, 0, 0) }
-        return (sidebarCollapsed ? m : 0, m, m)
+        let nextToSidebar: CGFloat = sidebarCollapsed ? m : 0
+        return sidebarOnRight ? (m, nextToSidebar, m) : (nextToSidebar, m, m)
     }
 
     private func updateMargins() {
