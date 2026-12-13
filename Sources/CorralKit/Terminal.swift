@@ -54,6 +54,8 @@ public protocol TerminalFactory: AnyObject {
     var foregroundColor: NSColor? { get }
     /// Ghostty `window-theme` (auto, system, light, dark, ghostty).
     var windowTheme: String? { get }
+    /// Ghostty's working-directory options, as far as the user's config sets them.
+    var workingDirectory: WorkingDirectoryConfig { get }
     var configPath: String { get }
     func reloadConfig()
 }
@@ -66,6 +68,47 @@ public extension TerminalSurface {
 public extension TerminalFactory {
     var foregroundColor: NSColor? { nil }
     var windowTheme: String? { nil }
+    var workingDirectory: WorkingDirectoryConfig { WorkingDirectoryConfig() }
+}
+
+/// Ghostty's `working-directory`, `tab-inherit-working-directory` and `split-inherit-working-directory`
+/// for new shells and split panes. Nil fields aren't set in the user's config: Corral then picks as it
+/// always has (a new shell: the folder's directory, the Shell default, the selected session's, home; a
+/// split: its pane's), so Ghostty's own defaults change nothing.
+public struct WorkingDirectoryConfig: Equatable {
+    /// `working-directory` as written: an absolute path, `~/…`, `home` or `inherit`.
+    public var directory: String?
+    public var tabInherit: Bool?
+    public var splitInherit: Bool?
+
+    public init(directory: String? = nil, tabInherit: Bool? = nil, splitInherit: Bool? = nil) {
+        self.directory = directory
+        self.tabInherit = tabInherit
+        self.splitInherit = splitInherit
+    }
+
+    /// A plain new shell's directory; nil keeps Corral's usual choice. Inheriting takes the selected
+    /// session's (`current`) ahead of the folder's and the Shell default, as a new tab in Ghostty does.
+    public func newShell(current: String?, home: String, exists: (String) -> Bool) -> String? {
+        switch tabInherit {
+        case true?: return current
+        case false?: return configured(home: home, exists: exists)
+        case nil: return nil
+        }
+    }
+
+    /// A new split pane's directory; nil: the pane's.
+    public func newSplit(home: String, exists: (String) -> Bool) -> String? {
+        splitInherit == false ? configured(home: home, exists: exists) : nil
+    }
+
+    /// `working-directory`: home when unset, `home`, or a path that doesn't exist; nil for `inherit`.
+    func configured(home: String, exists: (String) -> Bool) -> String? {
+        guard let value = directory, value != "home" else { return home }
+        if value == "inherit" { return nil }
+        let path = value.hasPrefix("~/") ? (home as NSString).appendingPathComponent(String(value.dropFirst(2))) : value
+        return path.hasPrefix("/") && exists(path) ? path : home
+    }
 }
 
 /// Ghostty settings Corral layers on top of the user's Ghostty config (loaded after it, before

@@ -132,6 +132,38 @@ final class GhosttyRuntime: TerminalFactory {
         }
     }
 
+    /// The last value the user's config files or Corral's overrides give `key` (not includes); nil when
+    /// none does, or the last line clears it.
+    static func userValue(_ key: String) -> String? {
+        let files = GhosttyDefaults.userConfigFiles() + [GhosttyDefaults.overridesURL.path]
+        var value: String?
+        for path in files {
+            for line in (try? String(contentsOfFile: path, encoding: .utf8))?.split(separator: "\n") ?? [] {
+                let parts = line.split(separator: "=", maxSplits: 1)
+                guard parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces) == key else { continue }
+                var v = parts[1].trimmingCharacters(in: .whitespaces)
+                if v.count >= 2, v.hasPrefix("\""), v.hasSuffix("\"") { v = String(v.dropFirst().dropLast()) }
+                value = v.isEmpty ? nil : v
+            }
+        }
+        return value
+    }
+
+    /// Ghostty's working-directory options the user set (Ghostty's defaults leave Corral's own choice).
+    /// `working-directory` has no C getter, so it is read from the files; the flags from the config.
+    private static var userWorkingDirectory = WorkingDirectoryConfig()
+
+    private static func workingDirectory(_ cfg: ghostty_config_t) -> WorkingDirectoryConfig {
+        func flag(_ key: String) -> Bool? {
+            var on = true
+            guard userSets([key]), ghostty_config_get(cfg, &on, key, UInt(key.utf8.count)) else { return nil }
+            return on
+        }
+        return WorkingDirectoryConfig(directory: userValue("working-directory"),
+                                      tabInherit: flag("tab-inherit-working-directory"),
+                                      splitInherit: flag("split-inherit-working-directory"))
+    }
+
     /// Corral's own light/dark theme and no `window-theme` of the user's: Ghostty turns "auto" into
     /// "system" for any light/dark theme, which would give the chrome system grays instead of colors
     /// from the terminal.
@@ -169,6 +201,7 @@ final class GhosttyRuntime: TerminalFactory {
         loadLayers(cfg)
         if GhosttyDefaults.lateConfig != nil, let late = GhosttyDefaults.writeLate() { ghostty_config_load_file(cfg, late) }
         ghostty_config_finalize(cfg)
+        userWorkingDirectory = workingDirectory(cfg)
         let count = ghostty_config_diagnostics_count(cfg)
         for i in 0..<count {
             let diag = ghostty_config_get_diagnostic(cfg, i)
@@ -199,6 +232,8 @@ final class GhosttyRuntime: TerminalFactory {
         let theme = String(cString: value)
         return theme == "system" && Self.keepAutoWindowTheme ? "auto" : theme
     }
+
+    var workingDirectory: WorkingDirectoryConfig { Self.userWorkingDirectory }
 
     private func color(_ key: String) -> NSColor? {
         guard let cfg = effectiveConfig ?? config else { return nil }

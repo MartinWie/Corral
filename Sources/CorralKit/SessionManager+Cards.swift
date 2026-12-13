@@ -61,9 +61,11 @@ extension SessionManager {
         let layout = paneLayouts[owner] ?? .leaf(owner)
         guard layout.contains(target) else { return }
         let id = UUID()
-        // A host session's directory is on the host: its split is a local shell at home.
+        // Ghostty's split-inherit-working-directory = false: its working-directory. Otherwise the pane's; a host
+        // session's directory is on the host: its split is a local shell at home.
         let local = workspace.sessions[target]?.host == nil
-        let cwd = (local ? paneCwd[target] ?? live[target]?.status.cwd ?? workspace.sessions[target]?.cwd : nil) ?? NSHomeDirectory()
+        let cwd = terminals.workingDirectory.newSplit(home: NSHomeDirectory(), exists: Self.isDirectory)
+            ?? (local ? paneCwd[target] ?? live[target]?.status.cwd ?? workspace.sessions[target]?.cwd : nil) ?? NSHomeDirectory()
         var vars = ["CORRAL_SOCKET": env.socketPath]
         if let hook = env.hookBinary { vars["CORRAL_HOOK"] = hook }
         let terminal = terminals.makeTerminal(sessionId: id, launch: LaunchSpec(cwd: cwd, env: vars))

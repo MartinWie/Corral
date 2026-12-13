@@ -649,6 +649,10 @@ extension SessionManager {
                     model: String? = nil, prompt: String? = nil, extra: [String] = [], parent: UUID? = nil,
                     name: String? = nil, spawned: Bool = false, select: Bool = true, host: UUID?? = nil,
                     application: String? = nil, vars: [String: String] = [:]) -> UUID {
+        // A plain new shell follows Ghostty's working-directory options when the user's config sets them.
+        let cwd = cwd ?? (agent == .shell && folder == nil && host == nil && application == nil
+            ? terminals.workingDirectory.newShell(current: currentDirectory, home: NSHomeDirectory(), exists: Self.isDirectory)
+            : nil)
         let placed = workspace.placement(for: agent, folder: folder, cwd: cwd,
                                          currentDirectory: currentDirectory, home: NSHomeDirectory())
         var targetFolder = placed.folder, index = placed.index

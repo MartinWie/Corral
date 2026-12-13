@@ -113,7 +113,7 @@ loads after it. ⌘/ (or the keyboard icon next to the sidebar counts) shows eve
 - *Terminal*: open or create the Ghostty config and Corral's own overrides, reload, login shell.
 
 **Split panes.** ⌘D splits the focused terminal to the right, ⇧⌘D down: a plain shell in the
-session's current directory, for a quick command next to an agent. ⌘] / ⌘[ move between panes, ⌘W
+session's current directory (Ghostty's `working-directory` instead with `split-inherit-working-directory = false`), for a quick command next to an agent. ⌘] / ⌘[ move between panes, ⌘W
 or `exit` closes the focused pane, and a session's panes close with it. Panes are throwaway (not
 restored after a relaunch).
 
@@ -137,7 +137,14 @@ mail links open, other schemes ask first, executables and links with hidden char
   new Claude / OpenCode / PI sessions or shells can start in a fixed directory (e.g.
   `~/Documents/Code`) and land in a chosen sidebar folder. Precedence for the start directory:
   explicit choice > the folder's own directory > the agent default > the selected session's
-  directory > home.
+  directory > home. A plain new shell (⌘T, the sidebar's +; not a folder's New Shell Here) follows
+  Ghostty's options when the user's config sets them (`WorkingDirectoryConfig`, read in
+  `GhosttyRuntime.loadConfig`; Ghostty's defaults change nothing, and Corral's own config layers
+  never set them): `tab-inherit-working-directory = true` puts the selected session's directory
+  first, as a new tab in Ghostty; `false` starts in `working-directory` (a path, `~/…` or `home`;
+  unset or a missing path is home; `inherit` keeps the order above). `split-inherit-working-directory
+  = false` does the same for split panes. `working-directory` has no C getter, so it is read from
+  the user's config files and Corral's overrides (not includes); the flags from the resolved config.
 - Closing a session that ran an agent (⌘W) moves it to *Closed*; it reopens with `claude --resume`,
   `opencode -s` or `pi --session`. A plain terminal that never ran an agent is simply gone when
   closed, and so is a session whose conversation doesn't exist (a resume that printed "No
