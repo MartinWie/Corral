@@ -111,6 +111,17 @@ loads after it. ⌘/ (or the keyboard icon next to the sidebar counts) shows eve
   the keys a custom shortcut moves to or away from are unbound in Ghostty, so the new key works over
   a terminal and a freed one reaches the terminal. Customize… in the ⌘/ sheet opens this page.
 - *Terminal*: open or create the Ghostty config and Corral's own overrides, reload, login shell.
+- Keyboard (`SettingsKeyboard`, works without macOS's Keyboard navigation setting): the section list
+  has the keys at first; ↑↓ change section (stopping at the ends), ↩, → or ⇥ go into the page. There an
+  accent ring moves row to row with ↑↓ and ⇥ (rows whose controls are all disabled or faded are
+  skipped, the row scrolls into view); space and ↩ flip a switch, press a button, open a popup or start
+  a shortcut field recording; ←→ step a popup's value without opening it, or pick between a row's
+  controls (a second ring); esc and ⇧⇥ go back to the list (esc never closes Settings). ⌘1…⌘9 and
+  ⌘[ ⌘] change section from anywhere in the window. They are the window's own keys, not menu items:
+  `SettingsWindow.performKeyEquivalent` runs before the main menu, whose ⌘1…9 (Session 1–9) and ⌘[ ⌘]
+  (panes) act on the main window and stay customizable; a recording shortcut field still gets every key
+  first. The ring shows only after a key, a click hides it and makes the clicked row the one arrows
+  start from.
 
 **Split panes.** ⌘D splits the focused terminal to the right, ⇧⌘D down: a plain shell in the
 session's current directory, for a quick command next to an agent. ⌘] / ⌘[ move between panes, ⌘W

@@ -59,6 +59,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     let card = CardView()
     private(set) var pages: [SettingsPane: SettingsPage] = [:]
     private(set) var pane: SettingsPane = .general
+    /// Arrow keys, Tab, Space/Return, Esc and ⌘1…9 / ⌘[ ⌘] (Settings' own keys).
+    private(set) var keyboard: SettingsKeyboard!
 
     // General
     let keepAwakeSwitch = NSSwitch()
@@ -225,7 +227,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         self.updater = updater
         // Looked up without creating anything (libghostty's open path creates an empty file).
         ghosttyConfigPath = { GhosttyDefaults.editableConfigPath() }
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: Self.size),
+        let window = SettingsWindow(contentRect: NSRect(origin: .zero, size: Self.size),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: true)
         window.title = "Settings"
@@ -238,6 +240,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.contentView = root
         super.init(window: window)
         window.delegate = self
+        keyboard = SettingsKeyboard(self)
+        window.keyboard = keyboard
         build()
         manager.observe { [weak self] change in
             guard let self else { return }
@@ -778,6 +782,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         window?.makeFirstResponder(nil)
+        keyboard.reset()
     }
 
     /// Once per launch: the saved frame, else centered. Later presents leave the window where it is.
@@ -1049,6 +1054,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         card.needsDisplay = true
         for item in nav.items { item.refresh() }
         for tile in tiles.values { tile.needsDisplay = true }
+        keyboard.render()
     }
 
     private var allRows: [SettingsRow] {
