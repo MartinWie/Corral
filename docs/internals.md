@@ -33,13 +33,14 @@ Where status comes from:
 
 1. **Agent hooks** (exact). Settings › Agents (or the sidebar banner, shown only for agents set up on
    this Mac) adds Claude Code hooks to
-   `~/.claude/settings.json` (backup kept), an OpenCode plugin (`~/.config/opencode/Plugins/corral.js`)
+   `~/.claude/settings.json` (backup kept), Codex hooks to `$CODEX_HOME/hooks.json`
+   (default `~/.codex/hooks.json`), an OpenCode plugin (`~/.config/opencode/Plugins/corral.js`)
    and a PI extension (`~/.pi/agent/extensions/corral.ts`). All are no-ops outside Corral
    (they check `CORRAL_SURFACE_ID` / `CORRAL_HOOK`). They report over a Unix socket
    (`~/Library/Application Support/Corral/corral.sock`).
 2. **Terminal signals** (fallback without hooks): OSC 9/777 notifications, bell, OSC 9;4 progress,
    shell-integration command-finished, the terminal's foreground process (detects `claude`,
-   `opencode`, `pi` starting/exiting), and the direct-launch script's agent exit report.
+   `codex`, `opencode`, `pi` starting/exiting), and the direct-launch script's agent exit report.
 3. **Claude background jobs** (`claude --bg`): listed under *Background agents* from
    `claude agents --json`, refreshed on FSEvents in `~/.claude/jobs` (no polling): changes inside a
    known job's folder re-read only its `state.json`; only new or removed jobs run the CLI. Attach opens
@@ -69,7 +70,7 @@ Ctrl-C kills it or interrupts the rc files) the script reports the exit status t
 shell; `exit` there closes the session as usual. Ctrl-Z suspends the agent as at a prompt, but with
 no prompt to `fg` from it is resumed right away (and, as at a prompt, the rest of a multi-command
 agent line runs on). That needs the agent to be a job of the launch shell: if your rc files wrap
-`claude`/`opencode`/`pi` in a shell function, Ctrl-Z ends the agent instead (use an alias).
+`claude`/`codex`/`opencode`/`pi` in a shell function, Ctrl-Z ends the agent instead (use an alias).
 The launch shell never shows a prompt, so prompt-time setup never finishes; Corral stops
 powerlevel10k's gitstatus daemon itself when the launch shell exits. Other login shells (bash,
 fish) keep the typed fallback: the command is typed into the shell's first prompt, no cover.
@@ -77,7 +78,7 @@ fish) keep the typed fallback: the command is typed into the shell's first promp
 Ghostty keybinds map onto sessions: ⌘T new shell, ⌘W close, ⌘1…8 select the Nth session in
 sidebar order (⌘9 = last; holding ⌘ shows the numbers on the rows), ⌘⇧[ ⌘⇧] previous/next,
 ⌘⇧T reopen last closed, ⌘F find in scrollback. Corral adds ⌘K (search all sessions; Ghostty's clear screen moves to ⇧⌘K), ⌘I (next
-needing input), ⌃⌘C / ⌃⌘O / ⌃⌘P (new Claude / OpenCode / PI session), ⌥⌘T (new session in a
+needing input), ⌃⌘C / ⌃⌘X / ⌃⌘O / ⌃⌘P (new Claude / Codex / OpenCode / PI session), ⌥⌘T (new session in a
 directory), ⇧⌘N (new folder), ⇧⌘R (rename), ⇧⌘E (focus sidebar), ⌃⌘S (toggle sidebar),
 ⌘, (Corral settings), ⌥⌘, (open Ghostty config). Ghostty bindings that also have a Corral menu
 item go through the menu (as in Ghostty.app), so ⌘W gets Corral's busy-agent confirmation.
@@ -134,12 +135,12 @@ mail links open, other schemes ask first, executables and links with hidden char
 - Folders nest; drag sessions and folders to reorder or regroup. A folder can have a default
   directory for new sessions inside it.
 - Default folder per agent (Settings ⌘, or folder context menu → *Default Folder for New*):
-  new Claude / OpenCode / PI sessions or shells can start in a fixed directory (e.g.
+  new Claude / Codex / OpenCode / PI sessions or shells can start in a fixed directory (e.g.
   `~/Documents/Code`) and land in a chosen sidebar folder. Precedence for the start directory:
   explicit choice > the folder's own directory > the agent default > the selected session's
   directory > home.
 - Closing a session that ran an agent (⌘W) moves it to *Closed*; it reopens with `claude --resume`,
-  `opencode -s` or `pi --session`. A plain terminal that never ran an agent is simply gone when
+  `codex resume`, `opencode -s` or `pi --session`. A plain terminal that never ran an agent is simply gone when
   closed, and so is a session whose conversation doesn't exist (a resume that printed "No
   conversation found"; checked against the transcript files, never when they can't be read). A session keeps its agent's name after the agent exits (the shell's directory titles
   don't rename it); closed background sessions are named after their job. Renaming inside the agent
@@ -171,7 +172,7 @@ when Corral isn't running it starts it with `open -g`.
 
 - Off until **Settings › Agents › Command line** turns it on (`AppSettings.control`); installing the
   skill there turns it on too. The skill (`AgentSkill.markdown`, one static text) goes to Claude
-  Code's and OpenCode's skills folders and is rewritten at launch when an update changed it.
+  Code's, Codex's (`~/.agents/skills`) and OpenCode's skills folders and is rewritten at launch when an update changed it.
 - `spawn` starts an agent session with a model, a first prompt and extra agent arguments on its
   command line, below the session it was run from (`CORRAL_SESSION`, set in every Corral terminal),
   without taking the screen. `--model easy|medium|high` reads Settings › Agents › Models; the model is
@@ -217,7 +218,7 @@ when Corral isn't running it starts it with `open -g`.
   and the answers back. From there only that server's sessions are visible and steerable, spawns run
   there, and `hosts`, `folder`, `stats` and `debug` are refused. No app connected: it says so.
 - Skills (Settings › Skills): per device (this Mac, each server through its `skills` requests) and per
-  agent (Claude Code, OpenCode, PI). Off moves a skill to Corral's `skills-off/<agent>/` folder, on moves
+  agent (Claude Code, Codex, OpenCode, PI). Off moves a skill to Corral's `skills-off/<agent>/` folder, on moves
   it back; nothing is deleted except by Uninstall. Sources (a GitHub repository or folder, an archive, a
   SKILL.md over https) are fetched into `skill-sources/<id>/`, checked when the page opens (at most
   hourly) and updated only on Update, which rewrites their skills where installed. Installed source
@@ -263,9 +264,10 @@ when Corral isn't running it starts it with `open -g`.
 
 SQLite FTS5 index (`~/Library/Application Support/Corral/index.sqlite`) over:
 Claude transcripts (`~/.claude/projects/*/*.jsonl`: prompts, answers, Bash commands; no tool
-output, no thinking), OpenCode (`~/.local/share/opencode/opencode.db`, read-only), PI
+output, no thinking), Codex (`$CODEX_HOME/sessions` rollout files, prompts and replies),
+OpenCode (`~/.local/share/opencode/opencode.db`, read-only), PI
 (`~/.pi/agent/sessions`), and the final scrollback of closed shell sessions. Incremental
-(byte offsets / watermark), triggered by FSEvents: only the Claude transcripts FSEvents named
+(byte offsets / watermark), triggered by FSEvents: only the Claude and Codex transcripts FSEvents named
 (a folder-level event walks all), and per OpenCode session only parts from the last indexed one on
 (it may still have been streaming). OpenCode counts as changed only when `opencode.db` or its `-wal`
 changes: Corral's own read-only open updates `-shm`. Enter on a result focuses the open session,

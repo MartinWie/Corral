@@ -114,12 +114,15 @@ struct HookBinaryTests {
                                env: ["CORRAL_SURFACE_ID": surface.uuidString, "CORRAL_SOCKET": socket], stdin: huge)
             try HookBinary.run(hook, args: ["claude", "Stop"],
                                env: ["CORRAL_SURFACE_ID": surface.uuidString, "CORRAL_SOCKET": socket], stdin: Data("not json".utf8))
+            try HookBinary.run(hook, args: ["codex", "PostToolUse"],
+                               env: ["CORRAL_SURFACE_ID": surface.uuidString, "CORRAL_SOCKET": socket], stdin: huge)
             var msgs: [HookWire.Message] = []
-            for _ in 0..<100 where msgs.count < 2 {
+            for _ in 0..<100 where msgs.count < 3 {
                 msgs = await received()
                 try? await Task.sleep(for: .milliseconds(10))
             }
-            #expect(msgs.map(\.event.event) == ["PostToolUse", "Stop"])
+            #expect(msgs.map(\.event.event) == ["PostToolUse", "Stop", "PostToolUse"])
+            #expect(msgs.last?.event.agent == .codex)
             #expect(msgs.allSatisfy { $0.event.sessionId == nil })
         }
     }

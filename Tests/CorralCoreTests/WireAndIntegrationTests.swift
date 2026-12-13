@@ -212,9 +212,11 @@ struct ToolPresenceTests {
                                        piExtensionDir: home.appendingPathComponent(".pi/agent/extensions"))
         #expect(Integrations.toolPresent(.shell, paths: paths))
         for agent in [AgentKind.claude, .opencode, .pi] { #expect(!Integrations.toolPresent(agent, paths: paths)) }
-        for dir in [".claude", ".config/opencode", ".pi/agent"] {
+        for dir in [".claude", ".config/opencode", ".pi/agent", ".codex"] {
             try FileManager.default.createDirectory(at: home.appendingPathComponent(dir), withIntermediateDirectories: true)
         }
+        #expect(!Integrations.toolPresent(.codex, paths: paths))
+        try Data().write(to: home.appendingPathComponent(".codex/config.toml"))
         for agent in AgentKind.allCases { #expect(Integrations.toolPresent(agent, paths: paths)) }
         let s = Integrations.Status(claude: true, opencode: false, pi: true)
         #expect(s.installed(.shell) && s.installed(.claude) && !s.installed(.opencode) && s.installed(.pi) && !s.allInstalled)

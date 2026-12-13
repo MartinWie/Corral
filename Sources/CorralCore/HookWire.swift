@@ -36,7 +36,7 @@ public enum HookWire {
         e.status = str(payload["status"])
         e.source = str(payload["source"])
         e.trigger = str(payload["trigger"])
-        if agent == .claude, name == "PermissionRequest", let tool = str(payload["tool_name"]) {
+        if agent == .claude || agent == .codex, name == "PermissionRequest", let tool = str(payload["tool_name"]) {
             e.tool = tool
             if e.message == nil { e.message = permissionDetail(tool: tool, input: payload["tool_input"] as? [String: Any]) }
             if let input = payload["tool_input"], JSONSerialization.isValidJSONObject(input),
@@ -46,14 +46,16 @@ public enum HookWire {
         }
         if agent == .claude {
             e.transcriptPath = str(payload["transcript_path"])
-            if name == "Stop" { e.lastMessage = str(payload["last_assistant_message"]).map { String($0.prefix(maxResult)) } }
             // "API Error: Rate limit reached", else the error kind ("rate_limit").
             if name == "StopFailure", e.message == nil {
                 e.message = (str(payload["last_assistant_message"]) ?? str(payload["error_details"]) ?? str(payload["error"]))
                     .map { String($0.prefix(maxMessage)) }
             }
         }
-        e.isSubSession = (str(payload["parent_id"]) != nil)
+        if agent == .claude || agent == .codex, name == "Stop" {
+            e.lastMessage = str(payload["last_assistant_message"]).map { String($0.prefix(maxResult)) }
+        }
+        e.isSubSession = str(payload["parent_id"]) != nil || (agent == .codex && str(payload["agent_id"]) != nil)
         if name == ProgramResume.event, let argv = payload["argv"] as? [String], !argv.isEmpty {
             e.resume = ProgramResume.Command(argv: argv, cwd: payload["cwd"] as? String)
         }

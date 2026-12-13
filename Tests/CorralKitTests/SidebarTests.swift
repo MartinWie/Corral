@@ -501,8 +501,9 @@ struct SidebarTests {
         try Integrations.installOpenCode(pluginDir: f.env.integrationPaths.opencodePluginDir)
         f.manager.refreshIntegrations()
         #expect(!s.banner.isHidden)
-        #expect(s.banner.missing == ["Claude", "PI"])
+        #expect(s.banner.missing == ["Claude", "PI", "Codex"])
         try Integrations.installPi(extensionDir: f.env.integrationPaths.piExtensionDir)
+        try Integrations.updateCodex(hooksURL: f.env.integrationPaths.codexHooks)
         _ = try Integrations.installClaude(settingsURL: f.env.integrationPaths.claudeSettings)
         f.manager.refreshIntegrations()
         #expect(s.banner.isHidden)
@@ -1321,6 +1322,7 @@ struct SidebarTests {
         // Banner fades out, then hides in the completion; showing again is immediate.
         try Integrations.installOpenCode(pluginDir: f.env.integrationPaths.opencodePluginDir)
         try Integrations.installPi(extensionDir: f.env.integrationPaths.piExtensionDir)
+        try Integrations.updateCodex(hooksURL: f.env.integrationPaths.codexHooks)
         _ = try Integrations.installClaude(settingsURL: f.env.integrationPaths.claudeSettings)
         f.manager.refreshIntegrations()
         #expect(s.banner.layer?.animation(forKey: "sidebar.banner") != nil)

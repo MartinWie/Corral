@@ -31,9 +31,10 @@ final class PlaceholderView: NSView {
         ActionTile(title: "New Shell", symbol: GlyphCache.agentSymbol(.shell), action: #selector(MainWindowController.newShell(_:))),
         ActionTile(title: "Claude Code", symbol: GlyphCache.agentSymbol(.claude), action: #selector(MainWindowController.newClaude(_:))),
         ActionTile(title: "OpenCode", symbol: GlyphCache.agentSymbol(.opencode), action: #selector(MainWindowController.newOpenCode(_:))),
+        ActionTile(title: "Codex", symbol: GlyphCache.agentSymbol(.codex), action: #selector(MainWindowController.newCodex(_:))),
         ActionTile(title: "PI", symbol: GlyphCache.agentSymbol(.pi), action: #selector(MainWindowController.newPi(_:))),
     ]
-    let tileGrid = NSGridView(numberOfColumns: 2, rows: 0)
+    private(set) var tileGrid = NSGridView(numberOfColumns: 2, rows: 0)
     private var tileWidths: [NSLayoutConstraint] = []
     private(set) var shownTiles: [ActionTile] = []
     let searchKey = KeyCap("", surface: .card)
@@ -117,11 +118,8 @@ final class PlaceholderView: NSView {
             l.setContentCompressionResistancePriority(Self.textCompression, for: .horizontal)
         }
 
-        tileGrid.rowSpacing = 10
-        tileGrid.columnSpacing = 10
         showAgents(Set(AgentKind.allCases))
         // Hovered tiles cast a shadow past the grid's edges.
-        tileGrid.clipsToBounds = false
         emptyPage.clipsToBounds = false
 
         attentionHint.orientation = .horizontal
@@ -349,10 +347,18 @@ final class PlaceholderView: NSView {
         let shown = tiles.filter { AgentKind.startedBy($0.selector).map(installed.contains) ?? true }
         guard shown != shownTiles else { return }
         shownTiles = shown
-        while tileGrid.numberOfRows > 0 { tileGrid.removeRow(at: 0) }
-        // removeRow keeps the cells' views in the grid: a hidden agent's tile would stay clickable.
-        for tile in tiles where !shown.contains(tile) { tile.removeFromSuperview() }
         NSLayoutConstraint.deactivate(tileWidths)
+        let previous = tileGrid
+        for tile in tiles { tile.removeFromSuperview() }
+        tileGrid = NSGridView(numberOfColumns: 2, rows: 0)
+        tileGrid.rowSpacing = 10
+        tileGrid.columnSpacing = 10
+        tileGrid.clipsToBounds = false
+        if let position = emptyPage.arrangedSubviews.firstIndex(of: previous) {
+            previous.removeFromSuperview()
+            emptyPage.insertArrangedSubview(tileGrid, at: position)
+            emptyPage.setCustomSpacing(16, after: tileGrid)
+        }
         for start in stride(from: 0, to: shown.count, by: 2) {
             let pair = Array(shown[start..<min(start + 2, shown.count)])
             let row = tileGrid.addRow(with: pair)

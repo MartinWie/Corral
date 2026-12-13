@@ -455,7 +455,7 @@ extension SessionManager {
             } else {
                 guard let a = (request["agent"] as? String).flatMap(AgentKind.init(rawValue:)) ?? (request["agent"] == nil ? callerAgent ?? .claude : nil),
                       a != .shell else {
-                    return fail("Unknown agent. Use claude, opencode or pi.")
+                    return fail("Unknown agent. Use claude, opencode, pi or codex.")
                 }
                 agent = a
             }
@@ -1076,6 +1076,9 @@ extension SessionManager {
     /// else (another option, a subcommand like `mcp add`) is unchecked and goes through the setting.
     static let checkedOptions: [AgentKind: [String: Bool]] = [
         .claude: ["--permission-mode": true, "--append-system-prompt": true, "--effort": true, "--verbose": false],
+        .codex: ["--no-alt-screen": false, "--no-daemon": false, "--search": false,
+                 "-m": true, "--model": true, "-i": true, "--image": true,
+                 "-a": true, "--ask-for-approval": true, "-s": true, "--sandbox": true],
     ]
 
     static func checkedArguments(_ args: [String], agent: AgentKind) -> Bool {
@@ -1084,7 +1087,7 @@ extension SessionManager {
         while i < args.count {
             // `--x=` is an empty value, not a missing one: the next word would be a subcommand.
             let parts = args[i].split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-            guard args[i].hasPrefix("--"), let takesValue = known[parts[0]] else { return false }
+            guard let takesValue = known[parts[0]] else { return false }
             var value = parts.count == 2 ? parts[1] : nil
             if takesValue, value == nil {
                 guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else { return false }
@@ -1094,6 +1097,8 @@ extension SessionManager {
                 return false
             }
             if takesValue, value?.isEmpty != false { return false }
+            if ["-a", "--ask-for-approval"].contains(parts[0]), value != "on-request" { return false }
+            if ["-s", "--sandbox"].contains(parts[0]), !["read-only", "workspace-write"].contains(value ?? "") { return false }
             if parts[0] == "--permission-mode", !["plan", "default"].contains(value?.lowercased() ?? "") { return false }
             i += 1
         }

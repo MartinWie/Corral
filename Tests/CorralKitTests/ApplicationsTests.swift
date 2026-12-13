@@ -7,7 +7,7 @@ import Testing
 @MainActor
 struct ApplicationsTests {
     @Test func defaultsAndSaving() throws {
-        #expect(AppSettings().applications.map(\.id) == ["claude", "pi", "opencode", "vim", "nvim", "grok"])
+        #expect(AppSettings().applications.map(\.id) == ["claude", "pi", "opencode", "codex", "vim", "nvim", "grok"])
         let old = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
         #expect(old.applications == TerminalApp.defaults && TerminalApp.defaults.nextTag == 7)
 
@@ -18,7 +18,7 @@ struct ApplicationsTests {
         m.saveApplication(htop)
         htop.name = "Top"
         m.saveApplication(htop)
-        #expect(m.applications.count == 7 && m.applications.last?.name == "Top")
+        #expect(m.applications.count == 8 && m.applications.last?.name == "Top")
         m.removeApplication("vim")
         m.removeApplication("claude")
         #expect(m.application("vim") == nil)
@@ -147,7 +147,7 @@ struct ApplicationsTests {
         let f = Fixture()
         defer { f.cleanup() }
         let pane = ApplicationsPane(manager: f.manager)
-        #expect(pane.list.rows.count == 6 && pane.restoreButton.isHidden)
+        #expect(pane.list.rows.count == 7 && pane.restoreButton.isHidden)
         var fill: (AppForm) -> Void = { _ in }
         var answer = NSApplication.ModalResponse.alertFirstButtonReturn
         Presenter.alert = { _, _, done in
@@ -162,7 +162,7 @@ struct ApplicationsTests {
         }
         pane.addClicked(nil)
         let added = try #require(f.manager.applications.last)
-        #expect(added.name == "Lazygit" && added.icon == "text:🌿" && added.tag == 7 && pane.list.rows.count == 7)
+        #expect(added.name == "Lazygit" && added.icon == "text:🌿" && added.tag == 7 && pane.list.rows.count == 8)
         // An empty command isn't saved; Cancel keeps it as it was.
         fill = { $0.command.stringValue = "" }
         let edit = NSButton()
@@ -189,7 +189,7 @@ struct ApplicationsTests {
         pane.removeClicked(edit)
         #expect(f.manager.application("claude") == nil && !pane.restoreButton.isHidden)
         pane.restoreClicked(nil)
-        #expect(f.manager.application("claude") != nil && pane.list.rows.count == 7)
+        #expect(f.manager.application("claude") != nil && pane.list.rows.count == 8)
     }
 
     /// A shell session's reported command (OSC 7577) starts again on restore, only for trusted programs.
@@ -247,14 +247,14 @@ struct ApplicationsTests {
         defer { f.cleanup() }
         let m: SessionManager = f.manager
         m.refreshInstalledAgents()
-        #expect(m.shownApplications.map(\.id) == ["claude", "opencode", "nvim"])
+        #expect(m.shownApplications.map(\.id) == ["claude", "opencode", "codex", "nvim"])
         m.saveApplication(TerminalApp(id: "own", name: "Lazygit", command: "lazygit", icon: "symbol:terminal", tag: 7))
         found.insert("vim")
         m.refreshInstalledAgents()
-        #expect(m.shownApplications.map(\.id) == ["claude", "opencode", "vim", "nvim", "own"])
+        #expect(m.shownApplications.map(\.id) == ["claude", "opencode", "codex", "vim", "nvim", "own"])
         #expect(AppDelegate.sessionMenuApps(m).map(\.id) == ["vim", "nvim", "own"])
         let pane = ApplicationsPane(manager: m)
-        #expect(pane.list.rows.count == 5)
+        #expect(pane.list.rows.count == 6)
 
         // The Applications button shows an agent's New Session shortcut.
         let bar = NSMenu(), top = NSMenuItem(title: "Session", action: nil, keyEquivalent: ""), session = NSMenu(title: "Session")

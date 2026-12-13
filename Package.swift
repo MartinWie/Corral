@@ -72,7 +72,7 @@ let macTargets: [Target] = [
             .linkedFramework("UserNotifications"),
         ]
     ),
-    .testTarget(name: "CorralCoreTests", dependencies: ["CorralCore"]),
+    .testTarget(name: "CorralCoreTests", dependencies: ["CorralCore"], resources: [.copy("Fixtures/Codex-0.177.1")]),
     .testTarget(name: "CorralKitTests", dependencies: ["CorralKit", "CorralCore"]),
 ]
 

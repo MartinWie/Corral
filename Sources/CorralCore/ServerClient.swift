@@ -70,6 +70,7 @@ public enum ServerLauncher {
 public final class ServerSubscription: @unchecked Sendable {
     /// The server run this is connected to (`hello`).
     public private(set) var instance = ""
+    public private(set) var features: Set<String> = []
     private let fd: Int32
     private let queue = DispatchQueue(label: "corral.server-subscription")
     private var source: DispatchSourceRead?
@@ -102,7 +103,10 @@ public final class ServerSubscription: @unchecked Sendable {
                 let n = read(fd, &buffer, buffer.count)
                 guard n > 0, let frames = try? decoder.feed(Data(buffer[0..<n])) else { break }
                 for m in frames.compactMap({ $0.kind == .json ? ServerWire.parseJSON($0.payload) : nil }) {
-                    if m["id"] as? Int == 1 { instance = m["instance"] as? String }
+                    if m["id"] as? Int == 1 {
+                        instance = m["instance"] as? String
+                        features = Set(m["features"] as? [String] ?? [])
+                    }
                     if m["id"] as? Int == 2, m["t"] as? String == "subscribed" { subscribed = true }
                     take(m)
                 }

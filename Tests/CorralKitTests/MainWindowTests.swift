@@ -720,7 +720,7 @@ struct MainWindowTests {
 
         // The + menu: same entries as before, routed to the controller.
         #expect(d.newMenu.items.filter { !$0.isSeparatorItem }.map(\.title) == [
-            "New Shell", "New Claude Session", "New OpenCode Session", "New PI Session",
+            "New Shell", "New Claude Session", "New OpenCode Session", "New Codex Session", "New PI Session",
             "New Session in Directory…", "New Folder",
         ])
         let before = f.manager.live.count

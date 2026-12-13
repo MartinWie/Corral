@@ -1,6 +1,6 @@
 # Corral
 
-macOS session orchestrator for Claude Code / OpenCode / PI on embedded libghostty. README.md is the
+macOS session orchestrator for Claude Code / Codex CLI / OpenCode / PI on embedded libghostty. README.md is the
 public overview (keep it short); behavior details, perf budgets and layout are in docs/internals.md. Public repo (github.com/MartinWie/Corral); releases and updates go through
 GitHub Releases.
 

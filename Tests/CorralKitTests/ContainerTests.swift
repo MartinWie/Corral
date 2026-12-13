@@ -29,6 +29,7 @@ struct ContainerTests {
         add(#selector(MainWindowController.newShell(_:)), "t")
         add(#selector(MainWindowController.newClaude(_:)), "c", [.command, .control])
         add(#selector(MainWindowController.newOpenCode(_:)), "o", [.command, .control])
+        add(#selector(MainWindowController.newCodex(_:)), "x", [.command, .control])
         add(#selector(MainWindowController.newPi(_:)), "p", [.command, .control])
         add(#selector(MainWindowController.searchSessions(_:)), "k")
         add(#selector(MainWindowController.nextAttention(_:)), "i")
@@ -233,16 +234,16 @@ struct ContainerTests {
         c.showSelected(focus: false)
         let p = c.placeholder
         #expect(!p.emptyPage.isHidden && p.previewPage.isHidden)
-        #expect(p.tiles.map(\.title) == ["New Shell", "Claude Code", "OpenCode", "PI"])
+        #expect(p.tiles.map(\.title) == ["New Shell", "Claude Code", "OpenCode", "Codex", "PI"])
         #expect(p.tiles.map(\.selector) == [#selector(MainWindowController.newShell(_:)), #selector(MainWindowController.newClaude(_:)),
-                                             #selector(MainWindowController.newOpenCode(_:)), #selector(MainWindowController.newPi(_:))])
+                                             #selector(MainWindowController.newOpenCode(_:)), #selector(MainWindowController.newCodex(_:)), #selector(MainWindowController.newPi(_:))])
         #expect(p.action == nil)
         // No main menu: keycaps hide instead of guessing.
         #expect(p.tiles.allSatisfy { $0.keycap.isHidden })
         #expect(p.searchKey.isHidden && p.attentionKey.isHidden)
         Self.withMenu {
             p.refreshHints()
-            #expect(p.tiles.map(\.keycap.stringValue) == ["⌘T", "⌃⌘C", "⌃⌘O", "⌃⌘P"])
+            #expect(p.tiles.map(\.keycap.stringValue) == ["⌘T", "⌃⌘C", "⌃⌘O", "⌃⌘X", "⌃⌘P"])
             #expect(p.searchKey.stringValue == "⌘K")
             #expect(p.attentionKey.stringValue == "⌘I")
             #expect(p.tiles[0].toolTip == "New Shell (⌘T)")

@@ -512,6 +512,7 @@ final class SessionManager: TerminalActionHandler {
         let support = env.store.url.deletingLastPathComponent()
         let local = env.skillHome.map {
             SkillFolders(home: $0.path, claude: env.integrationPaths.claudeSettings.deletingLastPathComponent().path,
+                         codex: env.integrationPaths.codexHooks.deletingLastPathComponent().path,
                          off: support.appendingPathComponent("skills-off").path)
         }
         return SkillManager(manager: self, local: local, cacheDir: support.appendingPathComponent("skill-sources"))
@@ -620,8 +621,8 @@ final class SessionManager: TerminalActionHandler {
 
     /// Agents set up on this Mac whose status hooks are missing (the sidebar banner offers them).
     var missingIntegrations: [AgentKind] {
-        [AgentKind.claude, .opencode, .pi].filter {
-            env.agentPresent($0, env.integrationPaths) && !integrations.installed($0) && !workspace.settings.hooksRemoved.contains($0)
+        AgentKind.allCases.filter {
+            $0 != .shell && env.agentPresent($0, env.integrationPaths) && !integrations.installed($0) && !workspace.settings.hooksRemoved.contains($0)
                 && !($0 == .pi && integrations.piHook == .custom)
         }
     }
@@ -755,7 +756,7 @@ final class SessionManager: TerminalActionHandler {
         }
         let roots = env.roots
         let ocDir = roots.opencodeDB.deletingLastPathComponent().path
-        let wanted: [(String, ([String]) -> Void)] = [
+        var wanted: [(String, ([String]) -> Void)] = [
             (roots.claudeProjects.path, { [weak self] paths in self?.refreshIndex([.claude], claudeChanged: paths) }),
             (ocDir, { [weak self] paths in
                 if Self.openCodeWrote(paths) { self?.refreshIndex([.opencode]) }
@@ -763,6 +764,12 @@ final class SessionManager: TerminalActionHandler {
             (roots.piSessions.path, { [weak self] _ in self?.refreshIndex([.pi]) }),
             (env.jobsDir.path, { [weak self] paths in self?.backgroundChanged(paths) }),
         ]
+        if let root = roots.codexSessions {
+            wanted.append((root.path, { [weak self] paths in
+                guard let self else { return }
+                self.index.refresh([.codex], roots: roots, codexChanged: paths)
+            }))
+        }
         var added: Set<SearchIndex.Source> = []
         for (path, handler) in wanted where watchers[path] == nil {
             guard FileManager.default.fileExists(atPath: path) else { continue }
@@ -771,6 +778,7 @@ final class SessionManager: TerminalActionHandler {
                 handler(paths)
             }
             if path == roots.claudeProjects.path { added.insert(.claude) }
+            if path == roots.codexSessions?.path { added.insert(.codex) }
             if path == ocDir { added.insert(.opencode) }
             if path == roots.piSessions.path { added.insert(.pi) }
         }
@@ -1952,7 +1960,7 @@ final class SessionManager: TerminalActionHandler {
             // Missing only when Claude's folder could be looked through.
             return (try? FileManager.default.contentsOfDirectory(atPath: root.path)) != nil
         case .pi: return sid.hasPrefix("/") && !FileManager.default.fileExists(atPath: sid)
-        case .opencode, .shell: return false
+        case .opencode, .codex, .shell: return false
         }
     }
 

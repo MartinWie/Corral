@@ -266,6 +266,7 @@ public final class SearchIndex {
         public var claudeProjects: URL
         public var opencodeDB: URL
         public var piSessions: URL
+        public var codexSessions: URL?
         public var piFlat = false
 
         public init(claudeProjects: URL, opencodeDB: URL, piSessions: URL) {
@@ -288,17 +289,18 @@ public final class SearchIndex {
                 claudeProjects: claudeDir.appendingPathComponent("projects"),
                 opencodeDB: xdgData.appendingPathComponent("opencode/opencode.db"),
                 piSessions: pi.root)
+            roots.codexSessions = CodexPaths.home(home, value: value).appendingPathComponent("sessions")
             roots.piFlat = pi.flat
             return roots
         }
     }
 
-    public enum Source: Sendable { case claude, opencode, pi }
+    public enum Source: Sendable { case claude, opencode, pi, codex }
 
     /// Incrementally indexes the given sources (all by default).
     /// `claudeChanged`: paths FSEvents reported under the Claude root (nil: walk every transcript).
-    public func refresh(_ sources: Set<Source> = [.claude, .opencode, .pi], roots: Roots = .standard,
-                        claudeChanged: [String]? = nil, completion: (() -> Void)? = nil) {
+    public func refresh(_ sources: Set<Source> = [.claude, .opencode, .pi, .codex], roots: Roots = .standard,
+                        claudeChanged: [String]? = nil, codexChanged: [String]? = nil, completion: (() -> Void)? = nil) {
         queue.async { [weak self] in
             guard let self, let db = self.db else {
                 DispatchQueue.main.async { completion?() }
@@ -320,6 +322,11 @@ public final class SearchIndex {
             }
             independently {
                 if sources.contains(.opencode) { try TranscriptIndexer.indexOpenCode(db: db, dbURL: roots.opencodeDB) }
+            }
+            independently {
+                if sources.contains(.codex), let root = roots.codexSessions {
+                    try TranscriptIndexer.indexCodex(db: db, root: root, changed: codexChanged, chunkSize: self.chunkSize)
+                }
             }
             independently {
                 if sources.contains(.pi) {
@@ -370,7 +377,7 @@ public final class SearchIndex {
             let ok = (try? self?.db?.prepare("""
             SELECT key, agent, session_id, cwd, title_custom, title_ai, first_prompt, updated, created, host,
                    COALESCE(indexed, updated, 0) AS at FROM sessions
-            WHERE key NOT LIKE 'corral:%' AND agent IN ('claude', 'pi', 'opencode') AND \(host == nil ? "host IS NULL" : "host = ?")
+            WHERE key NOT LIKE 'corral:%' AND agent IN ('claude', 'pi', 'opencode', 'codex') AND \(host == nil ? "host IS NULL" : "host = ?")
               AND (at > ?\(also.isEmpty ? "" : " OR key IN (" + Array(repeating: "?", count: also.count).joined(separator: ",") + ")")) ORDER BY updated
             """).bindAll((host.map { [$0.uuidString] as [Any?] } ?? []) + [lower] + also).rows { out.append((Self.hit(from: $0), $0.double(10))) }) != nil
             DispatchQueue.main.async { completion(ok ? out.map { (hit: $0.0, indexed: $0.1) } : nil) }

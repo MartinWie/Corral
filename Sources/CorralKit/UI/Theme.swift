@@ -399,6 +399,7 @@ enum GlyphCache {
         case .shell: return "terminal"
         case .claude: return "sparkle"
         case .opencode: return "chevron.left.forwardslash.chevron.right"
+        case .codex: return "curlybraces"
         case .pi: return "pi"
         }
     }

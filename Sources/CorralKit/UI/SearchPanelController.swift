@@ -327,6 +327,7 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
         invalidatePendingDismiss()
         panel.appearance = Theme.tokens.chromeAppearance
         if fresh {
+            manager.ensureWatchers()
             if previewShown { hidePreview() }
             panel.setFrameOrigin(Self.origin(size: panel.frame.size, parent: parent?.frame,
                                              screen: (parent?.screen ?? NSScreen.main)?.visibleFrame))

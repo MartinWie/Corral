@@ -53,7 +53,7 @@ public enum CorralCLI {
     public static let usage = """
     corral: start and steer sessions in the Corral app
 
-      corral spawn [--agent claude|opencode|pi] [--model easy|medium|high|NAME] [--host NAME] [--cwd DIR]
+      corral spawn [--agent claude|opencode|pi|codex] [--model easy|medium|high|NAME] [--host NAME] [--cwd DIR]
                    [--name NAME] [--folder PATH] [--focus] [--trust] [--beside | --below [--target ID]]
                    [--env KEY=VALUE…] [--wait [--done]] [PROMPT | --prompt-file FILE|-] [-- AGENT ARGS]
       corral spawn --app NAME | --command CMD  [same options, no prompt or agent arguments]
@@ -85,7 +85,7 @@ public enum CorralCLI {
                                            (move makes missing folders, / is the top level; delete keeps the sessions)
       corral cp SOURCE DESTINATION         copy one regular file to/from SERVER:PATH (Mac only; no overwrite)
       corral forward SERVER REMOTE_PORT[:LOCAL_PORT]   forward remote localhost to Mac localhost (Ctrl-C stops)
-      corral skill install [claude|opencode|FOLDER]
+      corral skill install [claude|opencode|codex|FOLDER]
       corral debug [ID]                    how a terminal is drawn right now (the shown session without ID)
 
     IDs may be shortened to a unique prefix. --json prints the app's answer as JSON.
@@ -284,7 +284,7 @@ public enum CorralCLI {
             }
         case "skill":
             guard positional.first == "install", positional.count <= 2 else {
-                throw UsageError("corral skill install [claude|opencode|FOLDER]")
+                throw UsageError("corral skill install [claude|opencode|codex|FOLDER]")
             }
             return .skill(positional.count == 2 ? positional[1] : nil)
         default:
@@ -584,7 +584,7 @@ public enum CorralCLI {
     /// (`corral spawn` by an agent, with Corral not running yet) would pass them on to every terminal:
     /// Claude Code then takes each new session for a child of that one and keeps no transcript for it.
     public static func agentSessionVariables(in env: [String: String]) -> [String] {
-        let exact: Set<String> = ["CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "OPENCODE", sessionVariable,
+        let exact: Set<String> = ["CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "OPENCODE", "CODEX_THREAD_ID", sessionVariable,
                                   "CORRAL_SURFACE_ID", "CORRAL_HOOK", "CORRAL_SOCKET", "CORRAL_CONTROL"]
         let prefixes = ["CLAUDE_CODE_SESSION", "CLAUDE_CODE_CHILD", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH",
                         "CLAUDE_CODE_MESSAGING", "CLAUDE_CODE_SSE"]

@@ -172,7 +172,7 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
     /// Already offered as agents and applications, or no use from here.
     static let skipped: Set<Selector> = [
         #selector(MainWindowController.newShell(_:)), #selector(MainWindowController.newClaude(_:)),
-        #selector(MainWindowController.newOpenCode(_:)), #selector(MainWindowController.newPi(_:)),
+        #selector(MainWindowController.newCodex(_:)), #selector(MainWindowController.newOpenCode(_:)), #selector(MainWindowController.newPi(_:)),
         #selector(MainWindowController.newSessionPicker(_:)), #selector(MainWindowController.showRunner(_:)),
         ShortcutStore.appAction,
     ]

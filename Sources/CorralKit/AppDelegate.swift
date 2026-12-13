@@ -310,6 +310,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         var errors: [String] = []
         do { if plan.contains(.claude) { _ = try Integrations.installClaude(settingsURL: paths.claudeSettings) } } catch { errors.append("Claude: \(error.localizedDescription)") }
         do { if plan.contains(.opencode) { try Integrations.installOpenCode(pluginDir: paths.opencodePluginDir) } } catch { errors.append("OpenCode: \(error.localizedDescription)") }
+        do { if plan.contains(.codex) { try Integrations.updateCodex(hooksURL: paths.codexHooks) } } catch { errors.append("Codex: \(error.localizedDescription)") }
         do { if plan.contains(.pi) { try Integrations.installPi(extensionDir: paths.piExtensionDir, upgrade: upgrade) } } catch { errors.append("PI: \(error.localizedDescription)") }
         for agent in plan { manager.setHooksRemoved(agent, false) }
         manager.refreshIntegrations()
@@ -326,6 +327,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         return "Corral adds status hooks to \(list), so the sidebar shows when an agent is working, waiting "
             + "for input or done. They do nothing outside Corral."
             + (agents.contains(.claude) ? " Your Claude Code settings are backed up first." : "")
+            + (agents.contains(.codex) ? " Review the Corral hooks in Codex with /hooks." : "")
             + "\n\nRunning agents pick them up on their next start."
     }
 
@@ -378,6 +380,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
             item("New Shell", #selector(MainWindowController.newShell(_:)), "t"),
             item("New Claude Session", #selector(MainWindowController.newClaude(_:)), "c", [.command, .control]),
             item("New OpenCode Session", #selector(MainWindowController.newOpenCode(_:)), "o", [.command, .control]),
+            item("New Codex Session", #selector(MainWindowController.newCodex(_:)), "x", [.command, .control]),
             item("New PI Session", #selector(MainWindowController.newPi(_:)), "p", [.command, .control]),
             item("New Session…", #selector(MainWindowController.newSessionPicker(_:)), "n", [.command, .option]),
             item("New Session in Directory…", #selector(MainWindowController.newInDirectory(_:)), "t", [.command, .option]),

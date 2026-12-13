@@ -241,6 +241,8 @@ enum TranscriptIndexer {
                     let lines = complete.split(separator: 0x0A)
                     if agent == .claude {
                         try parseClaude(db: db, lines: lines, key: key, sessionId: sessionId, state: &state)
+                    } else if agent == .codex {
+                        try parseCodex(db: db, lines: lines, key: key, state: &state)
                     } else {
                         try parsePi(db: db, lines: lines, key: key, state: &state)
                     }

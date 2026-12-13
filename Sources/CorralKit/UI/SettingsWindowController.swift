@@ -643,7 +643,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     static func searchCaption() -> String {
-        "Claude Code, OpenCode and PI transcripts, searched with "
+        "Claude Code, OpenCode, PI and Codex transcripts, searched with "
             + (KeyHint.string(for: #selector(MainWindowController.searchSessions(_:))) ?? "Search All Sessions")
             + ". It keeps itself up to date; rebuild if results look stale."
     }
@@ -656,6 +656,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         case .claude:
             return "Hooks in \(RelativeTime.abbreviatePath(paths.claudeSettings.path)) report working, needs input and done "
                 + "(the file is backed up first)."
+        case .codex:
+            return "Hooks in \(RelativeTime.abbreviatePath(paths.codexHooks.path)) report session status. Review them in Codex with /hooks."
         case .opencode:
             return "A plugin in \(RelativeTime.abbreviatePath(paths.opencodePluginDir.path)) reports its status."
         case .pi:
@@ -1134,7 +1136,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     @objc func checkForUpdatesNow(_ sender: Any?) { updater?.checkForUpdates() }
 
     @objc func rebuildIndex(_ sender: Any?) {
-        manager.refreshIndex([.claude, .opencode, .pi])
+        manager.refreshIndex([.claude, .opencode, .pi, .codex])
         rebuildButton.title = "Rebuilding…"
         rebuildButton.isEnabled = false
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
@@ -1307,6 +1309,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             switch kind {
             case .shell: return
             case .claude: _ = try Integrations.installClaude(settingsURL: paths.claudeSettings)
+            case .codex: try Integrations.updateCodex(hooksURL: paths.codexHooks)
             case .opencode: try Integrations.installOpenCode(pluginDir: paths.opencodePluginDir)
             case .pi: try Integrations.installPi(extensionDir: paths.piExtensionDir, upgrade: manager.integrations.piHook == .older)
             }
@@ -1329,6 +1332,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 switch kind {
                 case .shell: return
                 case .claude: _ = try Integrations.uninstallClaude(settingsURL: paths.claudeSettings)
+                case .codex: try Integrations.updateCodex(hooksURL: paths.codexHooks, remove: true)
                 case .opencode: try Integrations.uninstallOpenCode(pluginDir: paths.opencodePluginDir)
                 case .pi: try Integrations.uninstallPi(extensionDir: paths.piExtensionDir)
                 }

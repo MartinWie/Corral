@@ -30,9 +30,9 @@ final class SkillsPane: NSObject {
     /// The rows as shown (tests).
     private(set) var entries: [Entry] = []
 
-    static let agentTitles = ["claude": "Claude Code", "opencode": "OpenCode", "pi": "PI"]
+    static let agentTitles = ["claude": "Claude Code", "opencode": "OpenCode", "pi": "PI", "codex": "Codex"]
     /// Where each agent keeps skills, for servers (this Mac shows its real folders).
-    static let agentFolders = ["claude": "~/.claude/skills", "opencode": "~/.config/opencode/skills", "pi": "~/.pi/agent/skills"]
+    static let agentFolders = ["claude": "~/.claude/skills", "opencode": "~/.config/opencode/skills", "pi": "~/.pi/agent/skills", "codex": "~/.agents/skills"]
     static let column: CGFloat = 78
 
     enum Filter: Int { case all, installed, sources }
