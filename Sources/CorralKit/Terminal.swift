@@ -54,6 +54,8 @@ public protocol TerminalFactory: AnyObject {
     var foregroundColor: NSColor? { get }
     /// Ghostty `window-theme` (auto, system, light, dark, ghostty).
     var windowTheme: String? { get }
+    /// How terminals on a split card that don't have focus are dimmed.
+    var paneDimming: PaneDimming { get }
     var configPath: String { get }
     func reloadConfig()
 }
@@ -66,6 +68,24 @@ public extension TerminalSurface {
 public extension TerminalFactory {
     var foregroundColor: NSColor? { nil }
     var windowTheme: String? { nil }
+    var paneDimming: PaneDimming { PaneDimming() }
+}
+
+/// Ghostty's `unfocused-split-opacity` and `unfocused-split-fill`. Ghostty's own app draws them (libghostty
+/// doesn't): a rectangle of `fill` at `overlayAlpha` over every terminal of a split but the focused one.
+public struct PaneDimming: Equatable {
+    /// How much of an unfocused terminal shows through: 1 doesn't dim. Ghostty's default is 0.7.
+    public var opacity: Double
+    /// Nil: the terminal background.
+    public var fill: NSColor?
+
+    public init(opacity: Double = 0.7, fill: NSColor? = nil) {
+        self.opacity = opacity
+        self.fill = fill
+    }
+
+    /// The overlay's alpha; Ghostty clamps the opacity to 0.15...1.
+    public var overlayAlpha: CGFloat { CGFloat(1 - min(1, max(0.15, opacity))) }
 }
 
 /// Ghostty settings Corral layers on top of the user's Ghostty config (loaded after it, before

@@ -45,6 +45,7 @@ final class FakeFactory: TerminalFactory {
     var backgroundColor: NSColor? = .black
     var foregroundColor: NSColor?
     var windowTheme: String?
+    var paneDimming = PaneDimming()
     var configPath = "/tmp/corral-test-ghostty-config"
     var reloads = 0
     /// Simulates the shell's first prompt (OSC 7 pwd) right after creation.

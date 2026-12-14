@@ -31,7 +31,7 @@ struct SplitPaneTests {
         let host = try #require(w.container.splitHosts[id])
         let split = try #require(host.subviews.first as? NSSplitView)
         #expect(split.isVertical)
-        #expect(split.subviews.map { $0 } == [m.live[id]!.terminal.view, a.terminal.view])
+        #expect(split.subviews.map { ($0 as? PaneCell)?.terminal } == [m.live[id]!.terminal.view, a.terminal.view])
         #expect(w.container.hostView(id) === host)
         #expect(w.container.terminals(of: id).count == 2)
         #expect(w.window?.firstResponder === a.terminal.view)
@@ -43,7 +43,7 @@ struct SplitPaneTests {
         let rebuilt = try #require(w.container.splitHosts[id]?.subviews.first as? NSSplitView)
         let inner = try #require(rebuilt.subviews.last as? NSSplitView)
         #expect(!inner.isVertical)
-        #expect(inner.subviews.map { $0 } == [a.terminal.view, b.terminal.view])
+        #expect(inner.subviews.map { ($0 as? PaneCell)?.terminal } == [a.terminal.view, b.terminal.view])
 
         // ⌘] / ⌘[ walk the panes in reading order.
         w.nextPane(nil)

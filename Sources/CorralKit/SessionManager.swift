@@ -28,6 +28,8 @@ enum ManagerChange {
     case appearance
     /// A session's split panes changed (layout, a pane added, closed or promoted).
     case panes(UUID)
+    /// Another terminal on a card has (or last had) keyboard focus (`focusedTerminalId`).
+    case focus
     /// App-wide preferences changed (`workspace.settings`).
     case settings
     /// A remote host's connection changed state (`hosts`).
@@ -289,7 +291,9 @@ final class SessionManager: TerminalActionHandler {
         staleScrollback = []
     }
     var paneLayouts: [UUID: PaneLayout] = [:]
-    var focusedTerminalId: [UUID: UUID] = [:]
+    var focusedTerminalId: [UUID: UUID] = [:] {
+        didSet { if focusedTerminalId != oldValue { emit(.focus) } }
+    }
     private(set) var background: [BackgroundAgent] = []
     private(set) var integrations: Integrations.Status
     weak var ui: SessionUI?
