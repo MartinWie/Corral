@@ -102,7 +102,7 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   app). `SessionServerPerformanceTests` (CorralServerTests):
   spawn, keystroke round trip, throughput relative to a raw PTY (macOS PTYs cap it ~21 MB/s), snapshot
   at 10k lines, attach to first frame, memory per idle session, idle CPU; `ServerWirePerformanceTests`; `CorePerformanceTests` (CorralCoreTests: PI first index and its size, search,
-  no-op passes with early renames waiting, the canonical-key migration, transcript listing, Subprocess
+  no-op passes with early renames waiting, transcript listing, Subprocess
   round trip, closed pruning at 10k). Tests must never put UI on screen: sheets/panels go through
   `Presenter`, never call `showWindow`/`present`. Tests that set its handlers, `Motion` or `SidebarFX`
   use `@Test(.ownsGlobals)`: they're global, suites run in parallel, and run-loop spins start other tests.
@@ -115,7 +115,7 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   headers via include/ghostty, its own module map) → CorralServer (`SessionServer`, `AttachClient`,
   `VTScreen` on libghostty-vt.a, linked by path: the folder also has a dylib) → `corral-server`.
 - Session server (Settings › Sessions › Run sessions in the background, `AppSettings.keepSessionsRunning`, on by
-  default since 0.3.1; zsh login shells only): `corral-server` owns the PTYs so sessions outlive the app (quit,
+  default; zsh login shells only): `corral-server` owns the PTYs so sessions outlive the app (quit,
   crash; an update ends them: Update or Later, no keep-running choice, Don't ask again doesn't apply). Sessions open in the app move there on the next start: switching it on offers
   "Restart Corral?" (`AppDelegate.restartCorral`; the relaunch helper waits for the old process, and
   for Sparkle's install when an update waits for the quit). The quit question counts only sessions
@@ -350,7 +350,7 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   extensions touch is internal, so only those three files may assign `workspace`, `live`, `panes`
   (`security-check.sh` fails otherwise). Socket listeners go through `UnixListener` (the only `accept`;
   each caller says blocking or not, since BSD sockets inherit O_NONBLOCK on accept and Linux's don't),
-  child processes through `Spawn.run`, exit watches through `ExitWatch`, alerts through `NSAlert(_:_:buttons:)` (`Presenter.alert` adds arrow keys and Esc: `AlertKeys`).
+  child processes through `Spawn.run`, exit watches through `ExitWatch`, alerts through `NSAlert(_:_:buttons:)` (`Presenter.alert` adds arrow keys and Esc: `AlertKeys`; `Presenter.confirm` for one action and Cancel, `tell` for OK only).
 - Shortcuts: the main menu is the single source. Never hardcode a key in a hint; read it with
   `KeyHint` and refresh on `.corralShortcutsChanged` (`ShortcutStore` rewrites the menu's key
   equivalents when the user customizes them). New menu items are customizable automatically; standard
@@ -375,8 +375,8 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   offers Free Up Space…, which deletes only those old copies (the user's choice) and what the index has of them.
   Local PI transcript paths are realpath'd on both sides (`PiPaths.canonical`: index root and hook session
   file, resolved once per reported file in `LiveSession.piFile`), so a symlinked ~/.pi and /var vs /private/var
-  match without aliases. Older indexes and records move once (`canonicalizePiKeys`, meta `pi_canonical`;
-  `canonicalizePiRecords` at start, on the index queue ahead of the first refresh). Mirrored index keys start with `host:<UUID>:`; the agent session id (PI's path there) remains unchanged for resume. Legacy keys with several source files replay from those files, not the mixed search documents. Those and this Mac's own that no record names
+  match without aliases. Records follow a later change (`canonicalizePiRecords` at start, on the index queue ahead of
+  the first refresh). Mirrored index keys start with `host:<UUID>:`; the agent session id (PI's path there) remains unchanged for resume. Those and this Mac's own that no record names
   join Closed once quiet for `foundQuiet` (`addFoundConversations`, `Workspace.foundUntil` per device: a
   forgotten one comes back only when used again; one KeepClosed would drop isn't added). Every mirror pass
   looks, also one that copied nothing. One that may belong to an open session without an id (same agent and
@@ -402,7 +402,7 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   are never dropped, and a switch shows the last wish (`wanted`) until the next listing of that device.
   Rows stay in name order and are rebuilt only when their shape changes (else switches update in place).
 - Closed sessions: kept all by default; Settings › Sessions › Closed sessions (`KeepClosed`: `days` and
-  `count`, both optional and both applied; the older one-of form still decodes) forgets the rest like
+  `count`, both optional and both applied) forgets the rest like
   "Remove from List" (record and last-screen index entry; transcripts stay). Applied at launch, after each
   close and on a change (Settings asks when that forgets any).
 - Agent input reaches the terminal two ways (`SessionManager.spawn`): zsh gets it as the terminal's
@@ -453,16 +453,14 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   already has that name: a Claude background job passes `CLAUDE_CODE_SESSION_NAME` to what it starts, and on
   2026-12-14 every Claude resumed after one took its name and wiped the user's names. The app and server drop
   such variables at start (`agentSessionVariables`), the zsh launch unsets them too. Claude rewrites the same
-  name every turn: no change. Indexes from before the column get it filled once
-  (`TranscriptIndexer.backfillAgentNames`, meta flag `agent_names`) before the first refresh, so that
-  first sync sees names given earlier.
+  name every turn: no change.
 - Device groups: once a server is saved (`Workspace.devices`: this Mac, saved servers, removed ones still
   holding open items) the sidebar's top level is one header per device (`.device`), and Closed splits the
   same way (`.closedDevice`), also with no server left while a removed one's closed sessions remain. Closed
   lists `closedLimit` (200) per device, newest first; headers count all (search reaches the rest). The tree stays one list; `displayTree` orders it by device, and drops map group
   indexes to tree indexes (`treeIndex`/`groupIndex`). A folder's device is its `host`: `move`, `addSession`
   and `reopen` never put an item in another device's folder, and `keepDevicesApart` moves strays to the top
-  level (`adopt` at launch: a Mac folder holding only one server's sessions becomes that server's). Folded
+  level. Folded
   devices: `AppSettings.collapsedDevices` (Cmd+1…9 skip them); folded ones inside Closed: UserDefaults.
 - Sidebar rows: AppKit slides row views on every incremental outline change (insert, remove,
   `moveItem`, expand/collapse), whatever the animation context says, and a slide needs a display to
@@ -573,7 +571,7 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   background); the simulator gets a software key, never a device. The exec request names no real command
   (`SSHLink.command`): only the forced command of the phone's authorized_keys line runs, so an sshd that ignores
   that line (Tailscale SSH) runs nothing. Attaches ask for `viewport` (screen only, no scrollback, 1 MB backlog:
-  past it a fresh snapshot); pings use `ping` where `features` has it. The terminal has no scrollback; libghostty-vt
+  past it a fresh snapshot); pings every 30 s. The terminal has no scrollback; libghostty-vt
   runs on the screen's own queue (`VTEngine`), which hands the main actor finished rows (`Frame`: changed rows, size,
   background), one frame in flight, after a pause on the next turn and at most every 33 ms under load; key and text
   encoding run on that queue too (`encode(_:then:)`, modes as of all output fed, results on main in call order). Rows carry a generation (global atomic) so SwiftUI

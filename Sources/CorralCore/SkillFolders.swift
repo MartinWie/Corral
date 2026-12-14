@@ -29,9 +29,9 @@ public struct SkillFolders: Sendable {
     public static func standard(_ environment: [String: String] = ProcessInfo.processInfo.environment,
                                 support: URL = CorralPaths.support) -> SkillFolders {
         let home = Integrations.hostHome(environment)
-        let claude = environment["CLAUDE_CONFIG_DIR"].flatMap { $0.hasPrefix("/") ? $0 : nil }
+        let claude = ClaudePaths.config(home) { environment[$0] }
         let codex = CodexPaths.home(home) { environment[$0] }
-        return SkillFolders(home: home.path, claude: claude, codex: codex.path,
+        return SkillFolders(home: home.path, claude: claude.path, codex: codex.path,
                             off: support.appendingPathComponent("skills-off").path)
     }
 

@@ -76,6 +76,13 @@ struct Pane {
     /// The session whose card holds the pane (changes when that session leaves a shared card).
     var owner: UUID
     let terminal: TerminalSurface
+    /// Where its shell is (Ghostty's pwd reports): a split from it or an agent started in it begins there.
+    var cwd: String
+
+    func destroy() {
+        terminal.destroy()
+        terminal.view.removeFromSuperview()
+    }
 }
 
 /// A direct agent launch waiting for its first frame.
@@ -167,8 +174,6 @@ public struct ManagerEnvironment {
     /// Notification Center (Settings › Notifications). Tests swap in a recorder.
     public var notifier: Notifier = .system
     public var integrationPaths: Integrations.Paths
-    /// The `claude-sessions` tracker (Ghostty restore tool) to import from, if installed.
-    public var trackerBinary: String? = TrackerCLI.defaultBinary
     public var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
     /// Selects the item in a Finder window (a folder like an .app bundle isn't opened).
     public var reveal: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
@@ -285,7 +290,6 @@ final class SessionManager: TerminalActionHandler {
     }
     var paneLayouts: [UUID: PaneLayout] = [:]
     var focusedTerminalId: [UUID: UUID] = [:]
-    var paneCwd: [UUID: String] = [:]
     private(set) var background: [BackgroundAgent] = []
     private(set) var integrations: Integrations.Status
     weak var ui: SessionUI?
@@ -358,9 +362,7 @@ final class SessionManager: TerminalActionHandler {
         self.env = env
         index = SearchIndex(path: env.indexPath)
         workspace = env.store.load()
-        // The index opens in start(); their old scrollback leaves it then.
-        staleScrollback = workspace.forgetClosedShells().map { "corral:\($0.uuidString)" }
-        workspace.keepDevicesApart(adopt: true)
+        workspace.keepDevicesApart()
         integrations = Integrations.status(paths: env.integrationPaths)
         installedAgents = Self.detectInstalled(env)
         installedCommands = Self.detectCommands(env)
@@ -436,12 +438,18 @@ final class SessionManager: TerminalActionHandler {
         return n + background.filter { $0.activity == .working && !counted.contains($0.id) }.count
     }
 
-    func setNotifications(_ n: NotificationSettings) {
-        guard workspace.settings.notifications != n else { return }
-        workspace.settings.notifications = n
+    /// Stores one setting; saved and announced (`emit`, nil: not) only when it changed. `then` runs
+    /// after it changed, before the announcement.
+    func update<V: Equatable>(_ key: WritableKeyPath<AppSettings, V>, _ value: V, emit change: ManagerChange? = .settings,
+                              then: () -> Void = {}) {
+        guard workspace.settings[keyPath: key] != value else { return }
+        workspace.settings[keyPath: key] = value
+        then()
         scheduleSave()
-        emit(.settings)
+        if let change { emit(change) }
     }
+
+    func setNotifications(_ n: NotificationSettings) { update(\.notifications, n) }
 
     /// Hooks the user removed aren't offered by the sidebar again; installing them clears it.
     func setHooksRemoved(_ agent: AgentKind, _ removed: Bool) {
@@ -489,20 +497,9 @@ final class SessionManager: TerminalActionHandler {
         emit(.structure)
     }
 
-    func setKeepAwake(_ on: Bool) {
-        guard workspace.settings.keepAwake != on else { return }
-        workspace.settings.keepAwake = on
-        scheduleSave()
-        emit(.settings)
-    }
+    func setKeepAwake(_ on: Bool) { update(\.keepAwake, on) }
 
-    func setControl(_ on: Bool) {
-        guard workspace.settings.control != on else { return }
-        workspace.settings.control = on
-        if !on { controlStopped() }
-        scheduleSave()
-        emit(.integrations)
-    }
+    func setControl(_ on: Bool) { update(\.control, on, emit: .integrations) { if !on { controlStopped() } } }
 
     func setSpawnNote(on: Bool, text: String) {
         guard workspace.settings.spawnNoteOn != on || workspace.settings.spawnNote != text else { return }
@@ -519,11 +516,7 @@ final class SessionManager: TerminalActionHandler {
         scheduleSave()
     }
 
-    func setSkillSources(_ list: [SkillSource]) {
-        guard workspace.settings.skillSources != list else { return }
-        workspace.settings.skillSources = list
-        scheduleSave()
-    }
+    func setSkillSources(_ list: [SkillSource]) { update(\.skillSources, list, emit: nil) }
 
     /// Settings › Skills: skills here (under the skill home; none without one) and on servers.
     lazy var skills: SkillManager = {
@@ -536,12 +529,7 @@ final class SessionManager: TerminalActionHandler {
         return SkillManager(manager: self, local: local, cacheDir: support.appendingPathComponent("skill-sources"))
     }()
 
-    func setAllowRemoteIO(_ on: Bool) {
-        guard workspace.settings.allowRemoteIO != on else { return }
-        workspace.settings.allowRemoteIO = on
-        scheduleSave()
-        emit(.integrations)
-    }
+    func setAllowRemoteIO(_ on: Bool) { update(\.allowRemoteIO, on, emit: .integrations) }
 
     /// Off also takes back what was allowed before: unchecked arguments and variables aren't passed again
     /// when those sessions resume or restart.
@@ -575,41 +563,15 @@ final class SessionManager: TerminalActionHandler {
         if reachChanged { schedulePhoneMachines() }
     }
 
-    func setControlAll(_ on: Bool) {
-        guard workspace.settings.controlAll != on else { return }
-        workspace.settings.controlAll = on
-        scheduleSave()
-        emit(.integrations)
-    }
+    func setControlAll(_ on: Bool) { update(\.controlAll, on, emit: .integrations) }
 
-    func setTidyMinutes(_ minutes: Int) {
-        guard workspace.settings.tidyMinutes != minutes else { return }
-        workspace.settings.tidyMinutes = minutes
-        scheduleSave()
-        live.keys.forEach(scheduleTidy)
-        emit(.integrations)
-    }
+    func setTidyMinutes(_ minutes: Int) { update(\.tidyMinutes, minutes, emit: .integrations) { live.keys.forEach(scheduleTidy) } }
 
-    func setQuietSpawned(_ on: Bool) {
-        guard workspace.settings.quietSpawned != on else { return }
-        workspace.settings.quietSpawned = on
-        scheduleSave()
-        emit(.integrations)
-    }
+    func setQuietSpawned(_ on: Bool) { update(\.quietSpawned, on, emit: .integrations) }
 
-    func setMeasure(_ on: Bool) {
-        guard workspace.settings.measure != on else { return }
-        workspace.settings.measure = on
-        scheduleSave()
-        emit(.integrations)
-    }
+    func setMeasure(_ on: Bool) { update(\.measure, on, emit: .integrations) }
 
-    func setDiagnostics(_ on: Bool) {
-        guard workspace.settings.diagnostics != on else { return }
-        workspace.settings.diagnostics = on
-        scheduleSave()
-        emit(.settings)
-    }
+    func setDiagnostics(_ on: Bool) { update(\.diagnostics, on) }
 
     public var diagnostics: Bool { workspace.settings.diagnostics }
 
@@ -619,12 +581,7 @@ final class SessionManager: TerminalActionHandler {
         scheduleSave()
     }
 
-    func setKeepDisplayOn(_ on: Bool) {
-        guard workspace.settings.keepDisplayOn != on else { return }
-        workspace.settings.keepDisplayOn = on
-        scheduleSave()
-        emit(.settings)
-    }
+    func setKeepDisplayOn(_ on: Bool) { update(\.keepDisplayOn, on) }
 
     /// Holds the assertion while the setting is on and some agent works. Event-driven: runs on every
     /// status, background, structure and settings change, never on a timer.
@@ -724,7 +681,7 @@ final class SessionManager: TerminalActionHandler {
         saveSplits()
         // Before restoring: the index names the conversations of sessions saved without an id.
         do {
-            try index.open(mirrorRoot: mirrors.root)
+            try index.open()
             indexOpened = true
             dropStaleScrollback()
             pruneClosed()
@@ -1657,38 +1614,6 @@ final class SessionManager: TerminalActionHandler {
         return background.filter { !attached.contains($0.id) && !endingJobs.contains($0.id) && $0.activity != .exited }
     }
 
-    // MARK: Taking over claude-sessions
-
-    /// Agent session ids Corral already knows (open or closed).
-    var knownAgentSessionIds: Set<String> {
-        Set(workspace.sessions.values.compactMap(\.agentSessionId))
-    }
-
-    /// Creates Corral sessions for the plan's actions (resume / background resume / attach).
-    /// Returns the ids to forget in the tracker.
-    @discardableResult
-    func importTracked(_ plan: TrackerImport.Plan) -> [String] {
-        var folder: UUID?? = nil
-        if plan.actions.count > 1 {
-            // Keep a big takeover together; the user can drag them anywhere afterwards.
-            folder = .some(newFolder(name: "From Ghostty"))
-        }
-        for action in plan.actions {
-            let row: TrackerImport.Row
-            var job: String?
-            switch action {
-            case .resume(let r): row = r
-            case .resumeBackground(let r), .attach(let r): row = r; job = r.jobId
-            }
-            newSession(agent: .claude, cwd: row.cwd, folder: folder, title: row.title,
-                       input: TrackerImport.input(for: action), agentSessionId: row.sid, bgJobId: job)
-            if let id = workspace.selected, !row.title.isEmpty { workspace.sessions[id]?.customName = row.title }
-        }
-        emit(.structure)
-        scheduleSave()
-        return plan.forgetIds
-    }
-
     // MARK: Integrations
 
     func refreshIntegrations() {
@@ -1965,7 +1890,7 @@ final class SessionManager: TerminalActionHandler {
         case .gotoSplit(let target):
             moveFocus(target, in: focusKey(onCardOf: pane.owner), from: pane.id)
         case .pwd(let p):
-            paneCwd[pane.id] = p
+            panes[pane.id]?.cwd = p
         case .setTitle, .commandFinished:
             // Shell integration retitles on command start: an agent may have started in the pane.
             let pid = pane.terminal.foregroundPid

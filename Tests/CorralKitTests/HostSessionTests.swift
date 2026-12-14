@@ -131,6 +131,23 @@ struct HostSessionTests {
         #expect(f.manager.workspace.defaults(for: .pi).host == nil)
     }
 
+    /// A server's folder: new sessions there run on it in its directory, unless this Mac is asked for
+    /// (Run…'s "This Mac", a Finder path): then the folder's directory, a path there, isn't used.
+    @Test func thisMacInAServersFolderStartsHere() throws {
+        let f = fixture()
+        defer { f.cleanup() }
+        let folder = f.manager.newFolder(name: "Srv", directory: "/srv/app")
+        f.manager.setFolderHost(folder, host.id)
+        let there = f.manager.startPlace(.claude, folder: .some(folder), cwd: nil, host: nil)
+        #expect(there.host == host.id && there.located)
+        let here = f.manager.startPlace(.claude, folder: .some(folder), cwd: nil, host: .some(nil))
+        #expect(here.host == nil && !here.located && here.directory != "/srv/app")
+        let id = f.manager.newSession(agent: .shell, folder: .some(folder), host: .some(nil))
+        #expect(f.manager.workspace.sessions[id]?.host == nil && f.manager.workspace.sessions[id]?.cwd != "/srv/app")
+        let picked = f.manager.newSession(agent: .shell, cwd: f.dir.path, folder: .some(folder), host: .some(nil))
+        #expect(f.terminal(picked)?.launch.cwd == f.dir.path)
+    }
+
     /// Update and Restart Server follow the build a host's server reports against the bundled one.
     @Test func serverUpdateActions() {
         #expect(ServersPane.action(.connected(HostInfo(hello: ["instance": "a"])!), host: host, behind: true) == .update)

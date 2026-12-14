@@ -25,8 +25,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
     let shortcuts: ShortcutStore
     /// Nil without an update feed (dev builds): no Check for Updates item, no Updates section.
     let updater: AppUpdater?
-    /// Session › Import from claude-sessions is only offered when that tracker is installed.
-    var trackerAvailable: () -> Bool = { TrackerCLI.defaultBinary != nil }
     /// Shows an alert and returns the button pressed (injectable for tests).
     var runAlert: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
     private var bench: BenchRunner?
@@ -195,8 +193,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
     }
 
     /// New-session items only for installed agents. They stay in the menu (hidden), so a custom
-    /// shortcut for one survives until the agent is installed. Runs after `ShortcutStore.register`,
-    /// which leaves out items hidden at that point: Settings › Shortcuts keeps listing these, greyed.
+    /// shortcut for one survives until the agent is installed; Settings › Shortcuts lists them greyed.
     func showInstalledAgents(in menu: NSMenu) {
         let installed = manager?.offeredAgents ?? Set(AgentKind.allCases)
         for item in menu.items.flatMap({ $0.submenu?.items ?? [] }) {
@@ -218,38 +215,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         return true
     }
 
-    /// The quit question's "end them" box: two buttons side by side instead of three stacked. Ending
-    /// isn't remembered, so "Don't ask again" steps aside while it's ticked.
-    final class QuitChoice: NSObject {
-        let view: NSView
-        let box: NSButton
-        weak var suppression: NSButton?
-        var ends: Bool { box.state == .on }
-
-        init(sessions n: Int) {
-            box = NSButton(checkboxWithTitle: n == 1 ? "End it" : "End them", target: nil, action: nil)
-            box.state = .off
-            box.sizeToFit()
-            // Under the box's title, as macOS sets a checkbox's explanation.
-            let note = NSTextField(wrappingLabelWithString: ServerRestart.afterRestart)
-            note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-            note.textColor = .secondaryLabelColor
-            let width: CGFloat = 230, indent: CGFloat = 20
-            note.frame.size = note.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: width - indent, height: 200))
-            view = NSView(frame: NSRect(x: 0, y: 0, width: width, height: box.frame.height + 2 + note.frame.height))
-            box.frame.origin = NSPoint(x: 0, y: note.frame.height + 2)
-            note.frame.origin = NSPoint(x: indent, y: 0)
-            view.addSubview(box)
-            view.addSubview(note)
-            super.init()
-            box.target = self
-            box.action = #selector(toggled)
-        }
-
-        @objc func toggled() {
-            suppression?.isEnabled = !ends
-            if ends { suppression?.state = .off }
-        }
+    /// Keep Running (Return), End Sessions, Cancel. "Don't ask again" only keeps: ⌥⌘Q still ends them.
+    static func quitAlert(sessions n: Int) -> NSAlert {
+        let alert = NSAlert("Quit Corral?", "\(n == 1 ? "1 session runs" : "\(n) sessions run") in the background. If you end "
+            + "\(n == 1 ? "it" : "them"), agents continue their conversation when Corral opens and shells start fresh.",
+            buttons: ["Keep Running", n == 1 ? "End Session" : "End Sessions", "Cancel"])
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = "Don't ask again"
+        return alert
     }
 
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -265,15 +238,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
             return .terminateNow
         }
         if !quitDecided, kept > 0, manager.workspace.settings.askOnQuit {
-            let end = QuitChoice(sessions: kept)
-            let alert = NSAlert("Quit Corral?", "\(kept) session\(kept == 1 ? " keeps" : "s keep") running in the background.", buttons: ["Quit", "Cancel"])
-            alert.accessoryView = end.view
-            alert.showsSuppressionButton = true
-            alert.suppressionButton?.title = "Don't ask again"
-            end.suppression = alert.suppressionButton
-            guard runAlert(alert) == .alertFirstButtonReturn else { return cancelQuit() }
-            endOnQuit = end.ends
-            if !endOnQuit, alert.suppressionButton?.state == .on { manager.setAskOnQuit(false) }
+            let alert = Self.quitAlert(sessions: kept)
+            switch runAlert(alert) {
+            case .alertFirstButtonReturn:
+                if alert.suppressionButton?.state == .on { manager.setAskOnQuit(false) }
+            case .alertSecondButtonReturn: endOnQuit = true
+            default: return cancelQuit()
+            }
         }
         // Background sessions end only once the quit is certain.
         func quit() -> NSApplication.TerminateReply {
@@ -282,7 +253,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         }
         let busy = manager.busyStoppedByQuit
         guard busy > 0 else { return quit() }
-        let alert = NSAlert("Quit Corral?", "\(busy) agent\(busy == 1 ? " is" : "s are") working. \(busy == 1 ? "It continues" : "They continue") when Corral opens.", buttons: ["Quit", "Cancel"])
+        let alert = NSAlert(busy == 1 ? "Quit while an agent is working?" : "Quit while \(busy) agents are working?",
+                            "\(busy == 1 ? "It continues" : "They continue") when Corral opens.", buttons: ["Quit", "Cancel"])
         guard runAlert(alert) == .alertFirstButtonReturn else { return cancelQuit() }
         return quit()
     }
@@ -429,13 +401,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
             item("Rename Session…", #selector(MainWindowController.renameSession(_:)), "r", [.command, .shift]),
             item("Close Session", #selector(MainWindowController.closeSession(_:)), "w"),
             item("Reopen Closed Session", #selector(MainWindowController.reopenClosed(_:)), "t", [.command, .shift]),
-            .separator(),
-            // Always in the menu (a custom shortcut for it survives), shown only with the tracker installed.
-            item("Import from claude-sessions…", #selector(importFromTracker(_:))),
         ])
-        if !trackerAvailable(), let session = bar.items.last?.submenu {
-            session.items.suffix(2).forEach { $0.isHidden = true }
-        }
         menu("Edit", [
             item("Copy", #selector(NSText.copy(_:)), "c"),
             item("Paste", #selector(NSText.paste(_:)), "v"),
@@ -490,39 +456,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
 
     @objc func checkForUpdates(_ sender: Any?) { updater?.checkForUpdates() }
 
-    /// Takes over sessions from the Ghostty restore tracker (`claude-sessions`).
-    @objc func importFromTracker(_ sender: Any?) {
-        guard let binary = manager.env.trackerBinary else {
-            let a = NSAlert("claude-sessions not found", "Expected ~/.local/bin/claude-sessions.")
-            _ = runAlert(a)
-            return
-        }
-        TrackerCLI.list(binary: binary) { [weak self] result in
-            guard let self else { return }
-            switch result {
-            case .failure(let error):
-                let a = NSAlert("Couldn't read claude-sessions", error.localizedDescription)
-                _ = self.runAlert(a)
-            case .success(let rows):
-                let plan = TrackerImport.plan(rows, known: self.manager.knownAgentSessionIds)
-                let a = NSAlert(plan.isEmpty ? "Nothing to take over yet" : "Take over \(plan.actions.count) session\(plan.actions.count == 1 ? "" : "s") from Ghostty?", TrackerImport.summary(plan))
-                if plan.isEmpty {
-                    _ = self.runAlert(a)
-                    return
-                }
-                a.addButton(withTitle: "Take Over")
-                a.addButton(withTitle: "Cancel")
-                guard self.runAlert(a) == .alertFirstButtonReturn else { return }
-                let ids = self.manager.importTracked(plan)
-                TrackerCLI.forget(binary: binary, ids: ids) { result in
-                    if case .failure(let error) = result {
-                        let f = NSAlert("Imported, but claude-sessions still lists them", "Run `claude-sessions forget \(ids.joined(separator: " "))` so Ghostty won't reopen them.\n\n\(error.localizedDescription)")
-                        _ = self.runAlert(f)
-                    }
-                }
-            }
-        }
-    }
     private var about: AboutWindowController?
     @objc func showAbout(_ sender: Any?) {
         let c = about ?? AboutWindowController()

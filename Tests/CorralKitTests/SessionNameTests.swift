@@ -143,7 +143,7 @@ struct SessionNameTests {
     }
 
     /// Only sessions that ran an agent land in Closed; plain terminals are gone when closed.
-    @Test func plainTerminalsDoNotLandInClosed() throws {
+    @Test func plainTerminalsDoNotLandInClosed() {
         let f = Fixture()
         defer { f.cleanup() }
         let m = f.manager!
@@ -155,15 +155,6 @@ struct SessionNameTests {
         m.close(agent)
         #expect(m.workspace.sessions[shell] == nil)
         #expect(m.workspace.closedSessions.map(\.id) == [agent])
-        // Closed plain terminals from older state are dropped at launch.
-        var ws = m.workspace
-        let old = SessionRecord(cwd: f.dir.path)
-        ws.addSession(old, in: nil)
-        ws.close(old.id)
-        try f.env.store.save(ws)
-        f.makeManager()
-        #expect(f.manager.workspace.sessions[old.id] == nil)
-        #expect(f.manager.workspace.closedSessions.map(\.id) == [agent])
     }
 
     @Test func backgroundSessionsAreNamedAfterTheirJob() {

@@ -66,7 +66,7 @@ public enum AgentSkill {
     /// CLAUDE_CONFIG_DIR is in the caller's environment).
     static func install(named target: String?, env: [String: String] = ProcessInfo.processInfo.environment,
                         home: URL = FileManager.default.homeDirectoryForCurrentUser) throws -> URL {
-        let claudeDir = env["CLAUDE_CONFIG_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+        let claudeDir = ClaudePaths.config(home) { env[$0] }
         let skills: URL
         switch target {
         case nil, "claude": skills = Target.claudeCode.skillsFolder(home: home, claudeDir: claudeDir)

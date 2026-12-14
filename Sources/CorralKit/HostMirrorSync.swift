@@ -52,7 +52,7 @@ final class HostMirrorSync {
         let started = Date()
         manager.hosts.request(host, ["t": "transcripts"]) { [weak self] reply in
             guard let self else { return }
-            // An older server doesn't know the request.
+            // No answer, or an error.
             guard reply?["t"] as? String == "transcripts" else { return self.finish(host, started, 0) }
             // Removed meanwhile: no copy made again.
             guard self.manager?.workspace.settings.hosts.contains(where: { $0.id == host }) == true else { return self.finish(host, started, 0) }

@@ -62,12 +62,8 @@ extension SessionManager {
     /// A typed folder there: `~` is that machine's home.
     func phonePath(_ path: String, on host: UUID?) -> String {
         guard path == "~" || path.hasPrefix("~/") else { return path }
-        let home: String?
-        if let host {
-            if case .connected(let info) = hosts.state(host) { home = info.home } else { home = nil }
-        } else {
-            home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
-        }
+        // A server's while connected (nil otherwise), else this Mac's.
+        let home = host.map { hosts.state($0).info?.home } ?? (ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory())
         guard let home, !home.isEmpty else { return path }
         return home + path.dropFirst()
     }
@@ -130,9 +126,7 @@ extension SessionManager {
             id = r.id
         default:
             guard hit.corralSessionId == nil else { return answer(["ok": false, "error": "Nothing to resume for that one."]) }
-            id = newSession(agent: hit.agent, cwd: hit.cwd.isEmpty ? nil : hit.cwd, title: hit.title,
-                            input: hit.agent.resumeCommand(sessionId: hit.sessionId), agentSessionId: hit.sessionId,
-                            select: false, host: .some(hit.origin))
+            id = resume(hit, select: false)
         }
         let host = workspace.sessions[id]?.host
         answer(["ok": true, "session": id.uuidString, "machine": host?.uuidString ?? PairingInfo.Machine.thisMac])

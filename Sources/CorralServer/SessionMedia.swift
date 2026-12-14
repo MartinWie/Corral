@@ -137,10 +137,7 @@ enum SessionMedia {
     static func read(root: String, home: String, since: Date, path rel: String, offset: Int64, length: Int) -> (data: Data, size: Int64, modified: Double)? {
         guard offset >= 0 else { return nil }
         return withShown(root: root, home: home, since: since, path: rel) { fd, st in
-            var data = Data(count: max(0, min(length, maxRead)))
-            let n = data.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, off_t(offset)) }
-            guard n >= 0 else { return nil }
-            return (data.prefix(n), Int64(st.st_size), Beneath.modified(st))
+            Beneath.read(fd, count: min(length, maxRead), at: offset).map { ($0, Int64(st.st_size), Beneath.modified(st)) }
         }
     }
 
@@ -155,9 +152,7 @@ enum SessionMedia {
         guard kind(rel) == "image" else { return nil }
         return withShown(root: root, home: home, since: since, path: rel) { fd, st in
             guard Int64(st.st_size) <= maxThumbnailSource else { return nil }
-            var file = Data(count: Int(st.st_size))
-            let n = file.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, 0) }
-            guard n == file.count, let source = CGImageSourceCreateWithData(file as CFData, nil),
+            guard let file = Beneath.read(fd, count: Int(st.st_size), at: 0), file.count == Int(st.st_size), let source = CGImageSourceCreateWithData(file as CFData, nil),
                   let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
                   let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int,
                   w > 0, h > 0, w * h <= maxThumbnailPixels,

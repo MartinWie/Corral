@@ -26,6 +26,7 @@ struct PresenterFlowTests {
         var shownPanels = 0
         Presenter.panel = { _ in shownPanels += 1 }
         let picker = w.launchPicker
+        func ask(_ agent: AgentKind) { picker.askFolder(over: w.window, .init(agent: agent, folder: nil), recent: f.manager.recentDirectories()) }
         #expect(f.manager.asksForDirectory(.claude, folder: nil) && !f.manager.asksForDirectory(.shell, folder: nil))
         // A shown session doesn't answer it: asked, that one's folder first.
         let shown = f.dir.appendingPathComponent("shown"), typed = f.dir.appendingPathComponent("typed")
@@ -52,7 +53,7 @@ struct PresenterFlowTests {
         // Choose Folder…: Finder's panel, with the checkbox's answer; cancelled, back to the list.
         var panels = 0, answer: URL? = nil
         Presenter.openPanel = { _, _, done in panels += 1; done(answer) }
-        w.askDirectory(.pi, folder: nil)
+        w.begin(.pi, folder: nil)
         picker.keepDefault.state = .on
         picker.choose(picker.shown.count - 1)
         #expect(panels == 1 && picker.folderAsk?.agent == .pi && shownPanels == 4)
@@ -63,7 +64,7 @@ struct PresenterFlowTests {
 
         // A typed folder that isn't there yet is made; one that can't be is said, the typed path kept.
         let made = f.dir.appendingPathComponent("made")
-        w.askDirectory(.claude, folder: nil)
+        ask(.claude)
         picker.field.stringValue = made.path
         picker.filter()
         #expect(picker.shown.first?.kind == .create(made.path))
@@ -71,7 +72,7 @@ struct PresenterFlowTests {
         #expect(SessionManager.isDirectory(made.path) && f.terminal(f.selected)?.launch.cwd == made.path)
         let file = f.dir.appendingPathComponent("file"), locked = f.dir.appendingPathComponent("locked")
         try Data().write(to: file)
-        w.askDirectory(.claude, folder: nil)
+        ask(.claude)
         picker.field.stringValue = file.path + "/sub"
         picker.filter()
         #expect(picker.shown.first?.kind == .browse, "a file holds that spot")
@@ -79,20 +80,20 @@ struct PresenterFlowTests {
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path) }
         var said: [String] = []
         Presenter.alert = { a, _, done in said.append(a.messageText); done(.alertFirstButtonReturn) }
-        w.askDirectory(.claude, folder: nil)
+        ask(.claude)
         picker.field.stringValue = locked.path + "/sub"
         picker.filter()
         picker.choose(0)
         #expect(said == ["Couldn't make that folder"] && picker.field.stringValue == locked.path + "/sub")
 
-        // OpenCode as an application and from a folder's menu ask too; the app keeps its icon.
+        // OpenCode as an application (its shortcut's start) and from a folder's menu ask too.
         let open = try #require(f.manager.applications.first { $0.agent == .opencode })
         let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         item.tag = open.tag
         w.launchApp(item)
-        #expect(picker.folderAsk == .init(agent: .opencode, folder: nil, application: open.id))
+        #expect(picker.folderAsk == .init(agent: .opencode, folder: nil))
         picker.choose(0)
-        #expect(f.manager.workspace.sessions[f.selected!]?.app == open.id)
+        #expect(f.manager.workspace.sessions[f.selected!]?.agent == .opencode)
         let folder = f.manager.newFolder(name: "Plain")
         w.sidebarNewSession(.opencode, folder: folder)
         #expect(picker.folderAsk?.folder == .some(folder))

@@ -248,7 +248,7 @@ extension SessionManager {
                 metaRetries[id] = nil
                 continue
             }
-            if let h = r.host, case .connected = hosts.state(h) {} else if r.host != nil { continue }
+            if let h = r.host, !hosts.state(h).isConnected { continue }
             let fields = phoneMeta(id, r, order: order), sent = metaSent[id] ?? [:]
             guard fields != sent else { continue }
             var entry: [String: Any] = ["session": id.uuidString]

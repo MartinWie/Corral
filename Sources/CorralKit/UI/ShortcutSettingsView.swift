@@ -101,7 +101,7 @@ final class ShortcutSettingsView: NSView {
     /// The store's commands grouped by menu, in menu order.
     func sections() -> [(String, [ShortcutAction])] {
         var out: [(String, [ShortcutAction])] = []
-        for a in store.actions where !a.hidden {
+        for a in store.actions {
             if let i = out.firstIndex(where: { $0.0 == a.section }) { out[i].1.append(a) } else { out.append((a.section, [a])) }
         }
         return out

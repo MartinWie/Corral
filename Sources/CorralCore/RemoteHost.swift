@@ -147,6 +147,10 @@ public enum HostState: Equatable, Sendable {
     case needsUpdate(Int?)
     case stopped
 
+    /// What its server said in hello, while connected.
+    public var info: HostInfo? { if case .connected(let info) = self { info } else { nil } }
+    public var isConnected: Bool { info != nil }
+
     /// Why a connection that never said hello ended: ssh's exit status and what it printed.
     public static func classify(status: Int32, stderr: String) -> HostState {
         let text = stderr.lowercased()
@@ -172,6 +176,8 @@ public enum HostState: Equatable, Sendable {
 public struct HostInfo: Equatable, Sendable {
     public var instance: String
     public var os: String
+    /// `os` as people say it ("macOS", "Linux"); nil for others.
+    public var osName: String? { ["darwin": "macOS", "linux": "Linux"][os] }
     public var home: String
     public var shell: String
     public var sessions: Int
@@ -183,14 +189,14 @@ public struct HostInfo: Equatable, Sendable {
     public var logoutEnds = false
     /// What its server does beyond the basics (`hello`'s features).
     public var features: Set<String> = []
-    /// Agent commands found there; nil from an older server (offer all).
+    /// Agent commands found there; nil: unknown (offer all).
     public var agents: [String]?
     /// Its sshd's public host keys ("type base64"), pinned in an iPhone's pairing code.
     public var hostKeys: [String] = []
     /// Its Tailscale addresses: where a phone reaches it (`AuthorizedKeys.tailnet`).
     public var tailnet: [String] = []
 
-    /// Whether `agent` can start there (shell always; unknown with an older server).
+    /// Whether `agent` can start there (shell always; yes when unknown).
     public func has(_ agent: AgentKind) -> Bool {
         guard let agents, let command = agent.launchCommand else { return true }
         return agents.contains(command)

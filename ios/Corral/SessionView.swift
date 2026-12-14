@@ -30,14 +30,14 @@ struct SessionView: View {
     private var subtitle: String {
         [remote.name, status?.meta["folder"] ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
     }
-    /// Agent sessions read as a conversation where the server offers it; shells are terminals.
+    /// Agent sessions read as a conversation; shells are terminals.
     private var hasConversation: Bool {
         let agent = status.map { $0.agent.isEmpty || $0.agent == "shell" ? $0.meta["agent"] ?? "" : $0.agent } ?? ""
-        return remote.features.contains("conversation") && !agent.isEmpty && agent != "shell"
+        return !agent.isEmpty && agent != "shell"
     }
     private var conversational: Bool { hasConversation && !(showsTerminal ?? rawTerminal) }
     /// Full connections only: the server refuses it on approve-only ones.
-    private var offersMedia: Bool { ready && remote.canType && remote.features.contains("media") }
+    private var offersMedia: Bool { ready && remote.canType }
 
     private var reconnectText: String {
         if case .failed = remote.state { return "Not connected" }

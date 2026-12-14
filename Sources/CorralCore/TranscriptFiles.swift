@@ -29,8 +29,8 @@ public struct TranscriptFiles: Sendable {
     public static func standard(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> TranscriptFiles {
         let home = Integrations.hostHome(environment)
         let pi = PiPaths.sessions(home: home) { environment[$0] }
-        let claude = environment["CLAUDE_CONFIG_DIR"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? home.path + "/.claude"
-        return TranscriptFiles(claude: claude + "/projects", pi: pi.root.path, piFlat: pi.flat)
+        let claude = ClaudePaths.config(home) { environment[$0] }
+        return TranscriptFiles(claude: claude.path + "/projects", pi: pi.root.path, piFlat: pi.flat)
     }
 
     public func root(_ agent: String) -> String? {
@@ -136,10 +136,8 @@ public struct TranscriptFiles: Sendable {
     }
 
     private static func piHeader(_ fd: Int32) -> Bool {
-        var buf = [UInt8](repeating: 0, count: 16 * 1024)
-        let n = pread(fd, &buf, buf.count, 0)
-        guard n > 0, let end = buf.prefix(n).firstIndex(of: 10),
-              let obj = try? JSONSerialization.jsonObject(with: Data(buf[..<end])) as? [String: Any],
+        guard let head = Beneath.read(fd, count: 16 * 1024, at: 0), let end = head.firstIndex(of: 10),
+              let obj = try? JSONSerialization.jsonObject(with: head[..<end]) as? [String: Any],
               obj["type"] as? String == "session", let id = obj["id"] as? String, !id.isEmpty,
               let cwd = obj["cwd"] as? String, cwd.hasPrefix("/"),
               let timestamp = obj["timestamp"] as? String, !timestamp.isEmpty else { return false }
@@ -150,10 +148,7 @@ public struct TranscriptFiles: Sendable {
     public func read(agent: String, rel: String, offset: Int64, length: Int) -> (data: Data, size: Int64, inode: Int64)? {
         guard offset >= 0 else { return nil }
         return withFile(agent, rel) { _, _, fd, st in
-            var data = Data(count: max(0, min(length, Self.maxRead)))
-            let n = data.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, off_t(offset)) }
-            guard n >= 0 else { return nil }
-            return (data.prefix(n), Int64(st.st_size), Int64(st.st_ino))
+            Beneath.read(fd, count: min(length, Self.maxRead), at: offset).map { ($0, Int64(st.st_size), Int64(st.st_ino)) }
         }
     }
 

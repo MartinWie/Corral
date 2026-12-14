@@ -52,10 +52,6 @@ public struct Workspace: Codable, Equatable, Sendable {
         splits = (try? c.decodeIfPresent([UUID: PaneLayout].self, forKey: .splits)) ?? [:]
         foundUntil = (try? c.decodeIfPresent([String: Date].self, forKey: .foundUntil)) ?? [:]
         foundHeld = (try? c.decodeIfPresent([String: [String]].self, forKey: .foundHeld)) ?? [:]
-        for (device, keys) in foundHeld {
-            guard let host = UUID(uuidString: device) else { continue }
-            foundHeld[device] = keys.map { $0.hasPrefix("host:") ? $0 : SessionRecord.scopedKey($0, host: host) }
-        }
         rebuildClosedOrder()
     }
 
@@ -300,16 +296,6 @@ public struct Workspace: Codable, Equatable, Sendable {
         insert(.session(id), into: target, at: index)
     }
 
-    /// Plain terminals don't stay in Closed (only sessions that ran an agent do); drops the ones
-    /// state from before that rule still holds.
-    /// Returns the forgotten ids (their scrollback leaves the search index too).
-    @discardableResult
-    public mutating func forgetClosedShells() -> [UUID] {
-        let ids = sessions.values.filter { $0.closedAt != nil && $0.agent == .shell }.map(\.id)
-        for id in ids { forget(id) }
-        return ids
-    }
-
     /// Takes the name the agent has for a session's conversation ("" for none). The first one only
     /// records it (a name the user gave stays); a new name after that is a rename inside the agent
     /// and replaces the user's own: the latest rename wins, unless `keepsCustomName` (not a rename).
@@ -479,22 +465,6 @@ public struct KeepClosed: Codable, Equatable, Hashable, Sendable {
     public static let all = KeepClosed()
     public static func last(_ n: Int) -> KeepClosed { KeepClosed(count: n) }
     public static func days(_ n: Int) -> KeepClosed { KeepClosed(days: n) }
-
-    private enum CodingKeys: String, CodingKey { case count, days, last }
-    private struct Legacy: Decodable { let _0: Int }
-
-    /// Also reads the one-of form saved before both could apply ({"last":{"_0":n}}, {"days":{"_0":n}}, {"all":{}}).
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        count = (try? c.decodeIfPresent(Int.self, forKey: .count)) ?? (try? c.decodeIfPresent(Legacy.self, forKey: .last))??._0
-        days = (try? c.decodeIfPresent(Int.self, forKey: .days)) ?? (try? c.decodeIfPresent(Legacy.self, forKey: .days))??._0
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encodeIfPresent(count, forKey: .count)
-        try c.encodeIfPresent(days, forKey: .days)
-    }
 }
 
 public enum CorralPaths {
@@ -512,11 +482,6 @@ public enum CorralPaths {
         return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Corral", isDirectory: true)
         #endif
-    }
-
-    /// Where earlier Linux servers put their socket (the macOS path): one running there is still used.
-    public static var legacyServer: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Corral/server.sock")
     }
 
     public static var socket: URL { support.appendingPathComponent("corral.sock") }
@@ -563,7 +528,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// Repairs of terminals and the sidebar go to Console, and `corral debug` answers.
     public var diagnostics = false
     /// New sessions run in the session server and keep running when Corral quits (off: quitting ends them).
-    /// On by default since 0.3.1 (a new key: installs that had the old default get it switched on once).
     public var keepSessionsRunning = true
     /// Minutes a closed session stays in the background server for Undo Close; 0 closes it at once.
     public var undoCloseMinutes = 5
@@ -703,22 +667,11 @@ extension Workspace {
     }
 
     /// Folders hold one device's items: anything in a folder of another device moves to the top level,
-    /// after it. `adopt` (state from before device groups): a folder of this Mac whose sessions all run
-    /// on one server becomes that server's first.
+    /// after it.
     @discardableResult
-    public mutating func keepDevicesApart(adopt: Bool = false) -> Bool {
+    public mutating func keepDevicesApart() -> Bool {
         guard devices != nil else { return false }
         let before = (tree, folders)
-        func hosts(_ items: [TreeItem]) -> Set<UUID?> {
-            Set(items.flatMap { item -> [UUID?] in
-                if case .folder(_, let c) = item { return Array(hosts(c)) }
-                return [self.device(item)]
-            })
-        }
-        for (id, f) in folders where adopt && f.host == nil {
-            let inside = hosts(children(of: id))
-            if inside.count == 1, let h = inside.first, let h { folders[id]?.host = h }
-        }
         let sessions = sessions, folders = folders
         func device(_ item: TreeItem) -> UUID? {
             switch item {

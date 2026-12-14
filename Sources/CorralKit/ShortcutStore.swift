@@ -109,9 +109,6 @@ struct ShortcutAction: Equatable {
     let id: String
     let title: String
     let section: String
-    /// In the menu but hidden (Import from claude-sessions without the tracker): its shortcut is kept,
-    /// the Shortcuts page doesn't list it.
-    var hidden = false
     var isNumbered: Bool { id == ShortcutStore.numberedId }
 }
 
@@ -212,7 +209,7 @@ final class ShortcutStore {
                 if id == Self.numberedId, item.tag != 1 { continue }
                 guard seen.insert(id).inserted else { continue }
                 let title = id == Self.numberedId ? "Session by Number" : Self.title(item)
-                actions.append(ShortcutAction(id: id, title: title, section: top.title, hidden: item.isHidden))
+                actions.append(ShortcutAction(id: id, title: title, section: top.title))
                 if let c = KeyCombo(item: item) { builtIn[id] = c }
             }
         }

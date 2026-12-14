@@ -424,6 +424,43 @@ struct ServerModeTests {
         #expect(server.requests.contains { $0["t"] as? String == "quit" })
     }
 
+    /// Quit with background sessions: Cancel stays, Keep Running leaves them (and with "Don't ask again" stops
+    /// asking), End Sessions quits the server too.
+    @Test func quitKeepsOrEndsBackgroundSessions() {
+        let server = FakeServer()
+        let f = fixture(server)
+        defer { f.cleanup() }
+        let env = f.env
+        let d = AppDelegate(makeTerminals: { f.factory }, environment: { env })
+        var answer = NSApplication.ModalResponse.alertThirdButtonReturn
+        var dontAsk = false
+        var asked = 0
+        d.runAlert = { alert in
+            asked += 1
+            alert.suppressionButton?.state = dontAsk ? .on : .off
+            return answer
+        }
+        _ = NSApplication.shared
+        d.launch(showWindow: false)
+        defer { d.manager.prepareForTermination() }
+        d.manager.newSession(agent: .shell, cwd: f.dir.path)
+        server.alive = Set(d.manager.serverSessionsLive)
+        let quits = { server.requests.filter { $0["t"] as? String == "quit" }.count }
+        #expect(d.applicationShouldTerminate(NSApplication.shared) == .terminateCancel && quits() == 0)
+        answer = .alertFirstButtonReturn
+        #expect(d.applicationShouldTerminate(NSApplication.shared) == .terminateNow && quits() == 0)
+        #expect(d.manager.workspace.settings.askOnQuit)
+        dontAsk = true
+        #expect(d.applicationShouldTerminate(NSApplication.shared) == .terminateNow && quits() == 0)
+        #expect(!d.manager.workspace.settings.askOnQuit)
+        #expect(d.applicationShouldTerminate(NSApplication.shared) == .terminateNow && asked == 3)
+        d.manager.setAskOnQuit(true)
+        answer = .alertSecondButtonReturn
+        #expect(d.applicationShouldTerminate(NSApplication.shared) == .terminateNow && quits() == 1 && asked == 4)
+        // Ending isn't remembered.
+        #expect(d.manager.workspace.settings.askOnQuit)
+    }
+
     /// An update restarts everything: Update or Later, no keep-running choice, and its server quits too.
     @Test func updatingRestartsTheBackgroundSessions() {
         let server = FakeServer()

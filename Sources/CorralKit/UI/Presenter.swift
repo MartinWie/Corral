@@ -16,6 +16,17 @@ enum Presenter {
         }
     }
 
+    /// One action and Cancel; `then` runs only for the action.
+    static func confirm(_ title: String, _ text: String, button: String, destructive: Bool = false, on window: NSWindow?,
+                        then: @escaping () -> Void) {
+        let a = NSAlert(title, text, buttons: [button, "Cancel"])
+        if destructive { a.buttons.first?.hasDestructiveAction = true }
+        alert(a, window) { if $0 == .alertFirstButtonReturn { then() } }
+    }
+
+    /// A message with OK.
+    static func tell(_ title: String, _ text: String, on window: NSWindow?) { alert(NSAlert(title, text), window) { _ in } }
+
     /// Shows an open panel; reports the chosen URL or nil.
     static var openPanel: (NSOpenPanel, NSWindow?, @escaping (URL?) -> Void) -> Void = { panel, window, done in
         if let window {

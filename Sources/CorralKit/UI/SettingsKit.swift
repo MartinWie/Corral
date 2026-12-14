@@ -312,6 +312,10 @@ final class SettingsList: NSView {
 
 /// One scrolling page on the card: big title, a line saying what it is for, then sections.
 final class SettingsPage: NSView {
+    /// Its window while shown; nil while Settings is closed (alerts go app-modal then).
+    var sheetWindow: NSWindow? { windowClosed ? nil : window }
+    /// The Settings window exists but isn't shown.
+    var windowClosed: Bool { window.map { !$0.isVisible } ?? false }
     let scroll = NSScrollView()
     let stack = FlippedStack()
     let titleLabel = NSTextField(labelWithString: "")

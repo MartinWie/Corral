@@ -61,8 +61,6 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
     struct FolderAsk: Equatable {
         var agent: AgentKind
         var folder: UUID??
-        /// The application it was started as (its icon).
-        var application: String? = nil
     }
     private(set) var folderAsk: FolderAsk?
     private var recent: [String] = []

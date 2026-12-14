@@ -52,7 +52,7 @@ extension TranscriptIndexer {
             default: continue
             }
             guard let text, !text.isEmpty else { continue }
-            let ts = timestamp(obj["timestamp"]) ?? 0
+            let ts = Conversation.timestamp(obj["timestamp"]) ?? 0
             if ts > 0 {
                 state.created = min(ts, state.created ?? ts)
                 state.updated = max(ts, state.updated ?? ts)

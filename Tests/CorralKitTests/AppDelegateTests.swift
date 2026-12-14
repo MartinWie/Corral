@@ -22,13 +22,6 @@ struct AppDelegateTests {
         let corral = menu.items.first?.submenu?.items.filter { !$0.isSeparatorItem }.map(\.title)
         #expect(corral == ["About Corral", "Settings…", "Open Ghostty Config", "Reload Ghostty Config",
                            "Hide Corral", "Hide Others", "Quit Corral", "Quit and End Background Sessions…"])
-        // Import from claude-sessions is shown only when that tracker is installed (always in the menu,
-        // so a custom shortcut for it survives a launch without the tracker).
-        d.trackerAvailable = { false }
-        let hidden = d.buildMenu().items[1].submenu?.items.suffix(2) ?? []
-        #expect(hidden.last?.title == "Import from claude-sessions…" && hidden.allSatisfy(\.isHidden))
-        d.trackerAvailable = { true }
-        #expect(d.buildMenu().items[1].submenu?.items.suffix(2).allSatisfy { !$0.isHidden } == true)
     }
 
     /// A second copy (e.g. opened from the DMG) hands over to the running Corral instead of sharing its state.
@@ -88,19 +81,13 @@ struct AppDelegateTests {
         d.reloadGhosttyConfig(nil)
     }
 
-    /// Quit's "End them" box: ending isn't remembered, so "Don't ask again" steps aside while it's ticked.
-    @Test func quitChoiceEndsOrRemembers() {
-        let choice = AppDelegate.QuitChoice(sessions: 2)
-        let suppression = NSButton(checkboxWithTitle: "Don't ask again", target: nil, action: nil)
-        choice.suppression = suppression
-        suppression.state = .on
-        #expect(!choice.ends && choice.box.title == "End them")
-        choice.box.state = .on
-        choice.toggled()
-        #expect(choice.ends && !suppression.isEnabled && suppression.state == .off)
-        choice.box.state = .off
-        choice.toggled()
-        #expect(!choice.ends && suppression.isEnabled)
+    /// Quitting with background sessions: Keep Running (remembered with "Don't ask again"), End Sessions or Cancel.
+    @Test func quitAsksToKeepOrEndBackgroundSessions() {
+        let alert = AppDelegate.quitAlert(sessions: 2)
+        #expect(alert.buttons.map(\.title) == ["Keep Running", "End Sessions", "Cancel"])
+        #expect(alert.informativeText.hasPrefix("2 sessions run in the background. If you end them, agents continue"))
+        #expect(AppDelegate.quitAlert(sessions: 1).buttons.map(\.title) == ["Keep Running", "End Session", "Cancel"])
+        #expect(alert.showsSuppressionButton)
         #expect(ServerRestart.text(sessions: 1).hasPrefix("Its session restarts") && ServerRestart.text(sessions: 0) == "No sessions run in it.")
     }
 

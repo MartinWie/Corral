@@ -97,8 +97,7 @@ loads after it. ⌘/ (or the keyboard icon next to the sidebar counts) shows eve
 - *General*: keep the Mac awake while agents work (an idle-sleep assertion, like `caffeinate -i`,
   held only while a session runs an agent turn or a background job is active, never while one waits
   for permission or input). Optionally the display stays on too (no display sleep, screen saver or
-  lock, like `caffeinate -d`). Rebuild the search index, and (when
-  `claude-sessions` is installed) take over its sessions.
+  lock, like `caffeinate -d`). Rebuild the search index.
 - *Notifications*: on/off and sound per event (permission requests, questions, finished turns,
   errors, long shell commands) and whether they also come while Corral is in front. Never for the
   session on screen; one per session (a newer one replaces it), withdrawn once a question is answered.
@@ -152,16 +151,6 @@ mail links open, other schemes ask first, executables and links with hidden char
   `claude --resume` replays its whole transcript; all at once they starve each other); clicking a
   queued one resumes it right away. A resume keeps its cover until the replayed screen has stopped
   changing, so the finished conversation appears at once instead of being drawn line by line.
-
-## Taking over from claude-sessions (Ghostty)
-
-`Session → Import from claude-sessions…` reads the Ghostty restore tracker
-(`claude-sessions list --json`) and moves its sessions into Corral, into a *From Ghostty* folder:
-sessions not running anywhere are resumed (`claude --resume`, background ones restarted with
-`claude --bg --resume` and attached), running background jobs are attached in place. Each one is
-then removed from the tracker (`claude-sessions forget`) so Ghostty never reopens it as well.
-Sessions still running in a Ghostty tab are left alone (a live process can't move, and resuming
-it twice would give two writers): quit Ghostty first, which marks them restorable, then import.
 
 ## The corral command
 

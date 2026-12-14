@@ -95,7 +95,6 @@ final class PhonesPane: NSObject {
     }
 
     private var phones: [PairedPhone] { manager.workspace.settings.phones }
-    private var closed: Bool { page.window.map { !$0.isVisible } ?? false }
 
     // MARK: State
 
@@ -196,7 +195,7 @@ final class PhonesPane: NSObject {
                             + "they are; SSH from elsewhere then needs a key. To undo it: sudo rm \(SSHLoginMethods.keysOnlyFile)",
                         buttons: ["Copy Command", "Close"])
         a.accessoryView = command
-        Presenter.alert(a, closed ? nil : page.window) { r in
+        Presenter.alert(a, page.sheetWindow) { r in
             guard r == .alertFirstButtonReturn else { return }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(SSHLoginMethods.keysOnlyCommand, forType: .string)
@@ -226,7 +225,7 @@ final class PhonesPane: NSObject {
             let a = NSAlert("Restart the background server?",
                             "It's from an earlier Corral and can't serve iPhones yet. " + ServerRestart.text(sessions: hello?["sessions"] as? Int ?? 0),
                             buttons: ["Restart", "Cancel"])
-            Presenter.alert(a, self.closed ? nil : self.page.window) { [weak self] r in
+            Presenter.alert(a, self.page.sheetWindow) { [weak self] r in
                 self?.checkingServer = false
                 guard r == .alertFirstButtonReturn else { return }
                 self?.manager.restartServer { self?.scan() }
@@ -252,7 +251,7 @@ final class PhonesPane: NSObject {
         scanner.start { [weak a] in
             a?.informativeText = "No camera answered. Paste the key from the iPhone instead."
         }
-        Presenter.alert(a, closed ? nil : page.window) { [weak self] r in
+        Presenter.alert(a, page.sheetWindow) { [weak self] r in
             guard let self else { return }
             scanner.stop()
             self.scanning = nil
@@ -280,7 +279,7 @@ final class PhonesPane: NSObject {
         }
         let a = NSAlert("Paste the phone's key", "On the phone, tap Copy Key under its code.", buttons: ["Continue", "Cancel"])
         a.accessoryView = field
-        Presenter.alert(a, closed ? nil : page.window) { [weak self] r in
+        Presenter.alert(a, page.sheetWindow) { [weak self] r in
             guard let self, r == .alertFirstButtonReturn else { return }
             let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if let (key, name) = PhoneQR.decode(text) { return self.confirm(key, name: name) }
@@ -307,7 +306,7 @@ final class PhonesPane: NSObject {
                             + "Approve only lets it watch sessions and answer their prompts; full access also types, starts and closes them.",
                         buttons: ["Don't Match", "They Match"])
         a.accessoryView = words
-        Presenter.alert(a, closed ? nil : page.window) { [weak self] r in
+        Presenter.alert(a, page.sheetWindow) { [weak self] r in
             guard let self, r == .alertSecondButtonReturn else { return }
             let access: PairedPhone.Access = choices.access.indexOfSelectedItem == 1 ? .full : .approve
             let days = PairedPhone.expiryChoices[max(0, choices.expiry.indexOfSelectedItem)]
@@ -385,7 +384,7 @@ final class PhonesPane: NSObject {
             }
             let a = NSAlert("Scan this with \(phone.name)", text, buttons: ["Done"])
             a.accessoryView = image
-            Presenter.alert(a, self.closed ? nil : self.page.window) { _ in }
+            Presenter.alert(a, self.page.sheetWindow) { _ in }
         }
     }
 
@@ -463,7 +462,7 @@ final class PhonesPane: NSObject {
         let a = NSAlert("Edit \(p.name)", "Approve only lets it watch sessions and answer their prompts. A new key time counts from today.",
                         buttons: ["Save", "Cancel"])
         a.accessoryView = grid
-        Presenter.alert(a, closed ? nil : page.window) { [weak self] r in
+        Presenter.alert(a, page.sheetWindow) { [weak self] r in
             guard let self, r == .alertFirstButtonReturn else { return }
             let full = access.indexOfSelectedItem == 1, lan = network.indexOfSelectedItem == 1
             let days = PairedPhone.expiryChoices[max(0, expiry.indexOfSelectedItem)]
@@ -497,7 +496,7 @@ final class PhonesPane: NSObject {
             let warn = NSAlert("Give \(p.name) full access?",
                                "It can then type into sessions and start new ones: the same as running any command as you on this Mac and your servers.",
                                buttons: ["Cancel", "Give Full Access"])
-            Presenter.alert(warn, self.closed ? nil : self.page.window) { r in
+            Presenter.alert(warn, self.page.sheetWindow) { r in
                 if r == .alertSecondButtonReturn { confirm() }
             }
         }
@@ -505,16 +504,12 @@ final class PhonesPane: NSObject {
 
     @objc func removeClicked(_ sender: NSButton) {
         guard let p = phone(for: sender, { $0.remove }) else { return }
-        let a = NSAlert("Remove \(p.name)?", "Its key goes from this Mac now, and from each server when Corral next reaches it.",
-                        buttons: ["Remove", "Cancel"])
-        Presenter.alert(a, closed ? nil : page.window) { [weak self] r in
-            guard let self, r == .alertFirstButtonReturn else { return }
-            self.manager.removePhone(p.id)
-            self.refresh()
+        Presenter.confirm("Remove \(p.name)?", "Its key goes from this Mac now, and from each server when Corral next reaches it.",
+                          button: "Remove", on: page.sheetWindow) { [weak self] in
+            self?.manager.removePhone(p.id)
+            self?.refresh()
         }
     }
 
-    private func alert(_ title: String, _ text: String) {
-        Presenter.alert(NSAlert(title, text), closed ? nil : page.window) { _ in }
-    }
+    private func alert(_ title: String, _ text: String) { Presenter.tell(title, text, on: page.sheetWindow) }
 }

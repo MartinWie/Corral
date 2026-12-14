@@ -217,10 +217,9 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
         switch s {
         case .connecting: return "Connecting…"
         case .connected(let info):
-            let os = ["darwin": "macOS", "linux": "Linux"][info.os]
             let logout = info.logoutEnds ? "sessions end when you log out there" : nil
             let n = sessions ?? info.sessions
-            return (["Connected", os].compactMap { $0 } + [n == 1 ? "1 session" : "\(n) sessions", logout].compactMap { $0 })
+            return (["Connected", info.osName].compactMap { $0 } + [n == 1 ? "1 session" : "\(n) sessions", logout].compactMap { $0 })
                 .joined(separator: " · ")
         case .offline(let why): return "Offline: \(sentence(why)) Trying again."
         case .needsLogin(let why): return "SSH needs you to log in: \(sentence(why))"
@@ -339,7 +338,7 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
                         "Corral signs in with your ssh. Leave the user empty and keep “ssh config and agent” to use your ssh setup.",
                         buttons: [new ? "Add" : "Save", "Cancel"])
         a.accessoryView = f.view
-        Presenter.alert(a, closed ? nil : page.window) { [weak self] r in
+        Presenter.alert(a, page.sheetWindow) { [weak self] r in
             guard let self else { return }
             self.form = nil
             guard r == .alertFirstButtonReturn else { return }
@@ -392,7 +391,7 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
             + "It comes back on the updated build."
         a.addButton(withTitle: "Restart")
         a.addButton(withTitle: "Cancel")
-        Presenter.alert(a, closed ? nil : page.window) { [weak self] r in
+        Presenter.alert(a, page.sheetWindow) { [weak self] r in
             guard r == .alertFirstButtonReturn, let self, self.saved(host) else { return }
             self.manager.restartHostServer(host.id)
         }
@@ -406,12 +405,10 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
     @objc func freeClicked(_ sender: NSButton) {
         guard let host = host(for: sender, { $0.free }), let old = manager.mirrors.usage[host.id]?.old, old > 0 else { return }
         let size = ByteCountFormatter.string(fromByteCount: old, countStyle: .file)
-        let a = NSAlert("Delete old copies from \(host.name)?",
-                        "\(size) of PI conversations copied from folders \(host.name) no longer uses. Search here stops finding them; "
-                        + "nothing changes on \(host.name).", buttons: ["Delete", "Cancel"])
-        Presenter.alert(a, page.window) { [weak self] r in
-            guard r == .alertFirstButtonReturn, let self else { return }
-            self.manager.mirrors.deleteOldCopies(host.id) { [weak self] in
+        Presenter.confirm("Delete old copies from \(host.name)?",
+                          "\(size) of PI conversations copied from folders \(host.name) no longer uses. Search here stops finding them; "
+                          + "nothing changes on \(host.name).", button: "Delete", on: page.window) { [weak self] in
+            self?.manager.mirrors.deleteOldCopies(host.id) { [weak self] in
                 self?.manager.mirrors.sync(host.id)
                 self?.refresh()
             }
@@ -425,7 +422,7 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
             buttons: ["Remove", "Uninstall and Remove", "Cancel"])
         let here = NSButton(checkboxWithTitle: "Remove its sessions from this Mac (Closed, search, copies)", target: nil, action: nil)
         let there = NSButton(checkboxWithTitle: "Delete its Claude and PI conversations on \(host.name)", target: nil, action: nil)
-        if case .connected = manager.hosts.state(host.id) {} else { there.isEnabled = false }
+        if !manager.hosts.state(host.id).isConnected { there.isEnabled = false }
         let box = NSStackView(views: [here, there])
         box.orientation = .vertical
         box.alignment = .leading
@@ -471,11 +468,9 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
     }
 
     private func askKeepRunning(_ host: RemoteHost) {
-        let a = NSAlert("Keep sessions on \(host.name) running after you log out?", "\(host.name) ends a user's processes at logout. "
+        Presenter.confirm("Keep sessions on \(host.name) running after you log out?", "\(host.name) ends a user's processes at logout. "
             + "Corral runs “loginctl enable-linger” there so your systemd user manager stays, and starts its server under it "
-            + "from then on. Sessions running now still end at logout.", buttons: ["Keep Running", "Cancel"])
-        Presenter.alert(a, closed ? nil : page.window) { [weak self] r in
-            guard r == .alertFirstButtonReturn, let self else { return }
+            + "from then on. Sessions running now still end at logout.", button: "Keep Running", on: page.sheetWindow) { [weak self] in
             Task { @MainActor [weak self] in
                 guard let result = await self?.keepRunning(host), let self else { return }
                 if case .failure(let f) = result { self.alert("Couldn't change \(host.name)", Self.describe(f)) }
@@ -519,7 +514,7 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
                                     : "Corral copies its server and hooks to \(host.name), where they run as your user.",
                                 buttons: [update ? "Update" : "Install", "Cancel"])
                 // Settings closed meanwhile: nobody to ask.
-                guard !self.closed else { return self.finish(host, nil) }
+                guard !self.page.windowClosed else { return self.finish(host, nil) }
                 Presenter.alert(a, self.page.window) { [weak self] r in
                     guard let self else { return }
                     guard r == .alertFirstButtonReturn, self.saved(host) else { return self.finish(host, nil) }
@@ -555,14 +550,8 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
         hosts.contains { $0.id == host.id && $0.target == host.target && $0.via == host.via }
     }
 
-    /// The Settings window exists but is closed.
-    private var closed: Bool { page.window.map { !$0.isVisible } ?? false }
-
     /// On the Settings window, or app-modal while it's closed.
-    private func alert(_ title: String, _ text: String) {
-        let a = NSAlert(title, text)
-        Presenter.alert(a, closed ? nil : page.window) { _ in }
-    }
+    private func alert(_ title: String, _ text: String) { Presenter.tell(title, text, on: page.sheetWindow) }
 
     /// Rows shown are recolored with the window's; these may be off screen.
     func applyTheme() {

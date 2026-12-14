@@ -182,6 +182,20 @@ struct SessionServerTests {
         #expect(c.output(badId).contains("corral-server: can't run /nonexistent/x"))
     }
 
+    /// A request naming no session, or one not there, is answered with an error (a client waits otherwise).
+    @Test func sessionRequestsWithoutASessionFail() throws {
+        let s = try server()
+        defer { s.stop() }
+        let c = try TestClient(path: s.path)
+        for t in ["attach", "resize", "interrupt", "text", "foreground", "answer", "media", "conversation"] {
+            for session in [nil, "not-a-uuid", UUID().uuidString] as [String?] {
+                var m: [String: Any] = ["t": t]
+                m["session"] = session
+                #expect(c.waitReply(c.request(m))?["t"] as? String == "error", "\(t) \(session ?? "nil")")
+            }
+        }
+    }
+
     /// A directory that is gone: the session starts in HOME instead, as a terminal does.
     @Test func aMissingDirectoryFallsBackToHome() throws {
         let s = try server()

@@ -495,13 +495,13 @@ import Testing
     @Test func startAndResumeCommandsCarryTheModel() {
         #expect(AgentKind.claude.startInput(sessionId: "abc", model: "opus", prompt: "fix it's bug", extra: ["--permission-mode", "plan"])
             == "claude --session-id abc --model opus --permission-mode plan 'fix it'\\''s bug'")
-        #expect(AgentKind.claude.startInput() == "claude" && AgentKind.claude.startCommand(sessionId: "abc") == "claude --session-id abc")
+        #expect(AgentKind.claude.startInput() == "claude" && AgentKind.claude.startInput(sessionId: "abc") == "claude --session-id abc")
         #expect(AgentKind.opencode.startInput(sessionId: "ignored", model: "anthropic/x", prompt: "go") == "opencode --model anthropic/x --prompt=go")
         // A prompt that starts like an option.
         #expect(AgentKind.claude.startInput(prompt: "- [ ] fix") == "claude ' - [ ] fix'")
         #expect(AgentKind.opencode.startInput(prompt: "--help") == "opencode --prompt=' --help'")
         #expect(AgentKind.pi.startInput(model: "", prompt: "go") == "pi go")
-        #expect(AgentKind.shell.startInput(prompt: "go") == nil && AgentKind.pi.startCommand(sessionId: "x") == nil)
+        #expect(AgentKind.shell.startInput(prompt: "go") == nil )
         #expect(AgentKind.claude.resumeCommand(sessionId: "abc", model: "haiku") == "claude --resume abc --model haiku")
         #expect(AgentKind.opencode.resumeCommand(sessionId: "s", model: "") == "opencode -s s")
         var record = SessionRecord(cwd: "/x", agent: .claude, agentSessionId: "abc")

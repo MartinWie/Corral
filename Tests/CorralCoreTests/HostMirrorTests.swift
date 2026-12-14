@@ -110,31 +110,6 @@ struct HostMirrorTests {
         #expect(rows.allSatisfy { $0.indexed > Date().timeIntervalSince1970 - 60 })
         #expect(await list(host, after: rows.map(\.indexed).max())?.isEmpty == true)
 
-        // An unambiguous legacy row moves intact, including a Corral-only rename.
-        index.setCustomTitle(key: keys[0], title: "Release checklist")
-        try index.queue.sync {
-            let db = try #require(index.db)
-            for (table, column) in [("sessions", "key"), ("sources", "session_key"), ("doc_map", "session_key")] {
-                try db.prepare("UPDATE \(table) SET \(column) = 'claude:c1' WHERE \(column) = ?").bind(keys[0]).run()
-            }
-        }
-        try index.open()
-        index.queue.sync {}
-        #expect(await list(host, after: rows.map(\.indexed).max())?.isEmpty == true)
-        let one = await withCheckedContinuation { done in index.lookup(key: keys[0]) { done.resume(returning: $0) } }
-        #expect(one?.origin == host && one?.title == "Release checklist")
-        // Written again under the old key (an older build): the duplicate goes, the scoped row stays.
-        try index.queue.sync {
-            let db = try #require(index.db)
-            try db.prepare("INSERT INTO sessions(key, agent, session_id, host) VALUES ('claude:c1', 'claude', 'c1', ?)").bind(host.uuidString).run()
-        }
-        try index.open()
-        index.queue.sync {}
-        try index.queue.sync {
-            var left: [String] = []
-            try index.db?.prepare("SELECT key FROM sessions WHERE session_id = 'c1'").rows { left.append($0.string(0) ?? "") }
-            #expect(left == [keys[0]])
-        }
         // Handover reads the copy here.
         let handover = try index.readQueue.sync { try index.handoverSync(for: hits[1], roots: .standard) }
         #expect(handover.source?.contains("/hosts/\(host.uuidString)/pi/\(relative)") == true, "\(handover.source ?? "")")

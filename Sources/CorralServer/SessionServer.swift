@@ -116,6 +116,8 @@ public final class SessionServer {
     public var loginShell = SessionServer.userShell()
     /// The login shell's PATH (sessions start there; a server started over ssh may lack rc files' folders).
     private var shellPath: String?
+    /// The login shell's PATH ahead of the server's own.
+    private var searchPath: String { [shellPath, environment["PATH"]].compactMap { $0 }.joined(separator: ":") }
     /// What sessions it sets up start from (the server's own).
     public var environment = ProcessInfo.processInfo.environment
     /// HOME first (a sandboxed server's), as NSHomeDirectory ignores it on macOS.
@@ -288,6 +290,19 @@ public final class SessionServer {
         }
         func fail(_ error: String) { reply(["t": "error", "error": error]) }
         let session = (m["session"] as? String).flatMap(UUID.init(uuidString:))
+        /// The request's session, or an error reply.
+        func running(_ gone: String = "no session") -> (UUID, Session)? {
+            guard let session, let s = sessions[session] else { fail(gone); return nil }
+            return (session, s)
+        }
+        let serverQueue = queue
+        /// A reply made off this queue, sent from it.
+        func later(_ object: [String: Any], bulk: Bool = false) {
+            var o = object
+            o["id"] = id
+            let frame = ServerWire.json(o)
+            serverQueue.async { [weak client] in bulk ? client?.sendBulk(frame) : client?.send(frame) }
+        }
         if client.restricted, !Self.restrictedRequests.contains(m["t"] as? String ?? "") {
             return fail("This connection may only watch sessions and answer their prompts.")
         }
@@ -366,7 +381,7 @@ public final class SessionServer {
             flushBoardSoon()
             reply(["t": "meta", "unknown": unknown])
         case "answer":
-            guard let session, let s = sessions[session] else { return fail("no session") }
+            guard let (session, s) = running() else { return }
             guard let prompt = m["prompt"] as? String, board.prompt(session) == prompt else {
                 return fail("That prompt is no longer up.")
             }
@@ -380,7 +395,7 @@ public final class SessionServer {
             reply(["t": "hello", "version": ServerWire.version, "server": "corral-server", "pid": Int(getpid()),
                    "instance": instance, "sessions": sessions.count, "memory": Self.footprintMB(), "os": Self.os,
                    "home": home, "shell": loginShell, "features": Self.features,
-                   "agents": AgentCommands.present(home: home, path: [shellPath, environment["PATH"]].compactMap { $0 }.joined(separator: ":")),
+                   "agents": AgentCommands.present(home: home, path: searchPath),
                    "build": manifest?.build ?? NSNull(), "app": manifest?.version ?? NSNull(),
                    "logoutEnds": Logind.logoutEndsServer(user: NSUserName()) ?? NSNull(),
                    "hostKeys": SSHHostKeys.local(), "tailnet": NetworkAddresses.local().tailnet,
@@ -511,7 +526,7 @@ public final class SessionServer {
                 fail("spawn failed: \(error)")
             }
         case "attach":
-            guard let session, let s = sessions[session] else { return fail("no session") }
+            guard let (session, s) = running() else { return }
             if m["viewport"] as? Bool == true { client.showsViewport(backlog: viewportBacklog) }
             client.attached.insert(session)
             reply(["t": "attached", "session": session.uuidString, "seq": s.seq, "cols": Int(s.screen.cols), "rows": Int(s.screen.rows)])
@@ -520,7 +535,7 @@ public final class SessionServer {
             if let session { client.forget(session) }
             reply(["t": "detached"])
         case "resize":
-            guard let session, let s = sessions[session] else { return fail("no session") }
+            guard let (session, s) = running() else { return }
             s.resize(cols: UInt16(clamping: m["cols"] as? Int ?? 0), rows: UInt16(clamping: m["rows"] as? Int ?? 0))
             reply(["t": "resized"])
             // Observers draw the screen themselves: they need the new grid, behind the output before it.
@@ -536,19 +551,19 @@ public final class SessionServer {
             reply(["t": "closing"])
         case "interrupt":
             // Ctrl-C, written here: a pane about to go may not get it through.
-            guard let session, let s = sessions[session] else { return fail("no session") }
+            guard let (session, s) = running() else { return }
             s.input(Data([0x03]))
             board.apply(.interrupted, to: session)
             flushBoardSoon()
             reply(["t": "ok"])
         case "text":
-            guard let session, let s = sessions[session] else { return fail("no session") }
+            guard let (_, s) = running() else { return }
             let text = s.screen.text()
             reply(["t": "text", "text": text.utf8.count > Self.maxText ? String(decoding: text.utf8.suffix(Self.maxText), as: UTF8.self) : text])
         case "foreground":
             // The app's agent detection reads the terminal's foreground process: its own pane's is the
             // attach client.
-            guard let session, let s = sessions[session] else { return fail("no session") }
+            guard let (_, s) = running() else { return }
             var pid = s.foregroundPid
             var agent = pid > 0 ? ProcessInspector.agent(pid: pid) : nil
             // A shell that didn't exec its command (dash's `sh -c`): the agent is its child, in its group
@@ -574,33 +589,24 @@ public final class SessionServer {
             let path = TerminalEnvironment.resolve(m["path"] as? String ?? "~", home: self.home)
             let hidden = m["hidden"] as? Bool == true, home = self.home
             // Off the queue that pumps the terminals: a slow mount mustn't stall them.
-            listing.async { [weak self, weak client] in
+            listing.async {
                 let fm = FileManager.default
                 let names = try? fm.contentsOfDirectory(atPath: path)
                 let dirs = (names ?? []).filter { name in
                     var isDir: ObjCBool = false
                     return (hidden || !name.hasPrefix(".")) && fm.fileExists(atPath: path + "/" + name, isDirectory: &isDir) && isDir.boolValue
                 }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-                self?.queue.async {
-                    guard let client else { return }
-                    var o: [String: Any] = names == nil
-                        ? ["t": "error", "error": "can't read \(path)"]
-                        : ["t": "ls", "path": path, "home": home, "dirs": Array(dirs.prefix(Self.maxListing)),
-                           "truncated": dirs.count > Self.maxListing]
-                    o["id"] = id
-                    client.send(ServerWire.json(o))
-                }
+                later(names == nil
+                    ? ["t": "error", "error": "can't read \(path)"]
+                    : ["t": "ls", "path": path, "home": home, "dirs": Array(dirs.prefix(Self.maxListing)),
+                       "truncated": dirs.count > Self.maxListing])
             }
         case "skills", "skill-put", "skill-set", "skill-remove":
             let skills = self.skills, executable = self.executable
-            listing.async { [weak self, weak client] in
-                var o = Self.skillReply(m, skills, executable: executable)
-                o["id"] = id
-                self?.queue.async { client?.send(ServerWire.json(o)) }
-            }
+            listing.async { later(Self.skillReply(m, skills, executable: executable)) }
         case "media", "media-read", "media-thumb":
             // The agent's folder (its hooks report it), else where the session started.
-            guard let session, let s = sessions[session] else { return fail("This session has ended.") }
+            guard let (session, s) = running("This session has ended.") else { return }
             let root = board.statuses[session]?.cwd ?? s.cwd, since = s.started, home = self.home
             // A walk stuck on a hung mount holds the queue: one more list of that folder may wait (it then
             // gets the first's result), later ones don't pile up.
@@ -623,19 +629,18 @@ public final class SessionServer {
             }
         case "conversation":
             // What the terminal shows over time, as messages: watching, so approve-only phones may too.
-            guard let session, let s = sessions[session] else { return fail("This session has ended.") }
+            guard let (session, s) = running("This session has ended.") else { return }
             let status = board.statuses[session], meta = board.metas[session] ?? [:]
             let agent = status.flatMap { $0.agent == .shell ? nil : $0.agent.rawValue } ?? meta["agent"] ?? ""
             let conversationId = status?.agentSessionId ?? meta["conversation"], path = board.transcripts[session]
             let since = (m["since"] as? NSNumber)?.int64Value
             var env = environment
-            env["PATH"] = [shellPath, environment["PATH"]].compactMap { $0 }.joined(separator: ":")
-            let send: ([String: Any]) -> Void = { [weak self, weak client] fields in
+            env["PATH"] = searchPath
+            let send: ([String: Any]) -> Void = { fields in
                 var o = fields
                 o["t"] = fields["error"] == nil ? "conversation" : "error"
-                o["id"] = id
                 o["agent"] = agent
-                self?.queue.async { client?.sendBulk(ServerWire.json(o)) }
+                later(o, bulk: true)
             }
             guard agent == "opencode" else {
                 let key = [agent, path ?? "", conversationId ?? ""].joined(separator: "\u{0}")
@@ -670,11 +675,7 @@ public final class SessionServer {
             }
         case "transcripts", "read", "forget":
             let files = transcripts
-            listing.async { [weak self, weak client] in
-                var o = Self.transcriptReply(m, files) ?? ["t": "error", "error": "no such transcript"]
-                o["id"] = id
-                self?.queue.async { client?.send(ServerWire.json(o)) }
-            }
+            listing.async { later(Self.transcriptReply(m, files) ?? ["t": "error", "error": "no such transcript"]) }
         default:
             fail("unknown message")
         }

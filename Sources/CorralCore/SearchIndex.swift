@@ -86,108 +86,6 @@ public final class SearchIndex {
         self.path = path
     }
 
-    /// Legacy mirrors shared local keys. A single source can move intact; mixed rows must
-    /// be reconstructed from each physical transcript, even if its host is now offline.
-    /// One key failing is logged and skipped: it never keeps the index from opening.
-    private func migrateMirrorKeys(_ db: SQLiteDB, mirrorRoot: URL) {
-        var legacy: [(String, UUID, AgentKind, String, Double)] = []
-        do {
-            try db.prepare("SELECT key, host, agent, session_id, COALESCE(indexed, updated, 0) FROM sessions WHERE host IS NOT NULL AND (key LIKE 'pi:%' OR key LIKE 'claude:%')").rows { r in
-                if let key = r.string(0), let host = UUID(uuidString: r.string(1) ?? ""),
-                   let agent = AgentKind(rawValue: r.string(2) ?? ""), let id = r.string(3) {
-                    legacy.append((key, host, agent, id, r.double(4)))
-                }
-            }
-        } catch { return Diag.log("Corral index: mirror keys: \(error)") }
-        let prefix = mirrorRoot.resolvingSymlinksInPath().path + "/"
-        func origin(_ file: URL) -> UUID? {
-            let path = file.resolvingSymlinksInPath().path
-            return path.hasPrefix(prefix) ? path.dropFirst(prefix.count).split(separator: "/").first.flatMap { UUID(uuidString: String($0)) } : nil
-        }
-        for (old, host, agent, id, indexed) in legacy {
-            do {
-                try db.transaction {
-                    var files: [(URL, Int64)] = []
-                    try db.cached("SELECT path, offset FROM sources WHERE session_key = ?").bind(old).rows {
-                        if let path = $0.string(0) { files.append((URL(fileURLWithPath: path), $0.int(1))) }
-                    }
-                    if files.count <= 1 {
-                        // A local source keeps its key (this Mac's); a mirrored one moves under its host.
-                        let from = files.first.map { origin($0.0) } ?? host
-                        guard let from else {
-                            try db.cached("UPDATE sessions SET host = NULL WHERE key = ?").bind(old).run()
-                            return
-                        }
-                        let key = SessionRecord.scopedKey(old, host: from)
-                        var taken = false
-                        try db.cached("SELECT 1 FROM sessions WHERE key = ?").bind(key).rows { _ in taken = true }
-                        if taken {
-                            // Already indexed under the new key (an older build wrote the old one again): drop the copy.
-                            try Self.deleteDocs(db: db, key: old)
-                            try db.cached("DELETE FROM sources WHERE session_key = ?").bind(old).run()
-                            try db.cached("DELETE FROM sessions WHERE key = ?").bind(old).run()
-                            return
-                        }
-                        try db.cached("UPDATE sessions SET key = ? WHERE key = ?").bind(key, old).run()
-                        try db.cached("UPDATE doc_map SET session_key = ? WHERE session_key = ?").bind(key, old).run()
-                        try db.cached("UPDATE sources SET session_key = ? WHERE session_key = ?").bind(key, old).run()
-                        return
-                    }
-                    try Self.deleteDocs(db: db, key: old)
-                    try db.cached("DELETE FROM sources WHERE session_key = ?").bind(old).run()
-                    try db.cached("DELETE FROM sessions WHERE key = ?").bind(old).run()
-                    for (file, offset) in files {
-                        try TranscriptIndexer.indexJSONL(db: db, file: file, agent: agent, sessionId: id, chunkSize: chunkSize, host: origin(file))
-                        // Replaying unchanged bytes isn't new activity for discovery.
-                        try db.cached("UPDATE sessions SET indexed = ? WHERE key = (SELECT session_key FROM sources WHERE path = ? AND offset = ?)")
-                            .bind(indexed, file.path, offset).run()
-                    }
-                }
-            } catch {
-                Diag.log("Corral index: mirror key \(old): \(error)")
-            }
-        }
-    }
-
-    /// Once: this Mac's PI rows under their canonical paths (`PiPaths.canonical`), as the walk now
-    /// indexes them; else a symlinked PI folder's conversations would be indexed a second time.
-    private func canonicalizePiKeys(_ db: SQLiteDB) {
-        var done = false
-        try? db.prepare("SELECT 1 FROM meta WHERE k = 'pi_canonical'").rows { _ in done = true }
-        guard !done else { return }
-        var rows: [(String, String)] = []
-        try? db.prepare("SELECT key, session_id FROM sessions WHERE host IS NULL AND key LIKE 'pi:%'").rows {
-            if let k = $0.string(0), let id = $0.string(1) { rows.append((k, id)) }
-        }
-        for (old, id) in rows {
-            let canonical = PiPaths.canonical(id), key = "pi:" + canonical
-            guard key != old else { continue }
-            do {
-                try db.transaction {
-                    var taken = false
-                    try db.cached("SELECT 1 FROM sessions WHERE key = ?").bind(key).rows { _ in taken = true }
-                    if taken {
-                        try Self.deleteDocs(db: db, key: old)
-                        try db.cached("DELETE FROM sources WHERE session_key = ?").bind(old).run()
-                        try db.cached("DELETE FROM sessions WHERE key = ?").bind(old).run()
-                        return
-                    }
-                    try db.cached("UPDATE sessions SET key = ?, session_id = ? WHERE key = ?").bind(key, canonical, old).run()
-                    try db.cached("UPDATE doc_map SET session_key = ? WHERE session_key = ?").bind(key, old).run()
-                    var paths: [String] = []
-                    try db.cached("SELECT path FROM sources WHERE session_key = ?").bind(old).rows { if let p = $0.string(0) { paths.append(p) } }
-                    for path in paths {
-                        try db.cached("UPDATE OR REPLACE sources SET path = ?, session_key = ? WHERE path = ?")
-                            .bind(PiPaths.canonical(path), key, path).run()
-                    }
-                }
-            } catch {
-                Diag.log("Corral index: pi key \(old): \(error)")
-            }
-        }
-        try? db.exec("INSERT OR REPLACE INTO meta(k, v) VALUES ('pi_canonical', '1')")
-    }
-
     /// `PiPaths.canonical` of each path off the main thread, the changed ones on main; ahead of refreshes
     /// queued after it, so their results never meet the old spellings.
     public func canonicalPiPaths(_ paths: [String], completion: @escaping ([String: String]) -> Void) {
@@ -198,8 +96,8 @@ public final class SearchIndex {
         }
     }
 
-    /// Opens (and migrates) the index. Synchronous so callers know whether search works.
-    public func open(mirrorRoot: URL? = nil) throws {
+    /// Opens the index. Synchronous so callers know whether search works.
+    public func open() throws {
         try queue.sync {
             try FileManager.default.createDirectory(
                 atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
@@ -208,7 +106,8 @@ public final class SearchIndex {
             PRAGMA journal_mode=WAL;
             PRAGMA synchronous=NORMAL;
             CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
-            CREATE TABLE IF NOT EXISTS sources(path TEXT PRIMARY KEY, session_key TEXT, offset INTEGER, inode INTEGER);
+            CREATE TABLE IF NOT EXISTS sources(path TEXT PRIMARY KEY, session_key TEXT, offset INTEGER, inode INTEGER,
+                pi_search INTEGER NOT NULL DEFAULT 0);
             CREATE INDEX IF NOT EXISTS sources_session ON sources(session_key);
             CREATE TABLE IF NOT EXISTS sessions(
                 key TEXT PRIMARY KEY, agent TEXT, session_id TEXT, cwd TEXT,
@@ -218,41 +117,7 @@ public final class SearchIndex {
             CREATE INDEX IF NOT EXISTS doc_map_session ON doc_map(session_key, role);
             CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(text, tokenize='unicode61 remove_diacritics 2');
             """)
-            var columns: Set<String> = []
-            try db.prepare("PRAGMA table_info(sessions)").rows { if let c = $0.string(1) { columns.insert(c) } }
-            let hasAgentTitle = columns.contains("title_agent")
-            if !columns.contains("host") { try db.exec("ALTER TABLE sessions ADD COLUMN host TEXT") }
-            if !columns.contains("indexed") { try db.exec("ALTER TABLE sessions ADD COLUMN indexed REAL") }
-            if !hasAgentTitle {
-                try db.transaction {
-                    try db.exec("ALTER TABLE sessions ADD COLUMN title_agent TEXT")
-                    try db.exec("INSERT OR REPLACE INTO meta(k, v) VALUES ('agent_names', 'backfill')")
-                }
-            }
-            var hasPiSearch = false
-            try db.prepare("PRAGMA table_info(sources)").rows { if $0.string(1) == "pi_search" { hasPiSearch = true } }
-            if !hasPiSearch { try db.exec("ALTER TABLE sources ADD COLUMN pi_search INTEGER NOT NULL DEFAULT 0") }
             self.db = db
-        }
-        // Off the caller's thread (a legacy mirror replays whole transcripts); refreshes queue behind it.
-        let mirrors = mirrorRoot ?? URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("hosts")
-        queue.async { [weak self] in
-            guard let self, let db = self.db else { return }
-            self.migrateMirrorKeys(db, mirrorRoot: mirrors)
-            self.canonicalizePiKeys(db)
-        }
-        // Before any refresh (same serial queue), so the first name sync sees every conversation's name.
-        queue.async { [weak self] in
-            guard let db = self?.db else { return }
-            var pending = false
-            try? db.prepare("SELECT 1 FROM meta WHERE k = 'agent_names'").rows { _ in pending = true }
-            guard pending else { return }
-            do {
-                try TranscriptIndexer.backfillAgentNames(db: db)
-                try db.exec("DELETE FROM meta WHERE k = 'agent_names'")
-            } catch {
-                Diag.log("Corral index: agent names: \(error)")
-            }
         }
         try readQueue.sync {
             readDB = try SQLiteDB(path: path)
@@ -281,8 +146,7 @@ public final class SearchIndex {
 
         static func standard(home: URL, value: (String) -> String?) -> Roots {
             let pi = PiPaths.sessions(home: home, value: value)
-            let claudeDir = value("CLAUDE_CONFIG_DIR")
-                .map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".claude")
+            let claudeDir = ClaudePaths.config(home, value: value)
             let xdgData = value("XDG_DATA_HOME")
                 .map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".local/share")
             var roots = Roots(

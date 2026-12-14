@@ -82,7 +82,7 @@ enum TranscriptIndexer {
             }
             if obj["isSidechain"] as? Bool == true || obj["isMeta"] as? Bool == true { continue }
             if state.cwd == nil { state.cwd = obj["cwd"] as? String }
-            let ts = (obj["timestamp"] as? String).flatMap(parseISO) ?? 0
+            let ts = Conversation.timestamp(obj["timestamp"]) ?? 0
             if ts > 0 {
                 state.created = min(state.created ?? ts, ts)
                 state.updated = max(state.updated ?? ts, ts)
@@ -121,14 +121,8 @@ enum TranscriptIndexer {
                 if let t = b["text"] as? String { parts.append(t) }
             }
         }
-        let text = parts.filter { !isClaudeSystemText($0) }.joined(separator: "\n")
+        let text = parts.filter { !Conversation.isSystemText($0) }.joined(separator: "\n")
         return text.isEmpty ? nil : text
-    }
-
-    static func isClaudeSystemText(_ s: String) -> Bool {
-        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.hasPrefix("<system-reminder>") || t.hasPrefix("<local-command-") || t.hasPrefix("<command-")
-            || t.hasPrefix("<task-notification>") || t.hasPrefix("[Request interrupted")
     }
 
     // MARK: PI (~/.pi/agent/sessions/<cwd>/<ts>_<id>.jsonl)
@@ -153,7 +147,7 @@ enum TranscriptIndexer {
         for line in lines {
             guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   let type = obj["type"] as? String else { continue }
-            let ts = timestamp(obj["timestamp"]) ?? 0
+            let ts = Conversation.timestamp(obj["timestamp"]) ?? 0
             if ts > 0 {
                 state.created = min(state.created ?? ts, ts)
                 state.updated = max(state.updated ?? ts, ts)
@@ -269,51 +263,6 @@ enum TranscriptIndexer {
     }
 
 
-    // MARK: Agent names from before `title_agent`
-
-    private static let claudeRenameMarker = Data("\"type\":\"custom-title\"".utf8)
-    private static let piNameMarker = Data("\"type\":\"session_info\"".utf8)
-
-    /// Fills `title_agent` for transcripts indexed before the column existed. Only rename lines are
-    /// parsed; the rest is a byte scan, so this costs far less than indexing them again.
-    static func backfillAgentNames(db: SQLiteDB, chunkSize: Int = 4 << 20) throws {
-        var files: [(path: String, key: String, claude: Bool)] = []
-        try db.prepare("SELECT path, key, agent FROM sources JOIN sessions ON key = session_key WHERE agent IN ('claude','pi')")
-            .rows { if let p = $0.string(0), let k = $0.string(1) { files.append((p, k, $0.string(2) == "claude")) } }
-        for file in files {
-            try autoreleasepool {
-                let claude = file.claude
-                guard let name = lastName(in: URL(fileURLWithPath: file.path), marker: claude ? claudeRenameMarker : piNameMarker,
-                                          field: claude ? "customTitle" : "name", chunkSize: chunkSize) else { return }
-                try db.cached("UPDATE sessions SET title_agent = ? WHERE key = ? AND title_agent IS NULL").bind(name, file.key).run()
-            }
-        }
-    }
-
-    /// The last non-empty `field` of the lines holding `marker`.
-    static func lastName(in file: URL, marker: Data, field: String, chunkSize: Int) -> String? {
-        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
-        defer { try? handle.close() }
-        var name: String?
-        var carry = Data()
-        func scan(_ line: Data) {
-            guard line.range(of: marker) != nil,
-                  let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                  let value = obj[field] as? String, !value.isEmpty else { return }
-            name = value
-        }
-        while let chunk = try? handle.read(upToCount: chunkSize), !chunk.isEmpty {
-            autoreleasepool {
-                carry.append(chunk)
-                guard let nl = carry.lastIndex(of: 0x0A) else { return }
-                carry[carry.startIndex..<nl].split(separator: 0x0A).forEach(scan)
-                carry = Data(carry[(nl + 1)...])
-            }
-        }
-        scan(carry)
-        return name
-    }
-
     // MARK: OpenCode (SQLite at ~/.local/share/opencode/opencode.db)
 
     static func indexOpenCode(db: SQLiteDB, dbURL: URL) throws {
@@ -404,23 +353,6 @@ enum TranscriptIndexer {
 
     // MARK: Helpers
 
-    private static let isoFormatter: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
-    private static let isoFormatterNoFraction = ISO8601DateFormatter()
-
-    static func parseISO(_ s: String) -> Double? {
-        (isoFormatter.date(from: s) ?? isoFormatterNoFraction.date(from: s))?.timeIntervalSince1970
-    }
-
-    static func timestamp(_ v: Any?) -> Double? {
-        if let s = v as? String { return parseISO(s) }
-        if let n = v as? Double { return n > 1e12 ? n / 1000 : n }
-        if let n = v as? Int { return Double(n) > 1e12 ? Double(n) / 1000 : Double(n) }
-        return nil
-    }
 
     static func firstLine(_ s: String) -> String {
         let line = s.split(whereSeparator: \.isNewline).first.map(String.init) ?? s

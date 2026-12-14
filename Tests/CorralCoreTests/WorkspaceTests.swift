@@ -98,10 +98,6 @@ struct WorkspaceTests {
             #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings)).keepClosed == keep)
         }
         #expect(try JSONDecoder().decode(AppSettings.self, from: Data(#"{"keepClosed":"weekly"}"#.utf8)).keepClosed == .all)
-        // The one-of form saved before both limits could apply.
-        for (json, keep) in [(#"{"last":{"_0":250}}"#, KeepClosed.last(250)), (#"{"days":{"_0":30}}"#, .days(30)), (#"{"all":{}}"#, .all)] {
-            #expect(try JSONDecoder().decode(AppSettings.self, from: Data((#"{"keepClosed":"# + json + "}").utf8)).keepClosed == keep)
-        }
         settings.keepClosed = KeepClosed(count: 100, days: 7)
         #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings)).keepClosed == settings.keepClosed)
         #expect(ws.pastKeeping(KeepClosed(count: 10, days: 2), now: now) == [ids[2], ids[3]])
@@ -278,13 +274,10 @@ struct WorkspaceTests {
         #expect(ws.tree == [.folder(mac.id, [.session(local)]), .session(remote.id), .folder(server.id, [])])
         let again = ws.keepDevicesApart()
         #expect(!again)
-        // A folder of this Mac holding only a server's sessions becomes that server's.
-        let old = Folder(name: "Old")
+        var old = Folder(name: "Old")
+        old.host = box
         ws.addFolder(old)
         ws.tree = [.session(local), .folder(old.id, [.session(remote.id)])]
-        let adopted = ws.keepDevicesApart(adopt: true)
-        #expect(adopted)
-        #expect(ws.folders[old.id]?.host == box && ws.children(of: old.id).map(\.id) == [remote.id])
 
         // A closed one reopens in its folder only while that folder is on its device.
         ws.close(remote.id)

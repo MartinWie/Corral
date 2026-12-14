@@ -63,13 +63,12 @@ extension SessionManager {
         let id = UUID()
         // A host session's directory is on the host: its split is a local shell at home.
         let local = workspace.sessions[target]?.host == nil
-        let cwd = (local ? paneCwd[target] ?? live[target]?.status.cwd ?? workspace.sessions[target]?.cwd : nil) ?? NSHomeDirectory()
+        let cwd = (local ? panes[target]?.cwd ?? live[target]?.status.cwd ?? workspace.sessions[target]?.cwd : nil) ?? NSHomeDirectory()
         var vars = ["CORRAL_SOCKET": env.socketPath]
         if let hook = env.hookBinary { vars["CORRAL_HOOK"] = hook }
         let terminal = terminals.makeTerminal(sessionId: id, launch: LaunchSpec(cwd: cwd, env: vars))
         terminal.onFocus = { [weak self] in self?.paneFocused(id) }
-        panes[id] = Pane(id: id, owner: owner, terminal: terminal)
-        paneCwd[id] = cwd
+        panes[id] = Pane(id: id, owner: owner, terminal: terminal, cwd: cwd)
         setLayout(layout.splitting(target, with: id, direction: direction), for: owner)
         focusedTerminalId[focusKey(onCardOf: owner)] = id
         emit(.panes(owner))
@@ -91,9 +90,7 @@ extension SessionManager {
 
     func closePane(_ id: UUID) {
         guard let pane = detachPane(id) else { return }
-        paneCwd[id] = nil
-        pane.terminal.destroy()
-        pane.terminal.view.removeFromSuperview()
+        pane.destroy()
         emit(.panes(pane.owner))
     }
 
@@ -164,7 +161,7 @@ extension SessionManager {
     func promotePane(_ id: UUID, agent: AgentKind) {
         guard agent != .shell, let pane = panes.removeValue(forKey: id) else { return }
         let owner = pane.owner
-        let cwd = paneCwd.removeValue(forKey: id) ?? live[owner]?.status.cwd ?? NSHomeDirectory()
+        let cwd = pane.cwd
         let record = SessionRecord(id: id, cwd: cwd, agent: agent)
         let parent = workspace.parent(of: owner) ?? nil
         let index = workspace.children(of: parent).firstIndex { $0.id == owner }.map { $0 + 1 }
@@ -257,9 +254,7 @@ extension SessionManager {
         }
         for pane in panes.values where pane.owner == session {
             panes[pane.id] = nil
-            paneCwd[pane.id] = nil
-            pane.terminal.destroy()
-            pane.terminal.view.removeFromSuperview()
+            pane.destroy()
         }
         focusedTerminalId[session] = nil
         // The window drops the session's split host (else a reopen would find the stale one).

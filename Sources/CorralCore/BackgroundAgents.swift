@@ -51,9 +51,8 @@ public struct BackgroundAgent: Equatable, Sendable {
 /// Lists background agents. Triggered by FSEvents on ~/.claude/jobs, never polled.
 public enum BackgroundAgents {
     public static var jobsDir: URL {
-        let claudeDir = ShellEnvironment.value("CLAUDE_CONFIG_DIR").map { URL(fileURLWithPath: $0) }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude")
-        return claudeDir.appendingPathComponent("jobs")
+        ClaudePaths.config(Integrations.hostHome(ProcessInfo.processInfo.environment)) { ShellEnvironment.value($0) }
+            .appendingPathComponent("jobs")
     }
 
     public static var defaultFallbacks: [String] { AgentCommands.fallbackDirs(home: FileManager.default.homeDirectoryForCurrentUser.path) }
@@ -130,7 +129,7 @@ public enum BackgroundAgents {
                 name: (a["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id,
                 cwd: a["cwd"] as? String ?? NSHomeDirectory(),
                 state: a["state"] as? String ?? "unknown",
-                updatedAt: TranscriptIndexer.timestamp(a["startedAt"]).map(Date.init(timeIntervalSince1970:)),
+                updatedAt: Conversation.timestamp(a["startedAt"]).map(Date.init(timeIntervalSince1970:)),
                 tempo: a["status"] as? String)
             return refreshState(agent, jobsDir: jobsDir)
         }
@@ -150,7 +149,7 @@ public enum BackgroundAgents {
         if let f = job["inFlight"] as? [String: Any] {
             agent.inFlight = ((f["tasks"] as? Int) ?? 0) + ((f["queued"] as? Int) ?? 0)
         }
-        if let t = TranscriptIndexer.timestamp(job["updatedAt"]) { agent.updatedAt = Date(timeIntervalSince1970: t) }
+        if let t = Conversation.timestamp(job["updatedAt"]) { agent.updatedAt = Date(timeIntervalSince1970: t) }
         return agent
     }
 }

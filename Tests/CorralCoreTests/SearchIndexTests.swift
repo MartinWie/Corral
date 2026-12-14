@@ -219,50 +219,6 @@ struct SearchIndexTests {
         #expect(await agentNames(f.index, many) == ["claude:s1": "HEIC thumbs"])
     }
 
-    /// Indexes from before agent names gain the column, filled from the transcripts they already read.
-    @Test func olderIndexBackfillsAgentNames() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let claude = dir.appendingPathComponent("c.jsonl"), pi = dir.appendingPathComponent("p.jsonl")
-        try Data((claudeLines + [line(["type": "custom-title", "customTitle": "HEIC thumbs", "sessionId": "s1"]),
-                                 line(["type": "agent-name", "agentName": "Later auto name", "sessionId": "s1"])]).joined().utf8)
-            .write(to: claude)
-        try Data([line(["type": "session_info", "name": "Garden beds"])].joined().utf8).write(to: pi)
-        let path = dir.appendingPathComponent("index.sqlite").path
-        try SQLiteDB(path: path).exec("""
-        CREATE TABLE sessions(key TEXT PRIMARY KEY, agent TEXT, session_id TEXT, cwd TEXT,
-            title_custom TEXT, title_ai TEXT, first_prompt TEXT, created REAL, updated REAL);
-        CREATE TABLE sources(path TEXT PRIMARY KEY, session_key TEXT, offset INTEGER, inode INTEGER);
-        INSERT INTO sessions(key, agent, session_id) VALUES ('claude:s1', 'claude', 's1'), ('pi:\(pi.path)', 'pi', '\(pi.path)'),
-            ('claude:s3', 'claude', 's3');
-        INSERT INTO sources(path, session_key, offset, inode) VALUES ('\(claude.path)', 'claude:s1', 1, 1),
-            ('\(pi.path)', 'pi:\(pi.path)', 1, 1), ('/gone.jsonl', 'claude:s3', 1, 1);
-        """)
-        let index = SearchIndex(path: path)
-        try index.open()
-        // Its PI row moved to the canonical path on the way.
-        let piKey = "pi:" + PiPaths.canonical(pi.path)
-        #expect(await agentNames(index, ["claude:s1", piKey, "claude:s3"])
-            == ["claude:s1": "HEIC thumbs", piKey: "Garden beds", "claude:s3": ""])
-        // Done once: the flag is gone, a reopen doesn't scan again.
-        var pending = false
-        try index.queue.sync { try #require(index.db).prepare("SELECT 1 FROM meta WHERE k = 'agent_names'").rows { _ in pending = true } }
-        #expect(!pending)
-    }
-
-    @Test func lastNameReadsAcrossChunks() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("c.jsonl")
-        try Data((claudeLines + [line(["type": "custom-title", "customTitle": "HEIC thumbs", "sessionId": "s1"])]).joined().utf8)
-            .write(to: file)
-        let marker = Data("\"type\":\"custom-title\"".utf8)
-        #expect(TranscriptIndexer.lastName(in: file, marker: marker, field: "customTitle", chunkSize: 7) == "HEIC thumbs")
-        #expect(TranscriptIndexer.lastName(in: dir.appendingPathComponent("none"), marker: marker, field: "customTitle", chunkSize: 7) == nil)
-    }
-
     @Test func indexesOpenCodeDatabase() async throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.dir) }
@@ -426,26 +382,12 @@ struct SearchIndexTests {
         #expect(titles?[local]?.firstPrompt == "Short prompt")
     }
 
-    /// Rows indexed before paths were canonical move to the canonical key once, docs and source with them.
-    @Test func piRowsMoveToCanonicalKeys() async throws {
+    /// Canonical spellings of PI paths: only the changed ones come back.
+    @Test func piPathsComeBackCanonical() async throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.dir) }
         let raw = f.dir.appendingPathComponent("s.jsonl").path, canonical = PiPaths.canonical(raw)
         try #require(raw != canonical, "temp folders sit under /var → /private/var")
-        try f.index.queue.sync {
-            let db = try #require(f.index.db)
-            try db.prepare("INSERT INTO sessions(key, agent, session_id) VALUES (?, 'pi', ?)").bind("pi:" + raw, raw).run()
-            try db.prepare("INSERT INTO sources(path, session_key, offset) VALUES (?, ?, 0)").bind(raw, "pi:" + raw).run()
-            try SearchIndex.insertDoc(db: db, key: "pi:" + raw, role: "user", ts: 1, text: "ibis")
-            try db.exec("DELETE FROM meta WHERE k = 'pi_canonical'")
-        }
-        try f.index.open()
-        #expect(try search(f, "ibis").map(\.key) == ["pi:" + canonical])
-        try f.index.queue.sync {
-            try f.index.db?.prepare("SELECT path, session_key FROM sources").rows {
-                #expect($0.string(0) == canonical && $0.string(1) == "pi:" + canonical)
-            }
-        }
         let changed = await withCheckedContinuation { c in f.index.canonicalPiPaths([raw, canonical]) { c.resume(returning: $0) } }
         #expect(changed == [raw: canonical])
     }

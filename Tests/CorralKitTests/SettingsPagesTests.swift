@@ -13,7 +13,6 @@ struct SettingsPagesTests {
         let s = ShortcutStore(defaults: defaults)
         _ = NSApplication.shared
         let app = AppDelegate(makeTerminals: { FakeFactory() }, shortcutDefaults: defaults)
-        app.trackerAvailable = { false }
         s.register(app.buildMenu())
         return (s, suite)
     }
@@ -157,7 +156,7 @@ struct SettingsPagesTests {
     }
 
     @Test func generalPageRebuildsTheIndexAndOffersTheTrackerOnlyWhenInstalled() throws {
-        let f = Fixture { $0.trackerBinary = nil }
+        let f = Fixture()
         defer { f.cleanup() }
         let w = SettingsWindowController(manager: f.manager)
         #expect(w.pages[.general]?.lists.count == 3 && w.pages[.sessions]?.lists.count == 4)
@@ -169,11 +168,6 @@ struct SettingsPagesTests {
         #expect(w.diagnosticsSwitch.state == .off)
         w.rebuildIndex(nil)
         #expect(w.rebuildButton.title == "Rebuilding…" && !w.rebuildButton.isEnabled)
-        let g = Fixture { $0.trackerBinary = "/usr/bin/true" }
-        defer { g.cleanup() }
-        let t = SettingsWindowController(manager: g.manager)
-        #expect(t.pages[.sessions]?.lists.count == 5)
-        #expect(t.importButton.action == #selector(AppDelegate.importFromTracker(_:)) && t.importButton.target == nil)
     }
 
     @Test func terminalPageOpensOrCreatesConfigFiles() throws {

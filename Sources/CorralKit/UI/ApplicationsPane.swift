@@ -114,11 +114,10 @@ final class ApplicationsPane: NSObject {
 
     @objc func removeClicked(_ sender: NSButton) {
         guard let app = app(tag: sender.tag) else { return }
-        let a = NSAlert("Remove \(app.name)?", "Its menu item and shortcut go too. Sessions it started stay.", buttons: ["Remove", "Cancel"])
-        Presenter.alert(a, page.window) { [weak self] r in
-            guard r == .alertFirstButtonReturn, let self else { return }
-            self.manager.removeApplication(app.id)
-            self.refresh()
+        Presenter.confirm("Remove \(app.name)?", "Its menu item and shortcut go too. Sessions it started stay.",
+                          button: "Remove", on: page.window) { [weak self] in
+            self?.manager.removeApplication(app.id)
+            self?.refresh()
         }
     }
 
@@ -151,7 +150,7 @@ final class ApplicationsPane: NSObject {
     }
 }
 
-/// The Add/Edit form: name, command (not for agents: they start as themselves) and icon.
+/// The Add/Edit form: name, command and directory (not for agents: they start as their shortcut does) and icon.
 final class AppForm: NSObject, NSTextFieldDelegate {
     let name = NSTextField()
     let command = NSTextField()
@@ -207,13 +206,14 @@ final class AppForm: NSObject, NSTextFieldDelegate {
         restarts.toolTip = "When its session's process is gone after a restart, it starts again where it was."
         let iconRow = NSStackView(views: [iconMenu, preview])
         iconRow.spacing = 8
+        let plain = app.agent == nil
         let grid = NSGridView(views: [
             [NSTextField(labelWithString: "Name:"), name],
             [NSTextField(labelWithString: "Command:"), command],
-            [NSTextField(labelWithString: "Default path:"), directory],
+        ] + (plain ? [[NSTextField(labelWithString: "Default path:"), directory]] : []) + [
             [NSTextField(labelWithString: "Icon:"), iconRow],
             [NSTextField(labelWithString: ""), iconText],
-        ] + (app.agent == nil ? [[NSTextField(labelWithString: ""), restarts]] : []))
+        ] + (plain ? [[NSTextField(labelWithString: ""), restarts]] : []))
         grid.column(at: 0).xPlacement = .trailing
         grid.rowAlignment = .firstBaseline
         grid.rowSpacing = 8
@@ -234,7 +234,7 @@ final class AppForm: NSObject, NSTextFieldDelegate {
         if a.agent == nil { a.command = command.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
         a.icon = icon
         let path = directory.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        a.directory = path.isEmpty ? nil : path
+        a.directory = path.isEmpty || a.agent != nil ? nil : path
         guard !a.name.isEmpty, !a.command.isEmpty, !a.command.contains("\n") else { return nil }
         return a
     }

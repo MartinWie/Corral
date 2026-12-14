@@ -451,7 +451,9 @@ extension SessionManager {
             if shellCommand != nil || (application != nil && application?.agent == nil) {
                 agent = .shell
             } else if let appAgent = application?.agent {
+                // An agent's application starts that agent, as its shortcut does.
                 agent = appAgent
+                application = nil
             } else {
                 guard let a = (request["agent"] as? String).flatMap(AgentKind.init(rawValue:)) ?? (request["agent"] == nil ? callerAgent ?? .claude : nil),
                       a != .shell else {
@@ -959,7 +961,7 @@ extension SessionManager {
         case .connecting: h["state"] = "connecting"
         case .connected(let info):
             h["state"] = "connected"
-            if let os = ["darwin": "macOS", "linux": "Linux"][info.os] { h["os"] = os }
+            if let os = info.osName { h["os"] = os }
             if let build = info.build { h["build"] = build }
             if info.logoutEnds { h["detail"] = "sessions end when you log out there" }
             if hosts.awaitsRestart(host.id) { h["awaitsRestart"] = true } else if hosts.behind(host.id) { h["behind"] = true }

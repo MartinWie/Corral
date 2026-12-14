@@ -69,7 +69,7 @@ struct SessionStatus: Identifiable, Equatable {
 final class Remote: Identifiable {
     enum State: Equatable { case idle, connecting, ready, failed(String) }
 
-    /// While ready, a ping (hello on older servers) this often: a dead network otherwise shows nothing.
+    /// While ready, a ping this often: a dead network otherwise shows nothing.
     static let pingInterval: Duration = .seconds(30)
 
     /// Updated in place by the Mac's list (addresses, name): the next connect uses it, open screens keep
@@ -157,7 +157,7 @@ final class Remote: Identifiable {
 
     /// Only from the Mac this phone paired with: servers added or removed there since the code was scanned.
     private func fetchMachines(_ client: WireClient) {
-        guard machine.info.isMac, features.contains("machines") else { return }
+        guard machine.info.isMac else { return }
         Task { [weak self] in
             guard let r = try? await client.request("machines", closesLink: false), let self, self.client === client,
                   let info = (r["code"] as? String).flatMap(PairingInfo.init(qr:)), info.phone == self.machine.pairing,
@@ -296,12 +296,14 @@ final class Remote: Identifiable {
     }
 
     /// Asks Corral on the Mac, through this machine's server (`app`): search, new, close, open, places.
-    var reachesApp: Bool { state == .ready && features.contains("app") }
+    var reachesApp: Bool { state == .ready }
 
     func app(_ request: [String: Any], timeout: Duration = WireClient.timeout) async throws -> Message {
         guard reachesApp else { throw WireClient.Closed() }
         return try await self.request("app", ["request": request], timeout: timeout)
     }
+
+    private static let unreadable = WireClient.ServerError(message: "The server sent something unreadable.")
 
     /// A request that may take its time: a late one fails alone, the link stays.
     func request(_ type: String, _ fields: [String: Any], timeout: Duration = WireClient.timeout) async throws -> Message {
@@ -311,8 +313,7 @@ final class Remote: Identifiable {
 
     /// Images and videos made in the session's folder (full connections only).
     func media(_ session: UUID) async throws -> MediaListing {
-        guard let client, state == .ready else { throw WireClient.Closed() }
-        let r = try await client.request("media", ["session": session.uuidString], closesLink: false)
+        let r = try await request("media", ["session": session.uuidString])
         return MediaListing(files: (r["files"] as? [[String: Any]] ?? []).compactMap(MediaFile.init),
                             truncated: r["truncated"] as? Bool ?? false, incomplete: r["incomplete"] as? Bool ?? false,
                             note: r["note"] as? String)
@@ -322,20 +323,17 @@ final class Remote: Identifiable {
     var makesThumbnails: Bool { features.contains("media-thumb") }
 
     func mediaThumbnail(_ session: UUID, path: String, pixels: Int) async throws -> String {
-        guard let client, state == .ready else { throw WireClient.Closed() }
-        let r = try await client.request("media-thumb", ["session": session.uuidString, "path": path, "pixels": pixels], closesLink: false)
-        guard let data = r["data"] as? String else { throw WireClient.ServerError(message: "The server sent something unreadable.") }
+        let r = try await request("media-thumb", ["session": session.uuidString, "path": path, "pixels": pixels])
+        guard let data = r["data"] as? String else { throw Self.unreadable }
         return data
     }
 
     /// Part of one from `offset` (the server's `media-read`), still base64: decoded off the main actor.
     func mediaPart(_ session: UUID, path: String, offset: Int64) async throws -> (data: String, size: Int64, modified: Double) {
-        guard let client, state == .ready else { throw WireClient.Closed() }
         // A part on a slow link takes longer than a ping.
-        let r = try await client.request("media-read", ["session": session.uuidString, "path": path, "offset": offset],
-                                         timeout: .seconds(60), closesLink: false)
+        let r = try await request("media-read", ["session": session.uuidString, "path": path, "offset": offset], timeout: .seconds(60))
         guard let data = r["data"] as? String, let size = (r["size"] as? NSNumber)?.int64Value, let modified = r["modified"] as? Double else {
-            throw WireClient.ServerError(message: "The server sent something unreadable.")
+            throw Self.unreadable
         }
         return (data, size, modified)
     }
@@ -354,7 +352,7 @@ final class Remote: Identifiable {
                 guard !Task.isCancelled, let client, self?.client === client else { return }
                 // A missing answer closes the link (request timeout), which ends up in dropped().
                 // Longer than other requests: a media part already being written goes first.
-                _ = try? await client.request(self?.features.contains("ping") == true ? "ping" : "hello", timeout: .seconds(30))
+                _ = try? await client.request("ping", timeout: .seconds(30))
             }
         }
     }

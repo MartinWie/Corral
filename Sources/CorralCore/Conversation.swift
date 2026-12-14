@@ -116,10 +116,7 @@ public enum Conversation {
             guard (st.st_mode & S_IFMT) == S_IFREG, st.st_nlink == 1 else { return nil }
             let size = Int64(st.st_size)
             let start = max(0, size - Int64(window))
-            var data = Data(count: Int(size - start))
-            let n = data.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, off_t(start)) }
-            guard n >= 0 else { return nil }
-            data.count = n
+            guard var data = Beneath.read(fd, count: Int(size - start), at: start) else { return nil }
             // A cut first line isn't JSON; drop it so it can't parse as something else.
             if start > 0, let nl = data.firstIndex(of: 0x0A) { data = data.subdata(in: (nl + 1)..<data.endIndex) }
             return (data, size)
@@ -255,6 +252,7 @@ public enum Conversation {
         return title.map { label + " " + $0 } ?? label
     }
 
+    /// Text Claude adds to the user's turns (reminders, local commands, interrupts): not what they typed.
     static func isSystemText(_ s: String) -> Bool {
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.hasPrefix("<system-reminder>") || t.hasPrefix("<local-command-") || t.hasPrefix("<command-")
@@ -269,7 +267,8 @@ public enum Conversation {
 
     private static let isoWhole = ISO8601DateFormatter()
 
-    private static func timestamp(_ v: Any?) -> Double? {
+    /// Seconds since 1970 from an ISO 8601 string or a number (milliseconds past 1e11).
+    static func timestamp(_ v: Any?) -> Double? {
         if let n = v as? Double { return n > 1e11 ? n / 1000 : n }
         guard let s = v as? String else { return nil }
         return (iso.date(from: s) ?? isoWhole.date(from: s))?.timeIntervalSince1970

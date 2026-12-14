@@ -148,28 +148,6 @@ struct CorePerformanceTests {
         budget("search p95 ms (2000 sessions × 40 docs, several words)", p95(multi), below: 260)
     }
 
-    @Test func canonicalKeyMigration() throws {
-        let s = try setup()
-        defer { try? FileManager.default.removeItem(at: s.dir) }
-        try s.index.queue.sync {
-            let db = try #require(s.index.db)
-            try db.exec("BEGIN")
-            for i in 0..<2000 {
-                let raw = s.dir.appendingPathComponent("pi/s\(i).jsonl").path
-                try db.prepare("INSERT INTO sessions(key, agent, session_id) VALUES (?, 'pi', ?)").bind("pi:" + raw, raw).run()
-                try db.prepare("INSERT INTO sources(path, session_key, offset) VALUES (?, ?, 0)").bind(raw, "pi:" + raw).run()
-                for j in 0..<5 { try SearchIndex.insertDoc(db: db, key: "pi:" + raw, role: "user", ts: Double(j), text: "message \(j) of \(i)") }
-            }
-            try db.exec("COMMIT")
-            try db.exec("DELETE FROM meta WHERE k = 'pi_canonical'")
-        }
-        let t = try ms {
-            try s.index.open()
-            s.index.queue.sync {}
-        }
-        budget("canonical PI key migration ms (2000 sessions, 10k docs, once)", t, below: 1600)
-    }
-
     @Test func transcriptListingRepeats() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

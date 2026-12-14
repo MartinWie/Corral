@@ -25,12 +25,6 @@ public enum AgentKind: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    /// A fresh session under an id Corral picks, so it can be resumed without the status hooks
-    /// (Claude Code only: the others choose their own ids).
-    public func startCommand(sessionId: String, model: String? = nil) -> String? {
-        self == .claude ? startInput(sessionId: sessionId, model: model) : nil
-    }
-
     /// The command line that starts the agent: on `model`, with `extra` arguments and a first prompt.
     public func startInput(sessionId: String? = nil, model: String? = nil, prompt: String? = nil,
                            extra: [String] = []) -> String? {
@@ -262,12 +256,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     }
 
     /// Agent command for a new terminal when this session is reopened or restored.
-    public var restoreInput: String? {
-        guard agentRunning else { return nil }
-        if let job = bgJobId { return Self.attachOrResume(job: job, sessionId: agentSessionId) }
-        guard let sid = agentSessionId else { return nil }
-        return agent.resumeCommand(sessionId: sid, model: model, extra: extra ?? [])
-    }
+    public var restoreInput: String? { agentRunning ? reopenInput : nil }
 
     /// Working directory for a new terminal that runs `input`.
     public func launchDirectory(resuming: Bool) -> String {

@@ -145,8 +145,7 @@ final class SkillsPane: NSObject {
         deviceList = next
         devicesTabs.items = next.map { d in
             guard case .host(let id) = d else { return PillTabs.Item(title: skills.name(d)) }
-            let up: Bool
-            if case .connected = manager.hosts.state(id) { up = true } else { up = false }
+            let up = manager.hosts.state(id).isConnected
             return PillTabs.Item(title: skills.name(d), dot: up ? Theme.tokens.status.done.text : Theme.ramp(.card).tertiary)
         }
         devicesTabs.isHidden = next.count < 2
@@ -502,11 +501,9 @@ final class SkillsPane: NSObject {
     func uninstall(_ name: String) {
         guard let e = entries.first(where: { $0.name == name }) else { return }
         let d = device
-        let alert = NSAlert("Uninstall \(name) from \(skills.name(d))?",
-                            "It's deleted from every agent there, also where it's turned off.", buttons: ["Uninstall", "Cancel"])
-        alert.buttons.first?.hasDestructiveAction = true
-        Presenter.alert(alert, page.window) { [weak self] r in
-            guard r == .alertFirstButtonReturn, let self else { return }
+        Presenter.confirm("Uninstall \(name) from \(skills.name(d))?", "It's deleted from every agent there, also where it's turned off.",
+                          button: "Uninstall", destructive: true, on: page.window) { [weak self] in
+            guard let self else { return }
             for agent in e.byAgent.keys { self.skills.remove(d, agent: agent, name: name) { [weak self] in self?.report($0) } }
         }
     }
@@ -671,11 +668,8 @@ final class SkillsPane: NSObject {
     @objc func removeSource(_ sender: NSButton) {
         guard let id = sourceButtons[ObjectIdentifier(sender)], let s = skills.source(id) else { return }
         let title = SkillSourceFetch.parse(s.url).map(SkillSourceFetch.title) ?? s.url
-        let alert = NSAlert("Remove \(title)?", "Skills installed from it stay where they are; they no longer update.",
-                            buttons: ["Remove", "Cancel"])
-        Presenter.alert(alert, page.window) { [weak self] r in
-            if r == .alertFirstButtonReturn { self?.skills.removeSource(id) }
-        }
+        Presenter.confirm("Remove \(title)?", "Skills installed from it stay where they are; they no longer update.",
+                          button: "Remove", on: page.window) { [weak self] in self?.skills.removeSource(id) }
     }
 
     /// Asks for the URL, then reads the source.

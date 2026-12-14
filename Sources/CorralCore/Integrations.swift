@@ -60,8 +60,7 @@ public enum Integrations {
         }
 
         static func standard(home: URL, value: (String) -> String?) -> Paths {
-            let claudeDir = value("CLAUDE_CONFIG_DIR").map { URL(fileURLWithPath: $0) }
-                ?? home.appendingPathComponent(".claude")
+            let claudeDir = ClaudePaths.config(home, value: value)
             let ocConfig = home.appendingPathComponent(".config/opencode")
             // OpenCode loads "plugin" or "plugins"; this machine uses "Plugins" (case-insensitive FS).
             let existing = ["Plugins", "plugins", "plugin"].map { ocConfig.appendingPathComponent($0) }
@@ -127,9 +126,7 @@ public enum Integrations {
     /// A host's Claude settings (`corral-server hooks`): CLAUDE_CONFIG_DIR or ~/.claude, nil while Claude
     /// hasn't run there (no folder).
     public static func hostClaudeSettings(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
-        let home = hostHome(environment)
-        let dir = environment["CLAUDE_CONFIG_DIR"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
-            ?? home.appendingPathComponent(".claude")
+        let dir = ClaudePaths.config(hostHome(environment)) { environment[$0] }
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { return nil }
         return dir.appendingPathComponent("settings.json")
@@ -581,4 +578,12 @@ public enum Integrations {
       })
     }
     """#
+}
+
+/// Claude's config folder: CLAUDE_CONFIG_DIR when absolute (a relative one is ignored), else ~/.claude.
+public enum ClaudePaths {
+    public static func config(_ home: URL, value: (String) -> String?) -> URL {
+        guard let path = value("CLAUDE_CONFIG_DIR"), path.hasPrefix("/") else { return home.appendingPathComponent(".claude") }
+        return URL(fileURLWithPath: path)
+    }
 }

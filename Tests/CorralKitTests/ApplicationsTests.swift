@@ -24,11 +24,6 @@ struct ApplicationsTests {
         #expect(m.application("vim") == nil)
         m.restoreDefaultApplications()
         #expect(m.applications.map(\.id) == TerminalApp.defaults.map(\.id) + [htop.id])
-        // An app saved with a default's tag (older builds) gets its own when the defaults come back.
-        m.removeApplication("grok")
-        m.saveApplication(TerminalApp(id: "mine", name: "Mine", command: "mine", icon: "text:M", tag: 6))
-        m.restoreDefaultApplications()
-        #expect(Set(m.applications.map(\.tag)).count == m.applications.count)
     }
 
     @Test func launchingStartsTheAgentOrTheCommand() throws {
@@ -37,7 +32,7 @@ struct ApplicationsTests {
         let m: SessionManager = f.manager
         let claude = m.launch(try #require(m.application("claude")))
         let record = try #require(m.workspace.sessions[claude])
-        #expect(record.agent == .claude && record.app == "claude")
+        #expect(record.agent == .claude && record.app == nil)
         #expect(f.terminal(claude)?.launch.command?.contains("claude") == true)
         #expect(m.appIcon(for: record) == "builtin:claude")
 

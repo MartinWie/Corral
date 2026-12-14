@@ -296,7 +296,6 @@ struct SettingsTests {
             let defaults = UserDefaults(suiteName: suite)!
             defer { removeSuite(suite) }
             let app = AppDelegate(makeTerminals: { FakeFactory() }, shortcutDefaults: defaults)
-            app.trackerAvailable = { false }
             app.shortcuts.register(app.buildMenu())
             app.shortcuts.set(KeyCombo(key: "c", mods: [.command, .control]),
                               for: NSStringFromSelector(#selector(MainWindowController.newShell(_:))))

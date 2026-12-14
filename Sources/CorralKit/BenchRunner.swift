@@ -224,7 +224,7 @@ final class BenchRunner {
             _ = ServerClient.request(["t": "quit"], path: socket)
             done()
         }
-        func connected() -> Bool { if case .connected = manager.hosts.state(host.id) { true } else { false } }
+        func connected() -> Bool { manager.hosts.state(host.id).isConnected }
         func whenConnected(_ deadline: Date, _ then: @escaping () -> Void) {
             if connected() || Date() > deadline { return then() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { whenConnected(deadline, then) }
@@ -362,8 +362,8 @@ final class BenchRunner {
 
     /// Losing open sessions is the worst failure there is. With several in the server: Settings › Restart
     /// (they resume in a new server) and turning the setting off with End and Continue (they continue in
-    /// the app) keep every one open, in its place. 0.2.11 drafts lost some on End: a pane's queued
-    /// child-exited message reached the replacement surface at the same address and closed it.
+    /// the app) keep every one open, in its place (a pane's queued child-exited message once reached the
+    /// replacement surface at the same address and closed it).
     private func serverSessionsSurvive(_ first: UUID, done: @escaping ([UUID]) -> Void) {
         var ids = [first]
         let order = { [unowned self] in self.manager.workspace.openSessionsInOrder.filter(ids.contains) }

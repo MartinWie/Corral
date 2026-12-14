@@ -21,12 +21,17 @@ struct ShortcutCustomizeTests {
             let n = name ?? self.name
             defaults = UserDefaults(suiteName: n)!
             app = AppDelegate(makeTerminals: { FakeFactory() }, shortcutDefaults: defaults)
-            // Import from claude-sessions: the one menu command without a built-in shortcut.
-            app.trackerAvailable = { true }
             menu = app.buildMenu()
+            // An application's item (Start Vim): a command without a built-in shortcut.
+            let start = NSMenuItem(title: "Start Vim", action: ShortcutStore.appAction, keyEquivalent: "")
+            start.tag = 99
+            menu.items[1].submenu?.addItem(start)
+            app.shortcuts.refreshApps()
         }
 
         var store: ShortcutStore { app.shortcuts }
+        /// A menu command without a built-in shortcut (an application's).
+        var keyless: String { store.actions.first { $0.id.hasPrefix(ShortcutStore.appPrefix) }!.id }
 
         func item(_ action: Selector, tag: Int? = nil) -> NSMenuItem? {
             func find(_ m: NSMenu) -> NSMenuItem? {
@@ -122,7 +127,7 @@ struct ShortcutCustomizeTests {
         defer { s.cleanup() }
         let titles = s.store.actions.map(\.title)
         for t in ["Search All Sessions", "Clear Screen", "Split Right", "Settings", "Open Ghostty Config",
-                  "Keyboard Shortcuts", "Show Main Window", "Session by Number", "Import from claude-sessions"] {
+                  "Keyboard Shortcuts", "Show Main Window", "Session by Number"] {
             #expect(titles.contains(t), "\(t)")
         }
         for t in ["Copy", "Paste", "Quit Corral", "Minimize", "Zoom", "About Corral", "Session 2", "Last Session"] {
@@ -134,7 +139,6 @@ struct ShortcutCustomizeTests {
         let numbered = try #require(s.store.action(ShortcutStore.numberedId))
         #expect(numbered.isNumbered && numbered.section == "Go")
         #expect(s.store.combo(for: Self.search) == KeyCombo(key: "k", mods: .command))
-        #expect(s.store.combo(for: NSStringFromSelector(#selector(AppDelegate.importFromTracker(_:)))) == nil)
         #expect(!s.store.hasOverrides && s.store.ghosttyUnbinds.isEmpty)
         #expect(s.store.set(KeyCombo(key: "g", mods: .command), for: "nope") == .rejected("Unknown command"))
     }
@@ -197,7 +201,7 @@ struct ShortcutCustomizeTests {
         #expect(s.store.reset(Self.search) == .accepted(displaced: []))  // nothing to reset
 
         // A command without a built-in shortcut that is displaced just has none again.
-        let reindex = NSStringFromSelector(#selector(AppDelegate.importFromTracker(_:)))
+        let reindex = s.keyless
         s.store.set(KeyCombo(key: "j", mods: .command), for: reindex)
         #expect(s.store.set(KeyCombo(key: "j", mods: .command), for: Self.search) == .accepted(displaced: [reindex]))
         #expect(!s.store.isCustomized(reindex))
@@ -491,7 +495,8 @@ struct ShortcutCustomizeTests {
         let c = ShortcutSettingsView(store: s.store)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: true)
         window.contentView?.addSubview(c)
-        #expect(c.rows.map(\.id) == s.store.actions.map(\.id))
+        // Every command, in its menu's group (applications' items join the Session group).
+        #expect(c.rows.map(\.id) == c.sections().flatMap { $0.1.map(\.id) } && Set(c.rows.map(\.id)) == Set(s.store.actions.map(\.id)))
         #expect(c.sections().map(\.0) == ["Corral", "Session", "Edit", "Go", "View", "Window", "Help"])
         #expect(c.groups.count == 7 && c.sectionLabels.count == 7)
         #expect(!c.restoreButton.isEnabled)
@@ -580,25 +585,14 @@ struct ShortcutCustomizeTests {
         #expect(stored == [newShell: "1048576|k", Self.search: ""])
     }
 
-    @Test func hiddenMenuCommandsKeepTheirShortcutsAndDroppedOnesGiveKeysBack() {
+    @Test func droppedCommandsGiveKeysBack() {
         let s = Setup()
         defer { s.cleanup() }
-        let importId = NSStringFromSelector(#selector(AppDelegate.importFromTracker(_:)))
-        s.store.set(KeyCombo(key: "j", mods: [.command, .option]), for: importId)
-        // Next launch without the tracker: the item is hidden, its shortcut stays, the page doesn't list it.
-        let suite = s.name
-        let defaults = UserDefaults(suiteName: suite)!
-        let app = AppDelegate(makeTerminals: { FakeFactory() }, shortcutDefaults: defaults)
-        app.trackerAvailable = { false }
-        _ = app.buildMenu()
-        #expect(app.shortcuts.combo(for: importId) == KeyCombo(key: "j", mods: [.command, .option]))
-        #expect(app.shortcuts.action(importId)?.hidden == true)
-        #expect(!ShortcutSettingsView(store: app.shortcuts).rows.contains { $0.id == importId })
+        let defaults = UserDefaults(suiteName: s.name)!
         // A command an older version had (now gone) took ⇧⌘K from Clear Screen: Clear Screen gets it back.
         defaults.set(["gone:": "\(KeyCombo(key: "k", mods: [.command, .shift]).modsRaw)|k", Self.clear: ""],
                      forKey: ShortcutStore.defaultsKey)
         let next = AppDelegate(makeTerminals: { FakeFactory() }, shortcutDefaults: defaults)
-        next.trackerAvailable = { true }
         _ = next.buildMenu()
         #expect(!next.shortcuts.isCustomized(Self.clear))
         #expect(next.shortcuts.combo(for: Self.clear) == KeyCombo(key: "k", mods: [.command, .shift]))

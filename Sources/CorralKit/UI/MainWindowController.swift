@@ -321,8 +321,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     // MARK: SessionUI
 
     func confirm(title: String, message: String, button: String, completion: @escaping (Bool) -> Void) {
-        let alert = NSAlert(title, message, buttons: [button, "Cancel"])
-        Presenter.alert(alert, window) { completion($0 == .alertFirstButtonReturn) }
+        Presenter.alert(NSAlert(title, message, buttons: [button, "Cancel"]), window) { completion($0 == .alertFirstButtonReturn) }
     }
 
     func choose(title: String, message: String, buttons: [String], completion: @escaping (Int?) -> Void) {
@@ -413,15 +412,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     func run(_ o: LaunchPickerController.Option) {
         switch o.kind {
         case .agent(let agent, let host):
-            if host == nil, manager.asksForDirectory(agent, folder: targetFolder) {
-                // The picker just ordered out: ask once that settled.
-                let folder = targetFolder
-                return RunLoop.main.perform { [weak self] in MainActor.assumeIsolated { self?.askDirectory(agent, folder: folder) } }
-            }
-            manager.newSession(agent: agent, folder: targetFolder, host: .some(host))
+            begin(agent, folder: targetFolder, host: .some(host), afterPicker: true)
         case .folder, .create, .browse: break
         case .app(let id):
-            if let app = manager.application(id) { _ = manager.launch(app, folder: targetFolder) }
+            if let app = manager.application(id) { start(app) }
         case .session(let id):
             // Closed while the runner was up.
             guard manager.workspace.sessions[id]?.closedAt == nil, manager.workspace.sessions[id] != nil else { return NSSound.beep() }
@@ -445,47 +439,50 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     func startNew(_ agent: AgentKind) {
         let d = manager.workspace.defaults(for: agent), servers = manager.workspace.settings.hosts
         if d.askWhere == true, !servers.isEmpty { return showLaunchPicker(agent: agent) }
-        if let h = d.host, servers.contains(where: { $0.id == h }) {
-            manager.newSession(agent: agent, folder: targetFolder, host: .some(h))
-        } else if manager.installedAgents.contains(agent) || targetFolder?.flatMap({ manager.workspace.folders[$0]?.host }) != nil {
-            // This Mac, unless the folder it lands in belongs to a server.
-            if manager.asksForDirectory(agent, folder: targetFolder) { return askDirectory(agent, folder: targetFolder) }
-            manager.newSession(agent: agent, folder: targetFolder)
-        } else if !servers.isEmpty {
-            showLaunchPicker(agent: agent)
-        } else {
-            NSSound.beep()
+        if let h = d.host, servers.contains(where: { $0.id == h }) { return begin(agent, folder: targetFolder, host: .some(h)) }
+        // This Mac, unless where it lands belongs to a server.
+        if manager.installedAgents.contains(agent) || manager.startPlace(agent, folder: targetFolder, cwd: nil, host: nil).host != nil {
+            return begin(agent, folder: targetFolder)
         }
+        servers.isEmpty ? NSSound.beep() : showLaunchPicker(agent: agent)
     }
 
-    /// No default or folder directory says where a new session starts: the launch picker asks (recent
-    /// folders, a typed path, Finder's panel), optionally keeping the answer as the agent's default.
-    func askDirectory(_ agent: AgentKind, folder: UUID??, application: String? = nil) {
-        launchPicker.askFolder(over: window, .init(agent: agent, folder: folder, application: application),
-                               recent: manager.recentDirectories())
+    /// Every new session the window starts: when nothing says where on this Mac, the launch picker asks
+    /// first (recent folders, a typed path, Finder's panel), optionally keeping the answer as the agent's
+    /// default. `afterPicker`: the picker just ordered out, so it asks once that settled.
+    func begin(_ agent: AgentKind, folder: UUID??, host: UUID?? = nil, afterPicker: Bool = false) {
+        guard manager.asksForDirectory(agent, folder: folder, host: host) else {
+            manager.newSession(agent: agent, folder: folder, host: host)
+            return
+        }
+        let ask = { [weak self] in
+            guard let self else { return }
+            self.launchPicker.askFolder(over: self.window, .init(agent: agent, folder: folder), recent: self.manager.recentDirectories())
+        }
+        if afterPicker { RunLoop.main.perform { MainActor.assumeIsolated(ask) } } else { ask() }
     }
 
+    /// The folder question's answer: a path on this Mac.
     func start(_ ask: LaunchPickerController.FolderAsk, in path: String, keep: Bool) {
         if keep {
             var d = manager.workspace.defaults(for: ask.agent)
             d.directory = path
             manager.setAgentDefaults(d, for: ask.agent)
         }
-        manager.newSession(agent: ask.agent, cwd: path, folder: ask.folder, application: ask.application)
+        manager.newSession(agent: ask.agent, cwd: path, folder: ask.folder, host: .some(nil))
     }
 
-    /// A new agent session in a sidebar folder's menu: asks when nothing says where.
-    func sidebarNewSession(_ agent: AgentKind, folder: UUID) {
-        if manager.asksForDirectory(agent, folder: .some(folder)) { return askDirectory(agent, folder: .some(folder)) }
-        manager.newSession(agent: agent, folder: .some(folder))
-    }
+    /// A new agent session in a sidebar folder's menu.
+    func sidebarNewSession(_ agent: AgentKind, folder: UUID) { begin(agent, folder: .some(folder)) }
 
-    /// An application's menu item (its tag names it).
+    /// An application's menu item (its tag names it): an agent's starts it as its shortcut does.
     @objc func launchApp(_ sender: Any?) {
         guard let tag = (sender as? NSMenuItem)?.tag, let app = manager.applications.first(where: { $0.tag == tag }) else { return }
-        if let agent = app.agent, app.directory == nil, manager.asksForDirectory(agent, folder: targetFolder) {
-            return askDirectory(agent, folder: targetFolder, application: app.id)
-        }
+        start(app)
+    }
+
+    private func start(_ app: TerminalApp) {
+        if let agent = app.agent { return startNew(agent) }
         manager.launch(app, folder: targetFolder)
     }
 
@@ -533,7 +530,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
                                   accessory: agentPicker, window: window) { [weak self] url in
             guard let url, let self else { return }
             let agent = agents[max(0, agentPicker.indexOfSelectedItem)]
-            self.manager.newSession(agent: agent, cwd: url.path, folder: self.targetFolder)
+            self.manager.newSession(agent: agent, cwd: url.path, folder: self.targetFolder, host: .some(nil))
         }
     }
 

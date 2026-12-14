@@ -110,11 +110,8 @@ final class SkillManager {
             }
         case .host(let id):
             guard let manager else { return }
-            guard case .connected(let info) = manager.hosts.state(id) else {
+            guard manager.hosts.state(id).isConnected else {
                 return set(d, .failed("\(name(d)) isn't connected."))
-            }
-            guard info.features.contains("skills") else {
-                return set(d, .failed("\(name(d)) runs an older Corral server. Update it in Settings › Servers."))
             }
             if states[d] == nil { states[d] = .loading }
             manager.hosts.request(id, ["t": "skills"], timeout: 20) { [weak self] reply in

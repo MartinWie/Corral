@@ -751,9 +751,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
                      icon: manager.appIcon(for: record, agent: agent), cwd: s.cwd ?? record.cwd,
                      launching: manager.launchKind(id) ?? (manager.isPendingRestore(id) ? .resuming : nil),
                      host: record.host.flatMap { h in manager.workspace.settings.hosts.first { $0.id == h } }.map { h in
-                         let online: Bool
-                         if case .connected = manager.hosts.state(h.id) { online = true } else { online = false }
-                         return (h.name, online)
+                         (h.name, manager.hosts.state(h.id).isConnected)
                      })
     }
 
@@ -1603,12 +1601,9 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     @objc func forgetServerClicked(_ sender: NSMenuItem) {
         guard let host = sender.representedObject as? UUID else { return }
         let count = manager.workspace.sessions.values.filter { $0.host == host && manager.live[$0.id] == nil }.count
-        let a = NSAlert("Remove \(manager.serverName(host))'s sessions from this Mac?",
-                        "\(count) \(count == 1 ? "session" : "sessions"), their search entries and the copied conversations are deleted here. "
-                            + "Nothing changes on the server.",
-                        buttons: ["Remove", "Cancel"])
-        Presenter.alert(a, view.window) { [weak self] r in
-            guard r == .alertFirstButtonReturn else { return }
+        Presenter.confirm("Remove \(manager.serverName(host))'s sessions from this Mac?",
+                          "\(count) \(count == 1 ? "session" : "sessions"), their search entries and the copied conversations are deleted here. "
+                              + "Nothing changes on the server.", button: "Remove", on: view.window) { [weak self] in
             self?.manager.forgetHost(host)
         }
     }
@@ -1789,10 +1784,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     @objc func forgetAllClosed() {
-        let alert = NSAlert("Remove all closed sessions from the list?", "Agent transcripts stay on disk and in search.", buttons: ["Remove", "Cancel"])
-        Presenter.alert(alert, view.window) { [weak self] r in
-            if r == .alertFirstButtonReturn { self?.manager.forgetAllClosed() }
-        }
+        Presenter.confirm("Remove all closed sessions from the list?", "Agent transcripts stay on disk and in search.",
+                          button: "Remove", on: view.window) { [weak self] in self?.manager.forgetAllClosed() }
     }
 
     @objc func attachClicked(_ sender: NSMenuItem) {
@@ -1805,12 +1798,9 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     @objc func endJobClicked(_ sender: NSMenuItem) {
         guard let job = sender.representedObject as? String else { return }
         let name = manager.background.first { $0.id == job }?.name ?? job
-        let alert = NSAlert("End the background job “\(name)”?", "Claude stops it and removes it from the list. The conversation "
+        Presenter.confirm("End the background job “\(name)”?", "Claude stops it and removes it from the list. The conversation "
             + "is kept: claude --resume lists it. A worktree with unsaved changes or unpushed commits stays.",
-            buttons: ["End Job", "Cancel"])
-        Presenter.alert(alert, view.window) { [weak self] r in
-            if r == .alertFirstButtonReturn { self?.manager.endBackgroundJob(job) }
-        }
+            button: "End Job", on: view.window) { [weak self] in self?.manager.endBackgroundJob(job) }
     }
 
     @objc func refreshBackground() { manager.reloadBackground() }

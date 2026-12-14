@@ -71,7 +71,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private(set) var keepDisplayRow: SettingsRow!
     private(set) var searchRow: SettingsRow!
     let rebuildButton = QuietButton(title: "Rebuild Now", target: nil, action: nil)
-    let importButton = QuietButton(title: "Import…", target: nil, action: #selector(AppDelegate.importFromTracker(_:)))
     let updater: AppUpdater?
     let autoUpdateSwitch = NSSwitch()
     let checkNowButton = QuietButton(title: "Check Now", target: nil, action: nil)
@@ -393,14 +392,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         button(rebuildButton, #selector(rebuildIndex(_:)))
         searchRow = SettingsRow(title: "Search index", caption: Self.searchCaption(), accessory: rebuildButton)
         page.addSection("Search", SettingsList([searchRow]))
-
-        if manager.env.trackerBinary != nil {
-            button(importButton, #selector(AppDelegate.importFromTracker(_:)), chain: true)
-            let tracker = SettingsRow(title: "Take over from claude-sessions",
-                                      caption: "Sessions the Ghostty restore tracker would reopen move into Corral.",
-                                      accessory: importButton)
-            page.addSection("Import", SettingsList([tracker]))
-        }
 
         return page
     }

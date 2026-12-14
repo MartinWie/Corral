@@ -18,13 +18,7 @@ func option(_ name: String) -> String? {
     return args[i + 1]
 }
 let givenSocket = option("--socket")
-var path = givenSocket ?? CorralPaths.server.path
-#if os(Linux)
-// A server started by an older install still runs its sessions at the old path: keep using it until it ends.
-// Not with CORRAL_SUPPORT_DIR (a sandbox): the legacy path is the real home's.
-if givenSocket == nil, ProcessInfo.processInfo.environment["CORRAL_SUPPORT_DIR"] == nil, !UnixSocket.answers(path),
-   UnixSocket.answers(CorralPaths.legacyServer.path) { path = CorralPaths.legacyServer.path }
-#endif
+let path = givenSocket ?? CorralPaths.server.path
 // `corral` on a host: ~/.local/bin/corral links here (made with Corral's skill). Its requests go through
 // this machine's server to the app connected to it.
 if CommandLine.arguments.first.map({ ($0 as NSString).lastPathComponent }) == "corral" {

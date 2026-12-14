@@ -27,6 +27,15 @@ public enum Beneath {
         return body(dir, name, fd, st)
     }
 
+    /// Up to `count` bytes of `fd` at `offset` (fewer at its end); nil on a read error.
+    public static func read(_ fd: Int32, count: Int, at offset: Int64) -> Data? {
+        var data = Data(count: max(0, count))
+        let n = data.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, off_t(offset)) }
+        guard n >= 0 else { return nil }
+        data.count = n
+        return data
+    }
+
     /// Seconds since 1970 of a stat's modification time.
     public static func modified(_ st: stat) -> Double {
         #if canImport(Darwin)

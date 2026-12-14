@@ -79,7 +79,7 @@ struct ConversationCopyTests {
         f.manager.workspace.closedSessions.filter { $0.host == host && $0.agent != .shell }
     }
 
-    @Test func deviceCollisionsSurviveMigrationAndOpenOnTheirOrigin() async throws {
+    @Test func deviceCollisionsStayApartAndOpenOnTheirOrigin() async throws {
         let f = Fixture { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
         defer { f.cleanup() }
         let m = f.manager!, roots = f.env.roots
@@ -111,23 +111,6 @@ struct ConversationCopyTests {
             let hits = await search(f, "device\(i)")
             #expect(hits.count == 2 && hits.allSatisfy { $0.origin == host }, "\(hits)")
         }
-        // Recreate the legacy DB: three offsets and mixed docs behind the last writer's row.
-        try m.index.queue.sync {
-            let db = try #require(m.index.db)
-            for key in ["claude:same", "pi:\(sharedRoot)/project/same.jsonl"] {
-                for host in hosts {
-                    let scoped = SessionRecord.scopedKey(key, host: host.id)
-                    try db.prepare("UPDATE sources SET session_key = ? WHERE session_key = ?").bind(key, scoped).run()
-                    try db.prepare("UPDATE doc_map SET session_key = ? WHERE session_key = ?").bind(key, scoped).run()
-                    try db.prepare("DELETE FROM sessions WHERE key = ?").bind(scoped).run()
-                }
-                try db.prepare("UPDATE sessions SET host = ? WHERE key = ?").bind(hosts[1].id.uuidString, key).run()
-                var paths: [String] = []
-                try db.prepare("SELECT path FROM sources WHERE session_key = ?").bind(key).rows { paths.append($0.string(0)!) }
-                #expect(paths.count == 3, "\(key): \(paths)")
-            }
-        }
-        try m.index.open()
         devices.forEach { m.addFoundConversations(on: $0) }
         await waitUntil { m.workspace.closedSessions.count == 6 }
         await withCheckedContinuation { done in m.syncAgentNames { done.resume() } }

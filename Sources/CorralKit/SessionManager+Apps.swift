@@ -21,9 +21,8 @@ extension SessionManager {
     /// Starts `app` as a new session (in `folder`, else where new sessions go). Returns its id.
     @discardableResult
     func launch(_ app: TerminalApp, folder: UUID?? = nil) -> UUID {
-        newSession(agent: app.agent ?? .shell, cwd: app.directory, folder: folder,
-                   title: app.agent == nil ? app.name : "", input: app.agent == nil ? app.command : nil,
-                   application: app.id)
+        if let agent = app.agent { return newSession(agent: agent, folder: folder) }
+        return newSession(agent: .shell, cwd: app.directory, folder: folder, title: app.name, input: app.command, application: app.id)
     }
 
     /// The icon a session shows: its application's, else the agent's it runs (`agent`). Nil while hidden.
@@ -59,23 +58,9 @@ extension SessionManager {
         removeIconFile(app.icon)
     }
 
-    func moveApplication(from: Int, to: Int) {
-        var list = applications
-        guard list.indices.contains(from) else { return }
-        let app = list.remove(at: from)
-        list.insert(app, at: min(max(0, to), list.count))
-        setApplications(list)
-    }
-
     /// Back to the ones Corral ships (the user's own stay, after them).
     func restoreDefaultApplications() {
-        var own = applications.filter { a in !TerminalApp.defaults.contains { $0.id == a.id } }
-        // Saved before tags skipped the defaults': one sharing a default's tag gets its own.
-        var next = (TerminalApp.defaults + own).nextTag
-        for i in own.indices where TerminalApp.defaults.contains(where: { $0.tag == own[i].tag }) {
-            own[i].tag = next
-            next += 1
-        }
+        let own = applications.filter { a in !TerminalApp.defaults.contains { $0.id == a.id } }
         setApplications(TerminalApp.defaults + own)
     }
 
