@@ -679,6 +679,11 @@ final class BenchRunner {
         let target = "corral-tab-probe-target"
         try? FileManager.default.createDirectory(at: Self.benchDirectory.appendingPathComponent(target),
                                                  withIntermediateDirectories: true)
+        sampleTabCompletion(target: target, samples: [], done: done)
+    }
+
+    // Fresh shells keep each first completion independent. Only the last joins the close benchmark.
+    private func sampleTabCompletion(target: String, samples: [Double], done: @escaping () -> Void) {
         manager.newSession(agent: .shell, cwd: Self.benchDirectory.path)
         guard let id = manager.workspace.selected, let ls = manager.live[id] else { done(); return }
         let completed = { [weak self] in self?.text(id).contains("\(target)/") == true }
@@ -696,14 +701,22 @@ final class BenchRunner {
                         type == .keyDown ? view.keyDown(with: tab) : view.keyUp(with: tab)
                     }
                 }
-                self.poll(timeout: 3, until: completed) {
-                    let viaKey = completed()
-                    self.record("tab_completion_key", "bool", [viaKey ? 1 : 0])
-                    if viaKey {
-                        self.record("tab_completion_key_ms", "ms", [Self.ms(since: t0)])
+                // A 10 ms poll would round a large fraction of the latency up to the next tick.
+                self.poll(timeout: 3, interval: 0.001, until: completed) {
+                    let elapsed = Self.ms(since: t0)
+                    if completed() {
+                        let times = samples + [elapsed]
+                        if times.count < 7 {
+                            self.manager.close(id)
+                            self.sampleTabCompletion(target: target, samples: times, done: done)
+                            return
+                        }
+                        self.record("tab_completion_key", "bool", [1])
+                        self.record("tab_completion_key_ms", "ms", times)
                         self.measureTabMenu(done: done)
                         return
                     }
+                    self.record("tab_completion_key", "bool", [0])
                     // Same line, raw tab byte straight to the pty.
                     ls.terminal.perform(binding: "text:\\t")
                     self.poll(timeout: 3, until: completed) {
@@ -824,8 +837,9 @@ final class BenchRunner {
 
     private func text(_ id: UUID) -> String { manager.live[id]?.terminal.screenText() ?? "" }
 
-    /// Bench-only polling (10 ms) for screen contents; calls `then` once on success or timeout.
-    private func poll(timeout: Double, until condition: @escaping () -> Bool, then: @escaping () -> Void) {
+    /// Bench-only polling for screen contents; calls `then` once on success or timeout.
+    private func poll(timeout: Double, interval: Double = 0.01, until condition: @escaping () -> Bool,
+                      then: @escaping () -> Void) {
         if !observing {
             observing = true
             manager.observe { [weak self] change in
@@ -835,7 +849,7 @@ final class BenchRunner {
         let deadline = Self.now() + UInt64(timeout * 1e9)
         func tick() {
             if condition() || Self.now() >= deadline { then(); return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.01, execute: tick)
+            DispatchQueue.main.asyncAfter(deadline: .now() + interval, execute: tick)
         }
         tick()
     }
