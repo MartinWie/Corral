@@ -16,12 +16,14 @@ public struct SkillFolders: Sendable {
     public var home: String
     /// Claude's config folder (CLAUDE_CONFIG_DIR, else ~/.claude).
     public var claude: String
+    public var pi: String
     public var codex: String
     public var off: String
 
-    public init(home: String, claude: String? = nil, codex: String? = nil, off: String) {
+    public init(home: String, claude: String? = nil, pi: String? = nil, codex: String? = nil, off: String) {
         self.home = home
         self.claude = claude ?? home + "/.claude"
+        self.pi = pi ?? home + "/.pi/agent"
         self.codex = codex ?? home + "/.codex"
         self.off = off
     }
@@ -31,7 +33,8 @@ public struct SkillFolders: Sendable {
         let home = Integrations.hostHome(environment)
         let claude = ClaudePaths.config(home) { environment[$0] }
         let codex = CodexPaths.home(home) { environment[$0] }
-        return SkillFolders(home: home.path, claude: claude.path, codex: codex.path,
+        let pi = PiPaths.agent(home: home) { environment[$0] }
+        return SkillFolders(home: home.path, claude: claude.path, pi: pi.path, codex: codex.path,
                             off: support.appendingPathComponent("skills-off").path)
     }
 
@@ -41,7 +44,7 @@ public struct SkillFolders: Sendable {
         case "claude": return claude
         case "opencode": return home + "/.config/opencode"
         case "codex": return codex
-        case "pi": return home + "/.pi/agent"
+        case "pi": return pi
         default: return nil
         }
     }
@@ -235,6 +238,23 @@ public struct SkillFolders: Sendable {
         let fm = FileManager.default
         if fm.fileExists(atPath: path + "/" + Self.markerFile) { return true }
         return (try? String(contentsOfFile: path + "/SKILL.md", encoding: .utf8))?.contains(AgentSkill.marker) == true
+    }
+
+    /// Reuse a disabled copy before updating it. A second copy would block the next toggle off.
+    @discardableResult
+    public func installCorralSkill(for target: AgentSkill.Target, executable: URL? = CommandLineLink.executable) throws -> URL {
+        let agent = target.rawValue
+        guard let active = root(agent), let disabled = folder(agent, enabled: false) else {
+            throw Failure("No skills folder for \(target.title).")
+        }
+        let path = disabled + "/" + AgentSkill.name
+        if FileManager.default.fileExists(atPath: path) || isLink(path) {
+            guard !isLink(path), AgentSkill.isOurs(URL(fileURLWithPath: path + "/SKILL.md")) else {
+                throw Failure("Another disabled skill named corral already exists for \(target.title).")
+            }
+            try set(agent: agent, name: AgentSkill.name, enabled: true)
+        }
+        return try AgentSkill.install(into: URL(fileURLWithPath: active), home: URL(fileURLWithPath: home), executable: executable)
     }
 
     private func isLink(_ path: String) -> Bool {

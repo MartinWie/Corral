@@ -170,8 +170,9 @@ launch). It asks the running app over `control.sock` (0600, same user only) and 
 when Corral isn't running it starts it with `open -g`.
 
 - Off until **Settings › Agents › Command line** turns it on (`AppSettings.control`); installing the
-  skill there turns it on too. The skill (`AgentSkill.markdown`, one static text) goes to Claude
-  Code's, Codex's (`~/.agents/skills`) and OpenCode's skills folders and is rewritten at launch when an update changed it.
+  Corral skill in an agent's settings turns it on too. The skill (`AgentSkill.markdown`, one static text)
+  goes to the selected agent's skills folder (Claude Code, OpenCode, PI or Codex). Corral refreshes
+  installed copies at launch when an update changes the text.
 - `spawn` starts an agent session with a model, a first prompt and extra agent arguments on its
   command line, below the session it was run from (`CORRAL_SESSION`, set in every Corral terminal),
   without taking the screen. `--model easy|medium|high` reads Settings › Agents › Models; the model is

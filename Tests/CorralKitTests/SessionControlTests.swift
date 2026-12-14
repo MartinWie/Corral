@@ -773,6 +773,20 @@ import Testing
         #expect(ask(f, ["cmd": "spawn", "agent": "claude", "cwd": f.dir.path, "folder": "/"])["ok"] as? Bool == false)
     }
 
+    @Test func closingLastPiChildRemovesItsGroup() throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let m = f.manager!
+        m.setControl(true)
+        let boss = m.newSession(agent: .pi, cwd: f.dir.path)
+        let reply = ask(f, ["cmd": "spawn", "agent": "pi", "caller": boss.uuidString, "cwd": f.dir.path])
+        let child = try #require(UUID(uuidString: (reply["session"] as? [String: Any])?["id"] as? String ?? ""))
+        let group = try #require(m.workspace.parent(of: child) ?? nil)
+        #expect(m.workspace.folders[group]?.owner == boss)
+        #expect(ask(f, ["cmd": "close", "caller": boss.uuidString, "id": child.uuidString])["ok"] as? Bool == true)
+        #expect(m.workspace.folders[group] == nil && !m.workspace.contains(group))
+    }
+
     @Test func spawnsWithoutAFolderAreGrouped() throws {
         let (f, boss, child) = try setup()
         defer { f.cleanup() }
@@ -1347,7 +1361,7 @@ import Testing
         #expect(again.modelFields[.claude]?.map(\.stringValue) == ["haiku", "sonnet", "claude-big-1"])
     }
 
-    @Test func commandLineSectionTurnsControlOnAndInstallsTheSkill() throws {
+    @Test func commandLineSectionTurnsControlOnAndInstallsTheSkill() async throws {
         let f = Fixture { $0.skillHome = $0.store.url.deletingLastPathComponent().appendingPathComponent("home") }
         defer { f.cleanup() }
         let home = try #require(f.env.skillHome)
@@ -1355,7 +1369,7 @@ import Testing
         let exe = f.dir.appendingPathComponent("Corral.app/Contents/MacOS/Corral")
         try FileManager.default.createDirectory(at: exe.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("bin".utf8).write(to: exe)
-        w.skillExecutable = { exe.resolvingSymlinksInPath() }
+        f.manager.skills.executable = { exe.resolvingSymlinksInPath() }
         #expect(w.controlSwitch.state == .off)
         w.controlSwitch.state = .on
         w.controlChanged(w.controlSwitch)
@@ -1365,17 +1379,48 @@ import Testing
         #expect(!f.manager.workspace.settings.control)
 
         let claude = try #require(w.skillButtons[.claudeCode]), opencode = try #require(w.skillButtons[.openCode])
-        #expect(claude.image == nil && claude.isEnabled && claude.title == "Claude Code" && opencode.title == "OpenCode")
+        for target in AgentSkill.Target.allCases {
+            let agent = try #require(AgentKind(rawValue: target.rawValue))
+            let button = try #require(w.skillButtons[target])
+            #expect(button.isDescendant(of: try #require(w.agentLists[agent])))
+            #expect(button.image == nil && button.isEnabled && button.title == "Install")
+        }
         w.installSkill(claude)
+        await waitUntil { claude.title == "Update" }
         // Claude's skills sit next to its settings.json.
         let file = f.env.integrationPaths.claudeSettings.deletingLastPathComponent().appendingPathComponent("skills/corral/SKILL.md")
         #expect(try String(contentsOf: file, encoding: .utf8) == AgentSkill.markdown)
-        #expect(claude.image != nil && opencode.image == nil)
+        #expect(claude.image != nil && claude.title == "Update" && opencode.image == nil)
+        let pi = try #require(w.skillButtons[.pi])
+        f.manager.setControl(false)
+        w.installSkill(pi)
+        await waitUntil { pi.title == "Update" }
+        #expect(f.manager.workspace.settings.control)
+        let piDir = f.env.integrationPaths.piExtensionDir.deletingLastPathComponent()
+        #expect(pi.title == "Update" && AgentSkill.isInstalled(.pi, home: home, piDir: piDir))
+        w.show(.skills, animated: false)
+        let folders = try #require(f.manager.skills.local)
+        try folders.set(agent: "pi", name: AgentSkill.name, enabled: false)
+        w.show(.agents, animated: false)
+        #expect(pi.title == "Install" && pi.image == nil)
+        w.installSkill(pi)
+        await waitUntil { pi.title == "Update" }
+        #expect(pi.title == "Update")
+        // No main-queue completion can run between these calls. The install must wait for Disable.
+        let key = SkillManager.Key(device: .mac, agent: "pi", name: AgentSkill.name)
+        f.manager.skills.setEnabled(.mac, agent: "pi", name: AgentSkill.name, false)
+        #expect(f.manager.skills.isChanging(key))
+        w.installSkill(pi)
+        await waitUntil { !f.manager.skills.isChanging(key) }
+        #expect(AgentSkill.isInstalled(.pi, home: home, piDir: piDir) && f.effects.alerts.isEmpty)
+        try folders.set(agent: "pi", name: AgentSkill.name, enabled: false)
+        #expect(!AgentSkill.isInstalled(.pi, home: home, piDir: piDir))
         #expect(f.manager.workspace.settings.control && w.controlSwitch.state == .on)
         #expect(FileManager.default.fileExists(atPath: CommandLineLink.url(home: home).path))
         // A skills folder that can't be written is reported.
         try Data("x".utf8).write(to: home.appendingPathComponent(".config"))
         w.installSkill(opencode)
+        await waitUntil { !f.effects.alerts.isEmpty }
         #expect(f.effects.alerts.last == "Couldn't install the OpenCode skill" && opencode.image == nil)
         // Without a home (tests, benches) nothing is offered.
         let g = Fixture()

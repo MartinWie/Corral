@@ -232,6 +232,18 @@ final class SkillManager {
         }, done: done)
     }
 
+    /// Agents and Skills must order changes to the same copy, including flips still in flight.
+    func installCorralSkill(for target: AgentSkill.Target, done: @escaping (String?) -> Void) {
+        let key = Key(device: .mac, agent: target.rawValue, name: AgentSkill.name)
+        let binary = executable()
+        run(key, Step(on: true, put: true) { [weak self] finished in
+            guard let self else { return finished("Corral is quitting.") }
+            self.change(.mac, [:], local: { local in
+                try local.installCorralSkill(for: target, executable: binary)
+            }, done: finished)
+        }, done: done)
+    }
+
     func remove(_ d: Device, agent: String, name: String, done: @escaping (String?) -> Void = { _ in }) {
         change(d, ["t": "skill-remove", "agent": agent, "name": name],
                local: { try $0.remove(agent: agent, name: name) }, done: done)

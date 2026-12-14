@@ -108,7 +108,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     /// Command line: the `corral` command's switch and the skill's install buttons.
     let controlSwitch = NSSwitch()
     private(set) var skillButtons: [AgentSkill.Target: NSButton] = [:]
-    private(set) var skillRow: SettingsRow!
     /// Standing addition to the prompt of sessions `corral spawn` starts, and the measuring of sessions.
     let spawnNoteSwitch = NSSwitch()
     let spawnNoteField = NSTextField(wrappingLabelWithString: "")
@@ -186,8 +185,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     static let agentDefaultModel = "Agent's default"
     static let controlCaption = "The corral command starts sessions, reads them and answers their permission prompts, "
         + "for any program running as you."
-    static let skillCaption = "Teaches agents the corral command and links it at ~/.local/bin/corral. Installing turns "
-        + "the command on. Settings › Skills installs it for PI and on servers too."
+    static let skillCaption = "Installs instructions for using corral, links ~/.local/bin/corral and turns on command-line control."
     static let controlAllCaption = "Off: a session can approve, type into and close only the sessions it started. "
         + "Your own scripts can always. This keeps agents out of each other's way; it doesn't stop a program of yours."
     static let quietCaption = "Sessions started through corral notify you only when one fails, or has waited for an "
@@ -525,6 +523,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             clearButtons[agent] = clear
             chooseButtons[agent] = choose
             var rows: [NSView] = [header, start, folder]
+            if let target = AgentSkill.Target(rawValue: agent.rawValue) {
+                let skill = QuietButton(title: "Install", target: nil, action: nil)
+                button(skill, #selector(installSkill(_:)))
+                skill.imagePosition = .imageLeading
+                skillButtons[target] = skill
+                rows.append(SettingsRow(title: "Corral skill", caption: Self.skillCaption, accessory: skill))
+            }
             if agent != .shell { rows += modelRows(agent, index: i) }
             let list = SettingsList(rows)
             agentLists[agent] = list
@@ -540,18 +545,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         controlSwitch.setAccessibilityLabel("Let agents and scripts control Corral")
         let control = SettingsRow(title: "Let agents and scripts control Corral", caption: Self.controlCaption,
                                   accessory: controlSwitch)
-        let buttons = AgentSkill.Target.allCases.enumerated().map { i, target -> NSButton in
-            let b = QuietButton(title: target.title, target: nil, action: nil)
-            button(b, #selector(installSkill(_:)))
-            b.tag = i
-            b.imagePosition = .imageLeading
-            skillButtons[target] = b
-            return b
-        }
-        let group = NSStackView(views: buttons)
-        group.orientation = .horizontal
-        group.spacing = 6
-        skillRow = SettingsRow(title: "Agent skill", caption: Self.skillCaption, accessory: group)
         for (toggle, action, label) in [(spawnNoteSwitch, #selector(spawnNoteChanged(_:)), "Add to the prompts of started sessions"),
                                         (measureSwitch, #selector(measureChanged(_:)), "Measure sessions"),
                                         (controlAllSwitch, #selector(controlAllChanged(_:)), "Let sessions steer any session"),
@@ -608,7 +601,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let remoteIO = SettingsRow(title: "Allow file copies and port forwarding",
                                    caption: "With command line control on, you and any agent or script running as your user on this Mac can use corral cp and forward with connected servers. Commands from servers cannot use either.",
                                    accessory: remoteIOSwitch)
-        page.addSection("Command line", SettingsList([control, remoteIO, all, gate, skillRow, note, noteText, tidy, quiet, measure]))
+        page.addSection("Command line", SettingsList([control, remoteIO, all, gate, note, noteText, tidy, quiet, measure]))
         return page
     }
 
@@ -760,6 +753,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         old?.isHidden = true
         next.isHidden = false
         window?.makeFirstResponder(nil)
+        if new == .agents { refreshIntegrations() } // The Skills pane can change installed copies.
         if new == .terminal { refreshTerminal() }
         if new == .notifications { notifications.refreshPermission() }
         if new == .servers { servers.refresh(); servers.loadSuggestions() }
@@ -943,7 +937,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if measureSwitch.state != measuring { measureSwitch.state = measuring }
         let check = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Installed")
         for (target, button) in skillButtons {
-            let on = manager.env.skillHome.map { AgentSkill.isInstalled(target, home: $0, claudeDir: claudeDir) } ?? false
+            let on = manager.env.skillHome.map { AgentSkill.isInstalled(target, home: $0, claudeDir: claudeDir, piDir: piDir) } ?? false
+            button.title = on ? "Update" : "Install"
             button.image = on ? check : nil
             button.isEnabled = manager.env.skillHome != nil
             button.setAccessibilityLabel(on ? "Update the \(target.title) skill" : "Install the \(target.title) skill")
@@ -1162,6 +1157,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    private var piDir: URL { manager.env.integrationPaths.piExtensionDir.deletingLastPathComponent() }
     private var claudeDir: URL { manager.env.integrationPaths.claudeSettings.deletingLastPathComponent() }
 
     @objc func controlChanged(_ sender: NSSwitch) {
@@ -1289,20 +1285,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc func installSkill(_ sender: NSButton) {
-        guard let home = manager.env.skillHome else { return }
-        let target = AgentSkill.Target.allCases[sender.tag]
-        do {
-            try AgentSkill.install(into: target.skillsFolder(home: home, claudeDir: claudeDir), home: home,
-                                   executable: skillExecutable())
-            manager.setControl(true)
-        } catch {
-            manager.env.alert("Couldn't install the \(target.title) skill", error.localizedDescription)
+        guard manager.env.skillHome != nil, let target = skillButtons.first(where: { $0.value === sender })?.key else { return }
+        manager.skills.installCorralSkill(for: target) { [weak self, weak manager] error in
+            if let error {
+                manager?.env.alert("Couldn't install the \(target.title) skill", error)
+            } else {
+                manager?.setControl(true)
+            }
+            self?.refreshIntegrations()
         }
-        refreshIntegrations()
     }
-
-    /// The binary `~/.local/bin/corral` points at (tests pin it).
-    var skillExecutable: () -> URL? = { CommandLineLink.executable }
 
     @objc func modelChanged(_ sender: NSTextField) {
         let tiers = ModelTier.allCases

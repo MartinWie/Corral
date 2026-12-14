@@ -129,6 +129,36 @@ struct SkillFoldersTests {
         #expect(SkillFolders.File(wire: f.wire) == f && SkillFolders.File(wire: ["path": "a", "data": "%%"]) == nil)
     }
 
+    @Test func firstSkillRequestUsesLoginShellPiProfile() throws {
+        let dir = try temp()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let profile = dir.appendingPathComponent("custom-pi")
+        try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
+        // A stand-in login shell exports the profile only when probed, not in the server environment.
+        let shell = dir.appendingPathComponent("sh")
+        let script = """
+        #!/bin/sh
+        export PI_CODING_AGENT_DIR="$HOME/custom-pi"
+        exec /bin/sh -c "$4"
+        """
+        try Data(script.utf8).write(to: shell)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shell.path)
+        let path = dir.appendingPathComponent("s.sock").path
+        let server = SessionServer(path: path)
+        server.environment = ["HOME": dir.path, "PATH": "/bin:/usr/bin"]
+        server.skills = SkillFolders.standard(server.environment, support: dir)
+        server.loginShell = shell.path
+        server.learnShellPath(cache: dir.appendingPathComponent("shell.json"))
+        try server.start()
+        defer { server.stop() }
+        let c = try TestClient(path: path)
+        let files = skill("example", "Test")
+        let put = c.request(["t": "skill-put", "agent": "pi", "name": "example", "files": files.map(\.wire), "enabled": true])
+        #expect(c.waitReply(put)?["ok"] as? Bool == true)
+        #expect(FileManager.default.fileExists(atPath: profile.appendingPathComponent("skills/example/SKILL.md").path))
+        #expect(c.waitReply(c.request(["t": "skills"]))?["present"] as? [String] == ["pi"])
+    }
+
     /// Over the wire, in a server whose skills live in a temp home; Corral's own also links `corral`.
     @Test func throughTheServer() throws {
         let dir = try temp()

@@ -418,7 +418,7 @@ import Testing
         #expect(AgentSkill.Target.claudeCode.skillsFolder(home: home, claudeDir: custom).path == custom.appendingPathComponent("skills").path)
         #expect(AgentSkill.Target.codex.skillsFolder(home: home).path.hasSuffix("/.agents/skills"))
         #expect(AgentSkill.Target.openCode.skillsFolder(home: home).path.hasSuffix(".config/opencode/skills"))
-        #expect(AgentSkill.Target.allCases.map(\.title) == ["Claude Code", "OpenCode", "Codex"])
+        #expect(AgentSkill.Target.allCases.map(\.title) == ["Claude Code", "OpenCode", "PI", "Codex"])
         // The skill text names nothing of this Mac.
         #expect(!AgentSkill.markdown.contains(NSHomeDirectory()) && !AgentSkill.markdown.contains(NSUserName()))
     }
@@ -481,13 +481,37 @@ import Testing
         let home = home()
         defer { try? FileManager.default.removeItem(at: home) }
         let cfg = home.appendingPathComponent("claude-cfg")
+        let support = home.appendingPathComponent("support")
+        func install(_ name: String?, _ env: [String: String] = [:]) throws -> URL {
+            try AgentSkill.install(named: name, env: env, home: home, support: support)
+        }
         // Bundle.main in tests is the test runner: the link points there, inside this temp home.
-        #expect(try AgentSkill.install(named: nil, env: ["CLAUDE_CONFIG_DIR": cfg.path], home: home).path
+        #expect(try install(nil, ["CLAUDE_CONFIG_DIR": cfg.path]).path
             == cfg.appendingPathComponent("skills/corral/SKILL.md").path)
-        #expect(try AgentSkill.install(named: "claude", env: [:], home: home).path.hasSuffix(".claude/skills/corral/SKILL.md"))
-        #expect(try AgentSkill.install(named: "opencode", env: [:], home: home).path.hasSuffix(".config/opencode/skills/corral/SKILL.md"))
+        #expect(try install("claude").path.hasSuffix(".claude/skills/corral/SKILL.md"))
+        #expect(try install("opencode").path.hasSuffix(".config/opencode/skills/corral/SKILL.md"))
+        #expect(try install("pi").path.hasSuffix(".pi/agent/skills/corral/SKILL.md"))
+        let pi = home.appendingPathComponent("custom-pi")
+        let env = ["PI_CODING_AGENT_DIR": pi.path, "HOME": home.path]
+        let installed = try install("pi", env)
+        #expect(installed.path == pi.appendingPathComponent("skills/corral/SKILL.md").path)
+        let folders = SkillFolders.standard(env, support: support)
+        #expect(folders.root("pi") == pi.appendingPathComponent("skills").path)
+        let parked = support.appendingPathComponent("skills-off/pi/corral/SKILL.md")
+        try folders.set(agent: "pi", name: "corral", enabled: false)
+        #expect(!FileManager.default.fileExists(atPath: installed.path))
+        #expect(try install("pi", env) == installed)
+        #expect(!FileManager.default.fileExists(atPath: parked.path))
+        try Data(AgentSkill.marker.utf8).write(to: installed)
+        AgentSkill.refreshInstalled(home: home, claudeDir: cfg, piDir: pi)
+        #expect(try String(contentsOf: installed, encoding: .utf8) == AgentSkill.markdown)
+        try folders.set(agent: "pi", name: "corral", enabled: false)
+        try Data("foreign".utf8).write(to: parked)
+        #expect(throws: SkillFolders.Failure.self) { try install("pi", env) }
+        #expect(try String(contentsOf: parked, encoding: .utf8) == "foreign")
+        #expect(!FileManager.default.fileExists(atPath: installed.path))
         let folder = home.appendingPathComponent("my skills")
-        #expect(try AgentSkill.install(named: folder.path, env: [:], home: home).path == folder.appendingPathComponent("corral/SKILL.md").path)
+        #expect(try install(folder.path).path == folder.appendingPathComponent("corral/SKILL.md").path)
     }
 }
 

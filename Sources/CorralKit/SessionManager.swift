@@ -527,6 +527,7 @@ final class SessionManager: TerminalActionHandler {
         let support = env.store.url.deletingLastPathComponent()
         let local = env.skillHome.map {
             SkillFolders(home: $0.path, claude: env.integrationPaths.claudeSettings.deletingLastPathComponent().path,
+                         pi: env.integrationPaths.piExtensionDir.deletingLastPathComponent().path,
                          codex: env.integrationPaths.codexHooks.deletingLastPathComponent().path,
                          off: support.appendingPathComponent("skills-off").path)
         }
