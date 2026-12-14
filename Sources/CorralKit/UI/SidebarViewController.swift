@@ -629,10 +629,11 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     private func expand(_ list: [SidebarNode], changed: inout Bool) {
+        // Only what really opened or closed counts: an empty folder never opens.
         func set(_ n: SidebarNode, _ open: Bool) {
             guard outline.isItemExpanded(n) != open else { return }
             if open { outline.expandItem(n) } else { outline.collapseItem(n) }
-            changed = true
+            if outline.isItemExpanded(n) == open { changed = true }
         }
         for n in list {
             switch n.kind {
