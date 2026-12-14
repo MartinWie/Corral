@@ -63,7 +63,7 @@ struct StatusBarTests {
 
     @Test func coralDraws() {
         for badge in [false, true] {
-            let image = StatusBar.coral(tips: 0.5, badge: badge)
+            let image = StatusBar.coral(cursor: badge, badge: badge)
             #expect(image.size == NSSize(width: 18, height: 18))
             #expect(image.cgImage(forProposedRect: nil, context: nil, hints: nil) != nil)
         }
