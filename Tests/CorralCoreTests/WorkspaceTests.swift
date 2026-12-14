@@ -9,6 +9,15 @@ struct WorkspaceTests {
         return r.id
     }
 
+    @Test func sidebarSideIsSavedAndOlderStateKeepsItLeft() throws {
+        var settings = AppSettings()
+        #expect(!settings.sidebarOnRight)
+        settings.sidebarOnRight = true
+        #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings)).sidebarOnRight)
+        #expect(try !JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8)).sidebarOnRight)
+        #expect(try !JSONDecoder().decode(AppSettings.self, from: Data(#"{"sidebarOnRight":"yes"}"#.utf8)).sidebarOnRight)
+    }
+
     @Test func addAndOrder() {
         var ws = Workspace()
         let a = session(&ws)

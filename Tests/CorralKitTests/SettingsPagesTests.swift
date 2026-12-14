@@ -155,11 +155,25 @@ struct SettingsPagesTests {
         w.installIntegration(shell)
     }
 
+    @Test func generalPageMovesTheSidebar() {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let w = SettingsWindowController(manager: f.manager)
+        #expect(w.sidebarSidePopup.itemTitles == ["Left", "Right"])
+        #expect(w.sidebarSidePopup.indexOfSelectedItem == 0)
+        w.sidebarSidePopup.selectItem(at: 1)
+        w.sidebarSideChanged(w.sidebarSidePopup)
+        #expect(f.manager.workspace.settings.sidebarOnRight)
+        // Changed elsewhere (View › Sidebar on Right): the popup follows.
+        f.manager.setSidebarOnRight(false)
+        #expect(w.sidebarSidePopup.indexOfSelectedItem == 0)
+    }
+
     @Test func generalPageRebuildsTheIndexAndOffersTheTrackerOnlyWhenInstalled() throws {
         let f = Fixture()
         defer { f.cleanup() }
         let w = SettingsWindowController(manager: f.manager)
-        #expect(w.pages[.general]?.lists.count == 3 && w.pages[.sessions]?.lists.count == 4)
+        #expect(w.pages[.general]?.lists.count == 4 && w.pages[.sessions]?.lists.count == 4)
         #expect(w.diagnosticsSwitch.state == .off)
         w.diagnosticsSwitch.state = .on
         w.diagnosticsChanged(w.diagnosticsSwitch)
@@ -240,7 +254,7 @@ struct SettingsPagesTests {
             let row = try #require(list.rows.first as? SettingsRow)
             #expect(row.titleLabel.textColor == r.primary && row.captionLabel.textColor == r.secondary)
             let general = try #require(w.pages[.general])
-            #expect(general.sectionLabels.map(\.1) == ["Power", "Menu bar", "Troubleshooting"])
+            #expect(general.sectionLabels.map(\.1) == ["Power", "Menu bar", "Sidebar", "Troubleshooting"])
             let sessions = try #require(w.pages[.sessions])
             #expect(sessions.sectionLabels.map(\.1).prefix(4) == ["Background sessions", "Closed sessions", "Servers", "Search"])
         }

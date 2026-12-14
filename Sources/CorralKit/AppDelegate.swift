@@ -436,6 +436,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
             item("Previous Pane", #selector(MainWindowController.previousPane(_:)), "["),
             .separator(),
             item("Toggle Sidebar", #selector(MainWindowController.toggleSidebarAction(_:)), "s", [.command, .control]),
+            item("Sidebar on Right", #selector(MainWindowController.toggleSidebarSide(_:))),
             item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
         ])
         let windowMenu = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")

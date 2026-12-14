@@ -535,6 +535,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var menuBarIcon = true
     /// Sessions show their application's icon in the sidebar.
     public var appIcons = true
+    /// The sidebar sits right of the terminal instead of left (Settings › General).
+    public var sidebarOnRight = false
     /// Quitting with background sessions asks Keep Running / End Sessions; off after "Don't ask again".
     public var askOnQuit = true
     /// Other machines whose session servers Corral connects to (Settings › Servers).
@@ -571,7 +573,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.notifications = notifications
     }
 
-    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, applicationDefaultsVersion, resumePrograms, mirrorLimitGB, phones, phoneRemovals }
+    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, sidebarOnRight, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, applicationDefaultsVersion, resumePrograms, mirrorLimitGB, phones, phoneRemovals }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -594,6 +596,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         undoCloseMinutes = max(0, (try? c.decodeIfPresent(Int.self, forKey: .undoCloseMinutes)) ?? 5)
         menuBarIcon = (try? c.decodeIfPresent(Bool.self, forKey: .menuBarIcon)) ?? true
         appIcons = (try? c.decodeIfPresent(Bool.self, forKey: .appIcons)) ?? true
+        sidebarOnRight = (try? c.decodeIfPresent(Bool.self, forKey: .sidebarOnRight)) ?? false
         askOnQuit = (try? c.decodeIfPresent(Bool.self, forKey: .askOnQuit)) ?? true
         hosts = (try? c.decodeIfPresent([RemoteHost].self, forKey: .hosts)) ?? []
         skippedServerBuilds = (try? c.decodeIfPresent([String: Int].self, forKey: .skippedServerBuilds)) ?? [:]
