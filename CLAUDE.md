@@ -520,7 +520,7 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   passes and AppKit throws). Scroll views must start below the transparent titlebar (else macOS 26
   adds its titlebar edge blur and snapshots render the page empty).
 
-- Menu bar (`StatusBar`, `AppSettings.menuBarIcon`): the coral shows while Corral runs, breathes while
+- Menu bar (`StatusBar`, `AppSettings.menuBarIcon`): the coral (app icon traced, `>_` box) shows while Corral runs, blinks its cursor while
   agents work (timer only then; Reduce Motion and sleeping displays stop it), carries an orange badge and
   count for sessions needing the user. Its menu answers permission prompts (`answerPrompt`, only Claude's
   hook prompts carry a token) and offers both quits. Quitting with background sessions asks Keep Running
