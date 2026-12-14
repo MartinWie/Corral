@@ -36,16 +36,17 @@ final class VTScreen {
         _ = ghostty_terminal_resize(terminal, cols, rows, 8, 16)
     }
 
-    /// The screen as plain text, trailing blank lines trimmed.
-    func text() -> String {
-        String(decoding: format(GHOSTTY_FORMATTER_FORMAT_PLAIN, extras: false), as: UTF8.self)
+    /// The screen as plain text (scrollback too unless `viewport`), trailing blank lines trimmed.
+    func text(viewport: Bool = false) -> String {
+        String(decoding: format(GHOSTTY_FORMATTER_FORMAT_PLAIN, extras: false, viewport: viewport), as: UTF8.self)
     }
 
     /// Scrollback and screen as terminal sequences with what a fresh terminal needs to look the same:
     /// styles, cursor, modes, colors programs set, working directory. A client clears its screen, then
     /// writes this.
-    func snapshot() -> Data {
-        changedPalette() + format(GHOSTTY_FORMATTER_FORMAT_VT, extras: true)
+    /// `viewport`: the screen only, no scrollback (a client that only shows the screen).
+    func snapshot(viewport: Bool = false) -> Data {
+        changedPalette() + format(GHOSTTY_FORMATTER_FORMAT_VT, extras: true, viewport: viewport)
     }
 
     /// OSC 4 for the palette entries a program set (one set to Ghostty's default value reads as unset), and
@@ -72,7 +73,7 @@ final class VTScreen {
         return Data(out.utf8)
     }
 
-    private func format(_ emit: GhosttyFormatterFormat, extras: Bool) -> Data {
+    private func format(_ emit: GhosttyFormatterFormat, extras: Bool, viewport: Bool = false) -> Data {
         var options = GhosttyFormatterTerminalOptions()
         options.size = MemoryLayout<GhosttyFormatterTerminalOptions>.size
         options.emit = emit
@@ -91,13 +92,34 @@ final class VTScreen {
             options.extra.screen.kitty_keyboard = true
             options.extra.screen.charsets = true
         }
-        var formatter: GhosttyFormatter?
-        guard ghostty_formatter_terminal_new(nil, &formatter, terminal, options) == GHOSTTY_SUCCESS else { return Data() }
-        defer { ghostty_formatter_free(formatter) }
-        var ptr: UnsafeMutablePointer<UInt8>?
-        var len = 0
-        guard ghostty_formatter_format_alloc(formatter, nil, &ptr, &len) == GHOSTTY_SUCCESS, let ptr else { return Data() }
-        defer { ghostty_free(nil, ptr, len) }
-        return Data(bytes: ptr, count: len)
+        var selection = GhosttySelection()
+        if viewport, let terminal {
+            func ref(_ x: UInt16, _ y: UInt32) -> GhosttyGridRef? {
+                var point = GhosttyPoint()
+                point.tag = GHOSTTY_POINT_TAG_ACTIVE
+                point.value.coordinate = GhosttyPointCoordinate(x: x, y: y)
+                var out = GhosttyGridRef()
+                out.size = MemoryLayout<GhosttyGridRef>.size
+                return ghostty_terminal_grid_ref(terminal, point, &out) == GHOSTTY_SUCCESS ? out : nil
+            }
+            if let start = ref(0, 0), let end = ref(cols - 1, UInt32(rows - 1)) {
+                selection.size = MemoryLayout<GhosttySelection>.size
+                selection.start = start
+                selection.end = end
+            }
+        }
+        // The selection stays alive while the formatter uses it.
+        let selected = selection.size != 0
+        return withUnsafePointer(to: &selection) { sel in
+            if selected { options.selection = sel }
+            var formatter: GhosttyFormatter?
+            guard ghostty_formatter_terminal_new(nil, &formatter, terminal, options) == GHOSTTY_SUCCESS else { return Data() }
+            defer { ghostty_formatter_free(formatter) }
+            var ptr: UnsafeMutablePointer<UInt8>?
+            var len = 0
+            guard ghostty_formatter_format_alloc(formatter, nil, &ptr, &len) == GHOSTTY_SUCCESS, let ptr else { return Data() }
+            defer { ghostty_free(nil, ptr, len) }
+            return Data(bytes: ptr, count: len)
+        }
     }
 }

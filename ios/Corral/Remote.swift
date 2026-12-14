@@ -1,0 +1,394 @@
+import LocalAuthentication
+import CorralWire
+import CryptoKit
+import CryptoTokenKit
+import Foundation
+import Observation
+
+/// What the server's `observe` says about one session.
+struct SessionStatus: Identifiable, Equatable {
+    var id: UUID
+    var agent: String
+    var activity: String
+    var need: String?
+    var detail: String?
+    var title: String?
+    var cwd: String?
+    var prompt: String?
+    /// The prompt's whole tool input (JSON), when the server sends it.
+    var input: String?
+    var meta: [String: String]
+
+    init?(_ e: [String: Any]) {
+        guard let s = e["session"] as? String, let id = UUID(uuidString: s) else { return nil }
+        self.id = id
+        agent = e["agent"] as? String ?? ""
+        activity = e["activity"] as? String ?? ""
+        need = e["need"] as? String
+        detail = e["detail"] as? String
+        title = e["title"] as? String
+        cwd = e["cwd"] as? String
+        prompt = e["prompt"] as? String
+        input = e["input"] as? String
+        meta = e["meta"] as? [String: String] ?? [:]
+    }
+
+    /// What the prompt would run, in full: the command, file or address, else the whole input.
+    var request: String? {
+        guard let input, let data = input.data(using: .utf8),
+              let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return detail }
+        // A command or an address is the whole story; a file change shows path and content (all of it).
+        for key in ["command", "url"] {
+            if let v = o[key] as? String, !v.isEmpty { return v }
+        }
+        guard let pretty = try? JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        else { return input }
+        return String(decoding: pretty, as: UTF8.self)
+    }
+
+    /// Short enough to judge from the list; anything else is answered on the session's screen.
+    var answerableInList: Bool {
+        guard let r = request else { return true }
+        return r.count <= 120 && !r.contains("\n")
+    }
+
+    var hidden: Bool { meta["hidden"] == "1" || meta["hidden"] == "true" }
+    var name: String {
+        for v in [meta["name"], meta["title"], title] { if let v, !v.isEmpty { return v } }
+        if let cwd { return (cwd as NSString).lastPathComponent }
+        return "Session"
+    }
+    var needsUser: Bool { activity == "needsInput" }
+    var asksPermission: Bool { needsUser && need == "permission" && prompt != nil }
+}
+
+/// One machine's connection: its sessions, kept current by `observe`. Every connect gets a generation;
+/// a disconnect bumps it, so a connect still waiting on Face ID (or the passcode) or SSH, or an old client's late close,
+/// can't touch the current one.
+@Observable
+final class Remote: Identifiable {
+    enum State: Equatable { case idle, connecting, ready, failed(String) }
+
+    /// While ready, a ping (hello on older servers) this often: a dead network otherwise shows nothing.
+    static let pingInterval: Duration = .seconds(30)
+
+    /// Updated in place by the Mac's list (addresses, name): the next connect uses it, open screens keep
+    /// this object.
+    var machine: Machine
+    var id: String { machine.id }
+    /// The name given on this phone (Rename), else the Mac's.
+    var nickname: String?
+    var name: String { nickname ?? machine.info.name }
+    private(set) var state = State.idle
+    private(set) var sessions: [SessionStatus] = []
+    /// Bumped by every connection that becomes ready: open terminals attach again then.
+    private(set) var connection = 0
+    /// Full access: this phone's line on that machine isn't approve-only, so it may type.
+    private(set) var canType = false
+
+    @ObservationIgnored private var client: WireClient?
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var screens: [UUID: TerminalScreen] = [:]
+    /// Per session, the newest image or video the user saw (the "new" dot).
+    var mediaSeen: [UUID: Double] = [:]
+    /// The Mac's current pairing code for this phone and the machine ids it may keep (`machines`).
+    @ObservationIgnored var onMachines: (PairingInfo, Set<String>) -> Void = { _, _ in }
+    @ObservationIgnored private var ping: Task<Void, Never>?
+    /// Reconnects after a drop wait 2, 4, 8… s, up to a minute; a connection that works resets it.
+    @ObservationIgnored private var retries = 0
+    /// The server's `features` (from hello); views offer what it can do.
+    private(set) var features: Set<String> = []
+
+    init(machine: Machine) { self.machine = machine }
+
+    var shown: [SessionStatus] { sessions.filter { !$0.hidden } }
+
+    func connect() async {
+        guard state != .connecting, state != .ready else { return }
+        generation += 1
+        let gen = generation
+        state = .connecting
+        let client = WireClient()
+        client.onPush = { [weak self, weak client] m in
+            guard let self, let client, self.client === client else { return }
+            self.push(m)
+        }
+        client.onOutput = { [weak self, weak client] id, bytes in
+            guard let self, let client, self.client === client else { return }
+            self.screens[id]?.feed(bytes)
+        }
+        client.pace = { [weak self] in
+            for screen in self?.screens.values.map({ $0 }) ?? [] { await screen.caughtUp() }
+        }
+        client.onClose = { [weak self, weak client] in
+            guard let self, let client, self.client === client else { return }
+            self.dropped()
+        }
+        do {
+            let key = try await PhoneIdentity.unlock(reason: "Connect to \(machine.info.name)")
+            guard gen == generation else { return }
+            let hello = try await client.connect(to: machine.info, key: key)
+            guard gen == generation else { return client.close() }
+            canType = hello["restricted"] as? Bool == false
+            features = Set(hello["features"] as? [String] ?? [])
+            // A server from before iPhones (it keeps running across app updates) answers "unknown message".
+            guard features.contains("observe") else {
+                throw WireClient.ServerError(message: machine.info.isMac ? OutdatedServer.mac : OutdatedServer.server(machine.info.name))
+            }
+            self.client = client
+            _ = try await client.request("observe") { [weak self] reply in
+                // Inline: pushes read after this reply are newer.
+                self?.takeSessions(reply)
+            }
+            guard gen == generation else { return }
+            state = .ready
+            retries = 0
+            connection += 1
+            startPing(client)
+            fetchMachines(client)
+        } catch {
+            guard gen == generation else { return }
+            self.client = nil
+            client.close()
+            state = .failed(Self.describe(error))
+            if Self.retryable(error) { scheduleRetry() }
+        }
+    }
+
+    /// Only from the Mac this phone paired with: servers added or removed there since the code was scanned.
+    private func fetchMachines(_ client: WireClient) {
+        guard machine.info.isMac, features.contains("machines") else { return }
+        Task { [weak self] in
+            guard let r = try? await client.request("machines", closesLink: false), let self, self.client === client,
+                  let info = (r["code"] as? String).flatMap(PairingInfo.init(qr:)), info.phone == self.machine.pairing,
+                  let known = r["known"] as? [String] else { return }
+            self.onMachines(info, Set(known))
+        }
+    }
+
+    /// The network came back: try at once, the backoff starts over.
+    func networkReturned() {
+        guard case .failed = state else { return }
+        retries = 0
+        Task { await connect() }
+    }
+
+    /// Worth trying again by itself: not a refused key, a wrong host key or a cancelled unlock.
+    static func retryable(_ error: Error) -> Bool {
+        if error is LAError || error is PhoneIdentity.IdentityError || error is WireClient.ServerError { return false }
+        if error is WireClient.Closed { return true }
+        if let link = error as? SSHLink.LinkError, case .unreachable = link { return true }
+        return !(error is SSHLink.LinkError)
+    }
+
+    /// 2, 4, 8… s, up to a minute; cancelled by any newer connect or disconnect.
+    private func scheduleRetry() {
+        retries += 1
+        let gen = generation
+        let wait = Duration.seconds(min(60, 1 << min(retries, 6)))
+        Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            // Not with Face ID (or the passcode) asking out of the blue: past the unlock window the user taps Try Again.
+            guard let self, self.generation == gen, case .failed = self.state, PhoneIdentity.isUnlocked else { return }
+            await self.connect()
+        }
+    }
+
+    /// Plain words for what stopped a connect.
+    static func describe(_ error: Error) -> String {
+        let ns = error as NSError
+        // The Enclave's own refusals read like Face ID's.
+        if ns.domain == TKErrorDomain, [TKError.Code.canceledByUser, .authenticationFailed, .authenticationNeeded].map(\.rawValue).contains(ns.code)
+            || ns.domain == NSOSStatusErrorDomain && [Int(errSecUserCanceled), Int(errSecAuthFailed), Int(errSecInteractionNotAllowed)].contains(ns.code) {
+            return "Locked. Tap Try Again to unlock."
+        }
+        if let la = error as? LAError {
+            switch la.code {
+            case .userCancel, .appCancel, .systemCancel: return "Locked. Tap Try Again to unlock."
+            case .passcodeNotSet: return "Corral needs a passcode on this iPhone to protect its key. Set one in Settings."
+            default: return "Couldn’t confirm it’s you. Tap Try Again."
+            }
+        }
+        if error is SSHLink.LinkError || error is PhoneIdentity.IdentityError || error is WireClient.ServerError
+            || error is WireClient.Closed { return error.localizedDescription }
+        // The key itself (Secure Enclave, keychain), not the network.
+        if error is CryptoKitError || ns.domain == NSOSStatusErrorDomain || ns.domain == TKErrorDomain {
+            return "This iPhone couldn’t use its key. Tap Try Again; if it keeps failing, forget every machine here and pair again for a new key."
+        }
+        return SSHLink.LinkError.unreachable("").localizedDescription
+    }
+
+    /// The sessions stay (shown dimmed) until the next connection's list replaces them.
+    func disconnect() {
+        generation += 1
+        ping?.cancel()
+        ping = nil
+        let old = client
+        client = nil
+        old?.close()
+        screens = [:]
+        state = .idle
+    }
+
+    /// Pull to refresh: reconnect, or ask a working connection for the list again.
+    func refresh() async {
+        guard state == .ready, let client else { return await connect() }
+        _ = try? await client.request("observe") { [weak self] reply in self?.takeSessions(reply) }
+    }
+
+    /// The `observing` list; media marks go with their sessions.
+    private func takeSessions(_ reply: Message) {
+        sessions = (reply["sessions"] as? [[String: Any]] ?? []).compactMap(SessionStatus.init)
+        let ids = Set(sessions.map(\.id))
+        mediaSeen = mediaSeen.filter { ids.contains($0.key) }
+    }
+
+    /// Allow or Deny for the prompt the phone shows; the server checks it's still that one.
+    func answer(_ session: SessionStatus, allow: Bool) async throws {
+        guard let client, state == .ready else { throw WireClient.Closed() }
+        guard let prompt = session.prompt else { return }
+        _ = try await client.request("answer", ["session": session.id.uuidString, "prompt": prompt, "allow": allow])
+    }
+
+    /// False when nothing could be sent (not connected, or watch-only).
+    @discardableResult
+    func type(_ session: UUID, _ bytes: Data) -> Bool {
+        guard canType, state == .ready, let client else { return false }
+        return client.input(session, bytes)
+    }
+
+    /// A message, then Return after `TypedMessage.submitDelay` (at once, the agent reads both as one paste).
+    /// `failed` runs when the text couldn't go out after all (the link dropped meanwhile).
+    func send(message: String, to session: UUID, screen: TerminalScreen,
+              failed: @escaping @MainActor @Sendable () -> Void = {}) -> Bool {
+        guard canType, state == .ready, client != nil else { return false }
+        screen.encode(text: message) { [weak self] text in
+            guard let self, self.type(session, text) else { return failed() }
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(TypedMessage.submitDelay))
+                screen.encode(.enter) { self?.type(session, $0) }
+            }
+        }
+        return true
+    }
+
+    /// Starts following a session's terminal: the screen exists before its snapshot is read.
+    func attach(_ session: UUID, dark: Bool) async throws -> TerminalScreen {
+        guard let client else { throw WireClient.Closed() }
+        var made: TerminalScreen?
+        // The screen only (no scrollback, smaller backlog): this view doesn't scroll back.
+        _ = try await client.request("attach", ["session": session.uuidString, "viewport": true]) { [weak self] reply in
+            guard let self else { return }
+            let cols = UInt16(clamping: reply["cols"] as? Int ?? 80), rows = UInt16(clamping: reply["rows"] as? Int ?? 24)
+            made = TerminalScreen(cols: cols, rows: rows, dark: dark)
+            self.screens[session] = made
+        }
+        // Left (the view's task was cancelled) or dropped while waiting.
+        guard !Task.isCancelled, self.client === client else {
+            detach(session)
+            throw CancellationError()
+        }
+        guard let made else {
+            detach(session)
+            throw WireClient.ServerError(message: "This iPhone couldn’t set up the terminal.")
+        }
+        return made
+    }
+
+    /// Asks Corral on the Mac, through this machine's server (`app`): search, new, close, open, places.
+    var reachesApp: Bool { state == .ready && features.contains("app") }
+
+    func app(_ request: [String: Any], timeout: Duration = WireClient.timeout) async throws -> Message {
+        guard reachesApp else { throw WireClient.Closed() }
+        return try await self.request("app", ["request": request], timeout: timeout)
+    }
+
+    /// A request that may take its time: a late one fails alone, the link stays.
+    func request(_ type: String, _ fields: [String: Any], timeout: Duration = WireClient.timeout) async throws -> Message {
+        guard let client, state == .ready else { throw WireClient.Closed() }
+        return try await client.request(type, fields, timeout: timeout, closesLink: false)
+    }
+
+    /// Images and videos made in the session's folder (full connections only).
+    func media(_ session: UUID) async throws -> MediaListing {
+        guard let client, state == .ready else { throw WireClient.Closed() }
+        let r = try await client.request("media", ["session": session.uuidString], closesLink: false)
+        return MediaListing(files: (r["files"] as? [[String: Any]] ?? []).compactMap(MediaFile.init),
+                            truncated: r["truncated"] as? Bool ?? false, incomplete: r["incomplete"] as? Bool ?? false,
+                            note: r["note"] as? String)
+    }
+
+    /// The server makes the grid's previews (macOS servers): a few KB instead of the whole file.
+    var makesThumbnails: Bool { features.contains("media-thumb") }
+
+    func mediaThumbnail(_ session: UUID, path: String, pixels: Int) async throws -> String {
+        guard let client, state == .ready else { throw WireClient.Closed() }
+        let r = try await client.request("media-thumb", ["session": session.uuidString, "path": path, "pixels": pixels], closesLink: false)
+        guard let data = r["data"] as? String else { throw WireClient.ServerError(message: "The server sent something unreadable.") }
+        return data
+    }
+
+    /// Part of one from `offset` (the server's `media-read`), still base64: decoded off the main actor.
+    func mediaPart(_ session: UUID, path: String, offset: Int64) async throws -> (data: String, size: Int64, modified: Double) {
+        guard let client, state == .ready else { throw WireClient.Closed() }
+        // A part on a slow link takes longer than a ping.
+        let r = try await client.request("media-read", ["session": session.uuidString, "path": path, "offset": offset],
+                                         timeout: .seconds(60), closesLink: false)
+        guard let data = r["data"] as? String, let size = (r["size"] as? NSNumber)?.int64Value, let modified = r["modified"] as? Double else {
+            throw WireClient.ServerError(message: "The server sent something unreadable.")
+        }
+        return (data, size, modified)
+    }
+
+    /// Sent at once, so a quick reopen's attach comes after it.
+    func detach(_ session: UUID) {
+        screens[session] = nil
+        client?.send("detach", ["session": session.uuidString])
+    }
+
+    private func startPing(_ client: WireClient) {
+        ping?.cancel()
+        ping = Task { [weak self, weak client] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.pingInterval)
+                guard !Task.isCancelled, let client, self?.client === client else { return }
+                // A missing answer closes the link (request timeout), which ends up in dropped().
+                // Longer than other requests: a media part already being written goes first.
+                _ = try? await client.request(self?.features.contains("ping") == true ? "ping" : "hello", timeout: .seconds(30))
+            }
+        }
+    }
+
+    private func push(_ m: Message) {
+        switch m.type {
+        case "status":
+            guard let s = SessionStatus(m.fields) else { return }
+            if s.activity == "exited" { return ended(s.id) }
+            if let i = sessions.firstIndex(where: { $0.id == s.id }) { sessions[i] = s } else { sessions.append(s) }
+        case "exited":
+            if let id = (m["session"] as? String).flatMap(UUID.init(uuidString:)) { ended(id) }
+        case "size":
+            guard let id = (m["session"] as? String).flatMap(UUID.init(uuidString:)),
+                  let c = m["cols"] as? Int, let r = m["rows"] as? Int else { return }
+            screens[id]?.resize(cols: UInt16(clamping: c), rows: UInt16(clamping: r))
+        default:
+            break
+        }
+    }
+
+    private func ended(_ id: UUID) {
+        sessions.removeAll { $0.id == id }
+        screens[id] = nil
+        mediaSeen[id] = nil
+    }
+
+    private func dropped() {
+        generation += 1
+        ping?.cancel()
+        ping = nil
+        client = nil
+        screens = [:]
+        state = .failed("The connection closed.")
+        scheduleRetry()
+    }
+}

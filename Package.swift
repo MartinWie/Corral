@@ -72,13 +72,13 @@ let macTargets: [Target] = [
             .linkedFramework("UserNotifications"),
         ]
     ),
-    .testTarget(name: "CorralCoreTests", dependencies: ["CorralCore"], resources: [.copy("Fixtures/Codex-0.177.1")]),
+    .testTarget(name: "CorralCoreTests", dependencies: ["CorralCore", "CorralWire"], resources: [.copy("Fixtures/Codex-0.177.1")]),
     .testTarget(name: "CorralKitTests", dependencies: ["CorralKit", "CorralCore"]),
 ]
 
 let package = Package(
     name: "Corral",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS(.v15), .iOS("26.0")],
     products: [
         .executable(name: "corral-hook", targets: ["corral-hook"]),
     ] + (hasGhostty && isMac ? [.executable(name: "Corral", targets: ["Corral"])] : [])
@@ -88,7 +88,9 @@ let package = Package(
     targets: [
         // C: the pidfd syscall for Linux hosts whose glibc lacks the wrapper.
         .target(name: "CorralSys"),
-        .target(name: "CorralCore", dependencies: ["CorralSys"], linkerSettings: [.linkedLibrary("sqlite3", .when(platforms: [.macOS]))]),
+        // Wire format and pairing types, shared with the iPhone app: Foundation only.
+        .target(name: "CorralWire"),
+        .target(name: "CorralCore", dependencies: ["CorralSys", "CorralWire"], linkerSettings: [.linkedLibrary("sqlite3", .when(platforms: [.macOS]))]),
         // Plain C: Claude Code runs it synchronously on every hook, so startup must be ~1 ms.
         .executableTarget(name: "corral-hook", cSettings: [.unsafeFlags(["-O2"])]),
     ] + (isMac ? macTargets : []) + (hasGhostty && isMac ? appTargets : []) + (hasVT ? serverTargets : []),

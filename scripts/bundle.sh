@@ -135,7 +135,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSAppleEventsUsageDescription</key><string>A program running within Corral would like to use AppleScript.</string>
     <key>NSAudioCaptureUsageDescription</key><string>A program running within Corral would like to access your system's audio.</string>
     <key>NSBluetoothAlwaysUsageDescription</key><string>A program running within Corral would like to use Bluetooth.</string>
-    <key>NSCameraUsageDescription</key><string>A program running within Corral would like to use the camera.</string>
+    <key>NSCameraUsageDescription</key><string>Corral reads the pairing code your iPhone shows with the camera. Programs running within Corral may ask for it too.</string>
     <key>NSLocalNetworkUsageDescription</key><string>A program running within Corral would like to access the local network.</string>
     <key>NSLocationUsageDescription</key><string>A program running within Corral would like to access your location information.</string>
     <key>NSMicrophoneUsageDescription</key><string>A program running within Corral would like to use your microphone.</string>

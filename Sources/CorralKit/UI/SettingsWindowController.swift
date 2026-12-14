@@ -3,7 +3,7 @@ import CorralCore
 
 /// The Settings pages, in nav order: General first, the rest alphabetical.
 enum SettingsPane: String, CaseIterable {
-    case general, agents, applications, notifications, servers, sessions, shortcuts, skills, terminal
+    case general, agents, applications, iphone, notifications, servers, sessions, shortcuts, skills, terminal
 
     var title: String {
         switch self {
@@ -11,6 +11,7 @@ enum SettingsPane: String, CaseIterable {
         case .notifications: return "Notifications"
         case .agents: return "Agents"
         case .applications: return "Applications"
+        case .iphone: return "Mobile"
         case .skills: return "Skills"
         case .servers: return "Servers"
         case .sessions: return "Sessions"
@@ -25,6 +26,7 @@ enum SettingsPane: String, CaseIterable {
         case .notifications: return "bell.badge"
         case .agents: return "sparkles"
         case .applications: return "square.grid.2x2"
+        case .iphone: return "iphone"
         case .skills: return "puzzlepiece.extension"
         case .servers: return "server.rack"
         case .sessions: return "clock.arrow.circlepath"
@@ -39,6 +41,7 @@ enum SettingsPane: String, CaseIterable {
         case .notifications: return "What Corral tells you about while you're elsewhere. Click a notification to go to its session."
         case .agents: return "Where new sessions start, which folder they join, and the hooks that report their status."
         case .applications: return "What the Applications button and the Session menu start. Give each a shortcut in Shortcuts."
+        case .iphone: return "Phones that watch and control your sessions, over SSH to this Mac and your servers."
         case .skills: return "The skills your agents load, on this Mac and your servers, turned on per agent, and the sources they come from."
         case .sessions: return "Sessions that keep running without Corral, how long closed ones stay, and what search keeps."
         case .servers: return "Macs and Linux machines Corral reaches over SSH, with your ssh config and keys. Their sessions show in the sidebar."
@@ -145,6 +148,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     // Notifications
     private(set) var notifications: NotificationsPane!
     private(set) var servers: ServersPane!
+    private(set) var phones: PhonesPane!
     private(set) var applications: ApplicationsPane!
     private(set) var skills: SkillsPane!
 
@@ -256,9 +260,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 self.notifications.refresh()
                 self.applications.refresh()
                 self.rebuildShortcutsIfChoicesChanged()
-                if self.window?.isVisible == true { self.servers.refresh() }
+                if self.window?.isVisible == true { self.servers.refresh(); self.phones.refresh() }
             case .hosts:
                 self.servers.refresh()
+                self.phones.refresh()
                 self.applications.refresh()
                 if self.window?.isVisible == true, self.pane == .skills { self.skills.hostsDidChange() }
                 self.rebuildShortcutsIfChoicesChanged()
@@ -314,6 +319,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         pages[.applications] = applications.page
         servers = ServersPane(manager: manager)
         pages[.servers] = servers.page
+        phones = PhonesPane(manager: manager)
+        pages[.iphone] = phones.page
         skills = SkillsPane(manager: manager)
         pages[.skills] = skills.page
         if let shortcuts { pages[.shortcuts] = buildShortcuts(shortcuts) }
@@ -755,6 +762,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if new == .terminal { refreshTerminal() }
         if new == .notifications { notifications.refreshPermission() }
         if new == .servers { servers.refresh(); servers.loadSuggestions() }
+        if new == .iphone { phones.refresh(); phones.checkRemoteLogin(); manager.refreshPhonesSeen() }
         if new == .skills { skills.appeared() }
         if animated, Motion.shouldAnimate(next), let layer = next.layer {
             layer.add(Motion.basic("opacity", from: 0, to: 1, duration: Motion.base), forKey: "in")
@@ -774,8 +782,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         refreshServer()
         notifications.refreshPermission()
         applyTheme(animated: false)
+        let before = self.pane
         if let pane { show(pane, animated: false) }
         if self.pane == .servers { servers.loadSuggestions() }
+        // show() did it when it switched to the page.
+        if self.pane == .iphone, before == .iphone { phones.checkRemoteLogin(); manager.refreshPhonesSeen() }
         placeWindow()
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
@@ -1117,8 +1128,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         guard n > 0 else { return restart() }
-        let alert = NSAlert("Restart the background server?", "Its \(n) session\(n == 1 ? " ends" : "s end"): agents resume "
-            + "their conversation, shells start fresh.", buttons: ["Restart", "Cancel"])
+        let alert = NSAlert("Restart the background server?", ServerRestart.text(sessions: n), buttons: ["Restart", "Cancel"])
         Presenter.alert(alert, window) { response in
             if response == .alertFirstButtonReturn { restart() }
         }

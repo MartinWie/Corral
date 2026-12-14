@@ -24,4 +24,21 @@ struct VTScreenTests {
         screen.write(Data("\u{1B}]11;rgb:01/02/03\u{1B}\\".utf8))
         #expect(String(decoding: screen.snapshot(), as: UTF8.self).hasPrefix("\u{1B}]11;rgb:01/02/03\u{1B}\\"))
     }
+
+    /// A phone's snapshot: the screen without scrollback, the cursor where it was.
+    @Test func viewportSnapshotLeavesScrollbackOut() throws {
+        let screen = try #require(VTScreen(cols: 40, rows: 10))
+        screen.write(Data((0..<300).map { "line \($0)\r\n" }.joined().utf8))
+        screen.write(Data("\u{1B}[1;31mred\u{1B}[4;7H".utf8))
+        let full = screen.snapshot(), view = screen.snapshot(viewport: true)
+        #expect(view.count * 10 < full.count)
+        #expect(!String(decoding: view, as: UTF8.self).contains("line 100\r"))
+        let copy = try #require(VTScreen(cols: 40, rows: 10))
+        copy.write(Data("\u{1B}c".utf8) + view)
+        for s in [screen, copy] { s.write(Data("Y".utf8)) }
+        // text() has the scrollback too: the copy is the original's last rows.
+        let rows = copy.text().split(separator: "\n", omittingEmptySubsequences: false)
+        #expect(rows.count >= 9 && rows.first == "line 291")
+        #expect(screen.text().split(separator: "\n", omittingEmptySubsequences: false).suffix(rows.count).elementsEqual(rows))
+    }
 }

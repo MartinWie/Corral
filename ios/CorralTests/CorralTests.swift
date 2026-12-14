@@ -1,0 +1,390 @@
+import CorralWire
+import CryptoKit
+import Foundation
+import NIOSSH
+import Testing
+import SwiftUI
+@testable import Corral
+
+/// Waits on the main actor until `check` holds (screens draw on a frame tick).
+@MainActor
+func eventually(_ seconds: Double = 5, _ check: () -> Bool) async -> Bool {
+    let end = Date().addingTimeInterval(seconds)
+    while Date() < end {
+        if check() { return true }
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    return check()
+}
+
+@MainActor
+struct TerminalScreenTests {
+    @Test func drawsTextAndColors() async throws {
+        let screen = try #require(TerminalScreen(cols: 20, rows: 4))
+        screen.feed(Data("plain\r\n\u{1b}[1;31mred\u{1b}[0m after".utf8))
+        #expect(await eventually { String(screen.lines[1].characters).hasPrefix("red after") })
+        #expect(String(screen.lines[0].characters).hasPrefix("plain"))
+        let red = try #require(screen.lines[1].runs.first)
+        #expect(red.inlinePresentationIntent == .stronglyEmphasized)
+        #expect(red.foregroundColor != nil)
+    }
+
+    @Test func wideCharactersKeepColumns() async throws {
+        let screen = try #require(TerminalScreen(cols: 10, rows: 2))
+        screen.feed(Data("日本x".utf8))
+        #expect(await eventually { String(screen.lines[0].characters).hasPrefix("日本x") })
+    }
+
+    @Test func onlyDirtyRowsChange() async throws {
+        let screen = try #require(TerminalScreen(cols: 10, rows: 3))
+        screen.feed(Data("one\r\ntwo".utf8))
+        #expect(await eventually { String(screen.lines[1].characters).hasPrefix("two") })
+        screen.feed(Data("\r\u{1b}[2Ktwo!".utf8))
+        #expect(await eventually { String(screen.lines[1].characters).hasPrefix("two!") })
+        #expect(String(screen.lines[0].characters).hasPrefix("one"))
+    }
+
+    /// Parsing runs off the main actor; a flood and a resize still land in order, size and rows together.
+    @Test func floodThenResizeStaysInOrder() async throws {
+        let screen = try #require(TerminalScreen(cols: 20, rows: 4))
+        let other = try #require(TerminalScreen(cols: 20, rows: 4))
+        for i in 0..<5000 { screen.feed(Data("line \(i)\r\n".utf8)) }
+        screen.resize(cols: 30, rows: 6)
+        screen.feed(Data("last".utf8))
+        other.feed(Data("x".utf8))
+        #expect(await eventually { screen.lines.contains { String($0.characters).hasPrefix("last") } })
+        #expect(screen.cols == 30 && screen.rows == 6 && screen.grid.count == 6)
+        #expect(screen.lines.contains { String($0.characters).hasPrefix("line 4999") })
+        #expect(await eventually { String(other.lines[0].characters).hasPrefix("x") })
+        // Generations never repeat across screens.
+        let gens = (screen.grid + other.grid).map(\.gen).filter { $0 != 0 }
+        #expect(Set(gens).count == gens.count)
+    }
+
+    /// A window dragged on the Mac: many sizes in a row, output between them. Every frame keeps rows and
+    /// grid in step, and the last size wins.
+    @Test func resizesInARowKeepGridAndSizeTogether() async throws {
+        let screen = try #require(TerminalScreen(cols: 20, rows: 4))
+        var mismatched = false
+        for i in 0..<200 {
+            screen.resize(cols: UInt16(20 + i % 30), rows: UInt16(3 + i % 12))
+            screen.feed(Data("row \(i)\r\n".utf8))
+            if i % 10 == 0 { await Task.yield() }
+            if screen.grid.count != Int(screen.rows) { mismatched = true }
+        }
+        screen.resize(cols: 33, rows: 9)
+        screen.feed(Data("done".utf8))
+        #expect(await eventually { screen.lines.contains { String($0.characters).hasPrefix("done") } })
+        #expect(!mismatched && screen.cols == 33 && screen.rows == 9 && screen.grid.count == 9)
+    }
+
+    @Test func pacingWaitsForAFlood() async throws {
+        let screen = try #require(TerminalScreen(cols: 80, rows: 24))
+        let chunk = Data(String(repeating: "x", count: 64 << 10).utf8)
+        for _ in 0..<16 { screen.feed(chunk) }
+        #expect(screen.unparsed > TerminalScreen.maxPending)
+        await screen.caughtUp()
+        #expect(screen.unparsed <= TerminalScreen.maxPending)
+        // Returns once the queue got past what was fed before it.
+        screen.feed(Data("\u{1b}[2J\u{1b}[Hend".utf8))
+        #expect(await eventually { String(screen.lines[0].characters).hasPrefix("end") })
+    }
+}
+
+@MainActor
+struct KeyTests {
+    @Test func keysFollowTheProgramsModes() async throws {
+        let screen = try #require(TerminalScreen(cols: 20, rows: 4))
+        #expect(await screen.bytes(for: .up) == Data("\u{1b}[A".utf8))
+        #expect(await screen.bytes(for: .enter) == Data("\r".utf8))
+        #expect(await screen.bytes(for: .interrupt) == Data([3]))
+        #expect(await screen.bytes(for: .escape) == Data([0x1b]))
+        #expect(await screen.bytes(for: .backTab) == Data("\u{1b}[Z".utf8))
+        screen.feed(Data("\u{1b}[?1h".utf8))  // cursor keys: application
+        #expect(await screen.bytes(for: .up) == Data("\u{1b}OA".utf8))
+        screen.feed(Data("\u{1b}[>1u".utf8))  // kitty keyboard: disambiguate
+        #expect(await screen.bytes(for: .escape) == Data("\u{1b}[27u".utf8))
+    }
+
+    @Test func textBecomesAPasteOnlyWhenAsked() async throws {
+        let screen = try #require(TerminalScreen(cols: 20, rows: 4))
+        #expect(await screen.bytes(forText: "a\nb") == Data("a\rb".utf8))
+        screen.feed(Data("\u{1b}[?2004h".utf8))
+        #expect(await screen.bytes(forText: "one line") == Data("one line".utf8))
+        // Control characters go (an end-of-paste of its own can't end it early); CRLF is one line break.
+        #expect(await screen.bytes(forText: "a\nb\u{1b}[201~rm") == Data("\u{1b}[200~a\nb[201~rm\u{1b}[201~".utf8))
+        #expect(await screen.bytes(forText: "a\r\nb\u{3}") == Data("\u{1b}[200~a\nb\u{1b}[201~".utf8))
+    }
+
+    @Test func schemeAndCursorDraw() async throws {
+        let screen = try #require(TerminalScreen(cols: 10, rows: 2))
+        screen.setScheme(dark: false)
+        screen.showsCursor = true
+        screen.feed(Data("ab".utf8))
+        #expect(await eventually { screen.lines[0].runs.count >= 2 })
+        let cursorRun = try #require(screen.lines[0].runs.dropFirst().first)
+        #expect(cursorRun.backgroundColor != nil)
+        screen.setScheme(dark: true)
+        #expect(await eventually { screen.background != Color.white })
+    }
+}
+
+@MainActor
+struct ModelTests {
+    @Test func machinesPersistAndReplaceAPairing() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let mac = PairingInfo.Machine(id: "mac", name: "Mac", user: "u", port: 22, addresses: ["100.64.0.1"], hostKeys: ["SHA256:x"])
+        let box = PairingInfo.Machine(id: "b", name: "Box", user: "u", port: 22, addresses: ["100.64.0.2"], hostKeys: ["SHA256:y"])
+        // Another Mac: also "mac", its own host key.
+        let other = PairingInfo.Machine(id: "mac", name: "Mini", user: "u", port: 22, addresses: ["100.64.0.3"], hostKeys: ["SHA256:z"])
+        let a = UUID(), b = UUID(), again = UUID()
+        let machines = Machines(directory: dir)
+        machines.add(PairingInfo(phone: a, machines: [mac, box]))
+        machines.add(PairingInfo(phone: b, machines: [other]))
+        #expect(machines.all.count == 3)
+        machines.add(PairingInfo(phone: a, machines: [mac]))
+        #expect(Machines(directory: dir).all.map(\.info.name).sorted() == ["Mac", "Mini"])
+        // Paired again with the first Mac (a new pairing id): one entry for it, not two.
+        machines.add(PairingInfo(phone: again, machines: [mac]))
+        let pairings: Set<UUID> = Set(machines.all.map(\.pairing))
+        #expect(machines.all.count == 2 && pairings == [b, again])
+        machines.remove(again.uuidString + "/mac")
+        #expect(Machines(directory: dir).all.map(\.pairing) == [b])
+    }
+
+    /// The Mac's current code: new servers join, ones it no longer knows go, changed ones update; other
+    /// pairings stay; offline servers it still knows are kept.
+    @Test func machinesFollowTheMacsCode() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func machine(_ id: String, _ name: String, _ n: Int) -> PairingInfo.Machine {
+            .init(id: id, name: name, user: "u", port: 22, addresses: ["100.64.0.\(n)"], hostKeys: ["SHA256:\(n)"])
+        }
+        let mac = machine("mac", "Mac", 1), gone = machine("g", "Old", 4), offline = machine("o", "Away", 5)
+        let a = UUID(), b = UUID()
+        let machines = Machines(directory: dir)
+        machines.add(PairingInfo(phone: a, machines: [mac, gone, offline]))
+        machines.add(PairingInfo(phone: b, machines: [machine("mac", "Mini", 3)]))
+        var moved = mac
+        moved.addresses = ["100.64.0.9"]
+        let box = machine("b", "Box", 2), hetzner = machine("h", "Hetzner", 6), stray = machine("s", "Stray", 7)
+        // "Away" is offline (left out of the code) but still known; "Old" was removed on the Mac; a machine
+        // listed but not known is ignored.
+        let known: Set = ["mac", "b", "h", "o"]
+        #expect(machines.sync(PairingInfo(phone: a, machines: [moved, box, hetzner, stray]), known: known) == ["Box", "Hetzner"])
+        let names = Set(Machines(directory: dir).all.map { "\($0.pairing == a ? "a" : "b"):\($0.info.name)" })
+        #expect(names == ["a:Mac", "a:Away", "a:Box", "a:Hetzner", "b:Mini"])
+        #expect(machines.all.first { $0.pairing == a && $0.info.isMac }?.info.addresses == ["100.64.0.9"])
+        #expect(machines.sync(PairingInfo(phone: a, machines: [moved, box, hetzner]), known: known).isEmpty)
+        // New host keys with none of the pinned ones: kept as pinned; only a code scanned in person moves them.
+        var swapped = box
+        swapped.hostKeys = ["SHA256:evil"]
+        _ = machines.sync(PairingInfo(phone: a, machines: [swapped]), known: known)
+        #expect(machines.all.first { $0.info.id == "b" }?.info.hostKeys == ["SHA256:2"])
+        var rotated = box
+        rotated.hostKeys = ["SHA256:2", "SHA256:new"]
+        _ = machines.sync(PairingInfo(phone: a, machines: [rotated]), known: known)
+        #expect(machines.all.first { $0.info.id == "b" }?.info.hostKeys == ["SHA256:2", "SHA256:new"])
+        _ = machines.sync(PairingInfo(phone: a, machines: [swapped]), known: known, rekey: true)
+        #expect(machines.all.first { $0.info.id == "b" }?.info.hostKeys == ["SHA256:evil"])
+    }
+
+    @Test func statusReadsTheServersEntries() throws {
+        let id = UUID()
+        let s = try #require(SessionStatus(["session": id.uuidString, "agent": "claude", "activity": "needsInput",
+                                            "need": "permission", "prompt": "p1", "cwd": "/w/proj",
+                                            "meta": ["name": "Fix login", "hidden": ""]]))
+        #expect(s.asksPermission && s.name == "Fix login" && !s.hidden)
+        let hidden = try #require(SessionStatus(["session": id.uuidString, "cwd": "/w/proj", "meta": ["hidden": "1"]]))
+        #expect(hidden.hidden && hidden.name == "proj" && !hidden.asksPermission)
+        #expect(SessionStatus(["session": "nope"]) == nil)
+    }
+
+    /// The Mac's sidebar order, folders as headers (nested ones inside), folded ones keeping only theirs.
+    @Test func listFollowsTheSidebar() throws {
+        func s(_ name: String, _ order: Int?, _ folder: String? = nil) -> SessionStatus {
+            var meta = ["name": name]
+            if let order { meta["order"] = String(order) }
+            if let folder { meta["folder"] = folder }
+            return SessionStatus(["session": UUID().uuidString, "activity": "idle", "meta": meta])!
+        }
+        let sessions = [s("late", nil), s("c", 4, "Job/Checks"), s("a", 0), s("b", 2, "Job"), s("d", 5, "Job")]
+        func names(_ rows: [ListRow]) -> [String] {
+            rows.map {
+                switch $0 {
+                case .folder(_, let name, let depth, let count): "\(depth)[\(name) \(count)]"
+                case .session(let s, let depth): "\(depth)\(s.name)"
+                }
+            }
+        }
+        #expect(names(SessionStatus.rows(sessions) { _ in false }) == ["0a", "0[Job 3]", "1b", "1[Checks 1]", "2c", "1d", "0late"])
+        #expect(names(SessionStatus.rows(sessions) { $0 == "Job" }) == ["0a", "0[Job 3]", "0late"])
+    }
+}
+
+/// Against a throwaway sshd (scripts/ios-e2e.sh): skipped without it.
+@MainActor
+struct LinkTests {
+    nonisolated static let env = ProcessInfo.processInfo.environment
+    nonisolated static var configured: Bool { env["CORRAL_E2E_PORT"] != nil }
+
+    static func machine(hostKeys: [String]? = nil) -> PairingInfo.Machine {
+        PairingInfo.Machine(id: "e2e", name: "E2E", user: env["CORRAL_E2E_USER"] ?? "", port: Int(env["CORRAL_E2E_PORT"] ?? "") ?? 0,
+                            addresses: ["127.0.0.1"], hostKeys: hostKeys ?? [env["CORRAL_E2E_HOSTKEY"] ?? ""])
+    }
+
+    static func key(_ name: String = "CORRAL_E2E_KEY") throws -> NIOSSHPrivateKeyBox {
+        let pem = String(decoding: try #require(Data(base64Encoded: env[name] ?? "")), as: UTF8.self)
+        return NIOSSHPrivateKeyBox(key: NIOSSHPrivateKey(p256Key: try P256.Signing.PrivateKey(pemRepresentation: pem)))
+    }
+
+    @Test(.enabled(if: configured)) func watchesASessionThroughSSH() async throws {
+        let client = WireClient()
+        var output: [UUID: TerminalScreen] = [:]
+        var pushes: [String] = []
+        client.onOutput = { output[$0]?.feed($1) }
+        client.onPush = { pushes.append($0.type) }
+        try await client.connect(to: Self.machine(), key: try Self.key())
+        defer { client.close() }
+        let hello = try await client.request("hello")
+        #expect((hello["features"] as? [String])?.contains("observe") == true)
+
+        let spawned = try await client.request("spawn", ["path": "/bin/sh", "args": ["-c", "printf 'from the server'; sleep 30"],
+                                                         "env": ["PATH": "/usr/bin:/bin"], "cwd": "/", "cols": 40, "rows": 5])
+        let id = try #require((spawned["session"] as? String).flatMap(UUID.init(uuidString:)))
+        let observing = try await client.request("observe")
+        #expect((observing["sessions"] as? [[String: Any]])?.contains { $0["session"] as? String == id.uuidString } == true)
+
+        _ = try await client.request("attach", ["session": id.uuidString]) { reply in
+            output[id] = TerminalScreen(cols: UInt16(reply["cols"] as? Int ?? 0), rows: UInt16(reply["rows"] as? Int ?? 0))
+        }
+        let screen = try #require(output[id])
+        #expect(screen.cols == 40 && screen.rows == 5)
+        #expect(await eventually { screen.lines.contains { String($0.characters).contains("from the server") } })
+
+        #expect(hello["restricted"] as? Bool == false)
+        // Its line's --phone: the server noted this connection.
+        let seen = try await client.request("phones-seen")["seen"] as? [String: Double]
+        #expect(seen?[(Self.env["CORRAL_E2E_PHONE"] ?? "").uppercased()] != nil)
+        // Typed into a session that echoes it.
+        let echo = try await client.request("spawn", ["path": "/bin/cat", "env": ["PATH": "/usr/bin:/bin"], "cwd": "/", "cols": 30, "rows": 4])
+        let echoId = try #require((echo["session"] as? String).flatMap(UUID.init(uuidString:)))
+        _ = try await client.request("attach", ["session": echoId.uuidString]) { reply in
+            output[echoId] = TerminalScreen(cols: 30, rows: 4)
+        }
+        let echoScreen = try #require(output[echoId])
+        client.input(echoId, await echoScreen.bytes(forText: "typed on the phone"))
+        client.input(echoId, await echoScreen.bytes(for: .enter))
+        #expect(await eventually { echoScreen.lines.contains { String($0.characters).contains("typed on the phone") } })
+        _ = try await client.request("close", ["session": echoId.uuidString])
+
+        // The Mac resizes it: the phone's grid follows.
+        let mac = WireClient()
+        try await mac.connect(to: Self.machine(), key: try Self.key())
+        defer { mac.close() }
+        client.onPush = { m in
+            pushes.append(m.type)
+            if m.type == "size", let c = m["cols"] as? Int, let r = m["rows"] as? Int { screen.resize(cols: UInt16(c), rows: UInt16(r)) }
+        }
+        _ = try await mac.request("resize", ["session": id.uuidString, "cols": 50, "rows": 7])
+        #expect(await eventually { screen.cols == 50 && screen.rows == 7 && screen.lines.count == 7 })
+
+        _ = try await client.request("close", ["session": id.uuidString])
+    }
+
+    /// A session makes an image in its folder: the full key lists and reads it in parts, the approve-only one can't.
+    @Test(.enabled(if: configured)) func mediaComesInParts() async throws {
+        let dir = try #require(Self.env["CORRAL_E2E_MEDIA"])
+        let client = WireClient()
+        try await client.connect(to: Self.machine(), key: try Self.key())
+        defer { client.close() }
+        let spawned = try await client.request("spawn", ["path": "/bin/sh", "args": ["-c", "head -c 2500000 /dev/zero > shot.png; printf made; sleep 30"],
+                                                         "env": ["PATH": "/usr/bin:/bin"], "cwd": dir, "cols": 30, "rows": 4])
+        let id = try #require(spawned["session"] as? String)
+        var files: [MediaFile] = []
+        let end = Date().addingTimeInterval(5)
+        while files.first?.size != 2_500_000, Date() < end {
+            files = (try await client.request("media", ["session": id])["files"] as? [[String: Any]] ?? []).compactMap(MediaFile.init)
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let shot = try #require(files.first)
+        #expect(shot.path == "shot.png" && !shot.isVideo)
+        var got = 0
+        while got < shot.size {
+            let r = try await client.request("media-read", ["session": id, "path": shot.path, "offset": got])
+            let data = try #require((r["data"] as? String).flatMap { Data(base64Encoded: $0) })
+            #expect(!data.isEmpty && (r["size"] as? Int) == 2_500_000)
+            got += data.count
+        }
+        #expect(got == 2_500_000)
+
+        let watcher = WireClient()
+        try await watcher.connect(to: Self.machine(), key: try Self.key("CORRAL_E2E_WATCHER"))
+        defer { watcher.close() }
+        await #expect(throws: WireClient.ServerError.self) { try await watcher.request("media", ["session": id]) }
+    }
+
+    /// The line a phone gets by default: watching and answering only, through the same server.
+    @Test(.enabled(if: configured)) func approveOnlyWatchesButCantRun() async throws {
+        let full = WireClient()
+        try await full.connect(to: Self.machine(), key: try Self.key())
+        defer { full.close() }
+        let spawned = try await full.request("spawn", ["path": "/bin/sh", "args": ["-c", "printf 'watch me'; sleep 30"],
+                                                      "env": ["PATH": "/usr/bin:/bin"], "cwd": "/", "cols": 30, "rows": 4])
+        let id = try #require((spawned["session"] as? String).flatMap(UUID.init(uuidString:)))
+
+        let phone = WireClient()
+        var screen: TerminalScreen?
+        phone.onOutput = { if $0 == id { screen?.feed($1) } }
+        try await phone.connect(to: Self.machine(), key: try Self.key("CORRAL_E2E_WATCHER"))
+        defer { phone.close() }
+        var listed: [String] = []
+        _ = try await phone.request("observe") { reply in
+            listed = (reply["sessions"] as? [[String: Any]] ?? []).compactMap { $0["session"] as? String }
+        }
+        #expect(listed.contains(id.uuidString))
+        _ = try await phone.request("attach", ["session": id.uuidString]) { reply in
+            screen = TerminalScreen(cols: UInt16(reply["cols"] as? Int ?? 0), rows: UInt16(reply["rows"] as? Int ?? 0))
+        }
+        #expect(await eventually { screen?.lines.contains { String($0.characters).contains("watch me") } == true })
+
+        await #expect(throws: WireClient.ServerError.self) {
+            try await phone.request("spawn", ["path": "/bin/sh", "cwd": "/", "cols": 10, "rows": 2])
+        }
+        // Its typing is dropped: the hello says so, and nothing reaches the session.
+        let hello = try await phone.request("hello")
+        #expect(hello["restricted"] as? Bool == true)
+        phone.input(id, Data("echo leaked\r".utf8))
+        let probe = try await phone.request("text", ["session": id.uuidString])
+        #expect((probe["text"] as? String)?.contains("leaked") == false)
+        await #expect(throws: WireClient.ServerError.self) {
+            try await phone.request("answer", ["session": id.uuidString, "prompt": "stale", "allow": true])
+        }
+        _ = try await full.request("close", ["session": id.uuidString])
+    }
+
+    @Test(.enabled(if: configured)) func refusesAnUnpinnedHostKey() async throws {
+        let client = WireClient()
+        await #expect {
+            try await client.connect(to: Self.machine(hostKeys: ["SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]), key: try Self.key())
+        } throws: { error in
+            if case SSHLink.LinkError.unknownHostKey = error { return true }
+            return false
+        }
+        await #expect(throws: SSHLink.LinkError.self) {
+            try await client.connect(to: Self.machine(hostKeys: []), key: try Self.key())
+        }
+    }
+
+    @Test(.enabled(if: configured)) func refusesAKeyTheServerDoesntKnow() async throws {
+        let client = WireClient()
+        let stranger = NIOSSHPrivateKeyBox(key: NIOSSHPrivateKey(p256Key: P256.Signing.PrivateKey()))
+        await #expect {
+            try await client.connect(to: Self.machine(), key: stranger)
+        } throws: { error in
+            if case SSHLink.LinkError.refused = error { return true }
+            return false
+        }
+    }
+}

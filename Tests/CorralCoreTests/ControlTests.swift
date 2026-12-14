@@ -678,10 +678,13 @@ import Testing
     @Test func theAppLeavesTheAgentSessionItWasStartedFrom() {
         let env = ["CLAUDECODE": "1", "CLAUDE_CODE_CHILD_SESSION": "1", "CLAUDE_CODE_SESSION_ID": "x", "CLAUDE_PID": "1",
                    "CLAUDE_CODE_ENTRYPOINT": "cli", "CORRAL_SESSION": "y", "CORRAL_SURFACE_ID": "y",
+                   // A background job's: its name would become every resumed session's.
+                   "CLAUDE_CODE_SESSION_NAME": "Job", "CLAUDE_JOB_DIR": "/j", "CLAUDE_BG_SOURCE": "slash", "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS": ",",
                    // The user's own settings stay.
                    "CLAUDE_CONFIG_DIR": "/cfg", "CLAUDE_CODE_USE_BEDROCK": "1", "PATH": "/bin", "CORRAL_SUPPORT_DIR": "/s"]
-        #expect(CorralCLI.agentSessionVariables(in: env) == ["CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT",
-                                                             "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CORRAL_SESSION", "CORRAL_SURFACE_ID"])
+        #expect(CorralCLI.agentSessionVariables(in: env) == ["CLAUDECODE", "CLAUDE_BG_SOURCE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT",
+                                                             "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SESSION_NAME", "CLAUDE_JOB_DIR", "CLAUDE_PID",
+                                                             "CORRAL_SESSION", "CORRAL_SURFACE_ID"])
         setenv("CLAUDE_CODE_CHILD_SESSION", "1", 1)
         CorralCLI.leaveAgentSession()
         #expect(getenv("CLAUDE_CODE_CHILD_SESSION") == nil)

@@ -18,6 +18,8 @@ final class HostManager {
     var onHook: (UUID, HookWire.Message, Bool) -> Void = { _, _, _ in }
     /// What else a host's server pushes: relayed `corral` requests (main queue).
     var onPush: (UUID, [String: Any]) -> Void = { _, _ in }
+    /// Woke, or the network changed (this Mac's addresses may have too).
+    var onNetwork: () -> Void = {}
     /// Sessions closed while their host was out of reach: ended there once it connects.
     private(set) var closing: [UUID: Set<UUID>] = [:]
     /// Closes sent and not answered yet: a `list` answered before them still has these sessions.
@@ -83,7 +85,7 @@ final class HostManager {
     /// Connected to a server older than the bundled one (a build-less server counts as older).
     func behind(_ id: UUID) -> Bool {
         guard let bundledBuild, case .connected(let info) = state(id) else { return false }
-        return (info.build ?? 0) < bundledBuild
+        return (info.build ?? 0) < bundledBuild || !Set(RemoteHost.serverFeatures).isSubset(of: info.features)
     }
 
     /// Whether `id`'s new files wait for its server to restart.
@@ -222,6 +224,7 @@ final class HostManager {
         if on {
             wake = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
                 self?.checkAll()
+                self?.onNetwork()
             }
             let m = NWPathMonitor()
             m.pathUpdateHandler = { [weak self, weak m] path in
@@ -248,5 +251,6 @@ final class HostManager {
         // The monitor reports the current path first: nothing changed yet.
         guard let last = lastPath, last.status != now.status || last.interfaces != now.interfaces, now.status == .satisfied else { return }
         checkAll()
+        onNetwork()
     }
 }

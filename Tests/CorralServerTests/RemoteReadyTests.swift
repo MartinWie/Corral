@@ -54,7 +54,11 @@ struct RemoteReadyTests {
         let hello = try #require(c.waitReply(c.request(["t": "hello", "version": ServerWire.version])))
         #expect(hello["os"] as? String == SessionServer.os && hello["home"] as? String == home.path)
         #expect(hello["shell"] as? String == "/bin/zsh")
-        #expect(Set(hello["features"] as? [String] ?? []) == ["codex", "terminal", "watch", "ls", "transcripts", "control", "skills", RemoteIO.feature])
+        var features: Set = ["codex", "terminal", "watch", "ls", "transcripts", "control", "skills", "observe", "phones", "viewport", "ping", "media", "machines", "app", "conversation", RemoteIO.feature]
+        #if canImport(ImageIO)
+        features.insert("media-thumb")
+        #endif
+        #expect(Set(hello["features"] as? [String] ?? []) == features)
     }
 
     /// The server's own environment minus what isn't true for a session, Ghostty's variables, its hook
@@ -260,6 +264,35 @@ struct RemoteReadyTests {
         #expect(bridge.terminationStatus == 0)
         // The server stays for the next connection.
         #expect(UnixSocket.answers(socket))
+        // An iPhone's forced command: restricted before its first byte.
+        let watcher = Process()
+        watcher.executableURL = binary
+        watcher.arguments = ["stdio", "--approve-only", "--socket", socket]
+        let wIn = Pipe(), wOut = Pipe()
+        watcher.standardInput = wIn
+        watcher.standardOutput = wOut
+        try watcher.run()
+        defer { if watcher.isRunning { watcher.terminate() } }
+        wIn.fileHandleForWriting.write(ServerWire.json(["t": "spawn", "id": 9, "path": "/bin/sh", "cols": 80, "rows": 24]))
+        wIn.fileHandleForWriting.write(ServerWire.json(["t": "list", "id": 10]))
+        var got = Data(), wDecoder = ServerWire.Decoder(), wFrames: [ServerWire.Frame] = []
+        let wDeadline = Date().addingTimeInterval(10)
+        func wReply(_ n: Int) -> [String: Any]? {
+            wFrames.compactMap { ServerWire.parseJSON($0.payload) }.first { $0["id"] as? Int == n }
+        }
+        while wReply(10) == nil, Date() < wDeadline {
+            var p = pollfd(fd: wOut.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
+            guard poll(&p, 1, 200) > 0 else { continue }
+            let data = wOut.fileHandleForReading.availableData
+            if data.isEmpty { break }
+            got += data
+            if let r = got.range(of: ServerWire.stdioMarker) {
+                wFrames += (try? wDecoder.feed(Data(got[r.upperBound...]))) ?? []
+                got = Data(ServerWire.stdioMarker)
+            }
+        }
+        #expect(wReply(9)?["t"] as? String == "error")
+        #expect(wReply(10)?["t"] as? String == "list")
         #expect(ServerClient.request(["t": "quit"], path: socket)?["t"] as? String == "quitting")
         // Its sockets go first in the shutdown; killed before that, they'd stay behind.
         let hooks = ServerWire.hookPath(forSocket: socket), deadline = Date().addingTimeInterval(3)

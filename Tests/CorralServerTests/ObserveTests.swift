@@ -1,0 +1,484 @@
+import CorralCore
+@testable import CorralServer
+import Foundation
+#if canImport(ImageIO)
+import ImageIO
+#endif
+import Testing
+
+/// `observe`, `meta`, `answer` and `restrict`: what the iPhone app uses.
+@Suite(.serialized)
+struct ObserveTests {
+    let base = SessionServerTests()
+
+    func statuses(_ c: TestClient, _ id: UUID) -> [[String: Any]] {
+        c.pushed("status").filter { $0["session"] as? String == id.uuidString }
+    }
+
+    /// Observers get each session's status from its hooks and typing, meta from the app, and the
+    /// session's end; a session they never saw shows up as it starts.
+    @Test func observersFollowStatusAndMeta() throws {
+        let s = try base.hookServer()
+        defer { s.stop() }
+        let hooks = try #require(s.hookPath)
+        let c = try TestClient(path: s.path)
+        let id = try base.spawnShell(c)
+        let phone = try TestClient(path: s.path)
+        let first = try #require(phone.waitReply(phone.request(["t": "observe"])))
+        let listed = try #require((first["sessions"] as? [[String: Any]])?.first)
+        #expect(listed["session"] as? String == id.uuidString && listed["activity"] as? String == "idle")
+
+        #expect(EventClient.send(SessionServerTests.hookLine(id, "UserPromptSubmit"), to: hooks))
+        #expect(phone.until { _ in statuses(phone, id).last?["activity"] as? String == "working" })
+        #expect(statuses(phone, id).last?["agent"] as? String == "claude")
+
+        let ask = #"{"tool_name":"Bash","tool_input":{"command":"ls"}}"#
+        #expect(EventClient.send(SessionServerTests.hookLine(id, "PermissionRequest", payload: ask), to: hooks))
+        #expect(phone.until { _ in statuses(phone, id).last?["need"] as? String == "permission" })
+        #expect(statuses(phone, id).last?["prompt"] is String)
+        // The whole tool input, not only the summary.
+        #expect(statuses(phone, id).last?["input"] as? String == #"{"command":"ls"}"#)
+
+        // Return typed by another client: answered.
+        c.send(ServerWire.input(session: id, bytes: Data("\r".utf8)))
+        #expect(phone.until { _ in statuses(phone, id).last?["activity"] as? String == "working" })
+        #expect(statuses(phone, id).last?["prompt"] == nil && statuses(phone, id).last?["input"] == nil)
+
+        // Esc in a working Claude session: its "Interrupted" notice ends the turn (no Stop hook comes).
+        c.send(ServerWire.input(session: id, bytes: Data("printf 'Interrupted \\302\\267 What should Claude do instead?\\n'\r".utf8)))
+        #expect(EventClient.send(SessionServerTests.hookLine(id, "UserPromptSubmit"), to: hooks))
+        #expect(phone.until { _ in statuses(phone, id).last?["activity"] as? String == "working" })
+        c.send(ServerWire.input(session: id, bytes: Data([0x1b])))
+        #expect(phone.until { _ in statuses(phone, id).last?["activity"] as? String == "idle" })
+        #expect(EventClient.send(SessionServerTests.hookLine(id, "UserPromptSubmit"), to: hooks))
+        #expect(phone.until { _ in statuses(phone, id).last?["activity"] as? String == "working" })
+
+        let stray = UUID().uuidString
+        let metaReply = c.waitReply(c.request(["t": "meta", "sessions": [
+            ["session": id.uuidString, "title": "Fix login", "folder": "Job", "bogus": "x", "agent": 3],
+            ["session": stray, "title": "x"]]]))
+        #expect(metaReply?["unknown"] as? [String] == [stray])
+        #expect(phone.until { _ in (statuses(phone, id).last?["meta"] as? [String: String])?["title"] == "Fix login" })
+        #expect(statuses(phone, id).last?["meta"] as? [String: String] == ["title": "Fix login", "folder": "Job"])
+
+        // An attached observer learns the new grid; the client that resized doesn't get it back.
+        let attached = try #require(phone.waitReply(phone.request(["t": "attach", "session": id.uuidString])))
+        #expect(attached["cols"] is Int && attached["rows"] is Int)
+        _ = c.waitReply(c.request(["t": "resize", "session": id.uuidString, "cols": 91, "rows": 17]))
+        #expect(phone.until { _ in phone.pushed("size").contains { $0["cols"] as? Int == 91 && $0["rows"] as? Int == 17 } })
+        #expect(c.pushed("size").isEmpty)
+
+        _ = c.waitReply(c.request(["t": "close", "session": id.uuidString]))
+        #expect(phone.until { _ in phone.pushed("exited").contains { $0["session"] as? String == id.uuidString } })
+        #expect(s.sync { s.board.statuses.isEmpty && s.board.metas.isEmpty })
+    }
+
+    /// `answer` types Allow or Deny only for the prompt it names, while that one is up.
+    @Test func answerNeedsTheCurrentPrompt() throws {
+        let s = try base.hookServer()
+        defer { s.stop() }
+        let hooks = try #require(s.hookPath)
+        let c = try TestClient(path: s.path)
+        let id = try base.spawnShell(c)
+        _ = c.waitReply(c.request(["t": "attach", "session": id.uuidString]))
+        let phone = try TestClient(path: s.path)
+        _ = phone.waitReply(phone.request(["t": "observe"]))
+        #expect(EventClient.send(SessionServerTests.hookLine(id, "PermissionRequest", payload: #"{"tool_name":"Bash"}"#), to: hooks))
+        #expect(phone.until { _ in statuses(phone, id).last?["prompt"] is String })
+        let prompt = try #require(statuses(phone, id).last?["prompt"] as? String)
+
+        let stale = phone.waitReply(phone.request(["t": "answer", "session": id.uuidString, "prompt": UUID().uuidString, "allow": true]))
+        #expect(stale?["t"] as? String == "error")
+        let ok = phone.waitReply(phone.request(["t": "answer", "session": id.uuidString, "prompt": prompt, "allow": true]))
+        #expect(ok?["t"] as? String == "answered")
+        // The shell got the "1".
+        #expect(c.until { _ in c.output(id).contains("1") })
+        #expect(phone.until { _ in statuses(phone, id).last?["activity"] as? String == "working" })
+        // Answered once: the same prompt can't be answered again.
+        #expect(phone.waitReply(phone.request(["t": "answer", "session": id.uuidString, "prompt": prompt, "allow": false]))?["t"] as? String == "error")
+    }
+
+    /// A restricted connection watches and answers; it can't type, start, close, resize or lift it.
+    /// A phone's `app` request reaches the subscribed app (marked restricted for approve-only ones) and its
+    /// answer comes back as the reply; without an app, or when it leaves, the phone hears why.
+    @Test func phoneRequestsGoThroughTheApp() throws {
+        let s = try base.hookServer()
+        defer { s.stop() }
+        let phone = try TestClient(path: s.path)
+        #expect(phone.waitReply(phone.request(["t": "app", "request": ["cmd": "search"]]))?["t"] as? String == "error")
+        // Only Corral's own connection gets them, not any subscriber.
+        let other = try TestClient(path: s.path)
+        #expect(other.waitReply(other.request(["t": "subscribe"]))?["t"] as? String == "subscribed")
+        #expect(phone.waitReply(phone.request(["t": "app", "request": ["cmd": "search"]]))?["t"] as? String == "error")
+        let app = try TestClient(path: s.path)
+        _ = app.waitReply(app.request(["t": "hello", "client": "app"]))
+        #expect(app.waitReply(app.request(["t": "subscribe"]))?["t"] as? String == "subscribed")
+        #expect(phone.waitReply(phone.request(["t": "restrict"]))?["t"] as? String == "restricted")
+        let asked = phone.request(["t": "app", "request": ["cmd": "search", "query": "x"]])
+        app.until { _ in !app.pushed("phone").isEmpty }
+        let forwarded = try #require(app.pushed("phone").first)
+        #expect((forwarded["request"] as? [String: Any])?["query"] as? String == "x" && forwarded["restricted"] as? Bool == true)
+        app.send(ServerWire.json(["t": "phoneReply", "phone": forwarded["phone"] as Any, "reply": ["ok": true, "results": [["key": "k"]]]]))
+        let answer = try #require(phone.waitReply(asked))
+        #expect(answer["t"] as? String == "app" && (answer["results"] as? [[String: Any]])?.first?["key"] as? String == "k")
+        // Refused by the app: an error reply. The app leaving fails what it still had.
+        let refused = phone.request(["t": "app", "request": ["cmd": "new"]])
+        app.until { _ in app.pushed("phone").count == 2 }
+        app.send(ServerWire.json(["t": "phoneReply", "phone": app.pushed("phone")[1]["phone"] as Any, "reply": ["ok": false, "error": "no"]]))
+        #expect(phone.waitReply(refused)?["error"] as? String == "no")
+        let pending = phone.request(["t": "app", "request": ["cmd": "places"]])
+        app.until { _ in app.pushed("phone").count == 3 }
+        #expect(app.waitReply(app.request(["t": "unsubscribe"]))?["t"] as? String == "unsubscribed")
+        #expect(phone.waitReply(pending)?["t"] as? String == "error")
+    }
+
+    /// `conversation`: the transcript the session's hooks named, beneath the agent's folder only; asking
+    /// with the size it had answers `unchanged`.
+    @Test func conversationReadsTheReportedTranscript() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("conv-\(UUID().uuidString)").resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let s = try base.hookServer()
+        defer { s.stop() }
+        s.sync { s.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin"] }
+        let project = home.appendingPathComponent(".claude/projects/-repo")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let file = project.appendingPathComponent("t.jsonl")
+        try Data(#"{"type":"user","message":{"content":"Fix it"}}"#.utf8 + [0x0A]).write(to: file)
+        let c = try TestClient(path: s.path)
+        let id = try base.spawnShell(c)
+        let hooks = ServerWire.hookPath(forSocket: s.path)
+        #expect(EventClient.send(SessionServerTests.hookLine(id, "UserPromptSubmit", payload: #"{"transcript_path":"\#(file.path)"}"#), to: hooks))
+        #expect(c.until { _ in s.sync { s.board.transcripts[id] } != nil })
+        let phone = try TestClient(path: s.path)
+        #expect(phone.waitReply(phone.request(["t": "restrict"]))?["t"] as? String == "restricted")
+        let reply = try #require(phone.waitReply(phone.request(["t": "conversation", "session": id.uuidString])))
+        #expect((reply["messages"] as? [[String: Any]])?.first?["text"] as? String == "Fix it" && reply["agent"] as? String == "claude")
+        let again = phone.waitReply(phone.request(["t": "conversation", "session": id.uuidString, "since": reply["size"] as Any]))
+        #expect(again?["unchanged"] as? Bool == true)
+        #expect(EventClient.send(SessionServerTests.hookLine(id, "Stop", payload: #"{"transcript_path":"/etc/hosts"}"#), to: hooks))
+        #expect(c.until { _ in s.sync { s.board.transcripts[id] } == "/etc/hosts" })
+        let refused = phone.waitReply(phone.request(["t": "conversation", "session": id.uuidString]))
+        #expect((refused?["messages"] as? [Any])?.isEmpty == true)
+    }
+
+    @Test func restrictedConnectionsOnlyWatch() throws {
+        let s = try base.hookServer()
+        defer { s.stop() }
+        let c = try TestClient(path: s.path)
+        let id = try base.spawnShell(c)
+        _ = c.waitReply(c.request(["t": "attach", "session": id.uuidString]))
+        let phone = try TestClient(path: s.path)
+        #expect(phone.waitReply(phone.request(["t": "hello"]))?["restricted"] as? Bool == false)
+        #expect(phone.waitReply(phone.request(["t": "restrict"]))?["t"] as? String == "restricted")
+        #expect(phone.waitReply(phone.request(["t": "hello"]))?["restricted"] as? Bool == true)
+        for refused: [String: Any] in [
+            ["t": "spawn", "path": "/bin/sh", "cwd": NSTemporaryDirectory()],
+            ["t": "close", "session": id.uuidString],
+            ["t": "resize", "session": id.uuidString, "cols": 10, "rows": 5],
+            ["t": "interrupt", "session": id.uuidString],
+            ["t": "meta", "sessions": [["session": id.uuidString, "title": "x"]]],
+            ["t": "subscribe"], ["t": "ls", "path": "/"], ["t": "quit"],
+        ] {
+            #expect(phone.waitReply(phone.request(refused))?["t"] as? String == "error", "\(refused)")
+        }
+        #expect(phone.waitReply(phone.request(["t": "attach", "session": id.uuidString]))?["t"] as? String == "attached")
+        #expect(phone.waitReply(phone.request(["t": "observe"]))?["t"] as? String == "observing")
+        phone.send(ServerWire.input(session: id, bytes: Data("echo PHONE-TYPED\n".utf8)))
+        c.send(ServerWire.input(session: id, bytes: Data("echo APP-TYPED\n".utf8)))
+        #expect(c.until { _ in c.output(id).contains("APP-TYPED\r\n") })
+        #expect(!c.output(id).contains("PHONE-TYPED"))
+        #expect(s.sync { s.sessions[id] != nil })
+    }
+
+    /// The iPhone's media view: images and videos made in the session's folder since it started, nothing
+    /// outside it, of another type, behind a symlink or in a hidden folder; full connections only.
+    @Test func mediaShowsOnlyTheSessionsImagesAndVideos() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("media-\(UUID().uuidString)").path
+        let outside = dir + "-outside"
+        defer { try? fm.removeItem(atPath: dir); try? fm.removeItem(atPath: outside) }
+        for d in [dir + "/out/deep", dir + "/.git", dir + "/node_modules", dir + "/a/b/c/d/e/f/g", outside] {
+            try fm.createDirectory(atPath: d, withIntermediateDirectories: true)
+        }
+        func put(_ path: String, _ bytes: Int = 10) { fm.createFile(atPath: path, contents: Data(repeating: 7, count: bytes)) }
+        put(dir + "/old.png")
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: dir + "/old.png")
+        let s = try base.hookServer()
+        defer { s.stop() }
+        let c = try TestClient(path: s.path)
+        let id = try #require(c.waitReply(c.request(["t": "spawn", "path": "/bin/sh", "args": ["-i"], "env": ["PATH": "/usr/bin:/bin"],
+                                                     "cwd": dir, "cols": 80, "rows": 24]))?["session"] as? String)
+        put(dir + "/chart.png", 3 << 20)
+        put(dir + "/out/deep/demo.MP4")
+        put(dir + "/notes.txt")
+        put(dir + "/.git/hidden.png")
+        put(dir + "/node_modules/dep.png")
+        put(outside + "/secret.png")
+        put(dir + "/a/b/c/d/e/f/g/too-deep.png")
+        put(dir + "/a/b/c/d/e/f/deepest.png")
+        try fm.createDirectory(atPath: dir + "/build/Demo.app", withIntermediateDirectories: true)
+        put(dir + "/build/Demo.app/icon.png")
+        try fm.createSymbolicLink(atPath: dir + "/link.png", withDestinationPath: outside + "/secret.png")
+        try fm.createSymbolicLink(atPath: dir + "/escape", withDestinationPath: outside)
+        try fm.linkItem(atPath: outside + "/secret.png", toPath: dir + "/hard.png")
+
+        let list = try #require(c.waitReply(c.request(["t": "media", "session": id])))
+        let files = (list["files"] as? [[String: Any]] ?? []).compactMap { $0["path"] as? String }
+        #expect(Set(files) == ["chart.png", "out/deep/demo.MP4", "a/b/c/d/e/f/deepest.png"], "\(files)")
+        #expect((list["files"] as? [[String: Any]])?.first { $0["path"] as? String == "out/deep/demo.MP4" }?["kind"] as? String == "video")
+
+        // Read in parts: the whole file, its size and time.
+        var got = Data(), offset = 0, size = -1
+        while size < 0 || offset < size {
+            let r = try #require(c.waitReply(c.request(["t": "media-read", "session": id, "path": "chart.png", "offset": offset])))
+            let data = try #require((r["data"] as? String).flatMap { Data(base64Encoded: $0) })
+            size = r["size"] as? Int ?? 0
+            #expect(data.count <= SessionMedia.maxRead && !data.isEmpty)
+            got += data
+            offset += data.count
+        }
+        #expect(got == Data(repeating: 7, count: 3 << 20))
+        #expect(c.waitReply(c.request(["t": "media-read", "session": id, "path": "a/b/c/d/e/f/deepest.png", "offset": 0]))?["t"] as? String == "media-read")
+        // What the list wouldn't show can't be read either: old, too deep, linked, hidden, skipped, outside.
+        for refused in ["notes.txt", "link.png", "hard.png", "old.png", "escape/secret.png", ".git/hidden.png", "node_modules/dep.png",
+                        "a/b/c/d/e/f/g/too-deep.png", "build/Demo.app/icon.png", "../\((outside as NSString).lastPathComponent)/secret.png",
+                        outside + "/secret.png", "missing.png", ""] {
+            #expect(c.waitReply(c.request(["t": "media-read", "session": id, "path": refused, "offset": 0]))?["t"] as? String == "error", "\(refused)")
+        }
+        #expect(c.waitReply(c.request(["t": "media", "session": UUID().uuidString]))?["t"] as? String == "error")
+
+        #if canImport(ImageIO)
+        // The grid's previews: a small JPEG made here, by the same rules.
+        let png = dir + "/out/real.png"
+        let pixels = [UInt8](repeating: 200, count: 400 * 300 * 4)
+        let provider = try #require(CGDataProvider(data: Data(pixels) as CFData))
+        let image = try #require(CGImage(width: 400, height: 300, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 1600,
+                                         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                                         provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        let dest = try #require(CGImageDestinationCreateWithURL(URL(fileURLWithPath: png) as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, image, nil)
+        #expect(CGImageDestinationFinalize(dest))
+        let thumb = c.waitReply(c.request(["t": "media-thumb", "session": id, "path": "out/real.png", "pixels": 64]))
+        let jpeg = Data(base64Encoded: thumb?["data"] as? String ?? "") ?? Data()
+        let made = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+        #expect(jpeg.starts(with: [0xFF, 0xD8]) && max(made.width, made.height) == 64, "\(jpeg.count)")
+        for refused in ["link.png", "chart.png", "out/deep/demo.MP4", "hard.png"] {
+            #expect(c.waitReply(c.request(["t": "media-thumb", "session": id, "path": refused]))?["t"] as? String == "error", "\(refused)")
+        }
+        #endif
+        // A session in home, above it or in / shows nothing: everything recent there isn't the agent's.
+        s.home = dir + "/out"
+        let homeSession = try #require(c.waitReply(c.request(["t": "spawn", "path": "/bin/sh", "args": ["-i"], "env": ["PATH": "/usr/bin:/bin"],
+                                                              "cwd": dir + "/out", "cols": 80, "rows": 24]))?["session"] as? String)
+        let rootSession = try #require(c.waitReply(c.request(["t": "spawn", "path": "/bin/sh", "args": ["-i"], "env": ["PATH": "/usr/bin:/bin"],
+                                                              "cwd": "/", "cols": 80, "rows": 24]))?["session"] as? String)
+        for broad in [homeSession, rootSession, id] {
+            let r = c.waitReply(c.request(["t": "media", "session": broad]))
+            #expect(r?["note"] is String && (r?["files"] as? [Any])?.isEmpty == true)
+        }
+
+        let phone = try TestClient(path: s.path)
+        _ = phone.waitReply(phone.request(["t": "restrict"]))
+        #expect(phone.waitReply(phone.request(["t": "media", "session": id]))?["t"] as? String == "error")
+        #expect(phone.waitReply(phone.request(["t": "media-read", "session": id, "path": "chart.png", "offset": 0]))?["t"] as? String == "error")
+    }
+
+    /// The board keeps the reducer's whole state, also when observers see no change: `/compact` comes back
+    /// to what the session was, as in the app.
+    @Test func boardFollowsTheReducerThroughCompaction() {
+        let board = StatusBoard(), id = UUID()
+        board.open(id)
+        var reference = LiveStatus()
+        func hook(_ name: String, _ set: (inout HookEvent) -> Void = { _ in }) {
+            var e = HookEvent(agent: .claude, event: name)
+            set(&e)
+            board.apply(.hook(e), to: id)
+            StatusReducer.reduce(&reference, .hook(e), focused: false)
+        }
+        hook("SessionStart")
+        hook("UserPromptSubmit")
+        hook("PreCompact") { $0.trigger = "manual" }
+        hook("SessionStart") { $0.source = "compact" }
+        var kept = board.statuses[id]
+        kept?.since = reference.since
+        #expect(kept == reference)
+    }
+
+    /// Keys that answer a prompt: Return, a menu digit, Esc also in the kitty protocol's form; a paste
+    /// with a newline and Ctrl-C don't.
+    @Test func typedKeysAnswerPrompts() {
+        let board = StatusBoard(), id = UUID()
+        board.open(id)
+        func ask() {
+            var e = HookEvent(agent: .claude, event: "PermissionRequest")
+            e.tool = "Bash"
+            board.apply(.hook(e), to: id)
+        }
+        func activity() -> Activity? { board.statuses[id]?.activity }
+        ask()
+        board.typed(Data("\u{1b}[200~a\rb\u{1b}[201~".utf8), into: id)
+        board.typed(Data([0x03]), into: id)
+        #expect(activity() == .needsInput && board.prompt(id) != nil)
+        board.typed(Data("1".utf8), into: id)
+        #expect(activity() == .working && board.prompt(id) == nil)
+        // A digit while working is text, not an answer.
+        board.typed(Data("2".utf8), into: id)
+        #expect(activity() == .working)
+        ask()
+        board.typed(Data("\u{1b}[27u".utf8), into: id)
+        #expect(activity() == .idle)
+        ask()
+        board.typed(Data("\u{1b}[13u".utf8), into: id)
+        #expect(activity() == .working)
+        #expect(!board.setMeta(["title": "x"], for: UUID()))
+        board.remove(id)
+        #expect(board.takeChanged().isEmpty)
+    }
+
+    /// The bridge relays nothing until the server confirmed `restrict`: a server from before it answers
+    /// with an error. Pushes around the confirmation reach stdout.
+    @Test func theBridgeWaitsForTheRestriction() throws {
+        func pair() -> (Int32, Int32) {
+            var fds: [Int32] = [0, 0]
+            _ = socketpair(AF_UNIX, Sys.stream, 0, &fds)
+            return (fds[0], fds[1])
+        }
+        func put(_ fd: Int32, _ d: Data) { _ = d.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) } }
+        let (a, b) = pair()
+        defer { close(a); close(b) }
+        put(b, ServerWire.json(["t": "error", "id": "restrict", "error": "unknown message"]))
+        #expect(StdioBridge.restrict(a, timeout: 2000) == .refused)
+
+        let (c, d) = pair()
+        defer { close(c); close(d) }
+        let push = ServerWire.json(["t": "exited", "session": UUID().uuidString])
+        let after = ServerWire.json(["t": "exited", "session": UUID().uuidString])
+        put(d, push + ServerWire.json(["t": "restricted", "id": "restrict"]) + after)
+        #expect(StdioBridge.restrict(c, timeout: 2000) == .restricted(push + after))
+
+        let (e, f) = pair()
+        defer { close(e); close(f) }
+        #expect(StdioBridge.restrict(e, timeout: 200) == .failed, "no answer: try again, not refused")
+
+        // Refused: the client still learns why, as the reply to its first request.
+        let (input, client) = pair(), (output, reader) = pair()
+        defer { for fd in [input, client, output, reader] { close(fd) } }
+        // The phone's hello (id 1, a number), split across writes.
+        let hello = ServerWire.json(["t": "hello", "id": 7])
+        put(client, hello.prefix(3))
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { put(client, hello.dropFirst(3)) }
+        #expect(StdioBridge.refuse("old server", input: input, output: output, timeout: 2000) == 2)
+        var got = [UInt8](repeating: 0, count: 4096)
+        let n = read(reader, &got, got.count)
+        let bytes = Data(got[0..<max(n, 0)])
+        #expect(bytes.starts(with: ServerWire.stdioMarker))
+        let reply = ServerWire.parseJSON(Data(bytes.dropFirst(ServerWire.stdioMarker.count + 5)))
+        #expect(reply?["t"] as? String == "error" && reply?["id"] as? Int == 7 && reply?["error"] as? String == "old server")
+    }
+
+    /// An iPhone line's bridge reports the phone first; the app reads when each was last seen, a phone can't.
+    /// Only phones with a line here count, only as a connection's first request.
+    @Test func phonesReportWhenTheyConnected() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("cps-\(UUID().uuidString)").path
+        try FileManager.default.createDirectory(atPath: home + "/.ssh", withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let (id, other, late) = (UUID(), UUID(), UUID())
+        let lines = [id, late].map { "restrict ecdsa-sha2-nistp256 AAAA " + AuthorizedKeys.comment($0) }
+        try (lines.joined(separator: "\n") + "\n").write(toFile: home + "/.ssh/authorized_keys", atomically: true, encoding: .utf8)
+        let s = try base.hookServer()
+        s.home = home
+        defer { s.stop() }
+        defer { try? FileManager.default.removeItem(atPath: s.phoneSeen.path) }
+        let phone = try TestClient(path: s.path)
+        phone.send(ServerWire.json(["t": "seen", "phone": id.uuidString]))
+        #expect(phone.waitReply(phone.request(["t": "restrict"]))?["t"] as? String == "restricted")
+        #expect(phone.waitReply(phone.request(["t": "phones-seen"]))?["t"] as? String == "error")
+        #expect(phone.waitReply(phone.request(["t": "seen", "phone": late.uuidString]))?["t"] as? String == "error")
+        let stranger = try TestClient(path: s.path)
+        stranger.send(ServerWire.json(["t": "seen", "phone": other.uuidString]))
+        let app = try TestClient(path: s.path)
+        _ = app.waitReply(app.request(["t": "hello"]))
+        app.send(ServerWire.json(["t": "seen", "phone": late.uuidString]))
+        let reply = app.waitReply(app.request(["t": "phones-seen"]))
+        let seen = reply?["seen"] as? [String: Double]
+        #expect(seen?[id.uuidString].map { abs($0 - Date().timeIntervalSince1970) < 60 } == true)
+        #expect(seen?.count == 1 && (reply?["now"] as? Double) != nil)
+        // A phone's own (full) connection may not change keys, even subscribed.
+        let full = try TestClient(path: s.path)
+        full.send(ServerWire.json(["t": "seen", "phone": late.uuidString]))
+        _ = full.waitReply(full.request(["t": "subscribe"]))
+        #expect(full.waitReply(full.request(["t": "phones", "remove": [id.uuidString]]))?["t"] as? String == "error")
+        // Kept across runs, newest only past the cap, and gone with the phone.
+        let again = PhoneSeen(socket: s.path)
+        #expect(again.all[id] != nil)
+        again.forget([id])
+        #expect(again.all[id] == nil && again.all[late] != nil)
+        again.record(id)
+        let first = again.all[id]
+        again.record(id, at: Date().addingTimeInterval(5))
+        #expect(again.all[id] == first)
+        for i in 0..<PhoneSeen.maxPhones { again.record(UUID(), at: Date(timeIntervalSinceNow: Double(i) + 1)) }
+        #expect(again.all.count == PhoneSeen.maxPhones && again.all[id] == nil)
+    }
+
+    /// The app hands its server each phone's current code; a phone gets only its own, approve-only too, and
+    /// can't set any. Codes that don't belong to the phone they're filed under are refused.
+    @Test func phonesFetchTheirOwnMachines() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("cpm-\(UUID().uuidString)").path
+        try FileManager.default.createDirectory(atPath: home + "/.ssh", withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let (a, b) = (UUID(), UUID())
+        let lines = [a, b].map { "restrict ecdsa-sha2-nistp256 AAAA " + AuthorizedKeys.comment($0) }
+        try (lines.joined(separator: "\n") + "\n").write(toFile: home + "/.ssh/authorized_keys", atomically: true, encoding: .utf8)
+        let s = try base.hookServer()
+        s.home = home
+        defer { s.stop() }
+        defer { try? FileManager.default.removeItem(atPath: s.phoneSeen.path) }
+        defer { try? FileManager.default.removeItem(atPath: s.phoneMachines.path) }
+        let box = PairingInfo.Machine(id: UUID().uuidString, name: "Box", user: "u", port: 22, addresses: ["100.64.0.2"], hostKeys: ["SHA256:y"])
+        let codeA = PairingInfo(phone: a, machines: [box]).qr
+        let app = try TestClient(path: s.path)
+        #expect((app.waitReply(app.request(["t": "hello"]))?["features"] as? [String])?.contains("machines") == true)
+        #expect(app.waitReply(app.request(["t": "machines-set", "lists": [["phone": b.uuidString, "code": codeA, "known": [String]()]]]))?["t"] as? String == "error")
+        #expect(app.waitReply(app.request(["t": "machines-set", "lists": [["phone": a.uuidString, "code": codeA, "known": ["mac", box.id]]]]))?["t"] as? String == "machines-set")
+        // Not a phone: nothing.
+        #expect(app.waitReply(app.request(["t": "machines"]))?["code"] == nil)
+
+        let phoneA = try TestClient(path: s.path)
+        phoneA.send(ServerWire.json(["t": "seen", "phone": a.uuidString]))
+        _ = phoneA.waitReply(phoneA.request(["t": "restrict"]))
+        let r = phoneA.waitReply(phoneA.request(["t": "machines"]))
+        #expect(r?["code"] as? String == codeA && r?["known"] as? [String] == ["mac", box.id])
+        #expect(phoneA.waitReply(phoneA.request(["t": "machines-set", "lists": [[String: Any]]()]))?["t"] as? String == "error")
+
+        let phoneB = try TestClient(path: s.path)
+        phoneB.send(ServerWire.json(["t": "seen", "phone": b.uuidString]))
+        #expect(phoneB.waitReply(phoneB.request(["t": "machines"]))?["code"] == nil)
+        #expect(phoneB.waitReply(phoneB.request(["t": "machines-set", "lists": [[String: Any]]()]))?["t"] as? String == "error")
+        // Kept for a server started later (a phone's connection when none ran).
+        #expect(PhoneMachines(socket: s.path).all[a]?.code == codeA)
+    }
+
+    /// The app's connection writes and removes iPhone lines in this user's authorized_keys, running this
+    /// server's binary; nobody else may.
+    @Test func theAppSetsIPhoneKeys() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("cph-\(UUID().uuidString)").path
+        try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let s = try base.hookServer()
+        defer { s.stop() }
+        s.sync { s.home = home; s.executable = URL(fileURLWithPath: "/opt/corral/bin/corral-server") }
+        let key = try #require(PhoneKey(point: Data([0x04] + [UInt8](repeating: 9, count: 64))))
+        let phone = PairedPhone(name: "P", key: key)
+        let request: [String: Any] = ["t": "phones", "set": [phone.grant.wire]]
+        let other = try TestClient(path: s.path)
+        #expect(other.waitReply(other.request(request))?["t"] as? String == "error")
+        let app = try TestClient(path: s.path)
+        _ = app.waitReply(app.request(["t": "subscribe"]))
+        #expect(app.waitReply(app.request(request))?["installed"] as? [String] == [phone.id.uuidString])
+        let text = try String(contentsOfFile: home + "/.ssh/authorized_keys", encoding: .utf8)
+        #expect(text.hasPrefix(#"restrict,command="/opt/corral/bin/corral-server stdio --phone \#(phone.id.uuidString.lowercased()) --approve-only""#))
+        #expect(app.waitReply(app.request(["t": "phones", "set": [["id": phone.id.uuidString, "key": "ssh-rsa AAAA"]]]))?["t"] as? String == "error")
+        #expect(app.waitReply(app.request(["t": "phones", "remove": [phone.id.uuidString]]))?["installed"] as? [String] == [])
+    }
+}

@@ -28,6 +28,7 @@ public enum HookWire {
             ?? payload["hook_event_name"] as? String else { return nil }
 
         var e = HookEvent(agent: agent, event: name)
+        if let pid = obj["pid"] as? NSNumber, !isBool(pid), pid.int32Value > 1 { e.agentPid = pid.int32Value }
         e.sessionId = str(payload["session_id"])
         e.cwd = str(payload["cwd"]).flatMap(cleanPath)
         e.title = str(payload["title"])
@@ -44,8 +45,8 @@ public enum HookWire {
                 e.toolInput = String(String(decoding: data, as: UTF8.self).prefix(maxToolInput))
             }
         }
+        if agent == .claude || agent == .codex { e.transcriptPath = str(payload["transcript_path"]) }
         if agent == .claude {
-            e.transcriptPath = str(payload["transcript_path"])
             // "API Error: Rate limit reached", else the error kind ("rate_limit").
             if name == "StopFailure", e.message == nil {
                 e.message = (str(payload["last_assistant_message"]) ?? str(payload["error_details"]) ?? str(payload["error"]))

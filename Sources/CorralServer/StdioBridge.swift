@@ -35,7 +35,10 @@ public enum StdioBridge {
         #endif
     }
 
-    public static func run(socketPath: String, binary: String?) -> Int32 {
+    /// `approveOnly`: the connection is restricted (`restrict`, sent before any byte from stdin) to
+    /// watching sessions and answering their prompts; an iPhone's authorized_keys line forces it.
+    /// `phone`: the iPhone whose authorized_keys line runs this (`--phone`), reported as `seen` first.
+    public static func run(socketPath: String, binary: String?, approveOnly: Bool = false, phone: UUID? = nil) -> Int32 {
         if !UnixSocket.answers(socketPath) {
             guard let binary else { return 2 }
             if !startUnderUserManager(binary: binary, socket: socketPath) {
@@ -44,6 +47,20 @@ public enum StdioBridge {
         }
         guard let sock = UnixSocket.connect(socketPath) else { return 2 }
         signal(SIGPIPE, SIG_IGN)
+        var early = Data()
+        if let phone {
+            let frame = ServerWire.json(["t": "seen", "phone": phone.uuidString])
+            guard frame.withUnsafeBytes({ write(sock, $0.baseAddress, $0.count) }) == frame.count else { return 2 }
+        }
+        if approveOnly {
+            switch restrict(sock) {
+            case .restricted(let rest): early = rest
+            case .refused:
+                close(sock)
+                return refuse(Self.outdated)
+            case .failed: return 2
+            }
+        }
         // On a pty (ssh -t) the line discipline would rewrite the frames' bytes.
         var saved = termios()
         let tty = tcgetattr(STDIN_FILENO, &saved) == 0
@@ -53,7 +70,7 @@ public enum StdioBridge {
             tcsetattr(STDIN_FILENO, TCSANOW, &raw)
         }
         let original = saved
-        _ = ServerWire.stdioMarker.withUnsafeBytes { write(STDOUT_FILENO, $0.baseAddress, $0.count) }
+        _ = (ServerWire.stdioMarker + early).withUnsafeBytes { write(STDOUT_FILENO, $0.baseAddress, $0.count) }
         Thread {
             copy(from: sock, to: STDOUT_FILENO)
             var t = original
@@ -63,6 +80,91 @@ public enum StdioBridge {
         copy(from: STDIN_FILENO, to: sock)
         if tty { tcsetattr(STDIN_FILENO, TCSANOW, &saved) }
         return 0
+    }
+
+    /// Sends `restrict` and waits for the server to confirm it: a server from before it answers with an
+    /// error, and must then get nothing from stdin.
+    enum Restriction: Equatable {
+        /// Confirmed; what came before or after it, for stdout.
+        case restricted(Data)
+        /// The server answered with an error: it's from before `restrict`.
+        case refused
+        /// No answer in time, the server went, or garbage: worth trying again.
+        case failed
+    }
+
+    static func restrict(_ sock: Int32, timeout: Int32 = 5000) -> Restriction {
+        let id = "restrict"
+        let frame = ServerWire.json(["t": "restrict", "id": id])
+        guard frame.withUnsafeBytes({ write(sock, $0.baseAddress, $0.count) }) == frame.count else { return .failed }
+        var buffer = Data(), at = 0, forward = Data()
+        var chunk = [UInt8](repeating: 0, count: 65536)
+        let deadline = Date().addingTimeInterval(Double(timeout) / 1000)
+        while true {
+            // Whole frames from `at`: confirmations end the wait, other replies to it fail, pushes pass.
+            while buffer.count - at >= 4 {
+                let length = buffer[at..<(at + 4)].reduce(0) { $0 << 8 | Int($1) }
+                guard length >= 1, length <= ServerWire.maxFrame + 1 else { return .failed }
+                guard buffer.count - at >= 4 + length else { break }
+                let raw = buffer[at..<(at + 4 + length)]
+                at += 4 + length
+                if buffer[raw.startIndex + 4] == ServerWire.Kind.json.rawValue,
+                   let m = ServerWire.parseJSON(Data(raw.dropFirst(5))), m["id"] as? String == id {
+                    return m["t"] as? String == "restricted" ? .restricted(forward + buffer[at...]) : m["t"] as? String == "error" ? .refused : .failed
+                }
+                forward += raw
+            }
+            let left = Int32(deadline.timeIntervalSinceNow * 1000)
+            guard left > 0 else { return .failed }
+            var p = pollfd(fd: sock, events: Int16(POLLIN), revents: 0)
+            guard poll(&p, 1, left) > 0 else { return .failed }
+            let n = read(sock, &chunk, chunk.count)
+            if n < 0, errno == EINTR || errno == EAGAIN { continue }
+            guard n > 0 else { return .failed }
+            buffer.append(contentsOf: chunk[0..<n])
+        }
+    }
+
+    /// The server running here can't be limited to approving: it's from before that.
+    static var outdated: String {
+        #if canImport(Darwin)
+        OutdatedServer.mac
+        #else
+        OutdatedServer.server(nil)
+        #endif
+    }
+
+    /// Tells the client why instead of just closing: the marker, then `message` as the error reply to its
+    /// first request (waited for up to `timeout`). Nothing reaches a server.
+    static func refuse(_ message: String, input: Int32 = STDIN_FILENO, output: Int32 = STDOUT_FILENO, timeout: Int32 = 10_000) -> Int32 {
+        _ = ServerWire.stdioMarker.withUnsafeBytes { write(output, $0.baseAddress, $0.count) }
+        var buffer = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        let deadline = Date().addingTimeInterval(Double(timeout) / 1000)
+        while buffer.count < 65536 {
+            if buffer.count >= 4 {
+                let length = buffer.prefix(4).reduce(0) { $0 << 8 | Int($1) }
+                guard length >= 1, length <= 65531 else { return 2 }
+                if buffer.count >= 4 + length {
+                    let body = buffer.dropFirst(4).prefix(length)
+                    guard body.first == ServerWire.Kind.json.rawValue, let m = ServerWire.parseJSON(Data(body.dropFirst())) else { return 2 }
+                    var reply: [String: Any] = ["t": "error", "error": message]
+                    reply["id"] = m["id"]
+                    let frame = ServerWire.json(reply)
+                    _ = frame.withUnsafeBytes { write(output, $0.baseAddress, $0.count) }
+                    return 2
+                }
+            }
+            let left = Int32(deadline.timeIntervalSinceNow * 1000)
+            guard left > 0 else { return 2 }
+            var p = pollfd(fd: input, events: Int16(POLLIN), revents: 0)
+            guard poll(&p, 1, left) > 0 else { return 2 }
+            let n = read(input, &chunk, chunk.count)
+            if n < 0, errno == EINTR || errno == EAGAIN { continue }
+            guard n > 0 else { return 2 }
+            buffer.append(contentsOf: chunk[0..<n])
+        }
+        return 2
     }
 
     /// Until `from` ends or `to` can't take more.

@@ -88,6 +88,22 @@ struct AppDelegateTests {
         d.reloadGhosttyConfig(nil)
     }
 
+    /// Quit's "End them" box: ending isn't remembered, so "Don't ask again" steps aside while it's ticked.
+    @Test func quitChoiceEndsOrRemembers() {
+        let choice = AppDelegate.QuitChoice(sessions: 2)
+        let suppression = NSButton(checkboxWithTitle: "Don't ask again", target: nil, action: nil)
+        choice.suppression = suppression
+        suppression.state = .on
+        #expect(!choice.ends && choice.box.title == "End them")
+        choice.box.state = .on
+        choice.toggled()
+        #expect(choice.ends && !suppression.isEnabled && suppression.state == .off)
+        choice.box.state = .off
+        choice.toggled()
+        #expect(!choice.ends && suppression.isEnabled)
+        #expect(ServerRestart.text(sessions: 1).hasPrefix("Its session restarts") && ServerRestart.text(sessions: 0) == "No sessions run in it.")
+    }
+
     @Test func missingTerminalEngineIsReported() {
         let d = AppDelegate(makeTerminals: { nil })
         var shown = 0

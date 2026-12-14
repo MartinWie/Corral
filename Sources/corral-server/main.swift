@@ -7,8 +7,8 @@ import Foundation
 // app, detached from it; quits when it has had no session and no client for the idle time.
 // corral-server attach --session ID [--socket PATH] [--wait] [--terminal [--cwd DIR]] [--spawn -- COMMAND]: a terminal pane's side of a
 // session it owns (started first with --spawn).
-// corral-server stdio [--socket PATH]: stdin/stdout as a connection to the server (started if none
-// answers), for clients on another machine over SSH.
+// corral-server stdio [--socket PATH] [--approve-only] [--phone ID]: stdin/stdout as a connection to the server (started if
+// none answers), for clients on another machine over SSH; --approve-only only watches and answers prompts.
 // --resources DIR: Ghostty's resources for sessions it sets up (default: next to this binary, as in the
 // app bundle's Resources/ghostty or an install's share/ghostty; a server stdio starts finds them so).
 var args = Array(CommandLine.arguments.dropFirst())
@@ -46,11 +46,13 @@ if args.first == "hooks" {
     }
 }
 if args.first == "stdio" {
-    if let install = executable?.deletingLastPathComponent().deletingLastPathComponent(),
+    // Not for a restricted connection: it may change nothing here.
+    if !args.contains("--approve-only"), let install = executable?.deletingLastPathComponent().deletingLastPathComponent(),
        FileManager.default.fileExists(atPath: install.appendingPathComponent("hooks").path) {
         try? Integrations.updateHost(remove: false)
     }
-    exit(StdioBridge.run(socketPath: path, binary: executable?.path))
+    exit(StdioBridge.run(socketPath: path, binary: executable?.path, approveOnly: args.contains("--approve-only"),
+                         phone: option("--phone").flatMap(UUID.init(uuidString:))))
 }
 if args.first == "attach" {
     guard let session = option("--session").flatMap(UUID.init(uuidString:)) else {
@@ -71,6 +73,8 @@ if args.first == "attach" {
 let idle = option("--idle-exit").flatMap(TimeInterval.init) ?? 60
 signal(SIGHUP, SIG_IGN)
 signal(SIGPIPE, SIG_IGN)
+// The server's own environment reaches sessions it sets up (`terminal` spawns): none of an agent's.
+CorralCLI.leaveAgentSession()
 let server = SessionServer(path: path, hookPath: ServerWire.hookPath(forSocket: path),
                            controlPath: ServerWire.controlPath(forSocket: path))
 server.idleExit = idle

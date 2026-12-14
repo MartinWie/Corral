@@ -1,0 +1,512 @@
+import SwiftUI
+
+/// Home: what needs you first (from every machine), then each machine's other sessions.
+struct MachineList: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var zoom
+    @State private var search = SearchModel()
+
+    var body: some View {
+        @Bindable var search = search
+        let searching = !search.query.trimmingCharacters(in: .whitespaces).isEmpty
+        // Only what's known now: a machine out of reach may have been answered meanwhile.
+        let waiting = model.remotes.filter { $0.state == .ready }
+            .flatMap { r in r.shown.filter(\.needsUser).map { (remote: r, session: $0, link: SessionLink(machine: r.id, session: $0.id)) } }
+            .sorted { SessionStatus.order($0.session, $1.session) }
+        List {
+            if searching {
+                SearchResults(search: search)
+            } else {
+            if !waiting.isEmpty {
+                Section {
+                    ForEach(waiting, id: \.link) { item in
+                        SessionItem(remote: item.remote, session: item.session, zoom: zoom, showsMachine: model.remotes.count > 1)
+                    }
+                } header: {
+                    Text("Needs You").font(.headline).foregroundStyle(Color.primary).textCase(nil)
+                }
+            }
+            ForEach(model.remotes) { remote in
+                MachineSection(remote: remote, zoom: zoom)
+            }
+            }
+        }
+        .searchable(text: $search.query, prompt: "Search conversations")
+        .searchScopes($search.scope, activation: .onSearchPresentation) {
+            ForEach(SearchScope.allCases) { Text($0.title).tag($0) }
+        }
+        .task(id: "\(search.query)\u{0}\(search.scope.rawValue)") { await search.run(model) }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(20)
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy, value: waiting.map { "\($0.session.id)\($0.session.asksPermission)" })
+        .refreshable { await model.refresh() }
+        .task { model.connectAll() }
+        .navigationDestination(for: SessionLink.self) { link in
+            if let remote = model.remote(link.machine) {
+                SessionView(remote: remote, session: link.session)
+                    .navigationTransition(.zoom(sourceID: link, in: zoom))
+            } else {
+                ContentUnavailableView("Machine Removed", systemImage: "questionmark.circle")
+            }
+        }
+    }
+}
+
+/// A session's row (a link into it) and, for a permission prompt, the command with Allow and Deny.
+private struct SessionItem: View {
+    @Environment(AppModel.self) private var model
+    let remote: Remote
+    let session: SessionStatus
+    let zoom: Namespace.ID
+    var showsMachine = false
+    var depth = 0
+
+    var body: some View {
+        let link = SessionLink(machine: remote.id, session: session.id)
+        NavigationLink(value: link) {
+            SessionRow(session: session, machine: showsMachine ? remote.name : nil)
+                .padding(.leading, CGFloat(depth) * FolderRow.indent)
+        }
+        .matchedTransitionSource(id: link, in: zoom)
+        .opacity(remote.state == .ready ? 1 : 0.5)
+        .contextMenu {
+            // As closing it on the Mac: an agent's conversation stays in Closed and Search.
+            if remote.canType, model.relay(for: remote.machine) != nil {
+                Button("Close Session", systemImage: "xmark.circle", role: .destructive) { close() }
+            }
+        }
+        if session.asksPermission {
+            AnswerRow(remote: remote, session: session, link: link)
+                .listRowSeparator(.hidden, edges: .top)
+                .listRowInsets(EdgeInsets(top: 0, leading: 62, bottom: 12, trailing: 16))
+                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+        }
+    }
+}
+
+extension SessionItem {
+    private func close() {
+        guard let relay = model.relay(for: remote.machine) else { return }
+        Task {
+            do {
+                _ = try await relay.app(["cmd": "close", "session": session.id.uuidString, "machine": remote.machine.info.id])
+            } catch {
+                model.notice = .init(text: error.localizedDescription, failed: true)
+            }
+        }
+    }
+}
+
+/// A Mac folder's header: tap to fold, as in the sidebar.
+private struct FolderRow: View {
+    static let indent: CGFloat = 18
+    let name: String
+    let depth: Int
+    let count: Int
+    let folded: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 10) {
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(folded ? 0 : 90))
+                    .frame(width: 12)
+                Image(systemName: folded ? "folder" : "folder.fill")
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.symbolEffect(.replace))
+                Text(name).font(.body.weight(.medium)).lineLimit(1)
+                Spacer(minLength: 8)
+                if folded {
+                    Text("\(count)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.leading, CGFloat(depth) * Self.indent)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(name), folder, \(count) sessions")
+        .accessibilityValue(folded ? "Folded" : "Open")
+        .accessibilityHint(folded ? "Shows its sessions" : "Hides its sessions")
+    }
+}
+
+struct SessionLink: Hashable {
+    let machine: String
+    let session: UUID
+}
+
+private struct MachineSection: View {
+    @Environment(AppModel.self) private var model
+    let remote: Remote
+    let zoom: Namespace.ID
+    @State private var confirmForget = false
+    @State private var rescanning = false
+    @State private var renaming = false
+    @State private var newName = ""
+
+    var body: some View {
+        let ready = remote.state == .ready
+        // Ones needing you are listed on top while connected.
+        let sessions = remote.shown.filter { !(ready && $0.needsUser) }
+        let foldedMachine = model.folded.contains(remote.id)
+        Section {
+            if foldedMachine {
+                EmptyView()
+            } else if sessions.isEmpty {
+                switch remote.state {
+                case .idle, .connecting:
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Connecting…").foregroundStyle(.secondary)
+                    }
+                case .failed(let why):
+                    Failure(why: why) { Task { await remote.connect() } }
+                case .ready:
+                    Text(remote.shown.isEmpty ? "No sessions" : "Nothing else running").foregroundStyle(.secondary)
+                }
+            } else {
+                // Rows stay through reconnects, dimmed, until the new list comes.
+                ForEach(SessionStatus.rows(sessions) { model.folded.contains(remote.id + "|" + $0) }) { row in
+                    switch row {
+                    case .folder(let path, let name, let depth, let count):
+                        FolderRow(name: name, depth: depth, count: count, folded: model.folded.contains(remote.id + "|" + path)) {
+                            withAnimation(.snappy) { model.toggleFold(remote.id + "|" + path) }
+                        }
+                    case .session(let s, let depth):
+                        SessionItem(remote: remote, session: s, zoom: zoom, depth: depth)
+                    }
+                }
+                if case .failed(let why) = remote.state {
+                    Failure(why: why) { Task { await remote.connect() } }
+                }
+            }
+        } header: {
+            HStack(spacing: 6) {
+                Button {
+                    withAnimation(.snappy) { model.toggleFold(remote.id) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(remote.name)
+                            .font(.headline)
+                            .foregroundStyle(Color.primary)
+                        ConnectionDot(state: remote.state)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.tertiary)
+                            .rotationEffect(.degrees(foldedMachine ? 0 : 90))
+                        if remote.state == .connecting, !sessions.isEmpty {
+                            Text("Reconnecting…").font(.caption).foregroundStyle(.secondary)
+                        } else if foldedMachine, !sessions.isEmpty {
+                            Text("\(sessions.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityValue(foldedMachine ? "Folded" : "Open")
+                Spacer()
+                Menu {
+                    Button("Rename", systemImage: "pencil") {
+                        newName = remote.name
+                        renaming = true
+                    }
+                    Button("Reconnect", systemImage: "arrow.clockwise") {
+                        remote.disconnect()
+                        Task { await remote.connect() }
+                    }
+                    if remote.machine.info.isMac {
+                        // Picked up by itself while this Mac is reachable; this is for when it isn't.
+                        Button("Scan Updated Code", systemImage: "qrcode.viewfinder") { rescanning = true }
+                    }
+                    Button("Forget This Machine", systemImage: "trash", role: .destructive) { confirmForget = true }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }
+                .padding(.vertical, -10)
+                .tint(Color.secondary)
+                .accessibilityLabel("\(remote.name) options")
+            }
+            .textCase(nil)
+        }
+        .animation(.snappy, value: sessions.map { "\($0.id)\($0.asksPermission)" })
+        .animation(.easeInOut(duration: 0.2), value: ready)
+        .sheet(isPresented: $rescanning, onDismiss: { model.connectAll() }) { PairView(updating: remote.machine.pairing) }
+        .alert("Rename \(remote.name)", isPresented: $renaming) {
+            TextField(remote.machine.info.name, text: $newName)
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") { model.rename(remote, to: newName) }
+        } message: {
+            Text("Only on this iPhone. Leave it empty for the Mac’s name.")
+        }
+        .confirmationDialog("Forget \(remote.name)?", isPresented: $confirmForget, titleVisibility: .visible) {
+            Button("Forget", role: .destructive) { model.forget(remote.machine) }
+        } message: {
+            Text(model.remotes.count == 1
+                 ? "Also remove this iPhone in Corral on the Mac. It’s the last machine, so this iPhone makes a new key when you pair again."
+                 : "Also remove this iPhone in Corral on the Mac, so its key stops working there.")
+        }
+    }
+}
+
+private struct Failure: View {
+    let why: String
+    let retry: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(why).font(.callout).foregroundStyle(.secondary)
+            Button("Try Again", action: retry).font(.callout.weight(.semibold))
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+private struct ConnectionDot: View {
+    let state: Remote.State
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: 7, height: 7)
+            .accessibilityLabel(label)
+    }
+
+    private var color: Color {
+        switch state {
+        case .ready: Theme.done
+        case .failed: Theme.failed
+        default: Color.secondary.opacity(0.5)
+        }
+    }
+
+    private var label: String {
+        switch state {
+        case .ready: "Connected"
+        case .failed: "Not connected"
+        default: "Connecting"
+        }
+    }
+}
+
+struct SessionRow: View {
+    let session: SessionStatus
+    var machine: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        HStack(spacing: 12) {
+            StatusGlyph(session: session)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(session.name)
+                    .font(.body.weight(.medium))
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                Text(machine.map { "\($0) · \(session.subtitle)" } ?? session.subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if typeSize.isAccessibilitySize {
+                    Text(session.label).font(.subheadline.weight(.medium)).foregroundStyle(session.tint)
+                }
+                // The agent's question, readable (a permission's command has its own row).
+                if let q = session.question {
+                    Text(q)
+                        .font(.subheadline)
+                        .foregroundStyle(.primary.opacity(0.8))
+                        .lineLimit(3)
+                        .padding(.top, 2)
+                }
+            }
+            Spacer(minLength: 8)
+            if !typeSize.isAccessibilitySize {
+                Text(session.label)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(session.tint)
+                    .fixedSize()
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The prompt's command and Allow / Deny, as its own row under the session (not inside its link). A
+/// long or multi-line request is answered on the session's screen, where it shows in full.
+private struct AnswerRow: View {
+    let remote: Remote
+    let session: SessionStatus
+    let link: SessionLink
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let d = session.answerableInList ? session.request : session.detail, !d.isEmpty { CommandText(text: d) }
+            if session.answerableInList {
+                PromptAnswer(remote: remote, session: session)
+            } else {
+                NavigationLink(value: link) {
+                    Text("Review and Answer").fontWeight(.semibold).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+            }
+        }
+    }
+}
+
+/// Working pulses, waiting stands out, the rest is a quiet dot.
+struct StatusGlyph: View {
+    let session: SessionStatus
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            Circle().fill(session.tint.opacity(0.15)).frame(width: 30, height: 30)
+            Image(systemName: session.symbol)
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(session.tint)
+                .symbolEffect(.variableColor.iterative.dimInactiveLayers, options: .repeating,
+                              isActive: session.activity == "working" && !reduceMotion)
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// A machine's list as the Mac's sidebar has it: folder headers and sessions, each at its depth.
+enum ListRow: Identifiable {
+    case folder(path: String, name: String, depth: Int, count: Int)
+    case session(SessionStatus, depth: Int)
+
+    var id: String {
+        switch self {
+        case .folder(let path, _, _, _): "folder:" + path
+        case .session(let s, _): s.id.uuidString
+        }
+    }
+}
+
+extension SessionStatus {
+    /// Its place in the Mac's sidebar (older Macs send none).
+    var sidebarPlace: Int? { meta["order"].flatMap(Int.init) }
+
+    /// In the sidebar's order (status order for sessions without one, after the rest), grouped under
+    /// their folders' headers; a folded folder keeps only its header.
+    static func rows(_ sessions: [SessionStatus], folded: (String) -> Bool) -> [ListRow] {
+        let sorted = sessions.sorted { a, b in
+            switch (a.sidebarPlace, b.sidebarPlace) {
+            case let (x?, y?): x < y
+            case (.some, nil): true
+            case (nil, .some): false
+            case (nil, nil): order(a, b)
+            }
+        }
+        final class Folder {
+            let path: String
+            var items: [Item] = []
+            var count = 0
+            init(_ path: String) { self.path = path }
+        }
+        enum Item { case folder(Folder), session(SessionStatus) }
+        let root = Folder("")
+        var folders: [String: Folder] = [:]
+        for s in sorted {
+            var at = root
+            at.count += 1
+            var path = ""
+            for part in (s.meta["folder"] ?? "").split(separator: "/") {
+                path += path.isEmpty ? String(part) : "/" + part
+                if let f = folders[path] {
+                    at = f
+                } else {
+                    let f = Folder(path)
+                    folders[path] = f
+                    at.items.append(.folder(f))
+                    at = f
+                }
+                at.count += 1
+            }
+            at.items.append(.session(s))
+        }
+        var out: [ListRow] = []
+        func walk(_ f: Folder, depth: Int) {
+            for item in f.items {
+                switch item {
+                case .session(let s): out.append(.session(s, depth: depth))
+                case .folder(let sub):
+                    out.append(.folder(path: sub.path, name: String(sub.path.split(separator: "/").last ?? ""), depth: depth, count: sub.count))
+                    if !folded(sub.path) { walk(sub, depth: depth + 1) }
+                }
+            }
+        }
+        walk(root, depth: 0)
+        return out
+    }
+
+    /// Needing you first, then working, then by name.
+    static func order(_ a: SessionStatus, _ b: SessionStatus) -> Bool {
+        let ra = a.rank, rb = b.rank
+        return ra != rb ? ra < rb : a.name.localizedStandardCompare(b.name) == .orderedAscending
+    }
+
+    private var rank: Int {
+        switch activity {
+        case "needsInput": 0
+        case "working": 1
+        case "error": 2
+        case "done": 3
+        default: 4
+        }
+    }
+
+    var label: String {
+        switch activity {
+        case "working": "Working"
+        case "needsInput": need == "permission" ? "Approve?" : "Your turn"
+        case "done": "Done"
+        case "error": "Error"
+        default: "Idle"
+        }
+    }
+
+    var symbol: String {
+        switch activity {
+        case "working": "ellipsis"
+        case "needsInput": need == "permission" ? "hand.raised.fill" : "text.bubble.fill"
+        case "done": "checkmark"
+        case "error": "exclamationmark"
+        default: agent.isEmpty ? "terminal" : "moon.zzz.fill"
+        }
+    }
+
+    var tint: Color {
+        switch activity {
+        case "working": Theme.working
+        case "needsInput": Theme.attention
+        case "done": Theme.done
+        case "error": Theme.failed
+        default: .secondary
+        }
+    }
+
+    /// Folder and agent, as the Mac's sidebar groups them.
+    var subtitle: String {
+        let agentName = agent.isEmpty ? "Shell" : agent.prefix(1).uppercased() + agent.dropFirst()
+        var parts = [String]()
+        if let f = meta["folder"], !f.isEmpty { parts.append(f) }
+        parts.append(agentName)
+        return parts.joined(separator: " · ")
+    }
+
+    /// What the agent asks, when it waits for an answer that isn't Allow / Deny.
+    var question: String? {
+        guard activity == "needsInput", !asksPermission, let d = detail, !d.isEmpty else { return nil }
+        return d
+    }
+}

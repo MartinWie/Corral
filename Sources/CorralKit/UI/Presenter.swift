@@ -118,3 +118,12 @@ final class AlertKeys {
         if alert.window.firstResponder is NSButton { alert.window.makeFirstResponder(next) }
     }
 }
+
+/// The restart question's words, the same everywhere sessions restart.
+enum ServerRestart {
+    static let afterRestart = "Agents continue their conversation, shells start fresh."
+
+    static func text(sessions n: Int) -> String {
+        n == 0 ? "No sessions run in it." : "\(n == 1 ? "Its session restarts" : "Its \(n) sessions restart") with it. \(afterRestart)"
+    }
+}

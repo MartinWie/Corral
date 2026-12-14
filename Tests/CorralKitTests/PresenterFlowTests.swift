@@ -61,6 +61,30 @@ struct PresenterFlowTests {
         picker.choose(picker.shown.count - 1)
         #expect(panels == 2 && f.manager.workspace.defaults(for: .pi).directory == shown.path)
 
+        // A typed folder that isn't there yet is made; one that can't be is said, the typed path kept.
+        let made = f.dir.appendingPathComponent("made")
+        w.askDirectory(.claude, folder: nil)
+        picker.field.stringValue = made.path
+        picker.filter()
+        #expect(picker.shown.first?.kind == .create(made.path))
+        picker.choose(0)
+        #expect(SessionManager.isDirectory(made.path) && f.terminal(f.selected)?.launch.cwd == made.path)
+        let file = f.dir.appendingPathComponent("file"), locked = f.dir.appendingPathComponent("locked")
+        try Data().write(to: file)
+        w.askDirectory(.claude, folder: nil)
+        picker.field.stringValue = file.path + "/sub"
+        picker.filter()
+        #expect(picker.shown.first?.kind == .browse, "a file holds that spot")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o500])
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path) }
+        var said: [String] = []
+        Presenter.alert = { a, _, done in said.append(a.messageText); done(.alertFirstButtonReturn) }
+        w.askDirectory(.claude, folder: nil)
+        picker.field.stringValue = locked.path + "/sub"
+        picker.filter()
+        picker.choose(0)
+        #expect(said == ["Couldn't make that folder"] && picker.field.stringValue == locked.path + "/sub")
+
         // OpenCode as an application and from a folder's menu ask too; the app keeps its icon.
         let open = try #require(f.manager.applications.first { $0.agent == .opencode })
         let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
@@ -78,15 +102,18 @@ struct PresenterFlowTests {
     }
 
     @Test func folderOptionsTakeTypedPaths() {
-        let home = "/Users/example", dirs: Set = ["/Users/example", "/Users/example/a", "/tmp"]
+        let home = "/Users/example", dirs: Set = ["/", "/Users/example", "/Users/example/a", "/tmp"]
         func kinds(_ q: String) -> [LaunchPickerController.Option.Kind] {
             LaunchPickerController.folderOptions(recent: ["/Users/example/a", "/Users/example/b"], query: q, home: home,
-                                                 isDirectory: dirs.contains).map(\.kind)
+                                                 isDirectory: dirs.contains, exists: { dirs.contains($0) || $0 == "/Users/example/file" }).map(\.kind)
         }
         #expect(kinds("~") == [.folder(home), .folder("/Users/example/a"), .folder("/Users/example/b"), .browse])
         #expect(kinds("~/a/") == [.folder("/Users/example/a"), .browse])
         #expect(kinds("/tmp/../tmp") == [.folder("/tmp"), .browse])
-        #expect(kinds("/nope") == [.browse])
+        #expect(kinds("/nope") == [.create("/nope"), .browse])
+        #expect(kinds("~/new/") == [.create("/Users/example/new"), .browse])
+        #expect(kinds("~/new/deep") == [.browse], "its folder isn't there: a typo higher up isn't made")
+        #expect(kinds("~/file") == [.browse], "a file is there: nothing to make")
         #expect(kinds("~bob") == [.browse], "~user is filter text")
         #expect(kinds("b") == [.folder("/Users/example/b"), .browse])
     }

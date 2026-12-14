@@ -248,6 +248,12 @@ struct HostRestartTests {
         f.manager.setHosts([host])
         await waitUntil(timeout: 30) { instance(f, host.id) != nil }
         #expect(f.manager.hosts.behind(host.id))
+        // The same build with every current feature isn't behind (one lacking some would be).
+        if case .connected(let info) = f.manager.hosts.state(host.id) {
+            f.manager.hosts.bundledBuild = info.build ?? 0
+            #expect(!f.manager.hosts.behind(host.id) && Set(RemoteHost.serverFeatures).isSubset(of: info.features))
+            f.manager.hosts.bundledBuild = 99
+        }
         f.ui.chooseAnswer = 2
         f.manager.newSession(agent: .shell, host: host.id)
         f.manager.newSession(agent: .shell, host: host.id)

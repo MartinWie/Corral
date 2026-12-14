@@ -516,7 +516,7 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
             case .success(let p):
                 let a = NSAlert(update ? "Update Corral's server on \(host.name)?" : "Install Corral's server on \(host.name)?",
                                 update ? SessionManager.updateNote(host.name)
-                                    : "Corral copies its server and hooks to \(host.name), where they run as your user. An older unmodified Corral PI hook will be updated.",
+                                    : "Corral copies its server and hooks to \(host.name), where they run as your user.",
                                 buttons: [update ? "Update" : "Install", "Cancel"])
                 // Settings closed meanwhile: nobody to ask.
                 guard !self.closed else { return self.finish(host, nil) }

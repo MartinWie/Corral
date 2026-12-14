@@ -116,7 +116,7 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   `VTScreen` on libghostty-vt.a, linked by path: the folder also has a dylib) → `corral-server`.
 - Session server (Settings › Sessions › Run sessions in the background, `AppSettings.keepSessionsRunning`, on by
   default since 0.3.1; zsh login shells only): `corral-server` owns the PTYs so sessions outlive the app (quit,
-  update, crash). Sessions open in the app move there on the next start: switching it on offers
+  crash; an update ends them: Update or Later, no keep-running choice, Don't ask again doesn't apply). Sessions open in the app move there on the next start: switching it on offers
   "Restart Corral?" (`AppDelegate.restartCorral`; the relaunch helper waits for the old process, and
   for Sparkle's install when an update waits for the quit). The quit question counts only sessions
   that end with the app (`endsWithApp`: not in the server, not a Claude background job). Wire: `ServerWire` frames (JSON control, binary output with byte `seq`, input), same
@@ -225,7 +225,7 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
 - New agent session on this Mac with no default directory and no folder directory (a shown session doesn't
   count; New Session item, shortcut, Run…, an agent application, a sidebar folder's menu): `asksForDirectory` → `LaunchPickerController.askFolder`, the same panel
   in folder mode (`recentDirectories`: the shown session's first, then open and closed ones by last use, existing
-  only; a typed `/` or `~` path; Choose Folder… opens Finder's panel). A footer checkbox or ⌥↩ keeps it as the
+  only; a typed `/` or `~` path, or New Folder for one not there yet inside an existing folder; Choose Folder… opens Finder's panel). A footer checkbox or ⌥↩ keeps it as the
   agent's default. Off in fixtures and benches (`ManagerEnvironment.asksForDirectory`); tests stub `Presenter.panel`.
 - Agents offered: `SessionManager.installedAgents` (`env.agentInstalled`: command on the login shell's
   PATH or fallback dirs, or config folder; refreshed on app activation and when Settings opens). Hooks
@@ -270,7 +270,13 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
 - Test UserDefaults suites are temp-file paths (`scratchSuite`): a named suite leaves an empty plist
   in ~/Library/Preferences even after `removePersistentDomain`.
 - corral-hook is C on purpose: Claude runs hooks synchronously (and `async: true` would let
-  PostToolUse race past Stop). Keep it parse-free; event name comes from argv.
+  PostToolUse race past Stop). Keep it parse-free; event name comes from argv. It adds `pid`: the agent
+  that ran it (its nearest ancestor that isn't a shell; sysctl on macOS, /proc on Linux). `StatusReducer.accepts`
+  follows a new Claude/Codex conversation id from the session's own agent process (`LiveStatus.agentPid`;
+  Claude continuing from a summary switches ids with no SessionStart, and every hook after it was dropped
+  until 2026-12-14), and still refuses other processes' ids (a nested `claude -p`) unless a SessionStart
+  resume/clear says a new agent took over. The pid is learned only from hooks already accepted, so a nested
+  run can't claim it.
 - Index work drains autorelease pools per chunk/file (JSONSerialization); without them a first
   index held ~300 MB.
 
@@ -443,7 +449,10 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   index refresh `SessionManager.syncAgentNames` copies them to `SessionRecord.agentName` via
   `Workspace.setAgentName`: shown below `customName`. The first sync only records the conversation's
   name ("" for none, nil = not synced; a new conversation id resets it to nil); a change after that is
-  a rename inside the agent and clears `customName` (the latest rename wins). Claude rewrites the same
+  a rename inside the agent and clears `customName` (the latest rename wins), unless another conversation
+  already has that name: a Claude background job passes `CLAUDE_CODE_SESSION_NAME` to what it starts, and on
+  2026-12-14 every Claude resumed after one took its name and wiped the user's names. The app and server drop
+  such variables at start (`agentSessionVariables`), the zsh launch unsets them too. Claude rewrites the same
   name every turn: no change. Indexes from before the column get it filled once
   (`TranscriptIndexer.backfillAgentNames`, meta flag `agent_names`) before the first refresh, so that
   first sync sees names given earlier.
@@ -520,11 +529,102 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   passes and AppKit throws). Scroll views must start below the transparent titlebar (else macOS 26
   adds its titlebar edge blur and snapshots render the page empty).
 
+- iPhone (Settings › Mobile, `PhonesPane`, `SessionManager+Phones`, core `PhonePairing.swift`): the phone's
+  Secure Enclave P-256 key comes in as a QR (`PhoneQR`, camera via `PhoneScanner`, paste fallback), both sides
+  show six EFF words from its SHA-256, Touch ID confirms (also for any edit that widens access), then
+  `AuthorizedKeys` writes `restrict,command="<corral-server> stdio --phone <id>[ --approve-only]",from=<tailnet[+private]>,
+  expiry-time=<local, no Z: OpenSSH < 9.1 skips the line>` here (`env.phoneHome`, exactly the paired phones,
+  rewritten at launch) and on servers (`phones` request, only their own lines; removals wait in
+  `phoneRemovals` for offline servers). Never rewrite authorized_keys from a failed read: missing is empty,
+  anything else throws. The phone then scans `PairingInfo` (addresses, user, port, host-key fingerprints:
+  servers report `hostKeys`/`tailnet` in hello, pinned only where this Mac's known_hosts agrees). With a phone
+  paired the app sends `meta` (title, name, folder, agent, conversation, hidden for Undo Close holds) to servers;
+  observers (`observe`) get `StatusBoard`'s status per session. `restrict` (sent by `stdio --approve-only`, which
+  waits for the confirmation) limits a connection to watching and `answer` (Allow/Deny for the prompt id shown).
+  `--phone` makes the bridge send `seen` first (the line fixes it, the phone can't); the server takes it only as a
+  connection's first request and for phones with a line in its authorized_keys, keeps the times in
+  `server-phones-seen.json` beside its socket (`PhoneSeen`, newest 64, removed with the phone) and answers
+  `phones-seen` (with its clock's `now`) to full clients; Settings › Mobile asks this Mac's server and connected
+  servers when it opens (`refreshPhonesSeen` → `PairedPhone.lastSeen`, by each server's clock). Advisory only: a
+  full client can report any of its machine's phones; such a connection (`isPhone`) may not send `phones`. The
+  server's `home` is HOME first (sandboxes). Observers get the prompt's whole tool input (`input`, JSON) beside its
+  one-line `detail`: the phone shows it in full and offers Allow in the list only when it's short. Esc / Ctrl-C in a
+  working Claude session makes the server look for the "Interrupted" notice (`ClaudeInterrupt`, shared with the
+  app's `checkInterrupt`, same bounded checks). The pairing code pins a server's host keys only where this Mac's
+  known_hosts (user and global) has them and ssh checks them (`resolved`); others are left out, and the Mac says so.
+- iPhone app (`ios/`, needs Xcode, unlike the rest): `xcodegen` project from `ios/project.yml` (generated, not
+  committed; `scripts/ios-project.sh` generates it and puts the committed `ios/Package.resolved` in place, builds
+  pass `-onlyUsePackageVersionsFromResolvedFile`; team in ignored `ios/Local.xcconfig`; package sources land in
+  `/tmp/corral-ios-dd/SourcePackages/checkouts`). `CorralWire` (wire format, pairing types, words) is the
+  SwiftPM target's sources built as a static lib there, nonisolated by default (the app is MainActor by default).
+  libghostty-vt comes as an xcframework (`scripts/build-ios-vt.sh` → `vendor/ghostty-out-apple-vt`). SSH is
+  swift-nio-ssh over NIOTransportServices (`SSHLink`): host keys only from the pairing code's fingerprints,
+  bytes through one ordered stream; the next read goes out only once the app took every chunk the last one brought
+  (autoRead off; one NIOSSH read hands over all it holds and reopens the window for it), and `WireClient` waits for
+  the terminals to catch up (`pace` → `caughtUp`, 256 KB unparsed) before taking more: a flood fills the SSH window,
+  so the server's backlog limit applies. Errors close the connection at once. `WireClient`: every request times
+  out (closing the link); `inline` reply handlers run before the frames after the reply (attach's screen before
+  its snapshot, observe's list before newer pushes). `Remote`: a generation per connect, so a stale connect or an
+  old client's close can't touch the current one; hello ping every 30 s; reconnect with backoff; `connection`
+  bumps make open terminals attach again. Observers attached to a session get `size` pushes on resize.
+  `PhoneIdentity`: Secure Enclave key, `.userPresence` (Face ID or the passcode, the user's choice; replaced only on
+  evidence it's gone from the Enclave, `gone`, then `IdentityError.voided` asks to pair again; a cancel or unknown error
+  keeps it; forgetting the last machine makes a new key on the next pairing); one shared check unlocks it for 5 min (context invalidated after that and in the
+  background); the simulator gets a software key, never a device. The exec request names no real command
+  (`SSHLink.command`): only the forced command of the phone's authorized_keys line runs, so an sshd that ignores
+  that line (Tailscale SSH) runs nothing. Attaches ask for `viewport` (screen only, no scrollback, 1 MB backlog:
+  past it a fresh snapshot); pings use `ping` where `features` has it. The terminal has no scrollback; libghostty-vt
+  runs on the screen's own queue (`VTEngine`), which hands the main actor finished rows (`Frame`: changed rows, size,
+  background), one frame in flight, after a pause on the next turn and at most every 33 ms under load; key and text
+  encoding run on that queue too (`encode(_:then:)`, modes as of all output fed, results on main in call order). Rows carry a generation (global atomic) so SwiftUI
+  skips unchanged ones; grids are clamped to 1000x500. Dictation (`Dictation`: Speech, on device where supported) fills
+  the message field for review, never sends; UI tests never tap it (the simulator would use the Mac's microphone).
+  Media (full connections only; the server refuses `media`/`media-read` on approve-only ones): `SessionMedia` lists
+  images and videos changed in the session's folder (hook cwd, else where it started; never `/`, home or above) since it
+  started; list and read share the rules (regular file, one link, no hidden or skipped folders, depth, type, 200 MB,
+  opened component by component without following links, `Beneath`, shared with `TranscriptFiles`). Walks stop after
+  1 s or 20k entries (own queue; a second list of a folder still being walked is refused) and answer again for 2 s; parts are 256 KB, sent in the bulk lane (`sendBulk`) so typing passes
+  them. The phone (`MediaStore`, `MediaGrid`, `MediaViewer`) refreshes the list on reconnect and each status change
+  (no polling), fetches one part at a time (60 s timeout each; decoded and written off the main actor, each fetch
+  into its own part file), cancels a fetch nobody waits for, keeps files in a temp folder emptied at launch and when
+  the session screen goes (renamed first, then deleted in the background); previews come from the server (`media-thumb`, macOS: ImageIO, up to 64 MB and 100 MP; built products like `.app` are skipped everywhere) or else from images up to 8 MB; bigger files wait for a tap in the viewer; requests that time out fail alone, the link stays (`closesLink: false`); the toolbar button's dot
+  marks files newer than the last seen (`Remote.mediaSeen`). Reconnects retry with backoff (`WireClient.Closed`, unreachable; not a server
+  `error` reply, refused keys, wrong host keys or Face ID) only while the key is unlocked (no surprise Face ID), and
+  at once when the network returns (`NWPathMonitor`). The app reconnects on `.active` only after a real background
+  trip (Face ID's sheet makes it inactive too). The server's `StatusBoard` stores every reducer step, pushing only
+  what observers see. A scanned code is shown (machines, short host-key
+  fingerprints) before it's saved; pairing again replaces the same machine's old entry. Servers added or removed later reach
+  the phone through this Mac only: the app hands its server each phone's current code (`machines-set`, debounced
+  `schedulePhoneMachines` on phone, server and connection changes; `known` = this Mac plus every saved server, so an
+  offline one isn't dropped), and the phone asks for its own (`machines`, the phone fixed by `seen`, approve-only too)
+  after connecting to a Mac, then `Machines.sync` adds, updates and removes that pairing's machines and a note shows.
+  `app`: a phone's request for Corral on the Mac (`search` with scope open/closed/all, `places`, `new`, `close`, `open`), relayed by
+  the server to the app (a subscribed client whose hello said `client: app`, never a phone's;
+  `phone` push, `phoneReply` back; `phoneAsks` fail when either side leaves) or, on a saved server, over the app's
+  host connection (`hostControl`). The app answers in `SessionManager+PhoneRequests` (`phoneRequest`): approve-only phones may only
+  search; what a saved server relays acts on that server only and searches only its hits (anything running there can send `app`,
+  `seen` proves nothing); on this Mac `new`, `open` and reopening need what the phone can see (background sessions on, a
+  server-hosted session); nothing it opens takes the Mac's selection (`reopen(select: false)`). Search places hits as the Mac's panel does (`searchPlace`). `meta.order` is each session's place in the sidebar
+  (`sidebarOrder`): the phone lists sessions in it under their `folder` paths, folds folders and machines, and renames machines for
+  itself only (`Remote.nickname`). `conversation` (approve-only too: it's watching): the server reads the session's transcript tail
+  (`Conversation`, Foundation only: Claude and Codex by the hooks' `transcript_path` or the id, PI by its file, only beneath each agent's
+  folder, links not followed, the found file kept per session; its own queue; OpenCode through `opencode export`, one at a time per
+  session with later asks waiting for it, reused for 3 s); `since` = the size last read answers `unchanged`.
+  The phone shows agent sessions as that conversation (Settings › Raw Terminal View: the terminal; shells always), reloaded on status
+  changes and every 2 s while working and on screen, with the terminal still attached for input.
+  Settings › Mobile notes when this Mac's sshd still takes passwords (`SSHLoginMethods`: ssh with `PreferredAuthentications=none` reads the offered methods, no login tried) and shows the keys-only command for the user to run. Add Device first asks the background server for `machines` and offers a restart when it's older. Without Remote Login: Scan Updated Code (`PairView(updating:)`, the last step only, same pairing id required). `ServerWire.json` already frames its message. `scripts/ios-e2e.sh` runs the app's tests in the
+  simulator, the SSH ones against a throwaway sshd (this user, 127.0.0.1:2222, own host key and authorized_keys
+  with a full and an approve-only key, sandboxed `corral-server stdio`): never the real ~/.ssh, Remote Login or
+  server. Remote's Face ID path isn't covered there (no LAContext in tests). `scripts/ios-demo.sh`: two sandbox
+  machines with made-up sessions (`ios-demo-sessions.py`, statuses through the hook socket), then the UI tour
+  (`CorralUITests`, light and dark, video) into `dist/ios-demo/`. Simulator builds only (`Demo.swift`,
+  `#if targetEnvironment(simulator)`): `CORRAL_DEMO_KEY`/`CORRAL_DEMO_PAIRING` from the environment, no Face ID
+  or passcode check. Shared sandbox setup: `scripts/ios-sandbox.sh`.
 - Menu bar (`StatusBar`, `AppSettings.menuBarIcon`): the coral (app icon traced, `>_` box) shows while Corral runs, blinks its cursor while
   agents work (timer only then; Reduce Motion and sleeping displays stop it), carries an orange badge and
   count for sessions needing the user. Its menu answers permission prompts (`answerPrompt`, only Claude's
   hook prompts carry a token) and offers both quits. Quitting with background sessions asks Keep Running
-  / End Sessions (`askOnQuit`, "Don't ask again"); ⌥⌘Q ends them (`endBackgroundSessionsForQuit`).
+  / End Sessions (`askOnQuit`, "Don't ask again"); ⌥⌘Q ends them (`endBackgroundSessionsForQuit`: `quit` to the server, so the next start gets the installed version's).
 - Undo Close (`AppSettings.undoCloseMinutes`, default 5, 0 off): a user-closed agent session in this
   Mac's server is held there (`heldCloses`, Ctrl-C first if it was working) instead of closed; Reopen
   Closed Session attaches to it if the server still lists it, else resumes. One work item fires at the

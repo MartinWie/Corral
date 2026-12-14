@@ -1,0 +1,29 @@
+#if targetEnvironment(simulator)
+import CorralWire
+import CryptoKit
+import Foundation
+
+/// Simulator only (screenshots, UI tests): a key and pairing codes from the environment
+/// (scripts/ios-demo.sh), kept apart from the simulator's own saved machines.
+enum Demo {
+    static let env = ProcessInfo.processInfo.environment
+
+    static let key: P256.Signing.PrivateKey? = {
+        guard let b64 = env["CORRAL_DEMO_KEY"], let pem = Data(base64Encoded: b64) else { return nil }
+        return try? P256.Signing.PrivateKey(pemRepresentation: String(decoding: pem, as: UTF8.self))
+    }()
+
+    /// Pairing codes, one per line.
+    static var pairings: [PairingInfo]? {
+        env["CORRAL_DEMO_PAIRING"].map { $0.split(separator: "\n").compactMap { PairingInfo(qr: String($0)) } }
+    }
+
+    static func machines() -> Machines? {
+        guard let pairings else { return nil }
+        let dir = FileManager.default.temporaryDirectory.appending(path: "demo-\(UUID().uuidString)")
+        let m = Machines(directory: dir)
+        for p in pairings { m.add(p) }
+        return m
+    }
+}
+#endif

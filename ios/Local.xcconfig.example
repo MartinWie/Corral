@@ -1,0 +1,2 @@
+// Copy to Local.xcconfig (ignored) and set your team for device builds; simulator builds need none.
+DEVELOPMENT_TEAM =

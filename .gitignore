@@ -5,3 +5,5 @@ vendor/
 .DS_Store
 *.profraw
 .build-linux-*/
+ios/Local.xcconfig
+ios/Corral/Info.plist

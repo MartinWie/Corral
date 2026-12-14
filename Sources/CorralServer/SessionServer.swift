@@ -6,13 +6,13 @@ import Foundation
 /// app, and serves them over `ServerWire` to any number of clients. Everything runs on one serial queue.
 ///
 /// Control messages (`{"t": ..., "id": n}`, replies echo `id`):
-///   hello → hello {version, server, pid, instance, sessions, memory, os, home, shell, features, agents}
+///   hello → hello {version, server, pid, instance, sessions, memory, os, home, shell, features, agents, restricted}
 ///   list → list {version, instance, sessions: [{session, pid, cwd, command, cols, rows, alive}]}
 ///   spawn {path, args, env, cwd, cols, rows, session?} → spawned {session, pid}
 ///   spawn {terminal: {features?, version?}, command?, env?, cwd, cols, rows, session?}: the server sets up
 ///   the terminal environment itself (`TerminalEnvironment`; `env` adds to it; CORRAL_SURFACE_ID is the
 ///   session, so its hooks arrive), for clients on another machine; no command runs the login shell
-///   attach {session} → attached, then output frames: a snapshot (reset + scrollback + screen), then live
+///   attach {session} → attached {seq, cols, rows}, then output frames: a snapshot (reset + scrollback + screen), then live
 ///   detach {session} · resize {session, cols, rows} · text {session} → text {text}
 ///   close {session | sessions} → closing: the sessions leave at once (their ids can start again), their
 ///   processes end
@@ -31,6 +31,31 @@ import Foundation
 ///   skill-put {agent, name, files: [{path, data, executable}], enabled} · skill-set {agent, name, enabled} ·
 ///   skill-remove {agent, name} → skill {ok} (`SkillFolders`; Corral's own skill also links ~/.local/bin/corral)
 ///   controlReply {control, reply, more?}: the app's answer to a relayed `corral` request (no reply)
+///   observe → observing {sessions: [status]}, then status {…} whenever one changes (`StatusBoard.entry`) and
+///   size {session, cols, rows} when a session it's attached to is resized;
+///   an ended session comes as exited
+///   meta {sessions: [{session, title?, name?, folder?, agent?, conversation?, hidden?}]} → meta {unknown}: what the
+///   app shows for them, for observers ("" removes a field); gone with the session, so the app sends it again
+///   for every new server run and connection
+///   answer {session, prompt, allow} → answered: Allow (1) or Deny (Esc) for the permission prompt `prompt`
+///   names, only while that one is up
+///   phones {set: [PairedPhone.wire], remove: [id]} → phones {installed: [id]}: the iPhones' lines in this
+///   user's authorized_keys (`AuthorizedKeys`, running this binary); subscribed connections only (any full
+///   client may subscribe: it already runs commands as this user)
+///   seen {phone} (no reply): the stdio bridge of an iPhone's line (`--phone`) reports it connected ·
+///   phones-seen → phones-seen {seen: {id: time}}: when each last did (`PhoneSeen`, kept beside the socket)
+///   attach {viewport: true}: snapshots of the screen only, a smaller backlog (phones) · ping → pong
+///   media {session} → media {files: [{path, size, modified, kind}], truncated, incomplete, note?}: images and videos
+///   changed in the session's folder since it started (`SessionMedia`; `note` instead for `/`, home and above) ·
+///   media-read {session, path, offset, length} → media-read {data (base64), size, modified}: part of one ·
+///   media-thumb {session, path, pixels} → media-thumb {data (base64 JPEG), modified} (macOS); full connections only
+///   machines-set {lists: [{phone, code, known}]} (the app, never a phone) · machines → machines {code?, known}: the
+///   asking phone's current pairing code and the machine ids it may keep (servers added or removed since it scanned)
+///   app {request} → app {…} (the app's answer): a phone's request for Corral on the Mac, pushed to the subscribed app as
+///   phone {phone, request, restricted}, answered with phoneReply {phone, reply} · conversation {session, since?} →
+///   conversation {agent, messages: [{role, text, ts?}] | unchanged, size?, note?}: the transcript's end (`Conversation`)
+///   restrict: from now on only hello, list, observe, attach, detach, text, answer, ping, machines, app, conversation and restrict (`stdio --approve-only`
+///   sends it first); input frames are dropped
 /// Pushed: exited {session, code} to every client. Input frames carry keyboard bytes for a session.
 /// Hooks: its sessions' CORRAL_SOCKET is `hookPath` (the app's line protocol, `EventServer`); lines
 /// wait here while no app is subscribed, so a status change while Corral is closed isn't lost.
@@ -45,6 +70,8 @@ public final class SessionServer {
     private var controlServer: ControlServer?
     /// Relayed `corral` requests waiting for the app, and the client that has each.
     private var controls: [Int: (connection: ControlServer.Connection, client: ObjectIdentifier)] = [:]
+    /// Phones' `app` requests waiting for the app: who asked (their request id) and which app has it.
+    private var phoneAsks: [Int: (asker: ObjectIdentifier, id: Any, app: ObjectIdentifier)] = [:]
     private var nextControl = 0
     var pendingControls: Int { controls.count }
     static let maxControls = 256
@@ -91,11 +118,28 @@ public final class SessionServer {
     private var shellPath: String?
     /// What sessions it sets up start from (the server's own).
     public var environment = ProcessInfo.processInfo.environment
-    public var home = NSHomeDirectory()
+    /// HOME first (a sandboxed server's), as NSHomeDirectory ignores it on macOS.
+    public var home = ProcessInfo.processInfo.environment["HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? NSHomeDirectory()
     /// LANG for sessions it sets up when its own environment has none (an SSH login often doesn't).
     public lazy var locale: String? = SessionServer.systemLocale()
     /// What this server does beyond the first protocol (`hello`), for clients that need it.
-    static let features = ["codex", "terminal", "watch", "ls", "transcripts", "control", "skills", RemoteIO.feature]
+    static let features = RemoteHost.serverFeatures + thumbnails
+    #if canImport(ImageIO)
+    private static let thumbnails = ["media-thumb"]
+    #else
+    private static let thumbnails: [String] = []
+    #endif
+    /// An OpenCode export this recent answers again (each runs OpenCode).
+    static let exportReuse: TimeInterval = 3
+    /// What a restricted client (`restrict`) may ask.
+    static let restrictedRequests: Set<String> = ["hello", "ping", "list", "observe", "attach", "detach", "text", "answer", "restrict", "machines", "app", "conversation"]
+    /// Backlog of a client that shows only the screen (`viewport` attaches): past it a fresh, small snapshot
+    /// beats replaying stale output.
+    public var viewportBacklog = 1 << 20
+    let board = StatusBoard()
+    lazy var phoneSeen = PhoneSeen(socket: path)
+    static let maxMetaBatch = 1000
+    private var boardFlushQueued = false
     lazy var remoteIO = RemoteIOService(queue: queue)
     /// The agents' conversation files it hands out (`transcripts`, `read`, `forget`).
     public var transcripts = TranscriptFiles.standard()
@@ -105,6 +149,15 @@ public final class SessionServer {
     static let maxListing = 5000
     /// One listing at a time: a hung mount holds this queue, not a thread per request.
     private let listing = DispatchQueue(label: "corral.server.ls")
+    /// Media walks and reads: a slow walk doesn't hold transcript copies.
+    private let mediaQueue = DispatchQueue(label: "corral.server.media")
+    /// Transcript reads, apart from `ls` (a hung mount there doesn't stall them).
+    private let conversationQueue = DispatchQueue(label: "corral.server.conversation")
+    /// Sends of the `conversation` requests waiting for a session's running OpenCode export; emptied when it ends.
+    private var exportWaiters: [UUID: [([String: Any]) -> Void]] = [:]
+    lazy var phoneMachines = PhoneMachines(socket: path)
+    /// `media` lists running or waiting, per folder and start.
+    private var mediaWalks: [String: Int] = [:]
 #if os(macOS)
     static let os = "darwin"
     static let isDarwin = true
@@ -137,7 +190,7 @@ public final class SessionServer {
         if let hookPath {
             let hooks = EventServer(linesAt: hookPath) { [weak self] lines in
                 // Parsed here, on the socket's own queue, not the one that pumps the terminals.
-                let hooks = lines.compactMap { line in HookWire.decode(line: line).map { (line, $0.surface) } }
+                let hooks = lines.compactMap { line in HookWire.decode(line: line).map { (line, $0.surface, $0.event) } }
                 if !hooks.isEmpty { self?.queue.async { self?.hooked(hooks) } }
             }
             do { try hooks.start() } catch { stop(); throw error }
@@ -197,6 +250,7 @@ public final class SessionServer {
             guard let self, let client else { return }
             self.clients[ObjectIdentifier(client)] = nil
             self.dropControls(of: client)
+            self.dropPhoneAsks(of: client)
             self.remoteIO.disconnected(client.remoteIOID)
             // Hooks it never got are held again for the next app, unless another one listens.
             if !client.unsentHooks.isEmpty, !self.clients.values.contains(where: \.subscribed) {
@@ -212,8 +266,11 @@ public final class SessionServer {
     private func handle(_ frame: ServerWire.Frame, from client: Client) {
         switch frame.kind {
         case .input:
-            guard let (id, bytes) = ServerWire.parseInput(frame.payload), let s = sessions[id] else { return }
+            guard !client.restricted, let (id, bytes) = ServerWire.parseInput(frame.payload), let s = sessions[id] else { return }
             s.input(bytes)
+            board.typed(bytes, into: id)
+            if ClaudeInterrupt.mayStop(bytes) { checkInterrupt(id) }
+            flushBoardSoon()
         case .json:
             guard let message = ServerWire.parseJSON(frame.payload) else { return client.close() }
             handle(message, from: client, bytes: frame.payload.count)
@@ -231,14 +288,103 @@ public final class SessionServer {
         }
         func fail(_ error: String) { reply(["t": "error", "error": error]) }
         let session = (m["session"] as? String).flatMap(UUID.init(uuidString:))
+        if client.restricted, !Self.restrictedRequests.contains(m["t"] as? String ?? "") {
+            return fail("This connection may only watch sessions and answer their prompts.")
+        }
+        let first = !client.spoke
+        client.spoke = true
         switch m["t"] as? String {
+        case "ping":
+            reply(["t": "pong"])
+        case "restrict":
+            client.restricted = true
+            reply(["t": "restricted"])
+        case "phones":
+            // Not a phone's own connection either (full access): its key would outlast its removal.
+            guard client.subscribed, !client.isPhone else { return fail("Only the app's connection may change iPhone keys") }
+            guard let server = executable?.path else { return fail("can't tell where corral-server is") }
+            guard AuthorizedKeys.usable(server: server) else { return fail("corral-server's path has characters ssh's command can't take: \(server)") }
+            var set: [UUID: String] = [:]
+            for w in (m["set"] as? [[String: Any]] ?? []) {
+                guard let phone = PhoneGrant(wire: w), let line = AuthorizedKeys.line(for: phone, server: server) else {
+                    return fail("not an iPhone key")
+                }
+                set[phone.id] = line
+            }
+            let remove = Set((m["remove"] as? [String] ?? []).compactMap(UUID.init(uuidString:)))
+            do {
+                try AuthorizedKeys.apply(home: home, set: set, remove: remove)
+                phoneSeen.forget(remove)
+                let text = (try? String(contentsOfFile: home + "/.ssh/authorized_keys", encoding: .utf8)) ?? ""
+                reply(["t": "phones", "installed": AuthorizedKeys.phones(in: text).map(\.uuidString)])
+            } catch {
+                fail("can't write ~/.ssh/authorized_keys: \(error.localizedDescription)")
+            }
+        case "seen":
+            // The stdio bridge of an iPhone's line sends it first; only phones with a line here. No reply.
+            guard first, let phone = (m["phone"] as? String).flatMap(UUID.init(uuidString:)),
+                  let text = try? String(contentsOfFile: home + "/.ssh/authorized_keys", encoding: .utf8),
+                  AuthorizedKeys.phones(in: text).contains(phone) else { return }
+            client.isPhone = true
+            client.phone = phone
+            phoneSeen.record(phone)
+            return
+        case "machines-set":
+            // The app's current pairing code per phone; the phone fetches its own (`machines`).
+            guard !client.isPhone else { return fail("Only the app may change what iPhones reach") }
+            let lists = m["lists"] as? [[String: Any]] ?? []
+            // Refused whole rather than cut: a shortened `known` would make phones drop machines.
+            guard lists.count <= PhoneMachines.maxPhones else { return fail("too many iPhones") }
+            var next: [UUID: PhoneMachines.List] = [:]
+            for w in lists {
+                guard let phone = (w["phone"] as? String).flatMap(UUID.init(uuidString:)), let code = w["code"] as? String,
+                      code.utf8.count <= PhoneMachines.maxCode, PairingInfo(qr: code)?.phone == phone,
+                      let known = w["known"] as? [String], known.count <= PhoneMachines.maxKnown else { return fail("not a pairing code") }
+                next[phone] = .init(code: code, known: known)
+            }
+            phoneMachines.set(next)
+            reply(["t": "machines-set"])
+        case "machines":
+            // Only the phone this line belongs to (`seen`), only its own list.
+            guard let phone = client.phone, let list = phoneMachines.all[phone] else { return reply(["t": "machines"]) }
+            reply(["t": "machines", "code": list.code, "known": list.known])
+        case "phones-seen":
+            // "now": the Mac reads times against this clock, not its own.
+            reply(["t": "phones-seen", "seen": phoneSeen.wire, "now": Date().timeIntervalSince1970])
+        case "observe":
+            client.observing = true
+            reply(["t": "observing", "sessions": sessions.values.sorted { $0.started < $1.started }.compactMap { statusEntry($0.id) }])
+        case "meta":
+            var unknown: [String] = []
+            for entry in (m["sessions"] as? [[String: Any]] ?? []).prefix(Self.maxMetaBatch) {
+                guard let s = entry["session"] as? String, let id = UUID(uuidString: s), sessions[id] != nil else {
+                    unknown.append(entry["session"] as? String ?? "")
+                    continue
+                }
+                board.setMeta(entry, for: id)
+            }
+            flushBoardSoon()
+            reply(["t": "meta", "unknown": unknown])
+        case "answer":
+            guard let session, let s = sessions[session] else { return fail("no session") }
+            guard let prompt = m["prompt"] as? String, board.prompt(session) == prompt else {
+                return fail("That prompt is no longer up.")
+            }
+            let allow = m["allow"] as? Bool == true
+            s.input(Data((allow ? "1" : "\u{1b}").utf8))
+            board.apply(allow ? .userSubmitted : .userCancelled, to: session)
+            flushBoardSoon()
+            reply(["t": "answered"])
         case "hello":
+            if m["client"] as? String == "app" { client.isApp = true }
             reply(["t": "hello", "version": ServerWire.version, "server": "corral-server", "pid": Int(getpid()),
                    "instance": instance, "sessions": sessions.count, "memory": Self.footprintMB(), "os": Self.os,
                    "home": home, "shell": loginShell, "features": Self.features,
                    "agents": AgentCommands.present(home: home, path: [shellPath, environment["PATH"]].compactMap { $0 }.joined(separator: ":")),
                    "build": manifest?.build ?? NSNull(), "app": manifest?.version ?? NSNull(),
-                   "logoutEnds": Logind.logoutEndsServer(user: NSUserName()) ?? NSNull()])
+                   "logoutEnds": Logind.logoutEndsServer(user: NSUserName()) ?? NSNull(),
+                   "hostKeys": SSHHostKeys.local(), "tailnet": NetworkAddresses.local().tailnet,
+                   "restricted": client.restricted])
         case "subscribe":
             client.subscribed = true
             reply(["t": "subscribed"])
@@ -252,6 +398,7 @@ public final class SessionServer {
             remoteIO.disconnected(client.remoteIOID)
             client.remoteIOID = UUID()
             dropControls(of: client)
+            dropPhoneAsks(of: client)
             reply(["t": "unsubscribed"])
         case RemoteIO.feature:
             guard client.subscribed else { return fail("Transfers need the app connection") }
@@ -263,6 +410,23 @@ public final class SessionServer {
                 answer["t"] = RemoteIO.feature
                 client.send(ServerWire.json(answer))
             }
+        case "app":
+            guard let request = m["request"] as? [String: Any] else { return fail("Nothing asked.") }
+            // Corral's own connection, never a phone's.
+            guard let app = clients.values.first(where: { $0.subscribed && $0.isApp && !$0.isPhone }) else {
+                return fail("Corral on your Mac isn't connected here right now.")
+            }
+            guard phoneAsks.count < Self.maxControls else { return fail("Too many requests at once.") }
+            nextControl += 1
+            phoneAsks[nextControl] = (ObjectIdentifier(client), id, ObjectIdentifier(app))
+            app.send(ServerWire.json(["t": "phone", "phone": nextControl, "request": request, "restricted": client.restricted]))
+        case "phoneReply":
+            guard let n = m["phone"] as? Int, let ask = phoneAsks[n], ask.app == ObjectIdentifier(client) else { return }
+            phoneAsks[n] = nil
+            var answer = m["reply"] as? [String: Any] ?? ["ok": false, "error": "No answer from Corral."]
+            answer["t"] = answer["ok"] as? Bool == false ? "error" : "app"
+            answer["id"] = ask.id
+            clients[ask.asker]?.send(ServerWire.json(answer))
         case "controlReply":
             guard let n = m["control"] as? Int, let c = controls[n], c.client == ObjectIdentifier(client) else { return }
             let answer = m["reply"] as? [String: Any] ?? ["ok": false, "error": "No answer from Corral."]
@@ -322,21 +486,24 @@ public final class SessionServer {
                 s.onStatus = { [weak self, weak s] report in
                     guard let self, let s, self.sessions[s.id] === s,
                           let line = ProgramStatus.hookLine(session: s.id, report) else { return }
-                    self.hooked([(line, s.id)])
+                    self.hooked([(line, s.id, HookWire.decode(line: line)?.event)])
                 }
                 s.onResume = { [weak self, weak s] command in
                     guard let self, let s, self.sessions[s.id] === s,
                           let line = ProgramResume.hookLine(session: s.id, command) else { return }
-                    self.hooked([(line, s.id)])
+                    self.hooked([(line, s.id, HookWire.decode(line: line)?.event)])
                 }
                 s.onExit = { [weak self, weak s] code in
                     guard let self, let s, self.sessions[s.id] === s else { return }
                     self.sessions[s.id] = nil
+                    self.board.remove(s.id)
                     let note = ServerWire.json(["t": "exited", "session": s.id.uuidString, "code": Int(code)])
                     for c in self.clients.values { c.forget(s.id); c.send(note, after: s.id) }
                     self.scheduleIdleCheck()
                 }
                 sessions[sid] = s
+                board.open(sid)
+                flushBoardSoon()
                 idleWork?.cancel()
                 s.start()
                 reply(["t": "spawned", "session": sid.uuidString, "pid": Int(s.pid)])
@@ -345,8 +512,9 @@ public final class SessionServer {
             }
         case "attach":
             guard let session, let s = sessions[session] else { return fail("no session") }
+            if m["viewport"] as? Bool == true { client.showsViewport(backlog: viewportBacklog) }
             client.attached.insert(session)
-            reply(["t": "attached", "session": session.uuidString, "seq": s.seq])
+            reply(["t": "attached", "session": session.uuidString, "seq": s.seq, "cols": Int(s.screen.cols), "rows": Int(s.screen.rows)])
             snapshot(s, to: client)
         case "detach":
             if let session { client.forget(session) }
@@ -355,6 +523,11 @@ public final class SessionServer {
             guard let session, let s = sessions[session] else { return fail("no session") }
             s.resize(cols: UInt16(clamping: m["cols"] as? Int ?? 0), rows: UInt16(clamping: m["rows"] as? Int ?? 0))
             reply(["t": "resized"])
+            // Observers draw the screen themselves: they need the new grid, behind the output before it.
+            let size = ServerWire.json(["t": "size", "session": session.uuidString, "cols": Int(s.screen.cols), "rows": Int(s.screen.rows)])
+            for c in clients.values where c.observing && c.attached.contains(session) && c !== client {
+                c.send(size, after: session)
+            }
         case "close":
             let ids = session.map { [$0] } ?? (m["sessions"] as? [String] ?? []).compactMap(UUID.init(uuidString:))
             let found = ids.compactMap { sessions[$0] }
@@ -365,6 +538,8 @@ public final class SessionServer {
             // Ctrl-C, written here: a pane about to go may not get it through.
             guard let session, let s = sessions[session] else { return fail("no session") }
             s.input(Data([0x03]))
+            board.apply(.interrupted, to: session)
+            flushBoardSoon()
             reply(["t": "ok"])
         case "text":
             guard let session, let s = sessions[session] else { return fail("no session") }
@@ -423,6 +598,76 @@ public final class SessionServer {
                 o["id"] = id
                 self?.queue.async { client?.send(ServerWire.json(o)) }
             }
+        case "media", "media-read", "media-thumb":
+            // The agent's folder (its hooks report it), else where the session started.
+            guard let session, let s = sessions[session] else { return fail("This session has ended.") }
+            let root = board.statuses[session]?.cwd ?? s.cwd, since = s.started, home = self.home
+            // A walk stuck on a hung mount holds the queue: one more list of that folder may wait (it then
+            // gets the first's result), later ones don't pile up.
+            let walk = m["t"] as? String == "media" ? root + "|" + String(since.timeIntervalSince1970) : nil
+            if let walk {
+                guard mediaWalks[walk, default: 0] < 2 else { return fail("Still looking through the session’s folder. Try again in a moment.") }
+                mediaWalks[walk, default: 0] += 1
+            }
+            mediaQueue.async { [weak self, weak client] in
+                var o = Self.mediaReply(m, root: root, home: home, since: since)
+                o["id"] = id
+                self?.queue.async {
+                    if let walk, let self {
+                        self.mediaWalks[walk, default: 1] -= 1
+                        if self.mediaWalks[walk] == 0 { self.mediaWalks[walk] = nil }
+                    }
+                    // Parts go behind keys' echo and pings.
+                    client?.sendBulk(ServerWire.json(o))
+                }
+            }
+        case "conversation":
+            // What the terminal shows over time, as messages: watching, so approve-only phones may too.
+            guard let session, let s = sessions[session] else { return fail("This session has ended.") }
+            let status = board.statuses[session], meta = board.metas[session] ?? [:]
+            let agent = status.flatMap { $0.agent == .shell ? nil : $0.agent.rawValue } ?? meta["agent"] ?? ""
+            let conversationId = status?.agentSessionId ?? meta["conversation"], path = board.transcripts[session]
+            let since = (m["since"] as? NSNumber)?.int64Value
+            var env = environment
+            env["PATH"] = [shellPath, environment["PATH"]].compactMap { $0 }.joined(separator: ":")
+            let send: ([String: Any]) -> Void = { [weak self, weak client] fields in
+                var o = fields
+                o["t"] = fields["error"] == nil ? "conversation" : "error"
+                o["id"] = id
+                o["agent"] = agent
+                self?.queue.async { client?.sendBulk(ServerWire.json(o)) }
+            }
+            guard agent == "opencode" else {
+                let key = [agent, path ?? "", conversationId ?? ""].joined(separator: "\u{0}")
+                let known = board.places[session].flatMap { $0.key == key ? $0.place : nil }
+                return conversationQueue.async { [weak self] in
+                    guard let place = known ?? Conversation.locate(agent: agent, path: path, id: conversationId, roots: .standard(env)),
+                          let (data, size) = Conversation.tail(place) else { return send(["messages": []]) }
+                    if known == nil { self?.queue.async { if self?.sessions[session] === s { self?.board.places[session] = (key, place) } } }
+                    send(since == size ? ["unchanged": true, "size": size] : ["messages": Conversation.parse(agent: agent, data).map(\.wire), "size": size])
+                }
+            }
+            guard let conversationId else { return send(["messages": []]) }
+            if let last = board.exports[session], last.conversation == conversationId, Date().timeIntervalSince(last.at) < Self.exportReuse {
+                return send(["messages": last.messages.map(\.wire)])
+            }
+            // One export per session at a time; later asks wait for it.
+            let running = exportWaiters[session] != nil
+            exportWaiters[session, default: []].append(send)
+            guard !running else { return }
+            let home = self.home
+            Task { [weak self] in
+                let messages = await Conversation.openCode(id: conversationId, home: home, environment: env)
+                self?.queue.async {
+                    guard let self else { return }
+                    let waiting = self.exportWaiters.removeValue(forKey: session) ?? []
+                    guard self.sessions[session] === s else { return waiting.forEach { $0(["error": "This session has ended."]) } }
+                    if let messages { self.board.exports[session] = (conversationId, Date(), messages) }
+                    let reply: [String: Any] = messages.map { ["messages": $0.map(\.wire)] }
+                        ?? ["messages": [], "note": "OpenCode didn’t hand out this conversation."]
+                    waiting.forEach { $0(reply) }
+                }
+            }
         case "transcripts", "read", "forget":
             let files = transcripts
             listing.async { [weak self, weak client] in
@@ -459,6 +704,37 @@ public final class SessionServer {
         } catch {
             return ["t": "error", "error": error.localizedDescription]
         }
+    }
+
+    /// Off the terminals' queue.
+    static func mediaReply(_ m: [String: Any], root: String, home: String, since: Date) -> [String: Any] {
+        if m["t"] as? String == "media" {
+            switch SessionMedia.list(root: root, home: home, since: since) {
+            case .success(let r):
+                return ["t": "media", "files": r.entries.map(\.wire), "truncated": r.truncated, "incomplete": r.incomplete]
+            case .failure(.tooBroad):
+                // Not an error: nothing to retry.
+                return ["t": "media", "files": [Any](), "truncated": false,
+                        "note": "This session runs in the home folder or above it. Images and videos show here for sessions in a project folder."]
+            case .failure: return ["t": "error", "error": "The session’s folder can’t be read."]
+            }
+        }
+        if m["t"] as? String == "media-thumb" {
+            #if canImport(ImageIO)
+            if let path = m["path"] as? String,
+               let r = SessionMedia.thumbnail(root: root, home: home, since: since, path: path,
+                                              pixels: (m["pixels"] as? NSNumber)?.intValue ?? 312) {
+                return ["t": "media-thumb", "data": r.data.base64EncodedString(), "modified": r.modified]
+            }
+            #endif
+            return ["t": "error", "error": "No preview."]
+        }
+        guard let path = m["path"] as? String, let offset = (m["offset"] as? NSNumber)?.int64Value,
+              let r = SessionMedia.read(root: root, home: home, since: since, path: path, offset: offset,
+                                        length: (m["length"] as? NSNumber)?.intValue ?? SessionMedia.maxRead) else {
+            return ["t": "error", "error": "It was moved, changed or deleted. Pull down to refresh."]
+        }
+        return ["t": "media-read", "data": r.data.base64EncodedString(), "size": r.size, "modified": r.modified]
     }
 
     /// Off the terminals' queue: file reads may be slow.
@@ -508,6 +784,7 @@ public final class SessionServer {
     /// Gone at once, so the same id can start again (undo close) while its process still ends.
     private func end(_ s: Session) {
         sessions[s.id] = nil
+        board.remove(s.id)
         closing[ObjectIdentifier(s)] = s
         s.onOutput = { _, _ in }
         s.onStatus = { _ in }
@@ -520,6 +797,20 @@ public final class SessionServer {
         let note = ServerWire.json(["t": "exited", "session": s.id.uuidString, "code": 128 + Int(SIGHUP)])
         for c in clients.values { c.forget(s.id); c.send(note, after: s.id) }
         s.terminate()
+    }
+
+    /// Esc / Ctrl-C in a working Claude session: its notice on screen ends the turn for observers too
+    /// (as the app's `checkInterrupt`). Bounded: three looks, only after those keys.
+    private func checkInterrupt(_ id: UUID) {
+        guard let st = board.statuses[id], st.agent == .claude, st.activity == .working else { return }
+        for delay in ClaudeInterrupt.checks {
+            queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, let s = self.sessions[id], let st = self.board.statuses[id],
+                      st.agent == .claude, st.activity == .working, ClaudeInterrupt.shown(s.screen.text(viewport: true)) else { return }
+                self.board.apply(.interrupted, to: id)
+                self.flushBoardSoon()
+            }
+        }
     }
 
     /// A snapshot for `client`, taken where the session's output sits between terminal sequences: in
@@ -538,7 +829,7 @@ public final class SessionServer {
     /// A fresh terminal state, then what `s` shows now: the client looks as if it had been there all
     /// along. Live output follows from `s.seq` on.
     private func sendSnapshot(_ s: Session, to client: Client) {
-        let bytes = Data("\u{1b}c".utf8) + s.screen.snapshot()
+        let bytes = Data("\u{1b}c".utf8) + s.screen.snapshot(viewport: client.viewportOnly)
         let frames = stride(from: 0, to: bytes.count, by: snapshotChunk).map {
             ServerWire.output(session: s.id, seq: s.seq, bytes: bytes.subdata(in: $0..<min($0 + snapshotChunk, bytes.count)))
         }
@@ -567,6 +858,17 @@ public final class SessionServer {
         clients[c.client]?.send(ServerWire.json(["t": "control-gone", "control": n]))
     }
 
+    /// A phone left: its questions go. The app answering them left: they fail.
+    private func dropPhoneAsks(of client: Client) {
+        let id = ObjectIdentifier(client)
+        for (n, ask) in phoneAsks where ask.asker == id || ask.app == id {
+            phoneAsks[n] = nil
+            if ask.app == id {
+                clients[ask.asker]?.send(ServerWire.json(["t": "error", "id": ask.id, "error": "Corral on your Mac disconnected."]))
+            }
+        }
+    }
+
     /// The app that had them went: their commands end.
     private func dropControls(of client: Client) {
         let id = ObjectIdentifier(client)
@@ -580,9 +882,10 @@ public final class SessionServer {
 
     /// Only hooks of sessions it runs: a closed session's process, still ending, mustn't reach the app
     /// (its id may already be running again there).
-    private func hooked(_ hooks: [(line: Data, surface: UUID)]) {
+    private func hooked(_ hooks: [(line: Data, surface: UUID, event: HookEvent?)]) {
         let subscribers = clients.values.filter(\.subscribed)
-        for (line, surface) in hooks where sessions[surface] != nil {
+        for (line, surface, event) in hooks where sessions[surface] != nil {
+            if let event { board.apply(.hook(event), to: surface) }
             if subscribers.isEmpty {
                 hold(line)
             } else {
@@ -590,6 +893,36 @@ public final class SessionServer {
                 subscribers.forEach { $0.send(frame, hook: line) }
             }
         }
+        flushBoardSoon()
+    }
+
+    // MARK: Observers
+
+    /// Changed statuses go out once per queue turn, the latest of each.
+    private func flushBoardSoon() {
+        guard !boardFlushQueued else { return }
+        boardFlushQueued = true
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.boardFlushQueued = false
+            let changed = self.board.takeChanged()
+            guard !changed.isEmpty else { return }
+            let observers = self.clients.values.filter(\.observing)
+            guard !observers.isEmpty else { return }
+            for id in changed {
+                guard var entry = self.statusEntry(id) else { continue }
+                entry["t"] = "status"
+                let frame = ServerWire.json(entry)
+                for c in observers { c.send(frame, status: id) }
+            }
+        }
+    }
+
+    /// With the pid: a session started again under the same id is told apart from the one that ended.
+    private func statusEntry(_ id: UUID) -> [String: Any]? {
+        guard var entry = board.entry(id), let s = sessions[id] else { return nil }
+        entry["pid"] = Int(s.pid)
+        return entry
     }
 
     private func hold(_ line: Data) {
@@ -965,7 +1298,9 @@ final class Client {
     let fd: Int32
     private let socket: SourceFD
     private let queue: DispatchQueue
-    private let maxBacklog: Int
+    private var maxBacklog: Int
+    /// Shows only the screen: snapshots without scrollback.
+    private(set) var viewportOnly = false
     private var decoder = ServerWire.Decoder()
     private var readSource: DispatchSourceRead?
     private var writeSource: DispatchSourceWrite?
@@ -980,6 +1315,8 @@ final class Client {
         var after: UUID? = nil
         /// Queued behind the urgent frames (its session prints a lot).
         var bulk = false
+        /// A `status` push: a newer one for the same session replaces it.
+        var status: UUID? = nil
         var live: Bool { session != nil && !snapshot }
     }
     /// Frames not written yet, in two lanes: `urgent` (control and sessions with little unsent) goes
@@ -1000,6 +1337,18 @@ final class Client {
     var attached: Set<UUID> = []
     /// An app listening for hooks.
     var subscribed = false
+    /// Gets `status` pushes (`observe`).
+    var observing = false
+    /// Only watches and answers prompts (`restrict`); never undone.
+    var restricted = false
+    /// Sent a request already (`seen` counts only as the first).
+    var spoke = false
+    /// An iPhone's line opened it (`seen`).
+    var isPhone = false
+    /// Which phone (`seen`), fixed by its authorized_keys line.
+    var phone: UUID?
+    /// Corral's app (hello `client`): phones' `app` requests go to it.
+    var isApp = false
     /// Sessions whose snapshot waits for a sequence boundary: their live output is left out meanwhile.
     private(set) var waiting: Set<UUID> = []
     var onFrame: (ServerWire.Frame) -> Void = { _ in }
@@ -1055,9 +1404,22 @@ final class Client {
         enqueue(Pending(data: data, session: nil, snapshot: false))
     }
 
+    /// A big reply (`media-read`): behind the urgent lane, so keys' echo and pings pass it.
+    func sendBulk(_ data: Data) {
+        var p = Pending(data: data, session: nil, snapshot: false)
+        p.bulk = true
+        enqueue(p)
+    }
+
     /// A control message about `session` (its end): sent after what is queued of its output.
     func send(_ data: Data, after session: UUID) {
         enqueue(Pending(data: data, session: nil, snapshot: false, after: session))
+    }
+
+    /// A session's status for an observer: only the latest one waits (a slow phone isn't dropped).
+    func send(_ data: Data, status session: UUID) {
+        prune { $0.status == session }
+        enqueue(Pending(data: data, session: nil, snapshot: false, status: session))
     }
 
     /// A hook for a subscribed app.
@@ -1080,6 +1442,12 @@ final class Client {
         waiting.remove(session)
         prune { $0.session == session }
         for f in frames { enqueue(Pending(data: f, session: session, snapshot: true)) }
+    }
+
+    /// Attached with `viewport`: snapshots of the screen only, and a smaller backlog.
+    func showsViewport(backlog: Int) {
+        viewportOnly = true
+        maxBacklog = min(maxBacklog, backlog)
     }
 
     /// Not attached to `session` any more (detached, or it ended).

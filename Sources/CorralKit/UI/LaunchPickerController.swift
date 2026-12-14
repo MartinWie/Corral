@@ -16,6 +16,8 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
             /// A menu item: its action's name, tag and title (several share an action and tag).
             case command(String, tag: Int, title: String)
             case folder(String)
+            /// A typed path where nothing is yet: made (with missing parents) when chosen.
+            case create(String)
             /// Choose Folder…: the open panel.
             case browse
         }
@@ -117,9 +119,12 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
         return out
     }
 
-    /// `recent` folders matching `query`; a typed path that exists first; Choose Folder… always last.
+    /// `recent` folders matching `query`; a typed path that exists first, one that doesn't offered to be made
+    /// (in a folder that exists, so a typo higher up isn't made too) after the recent ones it starts;
+    /// Choose Folder… always last.
     static func folderOptions(recent: [String], query: String, home: String,
-                              isDirectory: (String) -> Bool = SessionManager.isDirectory) -> [Option] {
+                              isDirectory: (String) -> Bool = SessionManager.isDirectory,
+                              exists: (String) -> Bool = { (try? FileManager.default.attributesOfItem(atPath: $0)) != nil }) -> [Option] {
         func option(_ path: String) -> Option {
             let name = path == home ? "Home" : (path as NSString).lastPathComponent
             return Option(kind: .folder(path), title: name, detail: SearchHitCell.abbreviateHome(path), symbol: "folder")
@@ -129,8 +134,13 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
         // A path: absolute, `~` or `~/…` (`~user` stays filter text).
         if q.hasPrefix("/") || q == "~" || q.hasPrefix("~/") {
             let path = ((q.hasPrefix("~") ? home + q.dropFirst() : q) as NSString).standardizingPath
-            if isDirectory(path) { out.append(option(path)) }
+            let isDir = isDirectory(path)
+            if isDir { out.append(option(path)) }
             out += recent.filter { $0 != path && $0.lowercased().hasPrefix(path.lowercased()) }.map(option)
+            if !isDir, isDirectory((path as NSString).deletingLastPathComponent), !exists(path) {
+                out.append(Option(kind: .create(path), title: "New Folder “\((path as NSString).lastPathComponent)”",
+                                  detail: SearchHitCell.abbreviateHome(path), symbol: "folder.badge.plus"))
+            }
         } else {
             out = ranked(recent.map(option), query: q)
         }
@@ -205,7 +215,7 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
     }
 
     /// Where should a new `agent` session start: recent folders (the shown session's first), a typed path, or Choose Folder….
-    func askFolder(over parent: NSWindow?, _ ask: FolderAsk, recent: [String]) {
+    func askFolder(over parent: NSWindow?, _ ask: FolderAsk, recent: [String], query: String = "") {
         guard let panel = window else { return }
         let agent = ask.agent
         setFolderMode(ask)
@@ -216,7 +226,7 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
         options = []
         keepDefault.title = "Set as the default folder"
         keepDefault.state = .off
-        field.stringValue = ""
+        field.stringValue = query
         applyTheme()
         filter()
         show(panel, over: parent)
@@ -274,6 +284,15 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
         let keep = keep || keepDefault.state == .on
         switch o.kind {
         case .folder(let path): onFolder(ask, path, keep)
+        case .create(let path):
+            do {
+                try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false)
+                onFolder(ask, path, keep)
+            } catch {
+                let a = NSAlert("Couldn't make that folder", error.localizedDescription, buttons: ["OK"])
+                let recent = recent, parent = parent, typed = field.stringValue
+                Presenter.alert(a, parent) { [weak self] _ in self?.askFolder(over: parent, ask, recent: recent, query: typed) }
+            }
         case .browse:
             let recent = recent, parent = parent
             Presenter.chooseDirectory(start: recent.first ?? NSHomeDirectory(), prompt: "Start Here",

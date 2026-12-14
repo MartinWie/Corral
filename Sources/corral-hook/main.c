@@ -3,7 +3,9 @@
 // Called synchronously by agent hooks (Claude Code waits for it), so it must be close to free:
 // plain C, no JSON parsing. Inside a Corral terminal (CORRAL_SURFACE_ID set) it forwards the hook
 // JSON from stdin to the app's Unix socket as one line:
-//   {"surface":"…","agent":"…","event":"…","payload":<stdin JSON or null>}
+//   {"surface":"…","agent":"…","event":"…","pid":<agent pid>,"payload":<stdin JSON or null>}
+// `pid` is the agent process that ran the hook (the first ancestor that isn't a shell): Corral tells
+// the session's own agent from a nested run (`claude -p` from its Bash tool) by it.
 // Outside Corral, and on any error, it does nothing. Always exits 0 and prints nothing.
 #include <errno.h>
 #include <fcntl.h>
@@ -14,6 +16,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 #include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -138,6 +143,61 @@ static void send_line(const char *socket_path, const buf_t *line) {
     close(fd);
 }
 
+/// A process's parent and short name; 0 when it can't be read.
+static int proc_info(pid_t pid, pid_t *parent, char *name, size_t size) {
+#ifdef __APPLE__
+    struct kinfo_proc kp;
+    size_t len = sizeof kp;
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+    if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0 || len == 0) return 0;
+    *parent = kp.kp_eproc.e_ppid;
+    snprintf(name, size, "%s", kp.kp_proc.p_comm);
+    return 1;
+#else
+    char path[64], buf[512];
+    snprintf(path, sizeof path, "/proc/%d/stat", (int)pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    buf[n] = 0;
+    // "pid (comm) state ppid …": comm may hold spaces and parentheses, so the last ')' ends it.
+    char *open_paren = strchr(buf, '('), *close_paren = strrchr(buf, ')');
+    if (!open_paren || !close_paren || close_paren < open_paren || close_paren[1] != ' ') return 0;
+    size_t len = (size_t)(close_paren - open_paren - 1);
+    if (len >= size) len = size - 1;
+    memcpy(name, open_paren + 1, len);
+    name[len] = 0;
+    int ppid = 0;
+    if (sscanf(close_paren + 2, "%*c %d", &ppid) != 1) return 0;
+    *parent = ppid;
+    return 1;
+#endif
+}
+
+static int is_shell(const char *name) {
+    if (*name == '-') name++;  // login shells
+    static const char *shells[] = {"sh", "bash", "dash", "zsh", "ksh", "mksh", "fish", "tcsh", "csh", NULL};
+    for (int i = 0; shells[i]; i++) {
+        if (strcmp(name, shells[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+/// The agent that ran this hook: the nearest ancestor that isn't a shell (agents run hooks through one).
+static pid_t agent_pid(void) {
+    pid_t pid = getppid();
+    for (int depth = 0; depth < 4 && pid > 1; depth++) {
+        pid_t parent = 0;
+        char name[64];
+        if (!proc_info(pid, &parent, name, sizeof name)) return 0;
+        if (!is_shell(name)) return pid;
+        pid = parent;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     const char *surface = getenv("CORRAL_SURFACE_ID");
@@ -166,8 +226,14 @@ int main(int argc, char **argv) {
     buf_t line = {0};
     int err = buf_puts(&line, "{\"surface\":") || buf_json_string(&line, surface)
         || buf_puts(&line, ",\"agent\":") || buf_json_string(&line, agent)
-        || buf_puts(&line, ",\"event\":") || buf_json_string(&line, event)
-        || buf_puts(&line, ",\"payload\":");
+        || buf_puts(&line, ",\"event\":") || buf_json_string(&line, event);
+    pid_t agent_process = agent_pid();
+    if (!err && agent_process > 0) {
+        char num[32];
+        snprintf(num, sizeof num, ",\"pid\":%d", (int)agent_process);
+        err = buf_puts(&line, num);
+    }
+    if (!err) err = buf_puts(&line, ",\"payload\":");
     if (!err) {
         // Payload is passed through verbatim; the app parses it. Newlines inside JSON
         // strings are escaped, so stripping raw ones keeps the one-line framing.

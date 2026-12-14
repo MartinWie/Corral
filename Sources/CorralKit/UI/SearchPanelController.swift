@@ -510,17 +510,6 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
         }
     }
 
-    /// Agent transcript → its place in Corral (open wins over closed), one pass over the sessions per filter.
-    private func agentPlaces() -> [String: SessionRecord] {
-        var out: [String: SessionRecord] = [:]
-        for r in manager.workspace.sessions.values {
-            guard let key = r.searchKey else { continue }
-            if let old = out[key], (old.closedAt == nil ? 1 : 0, old.lastActiveAt) >= (r.closedAt == nil ? 1 : 0, r.lastActiveAt) { continue }
-            out[key] = r
-        }
-        return out
-    }
-
     func applyFilter() {
         let scope = filter.selectedSegment
         let sessions = manager.workspace.sessions
@@ -529,9 +518,8 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
         var places: [SearchPlace] = []
         let servers = manager.workspace.settings.hosts
         for var hit in hits {
-            let p: SearchPlace
+            let (p, record) = manager.searchPlace(hit, byAgent: &byAgent)
             if let id = hit.corralSessionId, let r = sessions[id] {
-                p = r.closedAt == nil ? .open : .closed
                 hit.appIcon = manager.appIcon(for: r)
                 if let h = r.host {
                     // hostId only while the server is still saved (its actions need it).
@@ -540,14 +528,7 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
                     hit.server = self.manager.serverName(h)
                 }
             } else {
-                if byAgent == nil { byAgent = agentPlaces() }
-                if let r = byAgent?[hit.matchingTranscriptKey] {
-                    p = r.closedAt == nil ? .open : .closed
-                    hit.appIcon = manager.appIcon(for: r)
-                } else {
-                    p = .outside
-                    hit.appIcon = manager.agentIcon(hit.agent)
-                }
+                hit.appIcon = record.map { manager.appIcon(for: $0) } ?? manager.agentIcon(hit.agent)
                 if let h = hit.origin {
                     let saved = servers.first { $0.id == h }
                     hit.hostId = saved?.id

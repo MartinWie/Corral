@@ -1,0 +1,312 @@
+import CorralWire
+import Network
+import SwiftUI
+
+@main
+struct CorralApp: App {
+    @State private var model = AppModel()
+    @Environment(\.scenePhase) private var phase
+    @State private var wasAway = false
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environment(model)
+                .overlay { PrivacyCover(phase: phase) }
+                .onChange(of: phase) { _, now in
+                    if now != .inactive { PhoneIdentity.Prompt.shared.settled() }
+                    // Connections don't survive the background; they come back when the app does.
+                    if now == .background {
+                        model.disconnectAll()
+                        PhoneIdentity.lock()
+                        wasAway = true
+                    }
+                    // Only back from the background: Face ID's own sheet makes the app inactive, and a
+                    // cancelled check would ask again at once.
+                    if now == .active, wasAway {
+                        wasAway = false
+                        model.connectAll()
+                    }
+                }
+        }
+    }
+}
+
+@Observable
+final class AppModel {
+    let machines: Machines = {
+        #if targetEnvironment(simulator)
+        if let demo = Demo.machines() { return demo }
+        #endif
+        return Machines()
+    }()
+    /// One per saved machine, rebuilt only when those change: views only read it.
+    private(set) var remotes: [Remote] = []
+
+    /// Event-driven: when the network comes back, failed machines try again at once.
+    @ObservationIgnored private let path = NWPathMonitor()
+    @ObservationIgnored private var online = true
+
+    init() {
+        MediaStore.clearAll()
+        rebuild()
+        path.pathUpdateHandler = { [weak self] p in
+            let now = p.status == .satisfied
+            Task { @MainActor in
+                guard let self else { return }
+                defer { self.online = now }
+                if now, !self.online { for r in self.remotes { r.networkReturned() } }
+            }
+        }
+        path.start(queue: .main)
+    }
+
+    deinit { path.cancel() }
+
+    func remote(_ id: String) -> Remote? { remotes.first { $0.id == id } }
+
+    func connectAll() {
+        for r in remotes { Task { await r.connect() } }
+    }
+
+    func refresh() async {
+        await withTaskGroup(of: Void.self) { group in
+            for r in remotes { group.addTask { await r.refresh() } }
+        }
+    }
+
+    func disconnectAll() {
+        for r in remotes { r.disconnect() }
+    }
+
+    func forget(_ machine: Machine) {
+        machines.remove(machine.id)
+        rebuild()
+        // No machine left: the next pairing starts with a new key (a way out for one that stopped working).
+        if machines.all.isEmpty { try? PhoneIdentity.forget() }
+    }
+
+    /// A machine already saved whose pinned host keys this one doesn't share (reinstalled, or not the same).
+    func changesKeys(of m: PairingInfo.Machine) -> Bool {
+        machines.all.contains { $0.info.id == m.id && $0.info.user == m.user && Set($0.info.hostKeys).isDisjoint(with: m.hostKeys) }
+    }
+
+    /// Connecting waits for the pairing sheet to close (Face ID over a closing sheet).
+    func paired(_ info: PairingInfo) {
+        machines.add(info)
+        rebuild()
+    }
+
+    /// A code scanned again for a pairing: new and changed machines in, none dropped (it lists only the
+    /// servers connected at that moment).
+    func updated(_ info: PairingInfo) {
+        let known = Set(machines.all.filter { $0.pairing == info.phone }.map(\.info.id)).union(info.machines.map(\.id))
+        _ = machines.sync(info, known: known, rekey: true)
+        rebuild()
+    }
+
+    /// A note at the bottom of the home screen (a server the Mac added, a request that failed).
+    var notice: Notice?
+
+    struct Notice: Equatable {
+        let text: String
+        var failed = false
+    }
+    /// The home screen's stack: search and new sessions open theirs here.
+    var stack: [SessionLink] = []
+
+    /// Names given on this phone only, by machine id.
+    @ObservationIgnored private var nicknames: [String: String] = UserDefaults.standard.dictionary(forKey: "machineNames") as? [String: String] ?? [:]
+
+    func rename(_ remote: Remote, to name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        remote.nickname = name.isEmpty || name == remote.machine.info.name ? nil : name
+        nicknames[remote.id] = remote.nickname
+        UserDefaults.standard.set(nicknames, forKey: "machineNames")
+    }
+
+    /// Folded machines and folders (`machine id` or `machine id|folder path`), as on the Mac's sidebar.
+    private(set) var folded: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "folded") ?? [])
+
+    func toggleFold(_ key: String) {
+        if folded.remove(key) == nil { folded.insert(key) }
+        UserDefaults.standard.set(Array(folded), forKey: "folded")
+    }
+
+    /// The connection that reaches Corral on the Mac for `machine`: its own, else another of its pairing.
+    func relay(for machine: Machine) -> Remote? {
+        if let own = remote(machine.id), own.reachesApp { return own }
+        let mates = remotes.filter { $0.machine.pairing == machine.pairing && $0.reachesApp }
+        return mates.first { $0.machine.info.isMac } ?? mates.first
+    }
+
+    /// One connection per pairing that reaches its Mac, the Mac's own first: a server's relay searches only
+    /// that server. In pairing order, so results keep their place.
+    var relays: [Remote] {
+        var seen = Set<UUID>()
+        return remotes.compactMap { r in
+            guard seen.insert(r.machine.pairing).inserted else { return nil }
+            let mates = remotes.filter { $0.machine.pairing == r.machine.pairing && $0.reachesApp }
+            return mates.first { $0.machine.info.isMac } ?? mates.first
+        }
+    }
+
+    /// Where a session of the Mac's answer lives here (`machine`: "mac" or a server id).
+    func machine(_ id: String?, in pairing: UUID) -> Remote? {
+        remotes.first { $0.machine.pairing == pairing && $0.machine.info.id == (id ?? PairingInfo.Machine.thisMac) }
+    }
+
+    private func synced(_ info: PairingInfo, known: Set<String>) {
+        let before = machines.all
+        let added = machines.sync(info, known: known)
+        guard machines.all != before else { return }
+        rebuild()
+        if !added.isEmpty {
+            notice = Notice(text: added.count == 1 ? "\(added[0]) added from your Mac" : "\(added.count) servers added from your Mac")
+        }
+        connectAll()
+    }
+
+    private func rebuild() {
+        let old = Dictionary(uniqueKeysWithValues: remotes.map { ($0.id, $0) })
+        remotes = machines.all.map { m in
+            if let r = old[m.id] {
+                if r.machine != m { r.machine = m }
+                return r
+            }
+            let r = Remote(machine: m)
+            r.nickname = nicknames[m.id]
+            r.onMachines = { [weak self] info, known in self?.synced(info, known: known) }
+            return r
+        }
+        // Names and folds of forgotten machines go with them.
+        let ids = Set(remotes.map(\.id))
+        let nameCount = nicknames.count
+        nicknames = nicknames.filter { ids.contains($0.key) }
+        if nicknames.count != nameCount { UserDefaults.standard.set(nicknames, forKey: "machineNames") }
+        let keptFolds = folded.filter { ids.contains(String($0.split(separator: "|", maxSplits: 1)[0])) }
+        if keptFolds != folded {
+            folded = keptFolds
+            UserDefaults.standard.set(Array(folded), forKey: "folded")
+        }
+        let kept = Set(remotes.map(ObjectIdentifier.init))
+        for r in old.values where !kept.contains(ObjectIdentifier(r)) { r.disconnect() }
+    }
+}
+
+/// The app switcher's snapshot shows no terminal. Not over Face ID's own sheet (the app is inactive then
+/// too), but always once in the background, even if Face ID was still up. Comes at once, fades away.
+private struct PrivacyCover: View {
+    let phase: ScenePhase
+
+    private var covered: Bool { phase == .background || (phase == .inactive && !PhoneIdentity.Prompt.shared.showing) }
+
+    var body: some View {
+        ZStack {
+            if covered {
+                Rectangle().fill(.regularMaterial).ignoresSafeArea()
+                    .overlay { Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(.secondary) }
+                    .transition(.asymmetric(insertion: .identity, removal: .opacity))
+            }
+        }
+        .animation(covered ? nil : .easeOut(duration: 0.15), value: covered)
+        .allowsHitTesting(covered)
+    }
+}
+
+struct RootView: View {
+    @Environment(AppModel.self) private var model
+    @State private var pairing = false
+    @State private var settings = false
+    @State private var creating = false
+    /// Pairing waits for the settings sheet to go.
+    @State private var pairAfterSettings = false
+
+    var body: some View {
+        @Bindable var model = model
+        NavigationStack(path: $model.stack) {
+            Group {
+                if model.machines.all.isEmpty {
+                    Welcome { pairing = true }.transition(.opacity)
+                } else {
+                    MachineList().transition(.opacity)
+                }
+            }
+            .animation(.easeInOut(duration: 0.35), value: model.machines.all.isEmpty)
+            .navigationTitle(model.machines.all.isEmpty ? "" : "Corral")
+            .toolbar {
+                if !model.machines.all.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Settings", systemImage: "gearshape") { settings = true }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("New Session", systemImage: "plus") { creating = true }
+                            .accessibilityIdentifier("newSession")
+                    }
+                }
+            }
+            .sheet(isPresented: $pairing, onDismiss: { model.connectAll() }) { PairView() }
+            .sheet(isPresented: $creating) { NewSessionView() }
+            .sheet(isPresented: $settings, onDismiss: {
+                if pairAfterSettings { pairing = true }
+                pairAfterSettings = false
+            }) { PhoneSettingsView { pairAfterSettings = true } }
+        }
+        .overlay(alignment: .bottom) {
+            if let notice = model.notice {
+                Label(notice.text, systemImage: notice.failed ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .glassEffect(.regular, in: .capsule)
+                    .padding(.bottom, 12)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .task(id: notice) {
+                        AccessibilityNotification.Announcement(notice.text).post()
+                        // A newer note cancels this one's wait: it mustn't clear that one.
+                        guard (try? await Task.sleep(for: .seconds(4))) != nil else { return }
+                        model.notice = nil
+                    }
+            }
+        }
+        .animation(.spring(duration: 0.4), value: model.notice)
+        .tint(Theme.accent)
+    }
+}
+
+private struct Welcome: View {
+    let pair: () -> Void
+    @ScaledMetric(relativeTo: .largeTitle) private var titleSize = 34.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(spacing: 28) {
+            Spacer()
+            Image(systemName: "macbook.and.iphone")
+                .font(.system(size: 64, weight: .light))
+                .foregroundStyle(Theme.accent)
+                .symbolEffect(.bounce, options: .nonRepeating, isActive: !reduceMotion)
+                .accessibilityHidden(true)
+            VStack(spacing: 10) {
+                Text("Your agents,\nin your pocket")
+                    .font(.system(size: titleSize, weight: .bold, design: .rounded))
+                    .multilineTextAlignment(.center)
+                Text("Watch and control sessions directly from your phone, connected via Tailscale or your local network.")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+            }
+            Spacer()
+            Button(action: pair) {
+                Text("Pair with a Mac").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
+            }
+            .buttonStyle(.glassProminent)
+            .tint(Theme.accentFill)
+            .controlSize(.large)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 16)
+        }
+        .padding()
+    }
+}

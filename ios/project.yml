@@ -1,0 +1,104 @@
+name: Corral
+# scripts/ios-project.sh generates the Xcode project from this (xcodegen; the project is never committed).
+options:
+  bundleIdPrefix: dev.corral
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+  xcodeVersion: "27.2"
+configFiles:
+  # DEVELOPMENT_TEAM for device builds, kept out of the repo (Local.xcconfig.example).
+  Debug: Local.xcconfig
+  Release: Local.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    SWIFT_APPROACHABLE_CONCURRENCY: YES
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "0.1"
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    CURRENT_PROJECT_VERSION: "5"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+    OTHER_LDFLAGS: [-lc++]
+packages:
+  NIOSSH:
+    url: https://github.com/apple/swift-nio-ssh
+    exactVersion: "0.15.4"
+  NIOTransportServices:
+    url: https://github.com/apple/swift-nio-transport-services
+    exactVersion: "1.28.0"
+targets:
+  Corral:
+    type: application
+    platform: iOS
+    settings:
+      base:
+        # iPhone only: the layout is made and tested for it.
+        TARGETED_DEVICE_FAMILY: "1"
+    sources:
+      - path: Corral
+    dependencies:
+      - target: CorralWire
+      - package: NIOSSH
+      - package: NIOTransportServices
+      - framework: ../vendor/ghostty-out-apple-vt/lib/ghostty-vt.xcframework
+        embed: false
+    info:
+      path: Corral/Info.plist
+      properties:
+        CFBundleDisplayName: Corral
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # SSH uses the system's crypto and swift-nio-ssh's standard algorithms.
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        NSCameraUsageDescription: Corral reads the pairing code your Mac shows.
+        NSMicrophoneUsageDescription: Corral listens while you dictate a message.
+        NSSpeechRecognitionUsageDescription: Corral turns what you say into a message, on this iPhone where it can.
+        NSPhotoLibraryAddUsageDescription: Corral saves the images and videos you choose to Photos.
+        NSFaceIDUsageDescription: Corral asks for Face ID before it connects to your Mac and servers.
+        NSLocalNetworkUsageDescription: Corral connects to your Mac and servers on your network when you allow it.
+  # The wire format and pairing types the Mac app and servers speak (the SwiftPM target's sources).
+  CorralWire:
+    type: library.static
+    platform: iOS
+    sources: [../Sources/CorralWire]
+    settings:
+      base:
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        PRODUCT_MODULE_NAME: CorralWire
+  CorralTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [CorralTests]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: Corral
+      - target: CorralWire
+      - package: NIOSSH
+  CorralUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [CorralUITests]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+    dependencies:
+      - target: Corral
+schemes:
+  Corral:
+    build:
+      targets:
+        Corral: all
+        CorralTests: [test]
+        CorralUITests: [test]
+    test:
+      targets: [CorralTests, CorralUITests]

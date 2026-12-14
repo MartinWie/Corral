@@ -149,6 +149,11 @@ final class Fixture {
                                                  piExtensionDir: dir.appendingPathComponent("pi-ext")))
         let fx = effects
         env.openURL = { fx.opened.append($0) }
+        // Nothing of this Mac's sshd or network.
+        env.sshHostKeys = { [] }
+        env.localAddresses = { ([], []) }
+        env.remoteLoginOn = { false }
+        env.sshLoginMethods = { nil }
         env.reveal = { fx.revealed.append($0) }
         env.power = PowerAssertion(acquire: { reason, display, _ in
                                        fx.awake.append(reason)

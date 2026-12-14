@@ -92,6 +92,10 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
 
     /// Where the installer puts Corral on a host (`~` is the remote login's home).
     public static let installDir = "~/.local/share/corral"
+    /// What a current server reports on every platform (`hello`); one lacking any is behind even with the
+    /// same build number (builds between commits share it).
+    public static let serverFeatures = ["codex", "terminal", "watch", "ls", "transcripts", "control", "skills", "observe", "phones",
+                                        "viewport", "ping", "media", "machines", "app", "conversation", RemoteIO.feature]
     public static let remoteServer = installDir + "/bin/corral-server"
 
     /// The connection's process.
@@ -181,6 +185,10 @@ public struct HostInfo: Equatable, Sendable {
     public var features: Set<String> = []
     /// Agent commands found there; nil from an older server (offer all).
     public var agents: [String]?
+    /// Its sshd's public host keys ("type base64"), pinned in an iPhone's pairing code.
+    public var hostKeys: [String] = []
+    /// Its Tailscale addresses: where a phone reaches it (`AuthorizedKeys.tailnet`).
+    public var tailnet: [String] = []
 
     /// Whether `agent` can start there (shell always; unknown with an older server).
     public func has(_ agent: AgentKind) -> Bool {
@@ -201,5 +209,7 @@ public struct HostInfo: Equatable, Sendable {
         logoutEnds = m["logoutEnds"] as? Bool ?? false
         features = Set(m["features"] as? [String] ?? [])
         agents = m["agents"] as? [String]
+        hostKeys = (m["hostKeys"] as? [String] ?? []).filter { SSHHostKeys.fingerprint($0) != nil }
+        tailnet = (m["tailnet"] as? [String] ?? []).filter(NetworkAddresses.isTailnet)
     }
 }

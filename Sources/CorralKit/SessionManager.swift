@@ -130,6 +130,14 @@ public struct ManagerEnvironment {
     /// The session server (Settings › Run sessions in the background): its binary and socket; nil (tests) none.
     public var serverBinary: String?
     public var serverSocket: String?
+    /// Whose ~/.ssh/authorized_keys gets the paired iPhones' lines; nil (tests) none.
+    public var phoneHome: String?
+    /// This Mac for an iPhone's pairing code: sshd's host keys, addresses, and whether Remote Login answers.
+    public var sshHostKeys: () -> [String] = { SSHHostKeys.local() }
+    public var localAddresses: () -> (tailnet: [String], lan: [String]) = { NetworkAddresses.local() }
+    public var remoteLoginOn: @Sendable () -> Bool = { RemoteLogin.answers() }
+    /// What sshd here accepts (`SSHLoginMethods`): passwords too gets a note in Settings › Mobile.
+    public var sshLoginMethods: @Sendable () -> Set<String>? = { SSHLoginMethods.local() }
     /// A request to the session server (tests fake it): its reply, or nil when none answers.
     public var serverRequest: (String, [String: Any]) -> [String: Any]? = { path, m in ServerClient.request(m, path: path) }
     /// Starts the server when none answers: its instance, nil when there is no usable one (sessions
@@ -235,6 +243,7 @@ public struct ManagerEnvironment {
         env.skillHome = FileManager.default.homeDirectoryForCurrentUser
         env.serverBinary = binaryNextToExecutable("corral-server")
         env.serverSocket = CorralPaths.server.path
+        env.phoneHome = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
         return env
     }
 
@@ -288,6 +297,7 @@ final class SessionManager: TerminalActionHandler {
     private(set) lazy var hosts: HostManager = {
         let h = HostManager(relayDir: URL(fileURLWithPath: env.socketPath).deletingLastPathComponent().appendingPathComponent("hosts"))
         h.bundledBuild = env.serverBinary.flatMap { InstallManifest.near(binary: URL(fileURLWithPath: $0))?.build }
+        h.onNetwork = { [weak self] in self?.schedulePhoneMachines() }
         h.onState = { [weak self] host, state in
             guard let self else { return }
             self.emit(.hosts)
@@ -297,6 +307,7 @@ final class SessionManager: TerminalActionHandler {
                 self.hostGaveUp = self.hostGaveUp.filter { self.workspace.sessions[$0].map { $0.host != host } ?? false }
                 self.syncHostSessions(host)
                 self.mirrors.sync(host)
+                self.phonesHostConnected(host)
                 // A session there on screen (resumed at launch, or the link came back).
                 if let sel = self.workspace.selected, self.workspace.sessions[sel]?.host == host { self.offerServerUpdate(host) }
             }
@@ -381,6 +392,11 @@ final class SessionManager: TerminalActionHandler {
         case .status, .background, .structure, .settings: updateKeepAwake()
         default: break
         }
+        switch c {
+        case .status(let id): schedulePhoneMeta(id)
+        case .structure: schedulePhoneMeta(nil)
+        default: break
+        }
         observers.forEach { $0(c) }
     }
 
@@ -438,6 +454,8 @@ final class SessionManager: TerminalActionHandler {
     func setHosts(_ list: [RemoteHost]) {
         guard workspace.settings.hosts != list else { return }
         let kept = Set(list.map(\.id))
+        phonesHostsRemoved(Set(workspace.settings.hosts.map(\.id)).subtracting(kept))
+        defer { schedulePhoneMachines() }
         // A removed host's sessions end there (while it's still connected) and close here: a host added
         // again is a new one, with no way back to them.
         let orphans = workspace.openSessionsInOrder.filter { workspace.sessions[$0]?.host.map { !kept.contains($0) } == true }
@@ -538,6 +556,23 @@ final class SessionManager: TerminalActionHandler {
         }
         scheduleSave()
         emit(.integrations)
+    }
+
+    /// Settings › Mobile: the paired phones and removals still to reach servers.
+    func setPhones(_ phones: [PairedPhone], removals: [String: [UUID]]) {
+        guard workspace.settings.phones != phones || workspace.settings.phoneRemovals != removals else { return }
+        // When each was last seen doesn't change what it may reach.
+        let reach = { (list: [PairedPhone]) in list.map { p -> PairedPhone in
+            var p = p
+            p.lastSeen = nil
+            return p
+        } }
+        let reachChanged = reach(workspace.settings.phones) != reach(phones)
+        workspace.settings.phones = phones
+        workspace.settings.phoneRemovals = removals
+        scheduleSave()
+        emit(.settings)
+        if reachChanged { schedulePhoneMachines() }
     }
 
     func setControlAll(_ on: Bool) {
@@ -681,6 +716,7 @@ final class SessionManager: TerminalActionHandler {
     // MARK: Startup
 
     func start() {
+        syncPhoneKeysAtLaunch()
         let order = workspace.openSessionsInOrder
         if workspace.selected == nil { workspace.selected = order.first }
         // Cards shared by sessions of the last run (only open ones; shells in panes aren't kept).
@@ -1046,6 +1082,22 @@ final class SessionManager: TerminalActionHandler {
     var serverRecoveries: [UUID: [TimeInterval]] = [:]
     /// Closed sessions kept running in the server for Undo Close, until their time is up.
     var heldCloses: [UUID: Date] = [:]
+    /// What each server was last told about a session for the paired iPhones (`syncPhoneMeta`).
+    var metaSent: [UUID: [String: String]] = [:]
+    /// Sessions whose meta may have changed; nil: all of them. Queued once per main-queue turn.
+    var metaDirty: Set<UUID>? = []
+    /// Retries of `meta` for sessions a server didn't know yet, growing apart; capped (`maxMetaRetries`)
+    /// so one it never runs isn't asked about forever. Cleared once it knows the session.
+    var metaRetries: [UUID: Int] = [:]
+    /// Tests shrink the retry delays.
+    var metaRetryScale: TimeInterval = 1
+    /// Sessions with a retry timer running: one at a time each.
+    var metaRetryPending: Set<UUID> = []
+    var metaQueued = false
+    /// The phones' machine lists last handed to this Mac's server (`syncPhoneMachines`); nil: send again.
+    var machinesSent: Data?
+    var machinesQueued = false
+    var machinesGeneration = 0
     var heldCloseTimer: DispatchWorkItem?
 
     /// Jobs being ended: kept out of the list until Claude has removed them (or refused).
@@ -1429,13 +1481,9 @@ final class SessionManager: TerminalActionHandler {
     // MARK: Interrupts
 
     /// When to look for Claude's interrupt notice after Esc / Ctrl-C (it redraws within a moment).
-    static var interruptChecks: [TimeInterval] = [0.3, 1, 2]
+    static var interruptChecks: [TimeInterval] = ClaudeInterrupt.checks
 
-    /// Claude's notice for a stopped turn, near the bottom of the screen (older ones scroll up).
-    static func showsInterrupt(_ screen: String) -> Bool {
-        let lines = screen.split(separator: "\n").suffix(15)
-        return lines.contains { $0.contains("Interrupted") && $0.contains("What should Claude do") }
-    }
+    static func showsInterrupt(_ screen: String) -> Bool { ClaudeInterrupt.shown(screen) }
 
     private func scheduleInterruptChecks(_ id: UUID) {
         guard let ls = live[id], ls.status.agent == .claude, ls.status.hooksSeen, ls.status.activity == .working else { return }

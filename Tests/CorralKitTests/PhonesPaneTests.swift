@@ -1,0 +1,189 @@
+import AppKit
+import CorralCore
+import CryptoKit
+@testable import CorralKit
+import Testing
+
+/// Settings › Mobile: pairing by pasted key (no camera here), the word check, Touch ID, the code the
+/// phone scans, editing and removing.
+@MainActor
+@Suite(.serialized)
+struct PhonesPaneTests {
+    func fixture(_ home: URL) -> Fixture {
+        Fixture {
+            $0.phoneHome = home.path
+            $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server"
+            $0.sshHostKeys = { ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"] }
+            $0.localAddresses = { (["100.70.1.2"], ["192.168.1.20"]) }
+        }
+    }
+
+    @Test(.ownsGlobals) func pairEditAndRemove() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("cpp-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let f = fixture(home)
+        defer { f.cleanup() }
+        let pane = PhonesPane(manager: f.manager)
+        pane.makeScanner = { nil }
+        var authenticated = 0, authOK = true
+        pane.authenticate = { _, done in authenticated += 1; done(authOK) }
+        let point = P256.Signing.PrivateKey().publicKey.x963Representation
+        let qr = PhoneQR.encode(point: point, name: "Test Phone")
+        var asked: [String] = [], answers: [String: NSApplication.ModalResponse] = [:]
+        var shownCode: NSImage?
+        Presenter.alert = { a, _, done in
+            asked.append(a.messageText)
+            if let field = a.accessoryView as? NSTextField, a.messageText.hasPrefix("Paste") { field.stringValue = qr }
+            if let image = a.accessoryView as? NSImageView { shownCode = image.image }
+            done(answers.first { a.messageText.hasPrefix($0.key) }?.value ?? .alertFirstButtonReturn)
+        }
+
+        // The words don't match: nothing is paired, Touch ID isn't asked.
+        pane.addClicked(nil)
+        #expect(asked == ["Paste the phone's key", "Do these words match the phone?"])
+        #expect(f.manager.workspace.settings.phones.isEmpty && authenticated == 0)
+
+        // They match, but Touch ID fails.
+        answers["Do these words"] = .alertSecondButtonReturn
+        authOK = false
+        pane.addClicked(nil)
+        #expect(f.manager.workspace.settings.phones.isEmpty && authenticated == 1)
+
+        authOK = true
+        asked = []
+        pane.addClicked(nil)
+        let phone = try #require(f.manager.workspace.settings.phones.first)
+        #expect(phone.name == "Test Phone" && phone.access == .approve && phone.expiryDays == 90)
+        #expect(await eventually(5) { asked.last == "Scan this with Test Phone" && shownCode != nil })
+        let line = try String(contentsOf: home.appendingPathComponent(".ssh/authorized_keys"), encoding: .utf8)
+        #expect(line.contains("--approve-only") && line.contains(#"from="100.64.0.0/10,fd7a:115c:a1e0::/48""#))
+        #expect(pane.rows[phone.id]?.row.caption.hasPrefix("Approve only · Key works until") == true)
+
+        // Full access asks again; cancelled, nothing changes.
+        answers["Edit"] = .alertFirstButtonReturn
+        answers["Give"] = .alertFirstButtonReturn
+        var popups: [NSPopUpButton] = []
+        let original = Presenter.alert
+        Presenter.alert = { a, w, done in
+            if let grid = a.accessoryView as? NSGridView {
+                popups = (0..<grid.numberOfRows).compactMap { grid.cell(atColumnIndex: 1, rowIndex: $0).contentView as? NSPopUpButton }
+                popups[0].selectItem(at: 1)
+                popups[1].selectItem(at: 3)
+                popups[2].selectItem(at: 1)
+            }
+            original(a, w, done)
+        }
+        pane.edit(phone)
+        #expect(f.manager.workspace.settings.phones.first?.access == .approve)
+        // Wider reach needs Touch ID again; refused, nothing changes.
+        answers["Give"] = .alertSecondButtonReturn
+        authOK = false
+        let before = authenticated
+        pane.edit(phone)
+        #expect(authenticated == before + 1 && f.manager.workspace.settings.phones.first?.access == .approve)
+        authOK = true
+        pane.edit(phone)
+        let edited = try #require(f.manager.workspace.settings.phones.first)
+        #expect(edited.access == .full && edited.expiryDays == nil && edited.lan)
+        let full = try String(contentsOf: home.appendingPathComponent(".ssh/authorized_keys"), encoding: .utf8)
+        #expect(!full.contains("--approve-only") && !full.contains("expiry-time") && full.contains("192.168.0.0/16"))
+
+        answers["Remove"] = .alertFirstButtonReturn
+        pane.removeClicked(try #require(pane.rows[phone.id]?.remove))
+        #expect(f.manager.workspace.settings.phones.isEmpty)
+        #expect(try String(contentsOf: home.appendingPathComponent(".ssh/authorized_keys"), encoding: .utf8) == "")
+    }
+
+    /// The code holds this Mac (tailnet address first, LAN only when allowed) with its host key.
+    @Test func pairingCodeNamesThisMac() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("cpq-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let f = fixture(home)
+        defer { f.cleanup() }
+        var phone = f.manager.addPhone(key: try #require(PhoneKey(point: P256.Signing.PrivateKey().publicKey.x963Representation)), name: "P")
+        var info: PairingInfo?
+        f.manager.pairingInfo(for: phone) { info = $0 }
+        #expect(await eventually(5) { info != nil })
+        let mac = try #require(info?.machines.first)
+        #expect(info?.phone == phone.id && mac.id == PairingInfo.Machine.thisMac && mac.port == 22)
+        #expect(mac.addresses == ["100.70.1.2"])
+        #expect(mac.hostKeys == f.env.sshHostKeys().compactMap(SSHHostKeys.fingerprint) && mac.hostKeys.count == 1)
+        phone.lan = true
+        info = nil
+        f.manager.pairingInfo(for: phone) { info = $0 }
+        #expect(await eventually(5) { info != nil })
+        #expect(info?.machines.first?.addresses == ["100.70.1.2", "192.168.1.20"])
+        #expect(PairingInfo(qr: try #require(info).qr) == info)
+    }
+
+    @Test func captionSaysWhenItLastConnected() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("cpc-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let f = fixture(home)
+        defer { f.cleanup() }
+        let pane = PhonesPane(manager: f.manager)
+        let key = try #require(PhoneKey(point: P256.Signing.PrivateKey().publicKey.x963Representation))
+        var p = PairedPhone(name: "Test Phone", key: key)
+        #expect(!pane.caption(p).contains("connected"))
+        let now = Date()
+        p.lastSeen = now.addingTimeInterval(-3 * 3600)
+        #expect(pane.caption(p, now: now).contains("Last connected 3 hours ago"))
+    }
+
+    /// Pairing asks what Edit offers: access, key time and networks are set from the start.
+    @Test(.ownsGlobals) func pairingAsksAccessAndKeyTime() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("cpa-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let f = fixture(home)
+        defer { f.cleanup() }
+        let pane = PhonesPane(manager: f.manager)
+        var reason = ""
+        pane.authenticate = { r, done in reason = r; done(true) }
+        let original = Presenter.alert
+        defer { Presenter.alert = original }
+        Presenter.alert = { a, _, done in
+            if a.messageText.hasPrefix("Do these words"), let grid = a.accessoryView?.subviews.compactMap({ $0 as? NSGridView }).first {
+                let popups = (0..<grid.numberOfRows).compactMap { grid.cell(atColumnIndex: 1, rowIndex: $0).contentView as? NSPopUpButton }
+                popups[0].selectItem(at: 1)
+                popups[1].selectItem(at: 0)
+                popups[2].selectItem(at: 1)
+                return done(.alertSecondButtonReturn)
+            }
+            done(.alertFirstButtonReturn)
+        }
+        let key = try #require(PhoneKey(point: P256.Signing.PrivateKey().publicKey.x963Representation))
+        pane.confirm(key, name: "Pocket")
+        let phone = try #require(f.manager.workspace.settings.phones.first)
+        #expect(phone.access == .full && phone.expiryDays == 30 && phone.lan && reason.contains("full access"))
+    }
+
+    /// The styled code still reads back as what it holds.
+    @Test func pairingCodeScans() throws {
+        let text = "corral-pair:" + String(repeating: "AbC123+/", count: 60)
+        let image = try #require(QRImage.make(text, size: 280))
+        let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 560, pixelsHigh: 560, bitsPerSample: 8, samplesPerPixel: 4,
+                                                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor.black.setFill()  // dark mode's pane behind the card
+        NSRect(x: 0, y: 0, width: 560, height: 560).fill()
+        image.draw(in: NSRect(x: 0, y: 0, width: 560, height: 560))
+        NSGraphicsContext.restoreGraphicsState()
+        let detector = try #require(CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]))
+        let found = detector.features(in: try #require(CIImage(bitmapImageRep: rep))).compactMap { ($0 as? CIQRCodeFeature)?.messageString }
+        #expect(found == [text])
+    }
+
+    /// sshd here still takes the account password: the page says so and offers the command; keys only: nothing.
+    @Test func passwordLoginsGetANote() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("cpw-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let f = fixture(home)
+        defer { f.cleanup() }
+        let pane = PhonesPane(manager: f.manager)
+        pane.showRemoteLogin(true, passwords: true)
+        #expect(pane.acceptsPasswords && !pane.keysOnly.isHidden && pane.loginRow.caption.contains("password"))
+        pane.showRemoteLogin(true, passwords: false)
+        #expect(!pane.acceptsPasswords && pane.keysOnly.isHidden && !pane.loginRow.caption.contains("password"))
+    }
+}

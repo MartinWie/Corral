@@ -181,8 +181,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         guard let manager else { return NSApp.terminate(nil) }
         let n = manager.serverSessionsLive.count
         if n > 0 {
-            let alert = NSAlert("End \(n) background session\(n == 1 ? "" : "s") and quit?",
-                                "Their agents resume when Corral starts again; shells start fresh.", buttons: ["End and Quit", "Cancel"])
+            let alert = NSAlert("End \(n) session\(n == 1 ? "" : "s") and quit?", ServerRestart.afterRestart, buttons: ["End and Quit", "Cancel"])
             guard runAlert(alert) == .alertFirstButtonReturn else { return }
             endOnQuit = true
         }
@@ -219,22 +218,62 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         return true
     }
 
+    /// The quit question's "end them" box: two buttons side by side instead of three stacked. Ending
+    /// isn't remembered, so "Don't ask again" steps aside while it's ticked.
+    final class QuitChoice: NSObject {
+        let view: NSView
+        let box: NSButton
+        weak var suppression: NSButton?
+        var ends: Bool { box.state == .on }
+
+        init(sessions n: Int) {
+            box = NSButton(checkboxWithTitle: n == 1 ? "End it" : "End them", target: nil, action: nil)
+            box.state = .off
+            box.sizeToFit()
+            // Under the box's title, as macOS sets a checkbox's explanation.
+            let note = NSTextField(wrappingLabelWithString: ServerRestart.afterRestart)
+            note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            note.textColor = .secondaryLabelColor
+            let width: CGFloat = 230, indent: CGFloat = 20
+            note.frame.size = note.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: width - indent, height: 200))
+            view = NSView(frame: NSRect(x: 0, y: 0, width: width, height: box.frame.height + 2 + note.frame.height))
+            box.frame.origin = NSPoint(x: 0, y: note.frame.height + 2)
+            note.frame.origin = NSPoint(x: indent, y: 0)
+            view.addSubview(box)
+            view.addSubview(note)
+            super.init()
+            box.target = self
+            box.action = #selector(toggled)
+        }
+
+        @objc func toggled() {
+            suppression?.isEnabled = !ends
+            if ends { suppression?.state = .off }
+        }
+    }
+
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard bench == nil, let manager else { return .terminateNow }
         let kept = manager.serverSessionsLive.count
+        // An update always restarts everything, so its server is the new one too: Update or Later only.
+        if let updater, updater.installing || updater.installsOnQuit {
+            if !quitDecided, kept > 0 || manager.busyStoppedByQuit > 0 {
+                let alert = NSAlert("Update Corral now?", "Your sessions restart with it. \(ServerRestart.afterRestart)", buttons: ["Update", "Later"])
+                guard runAlert(alert) == .alertFirstButtonReturn else { return cancelQuit() }
+            }
+            if kept > 0 { manager.endBackgroundSessionsForQuit() }
+            return .terminateNow
+        }
         if !quitDecided, kept > 0, manager.workspace.settings.askOnQuit {
-            let alert = NSAlert("Quit Corral?", "\(kept) session\(kept == 1 ? " keeps" : "s keep") running in the background. Corral shows them again when it starts.",
-                                buttons: ["Quit", "End Sessions and Quit", "Cancel"])
+            let end = QuitChoice(sessions: kept)
+            let alert = NSAlert("Quit Corral?", "\(kept) session\(kept == 1 ? " keeps" : "s keep") running in the background.", buttons: ["Quit", "Cancel"])
+            alert.accessoryView = end.view
             alert.showsSuppressionButton = true
             alert.suppressionButton?.title = "Don't ask again"
-            switch runAlert(alert) {
-            case .alertFirstButtonReturn:
-                if alert.suppressionButton?.state == .on { manager.setAskOnQuit(false) }
-            case .alertSecondButtonReturn:
-                endOnQuit = true
-            default:
-                return cancelQuit()
-            }
+            end.suppression = alert.suppressionButton
+            guard runAlert(alert) == .alertFirstButtonReturn else { return cancelQuit() }
+            endOnQuit = end.ends
+            if !endOnQuit, alert.suppressionButton?.state == .on { manager.setAskOnQuit(false) }
         }
         // Background sessions end only once the quit is certain.
         func quit() -> NSApplication.TerminateReply {
@@ -243,7 +282,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         }
         let busy = manager.busyStoppedByQuit
         guard busy > 0 else { return quit() }
-        let alert = NSAlert("Quit Corral?", "\(busy) agent session\(busy == 1 ? " is" : "s are") busy. They are resumed when Corral starts again.", buttons: ["Quit", "Cancel"])
+        let alert = NSAlert("Quit Corral?", "\(busy) agent\(busy == 1 ? " is" : "s are") working. \(busy == 1 ? "It continues" : "They continue") when Corral opens.", buttons: ["Quit", "Cancel"])
         guard runAlert(alert) == .alertFirstButtonReturn else { return cancelQuit() }
         return quit()
     }
@@ -257,7 +296,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
 
     public func applicationWillTerminate(_ notification: Notification) {
         manager?.prepareForTermination()
-        if relaunchOnQuit { openAgain(updater?.installsOnQuit == true) }
+        if relaunchOnQuit { openAgain(updater.map { $0.installsOnQuit || $0.installing } ?? false) }
     }
 
     // MARK: Notifications

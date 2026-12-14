@@ -55,6 +55,19 @@ struct HookBinaryTests {
 
     final class Box: @unchecked Sendable { var messages: [HookWire.Message] = [] }
 
+    /// The hook names the agent that ran it, through the shell agents run hooks with: Corral tells the
+    /// session's own agent from a nested run by it.
+    @Test func hookNamesTheAgentProcess() async throws {
+        let hook = try #require(HookBinary.path)
+        try await withServer { path, messages in
+            let env = ["CORRAL_SURFACE_ID": UUID().uuidString, "CORRAL_SOCKET": path, "HOOK": hook.path, "PATH": "/usr/bin:/bin"]
+            try HookBinary.run(URL(fileURLWithPath: "/bin/sh"), args: ["-c", #"[ -z "$HOOK" ] || "$HOOK" claude Stop; true"#], env: env,
+                               stdin: Data(#"{"session_id":"s1"}"#.utf8))
+            let got = await messages()
+            #expect(got.first?.event.agentPid == getpid(), "the shell is skipped: this test process ran it")
+        }
+    }
+
     /// The direct-launch script's exit report, end to end: zsh → real corral-hook → socket → decoder.
     @Test func launchScriptReportsAgentExit() async throws {
         let hook = try #require(HookBinary.path)

@@ -9,6 +9,9 @@ public struct LiveStatus: Equatable, Sendable {
     /// Short reason, e.g. the permission prompt text.
     public var detail: String?
     public var agentSessionId: String?
+    /// The agent process whose hooks drive this session (`HookEvent.agentPid`): a new conversation id
+    /// from it is this session going on, one from another process a nested run.
+    public var agentPid: Int32?
     /// Directory the agent session started in; resume must run there.
     public var agentCwd: String?
     public var title: String?
@@ -86,8 +89,10 @@ public struct HookEvent: Codable, Equatable, Sendable {
     public var toolInput: String?
     /// Claude Stop: the turn's closing message.
     public var lastMessage: String?
-    /// Claude: the conversation's transcript file.
+    /// Claude and Codex: the conversation's transcript file.
     public var transcriptPath: String?
+    /// The agent process that ran the hook (corral-hook's nearest ancestor that isn't a shell).
+    public var agentPid: Int32?
     public var isSubSession: Bool
     /// Agent exit status (`CorralAgentExit`, sent by the direct launch script).
     public var exitCode: Int?
@@ -260,6 +265,10 @@ public enum StatusReducer {
         // switch sessions inside one process (/sessions, /new), so their events always apply.
         guard s.agent == e.agent, e.agent == .claude || e.agent == .codex, let current = s.agentSessionId,
               let incoming = e.sessionId, !incoming.isEmpty, incoming != current else { return true }
+        // Its own agent process in a new conversation (a summary continues without SessionStart): follow.
+        // The pid is learned only from hooks already accepted, so a nested run can't claim it.
+        if let pid = e.agentPid, pid == s.agentPid { return true }
+        // Another or unknown process: only a new agent in this terminal starting (resume, clear) takes over.
         return e.event == "SessionStart" && (sessionSwitchSources.contains(e.source ?? "") || (e.agent == .codex && (e.source == "fork" || e.source == "startup")))
     }
 
@@ -270,6 +279,7 @@ public enum StatusReducer {
             s.agentSessionId = nil
             s.agentCwd = nil
         }
+        if let pid = e.agentPid, e.agent == .claude || e.agent == .codex { s.agentPid = pid }
         if let sid = e.sessionId, !sid.isEmpty {
             if sid != s.agentSessionId || s.agentCwd == nil { s.agentCwd = e.cwd ?? s.agentCwd ?? s.cwd }
             s.agentSessionId = sid
@@ -481,5 +491,23 @@ public enum AgentDetector {
         let shells: Set<String> = ["zsh", "-zsh", "bash", "-bash", "fish", "-fish", "sh", "dash", "ash", "nu", "login"]
         if shells.contains(exe) { return .shell }
         return nil
+    }
+}
+
+/// Claude ends a turn stopped with Esc / Ctrl-C without a Stop hook; its notice on screen is the sign.
+public enum ClaudeInterrupt {
+    /// When to look after the key (it redraws within a moment).
+    public static let checks: [TimeInterval] = [0.3, 1, 2]
+
+    /// The notice near the bottom of the screen (older ones scroll up).
+    public static func shown(_ screen: String) -> Bool {
+        let lines = screen.split(separator: "\n").suffix(15)
+        return lines.contains { $0.contains("Interrupted") && $0.contains("What should Claude do") }
+    }
+
+    /// Keys that may stop a working turn: Esc (also kitty-encoded) or Ctrl-C.
+    public static func mayStop(_ bytes: Data) -> Bool {
+        bytes == Data([0x1b]) || bytes == Data("\u{1b}[27u".utf8) || bytes == Data("\u{1b}[27;1u".utf8)
+            || bytes.contains(0x03) || bytes == Data("\u{1b}[99;5u".utf8)
     }
 }

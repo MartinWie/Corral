@@ -1,0 +1,506 @@
+import SwiftUI
+
+/// A session's terminal, scaled to the screen's width (pinch to zoom), with its permission prompt or,
+/// on a full-access connection, a key strip and a message field below.
+struct SessionView: View {
+    let remote: Remote
+    let session: UUID
+    @State private var screen: TerminalScreen?
+    @State private var error: String?
+    /// Here, not in the input bar: it outlives a permission card or a reconnect.
+    @State private var draft = ""
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dismiss) private var dismiss
+    @State private var media: MediaStore
+    @State private var showsMedia = false
+    @AppStorage("rawTerminal") private var rawTerminal = false
+    /// This screen's own switch between conversation and terminal (Settings sets where it starts).
+    @State private var showsTerminal: Bool?
+
+    init(remote: Remote, session: UUID) {
+        self.remote = remote
+        self.session = session
+        _media = State(initialValue: MediaStore(remote: remote, session: session))
+    }
+
+    private var status: SessionStatus? { remote.sessions.first { $0.id == session } }
+    private var ready: Bool { remote.state == .ready }
+    /// Which machine and folder: several Macs can have a session of the same name.
+    private var subtitle: String {
+        [remote.name, status?.meta["folder"] ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+    /// Agent sessions read as a conversation where the server offers it; shells are terminals.
+    private var hasConversation: Bool {
+        let agent = status.map { $0.agent.isEmpty || $0.agent == "shell" ? $0.meta["agent"] ?? "" : $0.agent } ?? ""
+        return remote.features.contains("conversation") && !agent.isEmpty && agent != "shell"
+    }
+    private var conversational: Bool { hasConversation && !(showsTerminal ?? rawTerminal) }
+    /// Full connections only: the server refuses it on approve-only ones.
+    private var offersMedia: Bool { ready && remote.canType && remote.features.contains("media") }
+
+    private var reconnectText: String {
+        if case .failed = remote.state { return "Not connected" }
+        return "Reconnecting…"
+    }
+
+    var body: some View {
+        ZStack {
+            (conversational ? Color(.systemBackground) : screen?.background ?? Color(.systemBackground)).ignoresSafeArea()
+            if conversational {
+                ConversationView(remote: remote, session: session)
+                    .opacity(ready ? 1 : 0.45)
+                    .transition(.opacity)
+            } else if let screen {
+                // Kept through a reconnect, dimmed, until the new attach replaces it.
+                TerminalText(screen: screen)
+                    .opacity(ready ? 1 : 0.45)
+                    .transition(.opacity)
+            } else if let error {
+                ContentUnavailableView("Can’t Open Session", systemImage: "exclamationmark.triangle", description: Text(error))
+            } else if case .failed(let why) = remote.state {
+                ContentUnavailableView("Not Connected", systemImage: "wifi.slash", description: Text(why))
+            } else {
+                ProgressView()
+            }
+            if ready, status == nil {
+                ContentUnavailableView {
+                    Label("Session Ended", systemImage: "checkmark.circle")
+                } actions: {
+                    Button("Back to Sessions") { dismiss() }
+                }
+                .background(.background)
+                .transition(.opacity)
+            }
+        }
+        .overlay(alignment: .top) {
+            if screen != nil, !ready {
+                Label(reconnectText, systemImage: "wifi.exclamationmark")
+                    .font(.footnote.weight(.medium))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .glassEffect(.regular, in: .capsule)
+                    .padding(.top, 8)
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: ready)
+        .animation(.easeInOut(duration: 0.25), value: status == nil)
+        .animation(.easeOut(duration: 0.25), value: screen != nil)
+        .animation(.easeInOut(duration: 0.2), value: conversational)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if ready, let status {
+                BottomBar(remote: remote, status: status, screen: screen, draft: $draft, covered: showsMedia)
+            }
+        }
+        .navigationTitle(status?.name ?? "Session")
+        .navigationSubtitle(subtitle)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        // Again after every reconnect: the old screen stopped getting output.
+        .task(id: Attach(remote: ObjectIdentifier(remote), connection: remote.connection)) {
+            guard ready else { return }
+            let connection = remote.connection
+            do {
+                let s = try await remote.attach(session, dark: scheme == .dark)
+                // The appearance may have changed during the attach.
+                s.setScheme(dark: scheme == .dark)
+                s.showsCursor = remote.canType
+                screen = s
+                error = nil
+            } catch is CancellationError {
+            } catch {
+                // A dropped connection shows as reconnecting, not as this session's error.
+                if remote.connection == connection, remote.state == .ready { self.error = error.localizedDescription }
+            }
+        }
+        .onChange(of: scheme) { _, now in screen?.setScheme(dark: now == .dark) }
+        .toolbar {
+            if hasConversation {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showsTerminal = !(showsTerminal ?? rawTerminal)
+                    } label: {
+                        Image(systemName: conversational ? "apple.terminal" : "text.bubble").foregroundStyle(Color.primary)
+                    }
+                    .accessibilityLabel(conversational ? "Show Terminal" : "Show Conversation")
+                    .accessibilityIdentifier("viewMode")
+                }
+            }
+            if offersMedia {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showsMedia = true } label: {
+                        Image(systemName: "photo.on.rectangle.angled")
+                            .foregroundStyle(Color.primary)
+                            .overlay(alignment: .topTrailing) {
+                                if media.hasNew {
+                                    Circle().fill(Theme.accent).frame(width: 8, height: 8).offset(x: 4, y: -3)
+                                        .transition(.scale.combined(with: .opacity))
+                                }
+                            }
+                            .animation(.snappy, value: media.hasNew)
+                    }
+                    .accessibilityLabel(media.hasNew ? "Images and Videos, new" : "Images and Videos")
+                    .accessibilityIdentifier("media")
+                }
+            }
+        }
+        .sheet(isPresented: $showsMedia) { MediaGrid(store: media) }
+        // Event-driven: after each reconnect and whenever the agent's state changes (a turn that made a file).
+        .task(id: MediaCheck(connection: remote.connection, activity: status?.activity, offered: offersMedia)) {
+            if offersMedia { await media.refresh() }
+        }
+        .onDisappear {
+            // The viewer's full-screen cover hides this screen too; leaving can't happen with the sheet up.
+            guard !showsMedia else { return }
+            remote.detach(session)
+            media.discard()
+        }
+    }
+}
+
+private struct TerminalText: View {
+    let screen: TerminalScreen
+    @AppStorage("terminalZoom") private var zoom = 1.0
+    @GestureState private var pinch = 1.0
+
+    var body: some View {
+        GeometryReader { geo in
+            // The grid fits the width at 1x (SF Mono's measured advance, rounded down so the last column
+            // stays). While pinching only the drawing scales; the font changes when it ends.
+            let fit = max(4, ((geo.size.width - 10) / (CGFloat(screen.cols) * Theme.monoAdvance) * 10).rounded(.down) / 10)
+            ScrollView([.horizontal, .vertical]) {
+                Rows(screen: screen)
+                    .font(.system(size: fit * zoom, design: .monospaced))
+                .padding(.horizontal, 4)
+                .frame(minWidth: geo.size.width, alignment: .leading)
+                .scaleEffect(pinch, anchor: .topLeading)
+            }
+            // Opens at the bottom and follows new rows; a screen shorter than the view sits at the top.
+            .defaultScrollAnchor(.bottomLeading, for: .initialOffset)
+            .defaultScrollAnchor(.bottomLeading, for: .sizeChanges)
+            .defaultScrollAnchor(.topLeading, for: .alignment)
+            .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .gesture(MagnifyGesture()
+            .updating($pinch) { value, state, _ in state = min(4 / zoom, max(1 / zoom, value.magnification)) }
+            .onEnded { value in zoom = min(4, max(1, zoom * value.magnification)) })
+        .onTapGesture(count: 2) { withAnimation(.snappy) { zoom = zoom > 1 ? 1 : 2 } }
+    }
+}
+
+/// What sits under the terminal: the permission card while one is up, else the keyboard row.
+private struct BottomBar: View {
+    let remote: Remote
+    let status: SessionStatus
+    let screen: TerminalScreen?
+    @Binding var draft: String
+    var covered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if status.asksPermission {
+                PermissionCard(remote: remote, status: status)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            } else if !remote.canType {
+                Label("This iPhone can only approve prompts. Change it in Corral on your Mac.", systemImage: "lock")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity)
+                    .background(.bar)
+            } else if let screen {
+                InputBar(remote: remote, session: status.id, screen: screen, text: $draft, covered: covered)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.spring(duration: 0.35), value: status.asksPermission)
+    }
+}
+
+struct PermissionCard: View {
+    let remote: Remote
+    let status: SessionStatus
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Permission needed", systemImage: "hand.raised.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.attention)
+            // All of it (scrolls): what Allow lets run.
+            if let r = status.request, !r.isEmpty {
+                ScrollView {
+                    Text(r)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                }
+                .frame(maxHeight: 180)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 10))
+            }
+            PromptAnswer(remote: remote, session: status, prominent: true)
+        }
+        .padding(16)
+        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
+}
+
+private struct InputBar: View {
+    let remote: Remote
+    let session: UUID
+    let screen: TerminalScreen
+    @Binding var text: String
+    /// A sheet is over it: dictation ends (the viewer plays video).
+    var covered = false
+    @State private var taps = 0
+    @State private var failed = 0
+    @State private var dictation = Dictation()
+    /// The keyboard is up: the key row offers to put it away.
+    @State private var typing = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+
+    /// SF Symbols, ⌃C as text.
+    private static let keys: [(TerminalScreen.Key, String)] = [
+        (.enter, "return"), (.escape, "escape"), (.interrupt, "⌃C"), (.up, "arrow.up"), (.down, "arrow.down"),
+        (.tab, "arrow.right.to.line"), (.backTab, "arrow.left.to.line"), (.left, "arrow.left"),
+        (.right, "arrow.right"), (.backspace, "delete.left"),
+    ]
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    if typing {
+                        Button { Self.hideKeyboard() } label: { Image(systemName: "keyboard.chevron.compact.down") }
+                            .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                            .foregroundStyle(Color.primary)
+                            .buttonStyle(.glass)
+                            .accessibilityLabel("Hide Keyboard")
+                            .accessibilityIdentifier("hideKeyboard")
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                    ForEach(Self.keys, id: \.1) { key, label in
+                        Button { send(key) } label: {
+                            if key == .interrupt { Text(label) } else { Image(systemName: label) }
+                        }
+                            .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                            .foregroundStyle(Color.primary)
+                            .frame(minWidth: 24)
+                            .buttonStyle(.glass)
+                            .buttonRepeatBehavior(Self.repeats(key) ? .enabled : .disabled)
+                            .accessibilityLabel(Self.spoken(key))
+                    }
+                }
+                .padding(.horizontal, 12)
+                .animation(.snappy, value: typing)
+            }
+            .scrollIndicators(.hidden)
+            // Fades at the edge: the strip scrolls.
+            .mask(LinearGradient(stops: [.init(color: .black, location: 0.88), .init(color: .clear, location: 1)],
+                                 startPoint: .leading, endPoint: .trailing))
+            HStack(spacing: 8) {
+                MessageField(text: $text, placeholder: dictation.phase == .listening ? "Listening…" : "Message",
+                             onSubmit: submit, onEdit: { dictation.cancel() }, onFocus: { typing = $0 })
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .glassEffect(.regular, in: .rect(cornerRadius: 20))
+                // Messages' pattern: the mic while empty, Send once there's text, the waveform while listening.
+                ZStack {
+                    if dictation.phase != .idle || text.isEmpty {
+                        MicButton(phase: dictation.phase, start: dictate, stop: { dictation.stop() })
+                    } else {
+                        Button(action: submit) { ActionIcon(name: "arrow.up") }
+                            .buttonStyle(.glassProminent)
+                            .tint(Theme.accentFill)
+                            .accessibilityLabel("Send")
+                    }
+                }
+                .buttonBorderShape(.circle)
+                .transition(.scale(scale: 0.6).combined(with: .opacity))
+                .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0.25), value: text.isEmpty)
+                .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0.25), value: dictation.phase)
+            }
+            .padding(.horizontal, 12)
+        }
+        .padding(.vertical, 8)
+        .sensoryFeedback(.impact(weight: .light), trigger: taps)
+        .sensoryFeedback(.error, trigger: failed)
+        .sensoryFeedback(.start, trigger: dictation.phase == .listening) { _, now in now }
+        .onDisappear { dictation.cancel() }
+        // Not on inactive: the permission sheets make the scene inactive too.
+        .onChange(of: scenePhase) { _, now in if now == .background { dictation.stop() } }
+        .onChange(of: covered) { _, now in if now { dictation.stop() } }
+        .alert("Can’t Dictate", isPresented: Binding(get: { dictation.problem != nil }, set: { if !$0 { dictation.problem = nil } })) {
+            if dictation.problem?.inSettings == true {
+                Button("Open Settings") { UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
+            }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(dictation.problem?.message ?? "")
+        }
+    }
+
+    /// Only offered while the field is empty; typing during it keeps what's there and ends it.
+    private func dictate() {
+        Task { await dictation.start { [$text] spoken in $text.wrappedValue = spoken } }
+    }
+
+    private static func repeats(_ key: TerminalScreen.Key) -> Bool {
+        [.up, .down, .left, .right, .backspace].contains(key)
+    }
+
+    private func send(_ key: TerminalScreen.Key) {
+        screen.encode(key) { [remote, session] data in
+            if remote.type(session, data) { taps += 1 } else { failed += 1 }
+        }
+    }
+
+    /// Kept when it couldn't go out; Return while dictating only stops it (the text is checked first).
+    static func hideKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    private func submit() {
+        guard dictation.phase == .idle else { return dictation.stop() }
+        guard !text.isEmpty else { return }
+        let message = text
+        // Cleared at once; back in the field if it didn't go out after all.
+        if remote.send(message: message, to: session, screen: screen, failed: { [$text] in
+            if $text.wrappedValue.isEmpty { $text.wrappedValue = message }
+            failed += 1
+        }) {
+            text = ""
+            taps += 1
+        } else {
+            failed += 1
+        }
+    }
+
+    private static func spoken(_ key: TerminalScreen.Key) -> String {
+        switch key {
+        case .escape: "Escape"
+        case .interrupt: "Control C"
+        case .tab: "Tab"
+        case .backTab: "Shift Tab"
+        case .up: "Up"
+        case .down: "Down"
+        case .left: "Left"
+        case .right: "Right"
+        case .backspace: "Delete"
+        case .enter: "Return"
+        }
+    }
+}
+
+/// The round button's symbol, one size for all three.
+/// Tap to start and tap again to stop, or hold while speaking and let go to stop. One view for both
+/// states, so a hold that starts dictation isn't cut off when the icon changes.
+private struct MicButton: View {
+    let phase: Dictation.Phase
+    let start: () -> Void
+    let stop: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pressed: (at: ContinuousClock.Instant, started: Bool)?
+    /// Reset by SwiftUI also when the touch is cancelled (a system alert), which never calls onEnded.
+    @GestureState private var down = false
+    /// Longer than a tap: letting go stops.
+    static let hold: Duration = .milliseconds(350)
+
+    var body: some View {
+        let active = phase != .idle
+        ActionIcon(name: !active ? "mic.fill" : phase == .asking ? "mic" : "waveform")
+            .symbolEffect(.variableColor.iterative, isActive: phase == .listening && !reduceMotion)
+            .foregroundStyle(active ? Color.white : Color.primary)
+            .padding(12)
+            .glassEffect(active ? .regular.tint(Theme.accentFill).interactive() : .regular.interactive(), in: .circle)
+            .scaleEffect(pressed != nil ? 0.92 : 1)
+            .animation(.snappy(duration: 0.15), value: pressed != nil)
+            .contentShape(.circle)
+            .gesture(DragGesture(minimumDistance: 0)
+                .updating($down) { _, state, _ in state = true }
+                .onChanged { _ in
+                    guard pressed == nil else { return }
+                    pressed = (.now, !active)
+                    if !active { start() }
+                }
+                .onEnded { _ in
+                    guard let p = pressed else { return }
+                    pressed = nil
+                    // Held: let go ends it. A tap that started it leaves it running; a tap while running stops it.
+                    if !p.started || ContinuousClock.now - p.at >= Self.hold { stop() }
+                })
+            .onChange(of: down) { _, now in if !now { pressed = nil } }
+            .accessibilityElement()
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(active ? "Stop Dictation" : "Dictate")
+            .accessibilityIdentifier(active ? "stopDictation" : "dictate")
+            .accessibilityAction { active ? stop() : start() }
+    }
+}
+
+private struct ActionIcon: View {
+    let name: String
+    var body: some View {
+        Image(systemName: name).font(.body.weight(.semibold)).frame(width: 22, height: 22)
+    }
+}
+
+private struct MediaCheck: Hashable {
+    let connection: Int
+    let activity: String?
+    let offered: Bool
+}
+
+private struct Attach: Hashable {
+    let remote: ObjectIdentifier
+    let connection: Int
+}
+
+/// A permission's command, the same in the list and on the session.
+struct CommandText: View {
+    let text: String
+    var lines = 3
+
+    var body: some View {
+        Text(text)
+            .font(.footnote.monospaced())
+            .foregroundStyle(.secondary)
+            .lineLimit(lines)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 10))
+    }
+}
+
+/// The rows alone: a pinch (in the parent) doesn't redo them, and a row is redrawn only when its
+/// generation changed.
+private struct Rows: View {
+    let screen: TerminalScreen
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(screen.grid.indices, id: \.self) { i in
+                RowText(row: screen.grid[i]).equatable()
+            }
+        }
+        // One element for VoiceOver, built only while it runs.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(voiceOver ? screen.grid.map { String($0.text.characters) }.joined(separator: "\n") : "Terminal")
+    }
+}
+
+private struct RowText: View, Equatable {
+    let row: TerminalScreen.Row
+
+    var body: some View { Text(row.text).lineLimit(1).fixedSize() }
+}

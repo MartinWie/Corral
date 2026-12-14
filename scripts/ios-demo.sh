@@ -1,0 +1,75 @@
+#!/bin/bash
+# Screenshots and a video of the iPhone app with demo data: two sandbox machines ("MacBook Pro", "Build
+# Server"; scripts/ios-sandbox.sh) with made-up sessions (scripts/ios-demo-sessions.py), then the UI tour
+# (CorralUITests) in light and dark mode. Output: dist/ios-demo/{light,dark}-*.png and tour.mp4.
+# Usage: scripts/ios-demo.sh [simulator name]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+SIM=${1:-iPhone 17}
+OUT=$PWD/dist/ios-demo
+
+[[ -d vendor/ghostty-out-apple-vt/lib/ghostty-vt.xcframework ]] || scripts/build-ios-vt.sh
+T=$(mktemp -d /tmp/cdemo.XXXXXX)
+. scripts/ios-sandbox.sh
+rec=""
+look_before=""
+finish() {
+    [[ -n $rec ]] && kill -INT "$rec" 2>/dev/null && wait "$rec" 2>/dev/null
+    [[ -n $look_before ]] && xcrun simctl ui "$SIM" appearance "$look_before" 2>/dev/null
+    sandbox_cleanup
+}
+trap finish EXIT
+swift build --product corral-server > "$T/build.log" 2>&1 || { tail -20 "$T/build.log"; exit 1; }
+SERVER=$PWD/.build/debug/corral-server
+mkdir -p "$T/media"
+swift scripts/ios-demo-media.swift "$T/media"
+# A clip: the settings screen turning dark.
+command -v ffmpeg > /dev/null && ffmpeg -loglevel error -loop 1 -t 2 -i "$T/media/settings-light.png" -loop 1 -t 2 -i "$T/media/settings-dark.png" \
+    -filter_complex "[0][1]xfade=transition=fade:duration=1:offset=1,format=yuv420p,scale=750:1500" -c:v libx264 -movflags +faststart \
+    "$T/media/settings-switch.mp4"
+ssh-keygen -q -t ecdsa -b 256 -m PKCS8 -N '' -f "$T/phone" -C demo-phone
+
+pairing=""
+for spec in "mac:2232:MacBook Pro" "server:2233:Build Server"; do
+    IFS=: read -r name port title <<< "$spec"
+    sandbox_start "$T/$name" "$port" "$T/phone.pub"
+    sandbox_server "$T/$name"
+    code=$(python3 -I - "$name" "$title" "$(id -un)" "$port" "$(sandbox_fingerprint "$T/$name")" <<'PY'
+import base64, json, sys, uuid
+name, title, user, port, fp = sys.argv[1:]
+info = {"phone": str(uuid.uuid4()).upper(), "machines": [
+    {"id": name, "name": title, "user": user, "port": int(port), "addresses": ["127.0.0.1"], "hostKeys": [fp]}]}
+print("corral-pair:1:" + base64.urlsafe_b64encode(json.dumps(info).encode()).decode().rstrip("="))
+PY
+)
+    pairing+="$code"$'\n'
+done
+
+scripts/ios-project.sh
+mkdir -p "$OUT"
+rm -f "$OUT"/*.png "$OUT"/tour.mp4 "$OUT"/ui-*.log
+xcrun simctl boot "$SIM" 2>/dev/null || true
+look_before=$(xcrun simctl ui "$SIM" appearance)
+export TEST_RUNNER_CORRAL_DEMO_KEY=$(base64 < "$T/phone" | tr -d '\n')
+export TEST_RUNNER_CORRAL_DEMO_PAIRING=$pairing
+export TEST_RUNNER_CORRAL_SHOTS=$OUT
+status=0
+for look in light dark; do
+    xcrun simctl ui "$SIM" appearance "$look"
+    for name in mac server; do python3 -I scripts/ios-demo-sessions.py "$T/$name/s.sock" "$name" "$T/media" > /dev/null; done
+    export TEST_RUNNER_CORRAL_SHOT_PREFIX="$look-"
+    rec=""
+    if [[ $look == dark ]]; then
+        xcrun simctl io "$SIM" recordVideo --codec h264 --force "$OUT/tour.mp4" > "$T/rec.log" 2>&1 &
+        rec=$!
+        sleep 1
+    fi
+    (cd ios && xcodebuild -project Corral.xcodeproj -scheme Corral -destination "platform=iOS Simulator,name=$SIM" \
+        -derivedDataPath /tmp/corral-ios-dd -onlyUsePackageVersionsFromResolvedFile -only-testing:CorralUITests test \
+        > "$T/ui-$look.log" 2>&1) || status=$?
+    if [[ -n $rec ]]; then kill -INT "$rec"; wait "$rec" || true; rec=""; fi
+    grep -E "Test Case .* (passed|failed)|error:" "$T/ui-$look.log" | tail -10 || true
+    [[ $status == 0 ]] || { cp "$T/ui-$look.log" "$OUT/ui-$look.log"; break; }
+done
+ls "$OUT"
+exit $status

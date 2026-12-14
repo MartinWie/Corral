@@ -1,0 +1,376 @@
+import AVKit
+import SwiftUI
+import UIKit
+
+/// The session's images and videos, newest first; a tap opens them full screen.
+struct MediaGrid: View {
+    let store: MediaStore
+    @Environment(\.dismiss) private var dismiss
+    @Namespace private var zoom
+    @State private var shown: MediaFile?
+    /// Where the viewer is: closing zooms back to that tile.
+    @State private var current: String?
+
+    private var footnote: String? {
+        if let error = store.error { return error }
+        if store.listing.incomplete { return "The folder is large: some of it wasn’t searched." }
+        if store.listing.truncated { return "Showing the newest \(store.files.count)." }
+        return nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                if !store.loaded {
+                    ProgressView().containerRelativeFrame(.vertical)
+                } else if store.files.isEmpty, let note = store.listing.note {
+                    ContentUnavailableView("No Images or Videos", systemImage: "folder", description: Text(note))
+                        .containerRelativeFrame(.vertical)
+                } else if store.files.isEmpty, let error = store.error {
+                    ContentUnavailableView {
+                        Label("Can’t Load", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(error)
+                    } actions: {
+                        Button("Try Again") { Task { await store.refresh() } }
+                    }
+                    .containerRelativeFrame(.vertical)
+                } else if store.files.isEmpty {
+                    ContentUnavailableView("No Images or Videos", systemImage: "photo.on.rectangle.angled",
+                                           description: Text("What the agent makes in this session’s folder shows up here."))
+                        .containerRelativeFrame(.vertical)
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 2)], spacing: 2) {
+                        ForEach(store.files) { f in
+                            Button { shown = f } label: { MediaTile(store: store, file: f) }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("media-" + f.name)
+                                .matchedTransitionSource(id: f.id, in: zoom)
+                        }
+                    }
+                    if let footnote {
+                        Text(footnote)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding()
+                    }
+                }
+            }
+            .navigationTitle("Images and Videos")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done", systemImage: "xmark", role: .close) { dismiss() }
+                        .tint(Color.primary)
+                }
+            }
+            .refreshable { await store.refresh() }
+            .fullScreenCover(item: $shown) { f in
+                MediaViewer(store: store, files: store.files, start: f, current: $current)
+                    .navigationTransition(.zoom(sourceID: current ?? f.id, in: zoom))
+            }
+        }
+        .task {
+            await store.refresh()
+            store.markSeen()
+        }
+        .onChange(of: store.files.first?.id) { store.markSeen() }
+    }
+}
+
+private struct MediaTile: View {
+    let store: MediaStore
+    let file: MediaFile
+    @State private var image: UIImage?
+
+    private var size: String { file.size.formatted(.byteCount(style: .file)) }
+
+    var body: some View {
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .transition(.opacity)
+                } else {
+                    Rectangle().fill(.quaternary)
+                        .overlay {
+                            Image(systemName: file.isVideo ? "play.circle" : "photo")
+                                .font(.title)
+                                .foregroundStyle(.secondary)
+                        }
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                // Videos and images too big to load on their own: what a tap would fetch.
+                if file.isVideo || file.size > MediaStore.autoLoad {
+                    Text(size)
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(6)
+                }
+            }
+            .clipped()
+            .contentShape(.rect)
+            .animation(.easeOut(duration: 0.2), value: image != nil)
+            .task(id: file.id) { if let i = await store.thumbnail(file) { image = i } }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(file.isVideo ? "Video" : "Image"), \(file.name), \(file.date.formatted(.relative(presentation: .named)))")
+            .accessibilityAddTraits([.isButton, .isImage])
+    }
+}
+
+/// Full screen, swiping between them; pinch or double-tap zooms images.
+struct MediaViewer: View {
+    let store: MediaStore
+    /// As it was when opened: a refresh underneath doesn't move the pages.
+    @State private var files: [MediaFile]
+    @Binding var current: String?
+    @State private var selection: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var urls: [String: URL] = [:]
+
+    init(store: MediaStore, files: [MediaFile], start: MediaFile, current: Binding<String?>) {
+        self.store = store
+        _files = State(initialValue: files)
+        _current = current
+        _selection = State(initialValue: start.id)
+    }
+
+    private var file: MediaFile? { files.first { $0.id == selection } }
+
+    var body: some View {
+        NavigationStack {
+            TabView(selection: $selection) {
+                ForEach(files) { f in
+                    MediaPage(store: store, file: f, isCurrent: f.id == selection) { urls[f.id] = $0 }
+                        .tag(f.id)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .background(Color.black.ignoresSafeArea())
+            .navigationTitle(file?.name ?? "")
+            .navigationSubtitle(file.map { $0.date.formatted(.relative(presentation: .named)) } ?? "")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark", role: .close) { dismiss() }
+                        .tint(Color.primary)
+                }
+                if let url = urls[selection] {
+                    ToolbarItem(placement: .primaryAction) {
+                        ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
+                            .tint(Color.primary)
+                    }
+                }
+            }
+        }
+        .environment(\.colorScheme, .dark)
+        .onAppear { current = selection }
+        .onChange(of: selection) { _, now in current = now }
+        .onDisappear {
+            VideoAudio.end()
+            current = nil
+        }
+    }
+}
+
+private struct MediaPage: View {
+    let store: MediaStore
+    let file: MediaFile
+    let isCurrent: Bool
+    let loaded: (URL) -> Void
+    @State private var url: URL?
+    @State private var error: String?
+    /// Past `autoLoad` it waits for a tap.
+    @State private var asked = false
+    @State private var attempt = 0
+
+    private struct Load: Equatable {
+        let wanted: Bool
+        let attempt: Int
+    }
+
+    private var wanted: Bool { isCurrent && (asked || file.size <= MediaStore.autoLoad) }
+
+    var body: some View {
+        Group {
+            if let url {
+                if file.isVideo {
+                    VideoPage(url: url, playing: isCurrent)
+                } else {
+                    ZoomableImage(url: url)
+                        .accessibilityElement()
+                        .accessibilityLabel(file.name)
+                        .accessibilityAddTraits(.isImage)
+                }
+            } else if let error {
+                ContentUnavailableView {
+                    Label("Can’t Open", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("Try Again") { attempt += 1 }
+                }
+            } else if let p = store.progress[file.id] {
+                ProgressView(value: p) { Text(file.size.formatted(.byteCount(style: .file))) }
+                    .frame(maxWidth: 200)
+                    .tint(.white)
+            } else if file.size > MediaStore.autoLoad, !asked {
+                Button("Load \(file.size.formatted(.byteCount(style: .file)))", systemImage: "arrow.down.circle") {
+                    asked = true
+                }
+                .buttonStyle(.glass)
+            } else {
+                ProgressView()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Only the page shown loads (TabView builds neighbours early); swiping away stops the fetch.
+        .task(id: Load(wanted: wanted, attempt: attempt)) {
+            if wanted { await load() }
+        }
+    }
+
+    private func load() async {
+        guard url == nil else { return }
+        error = nil
+        do {
+            let u = try await store.local(file)
+            url = u
+            loaded(u)
+        } catch is CancellationError {
+        } catch {
+            self.error = (error as? LocalizedError)?.errorDescription ?? Remote.describe(error)
+        }
+    }
+}
+
+/// Plays while its page is the one shown.
+private struct VideoPage: View {
+    let url: URL
+    let playing: Bool
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        VideoPlayer(player: player)
+            .onAppear {
+                if player == nil { player = AVPlayer(url: url) }
+                if playing { play() }
+            }
+            .onChange(of: playing) { _, now in if now { play() } else { player?.pause() } }
+            .onDisappear {
+                player?.pause()
+                player = nil
+            }
+    }
+
+    private func play() {
+        VideoAudio.begin()
+        player?.play()
+    }
+}
+
+/// Sound with the ringer off while a video plays, as in Photos; others' audio resumes after.
+private enum VideoAudio {
+    private static var active = false
+
+    static func begin() {
+        guard !active else { return }
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback)
+        active = (try? session.setActive(true)) != nil
+    }
+
+    static func end() {
+        guard active else { return }
+        active = false
+        let session = AVAudioSession.sharedInstance()
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        try? session.setCategory(.soloAmbient)
+    }
+}
+
+/// Pinch, pan and double-tap like Photos: the image fits, stays centred while zoomed, and a new size
+/// (rotation) starts over. Decoded off the main thread, at most `MediaStore.maxPixels` on a side.
+private struct ZoomableImage: UIViewRepresentable {
+    let url: URL
+
+    func makeUIView(context: Context) -> ZoomView {
+        let view = ZoomView()
+        let url = url
+        view.loading = Task { [weak view] in
+            let image = await MediaStore.downsample(url, to: MediaStore.maxPixels)
+            if !Task.isCancelled { view?.image = image }
+        }
+        return view
+    }
+
+    func updateUIView(_ view: ZoomView, context: Context) {}
+
+    static func dismantleUIView(_ view: ZoomView, coordinator: ()) { view.loading?.cancel() }
+
+    final class ZoomView: UIScrollView, UIScrollViewDelegate {
+        private let imageView = UIImageView()
+        private var laidOutFor: CGSize = .zero
+        var loading: Task<Void, Never>?
+
+        var image: UIImage? {
+            didSet {
+                imageView.image = image
+                laidOutFor = .zero
+                setNeedsLayout()
+            }
+        }
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            delegate = self
+            maximumZoomScale = 5
+            showsVerticalScrollIndicator = false
+            showsHorizontalScrollIndicator = false
+            contentInsetAdjustmentBehavior = .never
+            decelerationRate = .fast
+            addSubview(imageView)
+            let tap = UITapGestureRecognizer(target: self, action: #selector(doubleTap(_:)))
+            tap.numberOfTapsRequired = 2
+            addGestureRecognizer(tap)
+        }
+
+        required init?(coder: NSCoder) { fatalError("not used") }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard let size = image?.size, size.width > 0, size.height > 0, bounds.width > 0 else { return }
+            if laidOutFor != bounds.size {
+                // Fit, at zoom 1.
+                laidOutFor = bounds.size
+                zoomScale = 1
+                let fit = min(bounds.width / size.width, bounds.height / size.height)
+                imageView.frame = CGRect(origin: .zero, size: CGSize(width: size.width * fit, height: size.height * fit))
+                contentSize = imageView.frame.size
+            }
+            center()
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) { center() }
+
+        private func center() {
+            let x = max(0, (bounds.width - contentSize.width) / 2), y = max(0, (bounds.height - contentSize.height) / 2)
+            contentInset = UIEdgeInsets(top: y, left: x, bottom: y, right: x)
+        }
+
+        @objc private func doubleTap(_ g: UITapGestureRecognizer) {
+            if zoomScale > 1 {
+                setZoomScale(1, animated: true)
+            } else {
+                let at = g.location(in: imageView)
+                let size = CGSize(width: bounds.width / 2.5, height: bounds.height / 2.5)
+                zoom(to: CGRect(x: at.x - size.width / 2, y: at.y - size.height / 2, width: size.width, height: size.height), animated: true)
+            }
+        }
+    }
+}

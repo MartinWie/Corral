@@ -10,10 +10,13 @@ public protocol AppUpdater: AnyObject {
     func checkForUpdates()
     /// A downloaded update installs when Corral quits (a restart waits for it).
     var installsOnQuit: Bool { get }
+    /// The user chose Install: Sparkle quits Corral now to replace it.
+    var installing: Bool { get }
 }
 
 public extension AppUpdater {
     var installsOnQuit: Bool { false }
+    var installing: Bool { false }
 }
 
 public enum UpdateText {

@@ -62,10 +62,9 @@ public enum AgentLaunch {
     /// so the command is never parsed with another shell's quoting, nor typed (control characters act
     /// as keys there).
     public static let inputVariable = "CORRAL_INPUT"
+    /// Claude takes `CLAUDE_CODE_SESSION_NAME` as a name the user gave; a background job passes its own on.
+    public static let inheritedClaudeVariables = ["CLAUDE_CODE_SESSION_NAME", "CLAUDE_JOB_DIR"]
 
-    /// What to type at a non-zsh login shell's first prompt for `input` (POSIX-quoted), and the variables
-    /// that go with it. POSIX shells get the command itself (it shows, and lands in history) unless it holds
-    /// control characters, which would act as keys while typed.
     /// Shells that parse `shellQuote`'s quoting (an allowlist: pwsh, xonsh or elvish would run part of a
     /// prompt typed as is).
     public static let posixShells: Set<String> = ["sh", "bash", "dash", "ksh", "mksh", "yash", "zsh"]
@@ -136,9 +135,10 @@ public enum AgentLaunch {
     /// - corral-hook is a no-op outside Corral; `CORRAL_HOOK` is only set inside it.
     public static func outerScript(input: String, shell: String, agent: AgentKind) -> String {
         let sh = shellQuote(shell)
-        // An agent and what it runs don't get to register resume commands (OSC 7577).
+        // An agent and what it runs don't get to register resume commands (OSC 7577), nor take a Claude
+        // background job's name or job from wherever Corral was started.
         return """
-        unset \(ProgramResume.tokenVariable)
+        unset \(ProgramResume.tokenVariable) \(inheritedClaudeVariables.joined(separator: " "))
         trap : INT QUIT TSTP
         \(sh) -lic \(shellQuote(innerScript(input: input)))
         __corral_rc=$?

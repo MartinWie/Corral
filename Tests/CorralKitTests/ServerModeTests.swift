@@ -57,7 +57,36 @@ struct ServerModeTests {
         }
     }
 
-    /// Quit › End Sessions: this Mac's background sessions close in the server; their records stay open.
+    /// With background sessions on, a phone opens, reopens and starts sessions there without moving the
+    /// Mac's selection, and closes like the Mac.
+    @Test func phoneActsWithoutTakingTheMacsScreen() {
+        let server = FakeServer()
+        let f = fixture(server)
+        defer { f.cleanup() }
+        #expect(f.manager.usesServer)
+        f.manager.newSession(agent: .shell, cwd: f.dir.path)
+        let shown = f.selected!
+        f.manager.newSession(agent: .opencode, cwd: f.dir.path, agentSessionId: "ses_1", select: false)
+        let closed = f.manager.workspace.sessions.values.first { $0.agentSessionId == "ses_1" }!.id
+        f.manager.select(shown)
+        var answers: [[String: Any]] = []
+        f.manager.phoneRequest(["cmd": "close", "session": closed.uuidString], from: nil, restricted: false) { answers.append($0) }
+        #expect(answers.last?["ok"] as? Bool == true && f.manager.workspace.sessions[closed]?.closedAt != nil)
+
+        let hit = SearchHit(key: "opencode:ses_1", agent: .opencode, sessionId: "ses_1", cwd: f.dir.path, title: "t", updated: nil, snippets: [])
+        f.manager.phoneOpen(hit) { answers.append($0) }
+        #expect(answers.last?["session"] as? String == closed.uuidString && f.manager.workspace.sessions[closed]?.closedAt == nil)
+        let outside = SearchHit(key: "claude:new", agent: .claude, sessionId: "new", cwd: f.dir.path, title: "Old work", updated: nil, snippets: [])
+        f.manager.phoneOpen(outside) { answers.append($0) }
+        let resumed = (answers.last?["session"] as? String).flatMap(UUID.init(uuidString:))
+        #expect(resumed.map { f.manager.workspace.sessions[$0]?.agentSessionId } == "new")
+        f.manager.phoneRequest(["cmd": "new", "agent": "shell", "cwd": f.dir.path], from: nil, restricted: false) { answers.append($0) }
+        #expect(answers.last?["ok"] as? Bool == true && answers.last?["machine"] == nil)
+        #expect(f.selected == shown, "the Mac keeps showing what it showed")
+    }
+
+    /// Quit › End Sessions: the server quits with its sessions (the next start brings the installed version);
+    /// their records stay open.
     @Test func quittingCanEndBackgroundSessions() throws {
         let server = FakeServer()
         let f = fixture(server)
@@ -66,7 +95,7 @@ struct ServerModeTests {
         let id = try #require(f.selected)
         #expect(f.manager.serverSessionsLive == [id])
         f.manager.endBackgroundSessionsForQuit()
-        #expect(server.closed(id) && f.manager.workspace.sessions[id]?.closedAt == nil)
+        #expect(server.requests.last?["t"] as? String == "quit" && f.manager.workspace.sessions[id]?.closedAt == nil)
         f.manager.setAskOnQuit(false)
         #expect(!f.manager.workspace.settings.askOnQuit)
     }
@@ -392,6 +421,29 @@ struct ServerModeTests {
         #expect(w.serverRow?.caption.hasPrefix("Running: 2 sessions, 3 MB") == true && w.restartServerButton.isEnabled)
         w.restartServer(nil)
         #expect(asked == ["Restart the background server?"])
+        #expect(server.requests.contains { $0["t"] as? String == "quit" })
+    }
+
+    /// An update restarts everything: Update or Later, no keep-running choice, and its server quits too.
+    @Test func updatingRestartsTheBackgroundSessions() {
+        let server = FakeServer()
+        let f = fixture(server)
+        defer { f.cleanup() }
+        let updater = FakeUpdater()
+        let env = f.env
+        let d = AppDelegate(makeTerminals: { f.factory }, environment: { env }, updater: updater)
+        var asked: [String] = []
+        var answer = NSApplication.ModalResponse.alertSecondButtonReturn
+        d.runAlert = { asked.append($0.messageText); return answer }
+        d.launch(showWindow: false)
+        defer { d.manager.prepareForTermination() }
+        d.manager.newSession(agent: .shell, cwd: f.dir.path)
+        server.alive = Set(d.manager.serverSessionsLive)
+        updater.installing = true
+        #expect(d.applicationShouldTerminate(NSApplication.shared) == .terminateCancel)
+        #expect(asked == ["Update Corral now?"] && !server.requests.contains { $0["t"] as? String == "quit" })
+        answer = .alertFirstButtonReturn
+        #expect(d.applicationShouldTerminate(NSApplication.shared) == .terminateNow)
         #expect(server.requests.contains { $0["t"] as? String == "quit" })
     }
 

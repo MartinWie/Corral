@@ -22,6 +22,37 @@ struct ReducerRegressionTests {
         #expect(s.agentCwd == "/repo")
     }
 
+    /// Claude continuing from a summary goes on under a new id with no SessionStart: the same process's
+    /// hooks follow it; a nested run's (another process) still don't, and a new agent here still can.
+    @Test func sameProcessCarriesOnUnderANewId() {
+        func claude(_ event: String, sid: String, pid: Int32?, source: String? = nil) -> Signal {
+            var e = HookEvent(agent: .claude, event: event, sessionId: sid, source: source)
+            e.agentPid = pid
+            return .hook(e)
+        }
+        var s = LiveStatus()
+        StatusReducer.reduce(&s, claude("SessionStart", sid: "old", pid: 100, source: "startup"), focused: false)
+        StatusReducer.reduce(&s, claude("Stop", sid: "old", pid: 100), focused: false)
+        StatusReducer.reduce(&s, claude("UserPromptSubmit", sid: "new", pid: 100), focused: false)
+        #expect(s.agentSessionId == "new" && s.activity == .working)
+        StatusReducer.reduce(&s, claude("SessionStart", sid: "nested", pid: 200, source: "startup"), focused: false)
+        StatusReducer.reduce(&s, claude("Stop", sid: "nested", pid: 200), focused: false)
+        #expect(s.agentSessionId == "new" && s.activity == .working && s.agentPid == 100)
+        StatusReducer.reduce(&s, claude("SessionStart", sid: "again", pid: 300, source: "resume"), focused: false)
+        #expect(s.agentSessionId == "again" && s.agentPid == 300)
+
+        // After a restart Corral knows the id but not the process: a nested run reporting first can't
+        // claim it; the agent's own hook teaches the pid, and then its new id is followed.
+        var restored = LiveStatus()
+        restored.agent = .claude
+        restored.agentSessionId = "old"
+        StatusReducer.reduce(&restored, claude("PostToolUse", sid: "nested", pid: 200), focused: false)
+        #expect(restored.agentSessionId == "old" && restored.agentPid == nil)
+        StatusReducer.reduce(&restored, claude("PostToolUse", sid: "old", pid: 100), focused: false)
+        StatusReducer.reduce(&restored, claude("Stop", sid: "new", pid: 100), focused: false)
+        #expect(restored.agentSessionId == "new" && restored.agentPid == 100)
+    }
+
     @Test func clearAndResumeSwitchSessions() {
         var s = LiveStatus()
         StatusReducer.reduce(&s, claude("SessionStart", sid: "a", source: "startup"), focused: false)

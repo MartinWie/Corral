@@ -82,6 +82,8 @@ public final class ServerSubscription: @unchecked Sendable {
     private let handler: (HookWire.Message, Bool) -> Void
     /// The connection ended (the server went, or dropped it); main queue.
     public var onClose: (() -> Void)?
+    /// Anything else the server pushes (a phone's request, `phone`); main queue.
+    public var onPush: (([String: Any]) -> Void)?
 
     public var isOpen: Bool { open.withLock { $0 } }
 
@@ -133,6 +135,28 @@ public final class ServerSubscription: @unchecked Sendable {
         queue.async { [weak self] in self?.finish() }
     }
 
+    /// An answer to the server (`phoneReply`), written in full on `queue`: the socket is non-blocking, so a
+    /// full buffer waits (up to 2 s per stall). A frame cut short would garble the stream: the subscription
+    /// ends instead (and reconnects).
+    public func send(_ message: [String: Any]) {
+        let frame = ServerWire.json(message)
+        queue.async { [weak self] in
+            guard let self, self.isOpen else { return }
+            let whole = frame.withUnsafeBytes { raw in
+                var off = 0
+                while off < raw.count {
+                    let n = Sys.write(self.fd, raw.baseAddress! + off, raw.count - off)
+                    if n > 0 { off += n; continue }
+                    guard n < 0, errno == EAGAIN || errno == EINTR else { return false }
+                    var p = pollfd(fd: self.fd, events: Int16(POLLOUT), revents: 0)
+                    guard poll(&p, 1, 2000) > 0 else { return false }
+                }
+                return true
+            }
+            if !whole { self.finish() }
+        }
+    }
+
     /// Back to holding: the server keeps hooks for the next app from now on. Waits (up to `timeout`)
     /// for it to confirm, then hands every hook that came before to the handler here (Corral quitting
     /// saves what they changed).
@@ -140,7 +164,8 @@ public final class ServerSubscription: @unchecked Sendable {
         if isOpen {
             let confirmed = DispatchSemaphore(value: 0)
             unsubscribed.withLock { $0 = confirmed }
-            if UnixSocket.write(ServerWire.json(["t": "unsubscribe", "id": 3]), to: fd) {
+            // On `queue`, so it can't land inside a `send`.
+            if queue.sync(execute: { UnixSocket.write(ServerWire.json(["t": "unsubscribe", "id": 3]), to: fd) }) {
                 _ = confirmed.wait(timeout: .now() + timeout)
             }
             queue.sync { finish() }
@@ -166,6 +191,9 @@ public final class ServerSubscription: @unchecked Sendable {
             inbox.withLock { $0.append((message, m["held"] as? Bool == true)) }
         } else if m["t"] as? String == "unsubscribed" {
             unsubscribed.withLock { $0?.signal() }
+        } else if m["t"] as? String == "phone" {
+            nonisolated(unsafe) let message = m
+            DispatchQueue.main.async { [weak self] in self?.onPush?(message) }
         }
     }
 

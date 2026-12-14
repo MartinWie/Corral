@@ -108,6 +108,10 @@ COMPONENTS = [
             "- Neovim: the Neovim mark by Jason Long, CC BY 3.0\n"
             "  https://github.com/neovim/neovim.github.io\n\n"
             "Lobe Icons license:\n\n" + MIT_BODY]),
+    ("EFF Large Wordlist (iPhone pairing words)", "CC BY 3.0 US", "https://www.eff.org/dice", None,
+     ["inline:EFF's Large Wordlist for Passphrases, by the Electronic Frontier Foundation, licensed under the\n"
+      "Creative Commons Attribution 3.0 United States License: https://creativecommons.org/licenses/by/3.0/us/\n"
+      "Used unchanged to show a key's fingerprint as six words."]),
 ]
 
 

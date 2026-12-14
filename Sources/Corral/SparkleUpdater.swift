@@ -32,11 +32,23 @@ final class SparkleUpdater: AppUpdater {
     }
 
     var installsOnQuit: Bool { staged.pending }
+    var installing: Bool { staged.installing }
 }
 
-/// Notes an update waiting for the app to quit; Sparkle keeps scheduling as usual (returns false).
+/// Notes an update waiting for the app to quit (Sparkle keeps scheduling as usual: returns false) and
+/// one being installed now.
 private final class InstallOnQuit: NSObject, SPUUpdaterDelegate {
     var pending = false
+    var installing = false
+
+    func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) { installing = true }
+    // A failed install no longer waits for the quit; a later check finding nothing new isn't one.
+    func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        let e = error as NSError
+        if e.domain == SUSparkleErrorDomain, e.code == Int(SUError.noUpdateError.rawValue) { return }
+        pending = false
+        installing = false
+    }
 
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
                  immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {

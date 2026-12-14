@@ -34,7 +34,7 @@ extension SessionManager {
     }
 
     /// A request answered off the main thread: the server may be busy sending a long snapshot.
-    private func askServer(_ message: [String: Any], done: @escaping ([String: Any]?) -> Void = { _ in }) {
+    func askServer(_ message: [String: Any], done: @escaping ([String: Any]?) -> Void = { _ in }) {
         guard let socket = env.serverSocket else { return done(nil) }
         let request = env.serverRequest
         nonisolated(unsafe) let m = message
@@ -279,6 +279,14 @@ extension SessionManager {
             guard let self else { return }
             self.handleHook(message, held: held)
         }
+        if subscription != nil { phonesServerConnected() }
+        // A phone's request through this Mac's server; answered on the same connection.
+        subscription?.onPush = { [weak self, weak sub = subscription] m in
+            guard let self, let n = m["phone"] as? Int else { return }
+            self.phoneRequest(m["request"] as? [String: Any] ?? [:], from: nil, restricted: m["restricted"] as? Bool != false) { reply in
+                sub?.send(["t": "phoneReply", "phone": n, "reply": reply])
+            }
+        }
         // Dropped by a server that still runs: back after a moment (a gone one answers nothing).
         subscription?.onClose = { [weak self] in
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -347,12 +355,12 @@ extension SessionManager {
         if let sel = workspace.selected, hosted.contains(sel) { select(sel) }
     }
 
-    /// Quitting with End Sessions: this Mac's background sessions close in the server before the app
-    /// goes (their records stay open, so the next start resumes them).
+    /// Quitting with End Sessions: the server goes with its sessions (`quit`), so the next start resumes them
+    /// in a fresh one, of the version just installed (their records stay open). Closing them alone left an
+    /// old server running for the relaunch.
     func endBackgroundSessionsForQuit() {
-        let hosted = serverSessionsLive
-        guard !hosted.isEmpty, let socket = env.serverSocket else { return }
-        _ = env.serverRequest(socket, ["t": "close", "sessions": hosted.map(\.uuidString)])
+        guard !serverSessionsLive.isEmpty, let socket = env.serverSocket else { return }
+        _ = env.serverRequest(socket, ["t": "quit"])
     }
 
     // MARK: Undo Close
@@ -605,11 +613,23 @@ extension SessionManager {
         index.agentTitles(keys: Set(ids.keys)) { [weak self] names in
             guard let self, let names else { completion?(); return }
             var changed = false
+            // A new name another conversation has too was inherited (a Claude background job's), not a rename.
+            var named: [String: Set<String>] = [:]
+            for r in self.workspace.sessions.values {
+                if let name = r.agentName, !name.isEmpty, let key = r.searchKey { named[name, default: []].insert(key) }
+            }
+            for (key, title) in names where !title.name.isEmpty {
+                for id in ids[key] ?? [] {
+                    guard let r = self.workspace.sessions[id], r.searchKey == key, r.agentName != nil, r.agentName != title.name else { continue }
+                    named[title.name, default: []].insert(key)
+                }
+            }
             for (key, title) in names {
                 // A record may have moved to another conversation meanwhile.
                 for id in ids[key] ?? [] {
                     guard let r = self.workspace.sessions[id], r.searchKey == key else { continue }
-                    if self.workspace.setAgentName(title.name, for: id) { changed = true }
+                    let shared = named[title.name, default: []].subtracting([key]).count > 0
+                    if self.workspace.setAgentName(title.name, for: id, keepsCustomName: shared) { changed = true }
                     guard r.agent == .pi, r.host == nil else { continue }
                     let line = title.firstPrompt?.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
                     let fallback = line.isEmpty ? nil : (line.count > 64 ? String(line.prefix(63)) + "…" : line)
@@ -694,11 +714,9 @@ extension SessionManager {
         return record.id
     }
 
-    /// A session opened, reopened or shown on a host with an older server: asks once per run to copy the
-    /// bundled one there, unless the user skipped this build for that host.
+    /// What updating a host's server does to its sessions (the update question and Settings › Servers).
     static func updateNote(_ name: String) -> String {
-        "Updating restarts its server, so sessions on \(name) restart too: agents resume, shells reopen in their folder. "
-            + "Corral also updates its unmodified PI hook, leaving custom extensions alone."
+        "Sessions on \(name) restart with it. \(ServerRestart.afterRestart)"
     }
 
     /// Restarts `host`'s server onto its installed build; its sessions end there and come back, agents
@@ -754,9 +772,10 @@ extension SessionManager {
 
     /// Folders this Mac's sessions ran in, for the folder question: the shown one's first, then open ones,
     /// then closed ones, each by last use; only ones that still exist.
-    func recentDirectories(limit: Int = 30) -> [String] {
+    /// `host`: that server's folders (not checked there; its home is the server's to add).
+    func recentDirectories(limit: Int = 30, host: UUID? = nil) -> [String] {
         var latest: [String: Date] = [:]
-        for r in workspace.sessions.values where r.host == nil {
+        for r in workspace.sessions.values where r.host == host {
             let path = r.closedAt == nil ? live[r.id]?.status.cwd ?? r.cwd : r.cwd
             // Closed ones rank after open ones.
             let used = r.closedAt.map { $0.addingTimeInterval(-1e9) } ?? r.lastActiveAt
@@ -764,6 +783,10 @@ extension SessionManager {
         }
         let byUse = latest.sorted { $0.value > $1.value }.map(\.key)
         var seen = Set<String>(), out: [String] = []
+        if let host {
+            for path in byUse where seen.insert(path).inserted && out.count < limit { out.append(path) }
+            return out
+        }
         // Unmounted shares would block the stat: skipped.
         for path in [currentDirectory].compactMap({ $0 }) + byUse where !path.hasPrefix("/Volumes/") && !path.hasPrefix("/net/") {
             guard out.count < limit - 1, seen.count < 400 else { break }
@@ -871,9 +894,10 @@ extension SessionManager {
         scheduleSave()
     }
 
-    func reopen(_ id: UUID, folder: UUID?? = nil, at index: Int? = nil) {
+    /// `select: false`: reopened without taking the window's selection (a phone asked).
+    func reopen(_ id: UUID, folder: UUID?? = nil, at index: Int? = nil, select shows: Bool = true) {
         guard let record = workspace.sessions[id], record.closedAt != nil else {
-            if live[id] != nil { select(id) }
+            if shows, live[id] != nil { select(id) }
             return
         }
         // Its server was removed from Settings: nowhere to run (a host added again is a new one); its
@@ -889,7 +913,7 @@ extension SessionManager {
             spawn(reopened, input: input, resuming: resuming)
         }
         emit(.structure)
-        select(id)
+        if shows { select(id) }
     }
 
     /// Undo-close: only for something closed moments ago, never a days-old session.
@@ -958,6 +982,23 @@ extension SessionManager {
         scheduleSave()
         pruneClosed()
         emit(.settings)
+    }
+
+    /// Where a search hit lives in Corral and its session (open wins over closed). `byAgent`: transcript
+    /// keys → sessions, made on the first hit that needs it and kept for the rest.
+    func searchPlace(_ hit: SearchHit, byAgent: inout [String: SessionRecord]?) -> (SearchPlace, SessionRecord?) {
+        if let id = hit.corralSessionId, let r = workspace.sessions[id] { return (r.closedAt == nil ? .open : .closed, r) }
+        if byAgent == nil {
+            var out: [String: SessionRecord] = [:]
+            for r in workspace.sessions.values {
+                guard let key = r.searchKey else { continue }
+                if let old = out[key], (old.closedAt == nil ? 1 : 0, old.lastActiveAt) >= (r.closedAt == nil ? 1 : 0, r.lastActiveAt) { continue }
+                out[key] = r
+            }
+            byAgent = out
+        }
+        guard let r = byAgent?[hit.matchingTranscriptKey] else { return (.outside, nil) }
+        return (r.closedAt == nil ? .open : .closed, r)
     }
 
     /// Opens a search result: focus it if open, reopen if closed, otherwise resume it in a new session.

@@ -582,12 +582,13 @@ public enum CorralCLI {
 
     /// Variables an agent session sets for the commands it runs. Corral started from such a command
     /// (`corral spawn` by an agent, with Corral not running yet) would pass them on to every terminal:
-    /// Claude Code then takes each new session for a child of that one and keeps no transcript for it.
+    /// Claude Code then takes each new session for a child of that one and keeps no transcript for it, and
+    /// a background job's `CLAUDE_CODE_SESSION_NAME` / `CLAUDE_JOB_DIR` named every Claude it resumed after it.
     public static func agentSessionVariables(in env: [String: String]) -> [String] {
-        let exact: Set<String> = ["CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "OPENCODE", "CODEX_THREAD_ID", sessionVariable,
-                                  "CORRAL_SURFACE_ID", "CORRAL_HOOK", "CORRAL_SOCKET", "CORRAL_CONTROL"]
+        let exact: Set<String> = ["CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "CLAUDE_JOB_DIR", "OPENCODE", "CODEX_THREAD_ID",
+                                  sessionVariable, "CORRAL_SURFACE_ID", "CORRAL_HOOK", "CORRAL_SOCKET", "CORRAL_CONTROL"]
         let prefixes = ["CLAUDE_CODE_SESSION", "CLAUDE_CODE_CHILD", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH",
-                        "CLAUDE_CODE_MESSAGING", "CLAUDE_CODE_SSE"]
+                        "CLAUDE_CODE_MESSAGING", "CLAUDE_CODE_SSE", "CLAUDE_CODE_LAUNCHED_BY", "CLAUDE_BG_"]
         return env.keys.filter { key in exact.contains(key) || prefixes.contains { key.hasPrefix($0) } }.sorted()
     }
 

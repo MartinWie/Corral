@@ -96,7 +96,7 @@ public struct TranscriptFiles: Sendable {
                 } else {
                     guard fstatat(dirFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0, st.st_mode & S_IFMT == S_IFREG else { return }
                 }
-                out.append(Entry(agent: agent, path: rel, size: Int64(st.st_size), modified: Self.mtime(st), inode: Int64(st.st_ino)))
+                out.append(Entry(agent: agent, path: rel, size: Int64(st.st_size), modified: Beneath.modified(st), inode: Int64(st.st_ino)))
             }
             if agent == "pi" && piFlat {
                 for name in dirs { append(name, name: name, in: rootFD) }
@@ -116,25 +116,10 @@ public struct TranscriptFiles: Sendable {
 
     private func withFile<T>(_ agent: String, _ rel: String, _ body: (Int32, String, Int32, stat) -> T?) -> T? {
         guard Self.isTranscript(rel, flat: agent == "pi" && piFlat), let root = root(agent) else { return nil }
-        let flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC
-        var dir = open(root, flags | O_NOFOLLOW)
-        guard dir >= 0 else { return nil }
-        defer { close(dir) }
-        let parts = rel.components(separatedBy: "/")
-        if parts.count == 2 {
-            let sub = openat(dir, parts[0], flags | O_NOFOLLOW)
-            guard sub >= 0 else { return nil }
-            close(dir)
-            dir = sub
+        return Beneath.open(root: root, parts: rel.components(separatedBy: "/")) { dir, name, fd, st in
+            guard st.st_mode & S_IFMT == S_IFREG, agent != "pi" || Self.piHeader(fd) else { return nil }
+            return body(dir, name, fd, st)
         }
-        let name = parts.last!
-        let fd = openat(dir, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { return nil }
-        defer { close(fd) }
-        var st = stat()
-        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG,
-              agent != "pi" || Self.piHeader(fd) else { return nil }
-        return body(dir, name, fd, st)
     }
 
     /// Files whose PI header was seen (device, inode): a header never changes, so listings skip re-reading
@@ -200,11 +185,4 @@ public struct TranscriptFiles: Sendable {
         }
     }
 
-    static func mtime(_ st: stat) -> Double {
-#if canImport(Darwin)
-        Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9
-#else
-        Double(st.st_mtim.tv_sec) + Double(st.st_mtim.tv_nsec) / 1e9
-#endif
-    }
 }

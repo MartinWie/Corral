@@ -170,7 +170,7 @@ extension SessionManager {
             control.reports[msg.surface] = nil
         }
         // A host's path is on the host, and a host mustn't choose what the app reads here.
-        if let path = e.transcriptPath, workspace.sessions[msg.surface]?.host == nil { control.transcripts[msg.surface] = path }
+        if e.agent == .claude, let path = e.transcriptPath, workspace.sessions[msg.surface]?.host == nil { control.transcripts[msg.surface] = path }
         if e.event == "PermissionRequest" { control.requests[msg.surface] = e.toolInput }
         if e.event == "Stop" { control.results[msg.surface] = e.lastMessage }
     }
@@ -731,6 +731,12 @@ extension SessionManager {
 
     /// A `corral` request relayed by `host`'s server; answers go back the same way.
     func hostControl(_ host: UUID, _ message: [String: Any]) {
+        if message["t"] as? String == "phone", let n = message["phone"] as? Int {
+            let restricted = message["restricted"] as? Bool != false
+            return phoneRequest(message["request"] as? [String: Any] ?? [:], from: host, restricted: restricted) { [weak self] reply in
+                self?.hosts.post(host, ["t": "phoneReply", "phone": n, "reply": reply])
+            }
+        }
         guard let n = message["control"] as? Int else { return }
         switch message["t"] as? String {
         case "control":
@@ -1136,8 +1142,8 @@ extension SessionManager {
     /// Variables `--env` may set: not the ones the shell, the terminal or Corral itself rely on.
     static func settableVariable(_ name: String) -> Bool {
         let upper = name.uppercased()
-        let fixed: Set<String> = ["PATH", "HOME", "SHELL", "USER", "LOGNAME", "TERM", "TERMINFO", "COLORTERM", "ZDOTDIR",
-                                  "PWD", "OLDPWD", "TMPDIR"]
+        let fixed: Set<String> = Set(["PATH", "HOME", "SHELL", "USER", "LOGNAME", "TERM", "TERMINFO", "COLORTERM", "ZDOTDIR",
+                                      "PWD", "OLDPWD", "TMPDIR"] + AgentLaunch.inheritedClaudeVariables)
         let prefixes = ["DYLD_", "LD_", "CORRAL_", "GHOSTTY_", "OSC7577", "__CF", "BASH_FUNC_"]
         return CorralCLI.validEnvName(name) && !fixed.contains(upper) && !prefixes.contains { upper.hasPrefix($0) }
     }
@@ -1172,22 +1178,17 @@ extension SessionManager {
     }
 
     /// Pause between a typed prompt and its Return, so the agent doesn't read both as one paste.
-    static var submitDelay: TimeInterval = 0.15
+    static var submitDelay: TimeInterval = TypedMessage.submitDelay
 
     /// Types into the session's terminal as the user would; with `submit`, Return follows.
-    /// A message, not keys: no escapes or other control characters (an end-of-paste of its own would let
-    /// the rest through as keys), lines and tabs kept.
-    static func messageText(_ text: String) -> String {
-        String(text.unicodeScalars.filter { $0 == "\n" || $0 == "\t" || !CharacterSet.controlCharacters.contains($0) })
-    }
+    /// A message, not keys (`TypedMessage.clean`).
+    static func messageText(_ text: String) -> String { TypedMessage.clean(text) }
 
     @discardableResult
     func typeText(_ text: String, into id: UUID, submit: Bool) -> Bool {
         guard let ls = live[id] else { return false }
-        let text = submit ? Self.messageText(text) : text
         // Several lines go in as one paste, or each newline would submit.
-        let lines = text.contains("\n")
-        let payload = lines && submit ? "\u{1b}[200~\(text)\u{1b}[201~" : text
+        let payload = submit ? TypedMessage.payload(Self.messageText(text), bracketedPaste: true) : text
         guard ls.terminal.perform(binding: Self.textBinding(payload)) else { return false }
         guard submit else { return true }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.submitDelay) { [weak self] in

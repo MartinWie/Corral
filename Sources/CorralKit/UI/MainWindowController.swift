@@ -419,7 +419,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
                 return RunLoop.main.perform { [weak self] in MainActor.assumeIsolated { self?.askDirectory(agent, folder: folder) } }
             }
             manager.newSession(agent: agent, folder: targetFolder, host: .some(host))
-        case .folder, .browse: break
+        case .folder, .create, .browse: break
         case .app(let id):
             if let app = manager.application(id) { _ = manager.launch(app, folder: targetFolder) }
         case .session(let id):

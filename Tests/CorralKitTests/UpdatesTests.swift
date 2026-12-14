@@ -6,6 +6,7 @@ final class FakeUpdater: AppUpdater {
     var automaticallyChecks = true
     var lastCheck: Date?
     var checks = 0
+    var installing = false
     func checkForUpdates() { checks += 1 }
 }
 

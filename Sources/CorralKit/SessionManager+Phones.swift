@@ -1,0 +1,413 @@
+import Foundation
+import CorralCore
+
+/// iPhones paired with this Mac (Settings › Mobile): their lines in authorized_keys here and on every
+/// server, and what servers tell them about sessions (`meta`).
+extension SessionManager {
+    // MARK: Keys
+
+    /// Pairs a phone whose key the user confirmed (words compared, Touch ID): its line goes here and to
+    /// every server.
+    /// `synced`: after every connected server answered (or `syncWait`), so its pairing code lists them.
+    @discardableResult
+    func addPhone(key: PhoneKey, name: String, lan: Bool = false, access: PairedPhone.Access = .approve, expiryDays: Int?? = nil,
+                  synced: ((PairedPhone) -> Void)? = nil) -> PairedPhone {
+        var removals = workspace.settings.phoneRemovals
+        for old in workspace.settings.phones where old.key == key {
+            for place in [PairingInfo.Machine.thisMac] + workspace.settings.hosts.map(\.id.uuidString) { removals[place, default: []].append(old.id) }
+        }
+        var phones = workspace.settings.phones.filter { $0.key != key }
+        var phone = PairedPhone(name: name.isEmpty ? "iPhone" : name, key: key)
+        phone.lan = lan
+        phone.access = access
+        if let expiryDays { phone.expiryDays = expiryDays }
+        phones.append(phone)
+        setPhones(phones, removals: removals)
+        syncPhoneKeys(done: synced.map { done in { done(phone) } })
+        schedulePhoneMeta(nil)
+        return phone
+    }
+
+    /// Access, expiry or networks changed, or renewed: its line is written again everywhere.
+    func updatePhone(_ phone: PairedPhone) {
+        var phones = workspace.settings.phones
+        guard let i = phones.firstIndex(where: { $0.id == phone.id }) else { return }
+        phones[i] = phone
+        setPhones(phones, removals: workspace.settings.phoneRemovals)
+        syncPhoneKeys()
+    }
+
+    /// Its lines go here at once and on each server now or when it next connects.
+    func removePhone(_ id: UUID) {
+        guard let phone = workspace.settings.phones.first(where: { $0.id == id }) else { return }
+        var removals = workspace.settings.phoneRemovals
+        removals[PairingInfo.Machine.thisMac, default: []].append(id)
+        for place in phone.installed { removals[place, default: []].append(id) }
+        for host in workspace.settings.hosts where !phone.installed.contains(host.id.uuidString) {
+            // Sent but not confirmed: it may have landed.
+            removals[host.id.uuidString, default: []].append(id)
+        }
+        setPhones(workspace.settings.phones.filter { $0.id != id }, removals: removals.mapValues { Array(Set($0)) })
+        syncPhoneKeys()
+        if workspace.settings.phones.isEmpty {
+            metaSent = [:]
+            metaRetries = [:]
+        }
+    }
+
+    /// Writes the phones' lines here and on `host` (nil: every connected one), with removals that wait.
+    /// `done` runs once every server asked has answered, or after `syncWait`.
+    func syncPhoneKeys(host only: UUID? = nil, done: (() -> Void)? = nil) {
+        if only == nil { writeMacPhoneKeys() }
+        // 1 until every request is out: a reply may come at once (a host that just went away).
+        var waiting = 1
+        var finished = false
+        let finish = {
+            guard !finished else { return }
+            finished = true
+            done?()
+        }
+        for host in workspace.settings.hosts where only == nil || host.id == only {
+            let key = host.id.uuidString
+            let remove = workspace.settings.phoneRemovals[key] ?? []
+            guard !workspace.settings.phones.isEmpty || !remove.isEmpty, case .connected = hosts.state(host.id) else { continue }
+            let message: [String: Any] = ["t": "phones", "set": workspace.settings.phones.map(\.grant.wire), "remove": remove.map(\.uuidString)]
+            waiting += 1
+            hosts.request(host.id, message) { [weak self] reply in
+                waiting -= 1
+                defer { if waiting == 0 { finish() } }
+                guard let self, let installed = reply?["installed"] as? [String] else { return }
+                self.notePhones(installed: Set(installed.compactMap(UUID.init(uuidString:))), at: key, removed: Set(remove))
+            }
+        }
+        waiting -= 1
+        if waiting == 0 { return finish() }
+        if done != nil { DispatchQueue.main.asyncAfter(deadline: .now() + Self.syncWait) { finish() } }
+    }
+
+    static let syncWait: TimeInterval = 8
+
+    /// This Mac's file holds the paired phones' lines; it drops only lines of phones removed here (another
+    /// Mac using this one as a server writes its own).
+    private func writeMacPhoneKeys() {
+        guard let home = env.phoneHome else { return }
+        let existing = AuthorizedKeys.phones(in: (try? String(contentsOfFile: home + "/.ssh/authorized_keys", encoding: .utf8)) ?? "")
+        let phones = workspace.settings.phones
+        let removing = Set(workspace.settings.phoneRemovals[PairingInfo.Machine.thisMac] ?? []).subtracting(phones.map(\.id))
+        var set: [UUID: String] = [:]
+        if let server = env.serverBinary {
+            if !AuthorizedKeys.usable(server: server) { Diag.log("Corral: iPhones can't run \(server): its path has spaces or shell characters") }
+            for p in phones { set[p.id] = AuthorizedKeys.line(for: p.grant, server: server) }
+        }
+        // A phone without a line now (no usable server binary) loses its old one: it named another binary.
+        let lineless = existing.intersection(phones.map(\.id)).subtracting(set.keys)
+        do {
+            try AuthorizedKeys.apply(home: home, set: set, remove: removing.union(lineless))
+            notePhones(installed: Set(set.keys), at: PairingInfo.Machine.thisMac, removed: removing.union(lineless))
+        } catch {
+            Diag.log("Corral: can't write authorized_keys: \(error.localizedDescription)")
+        }
+    }
+
+    /// A server's answer: which phones have a line there now; removals it confirmed are done.
+    private func notePhones(installed: Set<UUID>, at place: String, removed: Set<UUID>) {
+        var phones = workspace.settings.phones
+        for i in phones.indices {
+            phones[i].installed.removeAll { $0 == place }
+            if installed.contains(phones[i].id) { phones[i].installed.append(place) }
+        }
+        var removals = workspace.settings.phoneRemovals
+        if let left = removals[place]?.filter({ !removed.contains($0) || installed.contains($0) }) {
+            removals[place] = left.isEmpty ? nil : left
+        }
+        setPhones(phones, removals: removals)
+    }
+
+    /// At launch: the app may have moved since its lines were written (they name its server binary).
+    func syncPhoneKeysAtLaunch() {
+        guard !workspace.settings.phones.isEmpty || workspace.settings.phoneRemovals[PairingInfo.Machine.thisMac] != nil else { return }
+        writeMacPhoneKeys()
+    }
+
+    /// Servers leaving Settings: their phone lines go while they're still connected; what's kept for them
+    /// here goes either way (a server added again is a new one).
+    func phonesHostsRemoved(_ removed: Set<UUID>) {
+        guard !removed.isEmpty else { return }
+        let keys = Set(removed.map(\.uuidString))
+        let ids = workspace.settings.phones.map(\.id)
+        for host in removed {
+            let pending = workspace.settings.phoneRemovals[host.uuidString] ?? []
+            guard !(ids + pending).isEmpty, case .connected = hosts.state(host) else { continue }
+            hosts.request(host, ["t": "phones", "remove": (ids + pending).map(\.uuidString)]) { _ in }
+        }
+        var phones = workspace.settings.phones
+        for i in phones.indices { phones[i].installed.removeAll(where: keys.contains) }
+        setPhones(phones, removals: workspace.settings.phoneRemovals.filter { !keys.contains($0.key) })
+    }
+
+    /// When each phone last connected: the newest any server (this Mac's too) has seen. Advisory: a full
+    /// client can report any phone of that machine.
+    func refreshPhonesSeen() {
+        guard !workspace.settings.phones.isEmpty else { return }
+        let take: ([String: Any]?) -> Void = { [weak self] reply in
+            guard let self, let seen = reply?["seen"] as? [String: Double] else { return }
+            // Its clock may differ from this Mac's: how long ago, by its own "now".
+            let now = Date()
+            let skew = (reply?["now"] as? Double).map { now.timeIntervalSince1970 - $0 } ?? 0
+            var phones = self.workspace.settings.phones
+            for i in phones.indices {
+                guard let t = seen[phones[i].id.uuidString] else { continue }
+                let date = min(Date(timeIntervalSince1970: t + skew), now)
+                if phones[i].lastSeen.map({ $0 < date }) ?? true { phones[i].lastSeen = date }
+            }
+            self.setPhones(phones, removals: self.workspace.settings.phoneRemovals)
+        }
+        askServer(["t": "phones-seen"], done: take)
+        for host in workspace.settings.hosts {
+            guard case .connected = hosts.state(host.id) else { continue }
+            hosts.request(host.id, ["t": "phones-seen"], take)
+        }
+    }
+
+    /// A server came back: its keys and what its sessions are.
+    func phonesHostConnected(_ host: UUID) {
+        syncPhoneKeys(host: host)
+        schedulePhoneMachines()
+        metaSent = metaSent.filter { workspace.sessions[$0.key]?.host != host }
+        metaRetries = metaRetries.filter { workspace.sessions[$0.key]?.host != host }
+        schedulePhoneMeta(nil)
+    }
+
+    /// A new connection to this Mac's server (it may be a new run, which knows nothing).
+    func phonesServerConnected() {
+        machinesSent = nil
+        schedulePhoneMachines()
+        metaSent = metaSent.filter { workspace.sessions[$0.key]?.host != nil }
+        // A new server run: sessions that ran out of retries get them again.
+        metaRetries = metaRetries.filter { workspace.sessions[$0.key]?.host != nil }
+        schedulePhoneMeta(nil)
+    }
+
+    // MARK: Meta
+
+    func schedulePhoneMeta(_ id: UUID?) {
+        guard !workspace.settings.phones.isEmpty else { return }
+        if let id { metaDirty?.insert(id) } else { metaDirty = nil }
+        guard !metaQueued else { return }
+        metaQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.metaQueued = false
+            self.syncPhoneMeta()
+        }
+    }
+
+    /// Every session's place in the sidebar (depth first), so the phone lists them in the same order.
+    func sidebarOrder() -> [UUID: Int] {
+        var order: [UUID: Int] = [:]
+        func walk(_ items: [TreeItem]) {
+            for item in items {
+                switch item {
+                case .session(let id): order[id] = order.count
+                case .folder(_, let children): walk(children)
+                }
+            }
+        }
+        walk(workspace.tree)
+        return order
+    }
+
+    /// What the phone shows for a session besides its status.
+    func phoneMeta(_ id: UUID, _ r: SessionRecord, order: [UUID: Int] = [:]) -> [String: String] {
+        var m: [String: String] = ["title": r.displayTitle, "agent": r.agent.rawValue]
+        if let n = order[id] { m["order"] = String(n) }
+        if let name = r.givenName { m["name"] = name }
+        if let p = workspace.parent(of: id), let parent = p { m["folder"] = folderPath(parent) }
+        if let conversation = r.agentSessionId { m["conversation"] = conversation }
+        if heldCloses[id] != nil { m["hidden"] = "1" }
+        return m
+    }
+
+    /// Sends each server what changed for its sessions, one request per server.
+    /// After a server restart sessions come back a couple at a time, over many seconds: retries wait
+    /// 1, 2, 4, 8, 16 and 30 s (about a minute in all).
+    static let maxMetaRetries = 6
+    static func metaRetryDelay(_ attempt: Int) -> TimeInterval { min(30, pow(2, Double(attempt - 1))) }
+
+    func syncPhoneMeta() {
+        let dirty = metaDirty
+        metaDirty = []
+        guard !workspace.settings.phones.isEmpty else { return }
+        var local: [[String: Any]] = [], remote: [UUID: [[String: Any]]] = [:]
+        let ids = dirty.map { Array($0) } ?? Array(workspace.sessions.keys)
+        let order = sidebarOrder()
+        for id in ids {
+            guard let r = workspace.sessions[id], r.closedAt == nil || heldCloses[id] != nil,
+                  r.host != nil || r.serverHosted == true else {
+                metaSent[id] = nil
+                metaRetries[id] = nil
+                continue
+            }
+            if let h = r.host, case .connected = hosts.state(h) {} else if r.host != nil { continue }
+            let fields = phoneMeta(id, r, order: order), sent = metaSent[id] ?? [:]
+            guard fields != sent else { continue }
+            var entry: [String: Any] = ["session": id.uuidString]
+            for (k, v) in fields where sent[k] != v { entry[k] = v }
+            for k in sent.keys where fields[k] == nil { entry[k] = "" }
+            metaSent[id] = fields
+            if let h = r.host { remote[h, default: []].append(entry) } else { local.append(entry) }
+        }
+        if dirty == nil {
+            metaSent = metaSent.filter { workspace.sessions[$0.key] != nil }
+            metaRetries = metaRetries.filter { workspace.sessions[$0.key] != nil }
+        }
+        // Not delivered: sent again next time.
+        func forget(_ entries: [[String: Any]]) {
+            for e in entries { if let id = (e["session"] as? String).flatMap(UUID.init(uuidString:)) { metaSent[id] = nil } }
+        }
+        // Sessions the server doesn't run yet (a pane's spawn may come after this): sent again shortly.
+        func answered(_ entries: [[String: Any]], _ reply: [String: Any]?) {
+            guard let reply else { return forget(entries) }
+            let asked = Set(entries.compactMap { ($0["session"] as? String).flatMap(UUID.init(uuidString:)) })
+            let unknown = Set((reply["unknown"] as? [String] ?? []).compactMap(UUID.init(uuidString:))).intersection(asked)
+            for e in entries {
+                if let id = (e["session"] as? String).flatMap(UUID.init(uuidString:)), !unknown.contains(id) { metaRetries[id] = nil }
+            }
+            guard !unknown.isEmpty else { return }
+            var again: [UUID] = []
+            for id in unknown {
+                metaSent[id] = nil
+                let n = (metaRetries[id] ?? 0) + 1
+                metaRetries[id] = n
+                // Past the cap the next status or structure change sends it again.
+                if n <= Self.maxMetaRetries { again.append(id) }
+            }
+            for id in again where metaRetryPending.insert(id).inserted {
+                let delay = Self.metaRetryDelay(metaRetries[id] ?? 1) * metaRetryScale
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    self?.metaRetryPending.remove(id)
+                    self?.schedulePhoneMeta(id)
+                }
+            }
+        }
+        if !local.isEmpty {
+            askServer(["t": "meta", "sessions": local]) { answered(local, $0) }
+        }
+        for (host, entries) in remote {
+            hosts.request(host, ["t": "meta", "sessions": entries]) { answered(entries, $0) }
+        }
+    }
+}
+
+extension SessionManager {
+    // MARK: Pairing code
+
+    /// Each phone's current pairing code goes to this Mac's server, which hands a phone its own when it
+    /// connects (`machines`): a server added later reaches the phone without scanning again, one removed
+    /// leaves it. Only this Mac does it: the phone trusts what the Mac it paired with says, over the
+    /// connection pinned in person. `known`: every machine the phone may keep, offline servers included.
+    func schedulePhoneMachines() {
+        guard !machinesQueued else { return }
+        machinesQueued = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            self.machinesQueued = false
+            self.syncPhoneMachines()
+        }
+    }
+
+    static let noMachines = try? JSONSerialization.data(withJSONObject: [] as [Any], options: .sortedKeys)
+
+    private func syncPhoneMachines() {
+        guard env.serverSocket != nil else { return }
+        machinesGeneration += 1
+        let generation = machinesGeneration
+        let known = [PairingInfo.Machine.thisMac] + workspace.settings.hosts.map(\.id.uuidString)
+        if workspace.settings.phones.isEmpty, machinesSent == Self.noMachines { return }
+        // Resolving servers can take seconds: an older pass finishing late is dropped.
+        pairingInfos(for: workspace.settings.phones) { [weak self] infos in
+            guard let self, generation == self.machinesGeneration else { return }
+            let lists: [[String: Any]] = infos.keys.sorted { $0.uuidString < $1.uuidString }.map {
+                ["phone": $0.uuidString, "code": infos[$0]!.qr, "known": known]
+            }
+            let data = try? JSONSerialization.data(withJSONObject: lists, options: .sortedKeys)
+            guard data != self.machinesSent else { return }
+            self.askServer(["t": "machines-set", "lists": lists]) { [weak self] reply in
+                guard let self, generation == self.machinesGeneration, reply?["t"] as? String == "machines-set" else { return }
+                self.machinesSent = data
+            }
+        }
+    }
+
+    /// The machines `phone` may reach, for the code it scans: this Mac (when Remote Login has host keys)
+    /// and each connected server, its address as ssh resolves it. Off the main thread for ssh -G.
+    func pairingInfo(for phone: PairedPhone, _ done: @escaping (PairingInfo) -> Void) {
+        pairingInfos(for: [phone]) { done($0[phone.id] ?? PairingInfo(phone: phone.id, machines: [])) }
+    }
+
+    /// The same for several phones, each server resolved once.
+    func pairingInfos(for phones: [PairedPhone], _ done: @escaping ([UUID: PairingInfo]) -> Void) {
+        let keys = env.sshHostKeys().compactMap(SSHHostKeys.fingerprint)
+        let addresses = env.localAddresses()
+        let wanted = Set(phones.flatMap(\.installed))
+        let servers: [(RemoteHost, HostInfo)] = workspace.settings.hosts.compactMap { host in
+            guard wanted.contains(host.id.uuidString), case .connected(let info) = hosts.state(host.id),
+                  !info.hostKeys.isEmpty else { return nil }
+            return (host, info)
+        }
+        let environment = hosts.environment()
+        DispatchQueue.global(qos: .userInitiated).async {
+            // NSHost can wait on DNS.
+            let name = Host.current().localizedName ?? "Mac"
+            let remote = servers.compactMap { host, info -> PairingInfo.Machine? in
+                guard let r = host.resolved(environment: environment) else { return nil }
+                let user = r.user ?? host.user ?? (info.home as NSString).lastPathComponent
+                // Only keys this Mac's own ssh checked (known_hosts): what the server reports alone could
+                // come from someone in between. A server reached without one is left out of the code.
+                let keys = info.hostKeys.compactMap(SSHHostKeys.fingerprint).filter(r.known.contains)
+                guard !keys.isEmpty else { return nil }
+                var addresses = info.tailnet
+                if !addresses.contains(r.address) { addresses.append(r.address) }
+                return .init(id: host.id.uuidString, name: host.name, user: user, port: r.port, addresses: addresses, hostKeys: keys)
+            }
+            var infos: [UUID: PairingInfo] = [:]
+            for phone in phones {
+                var machines: [PairingInfo.Machine] = []
+                let here = addresses.tailnet + (phone.lan ? addresses.lan : [])
+                if !keys.isEmpty, !here.isEmpty {
+                    machines.append(.init(id: PairingInfo.Machine.thisMac, name: name, user: NSUserName(), port: 22, addresses: here, hostKeys: keys))
+                }
+                infos[phone.id] = PairingInfo(phone: phone.id, machines: machines + remote.filter { phone.installed.contains($0.id) })
+            }
+            DispatchQueue.main.async { done(infos) }
+        }
+    }
+}
+
+/// Whether this Mac's sshd answers (System Settings › General › Sharing › Remote Login).
+public enum RemoteLogin {
+    public static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.Sharing-Settings.extension")!
+
+    public static func answers(port: UInt16 = 22, timeout: Int32 = 300) -> Bool {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        if rc == 0 { return true }
+        guard errno == EINPROGRESS else { return false }
+        var p = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        guard poll(&p, 1, timeout) > 0 else { return false }
+        var err: Int32 = 0
+        var len = socklen_t(MemoryLayout<Int32>.size)
+        getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len)
+        return err == 0
+    }
+}

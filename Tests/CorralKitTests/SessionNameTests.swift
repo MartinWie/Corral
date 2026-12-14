@@ -228,6 +228,49 @@ struct SessionNameTests {
         #expect(m.workspace.sessions[id]?.agentSessionId == "other" && m.workspace.sessions[id]?.agentName == nil)
     }
 
+    /// A new Claude name another conversation has too isn't a rename: a Claude background job's name reached
+    /// every Claude resumed after it and replaced the names given in Corral. The first one to arrive still
+    /// counts as a rename (nothing else had the name yet).
+    @Test func oneNameForManySessionsKeepsTheirNames() async throws {
+        let f = Fixture(start: true)
+        defer { f.cleanup() }
+        let m = f.manager!
+        var ids: [(UUID, String)] = []
+        for name in ["Corral", "Hausbau", "Taxes"] {
+            m.newSession(agent: .claude, cwd: f.dir.path)
+            let id = try #require(f.selected)
+            let sid = try #require(m.workspace.sessions[id]?.agentSessionId)
+            f.transcripts(sid)
+            m.rename(id, to: name)
+            ids.append((id, sid))
+        }
+        func sync() async {
+            await withCheckedContinuation { c in m.index.refresh([.claude], roots: f.env.roots) { c.resume() } }
+            await withCheckedContinuation { c in m.syncAgentNames { c.resume() } }
+        }
+        func name(_ sid: String, _ title: String) throws {
+            let file = f.env.roots.claudeProjects.appendingPathComponent("-test-project/\(sid).jsonl")
+            var line = try JSONSerialization.data(withJSONObject: ["type": "custom-title", "customTitle": title, "sessionId": sid])
+            line.append(0x0A)
+            let h = try FileHandle(forWritingTo: file)
+            try h.seekToEnd()
+            try h.write(contentsOf: line)
+            try h.close()
+        }
+        await sync()
+        // Inherited names arrive one session per index refresh.
+        for (_, sid) in ids {
+            try name(sid, "Corral")
+            await sync()
+        }
+        #expect(ids.map { m.workspace.sessions[$0.0]?.displayTitle } == ["Corral", "Hausbau", "Taxes"])
+        #expect(ids.allSatisfy { m.workspace.sessions[$0.0]?.agentName == "Corral" })
+        // A rename in one of them still wins.
+        try name(ids[2].1, "Steuern")
+        await sync()
+        #expect(m.workspace.sessions[ids[2].0]?.displayTitle == "Steuern" && m.workspace.sessions[ids[1].0]?.displayTitle == "Hausbau")
+    }
+
     @Test func unnamedLocalPiUsesItsFirstPromptWithoutOverridingNames() async throws {
         let f = Fixture(start: true)
         defer { f.cleanup() }

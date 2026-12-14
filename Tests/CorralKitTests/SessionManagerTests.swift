@@ -218,6 +218,41 @@ struct SessionManagerTests {
         #expect(f.manager.workspace.closedSessions.isEmpty)
     }
 
+    /// A phone's requests: search places and scopes; approve-only phones only search; a server's relay acts
+    /// on that server only; nothing on this Mac starts while background sessions are off (the phone couldn't see it).
+    @Test func phoneRequestsAreScoped() {
+        let f = Fixture()
+        defer { f.cleanup() }
+        f.manager.newSession(agent: .opencode, cwd: f.dir.path, agentSessionId: "ses_1")
+        let open = f.selected!
+        let openHit = SearchHit(key: "opencode:ses_1", agent: .opencode, sessionId: "ses_1", cwd: f.dir.path, title: "t", updated: nil, snippets: [])
+        let outside = SearchHit(key: "claude:new", agent: .claude, sessionId: "new", cwd: f.dir.path, title: "Old work", updated: nil, snippets: [])
+        let all = f.manager.phoneResults([openHit, outside], scope: "all")
+        #expect(all.map { $0["place"] as? String } == ["open", "outside"] && all[0]["session"] as? String == open.uuidString)
+        #expect(f.manager.phoneResults([openHit, outside], scope: "open").count == 1)
+        #expect(f.manager.phoneResults([openHit, outside], scope: "closed").map { $0["key"] as? String } == ["claude:new"])
+
+        var answers: [[String: Any]] = []
+        func ask(_ request: [String: Any], from host: UUID? = nil, restricted: Bool = false) -> [String: Any] {
+            f.manager.phoneRequest(request, from: host, restricted: restricted) { answers.append($0) }
+            return answers.last ?? [:]
+        }
+        #expect(ask(["cmd": "close", "session": open.uuidString], restricted: true)["ok"] as? Bool == false && f.manager.live[open] != nil)
+        #expect(ask(["cmd": "places"])["ok"] as? Bool == true)
+        #expect((ask(["cmd": "new", "agent": "shell"])["error"] as? String)?.contains("Background sessions are off") == true)
+        #expect(ask(["cmd": "new", "agent": "shell", "machine": UUID().uuidString])["error"] as? String == "That server was removed from Corral.")
+        #expect(ask(["cmd": "new", "agent": "shell", "machine": "garbage"])["ok"] as? Bool == false)
+        let box = UUID()
+        #expect(ask(["cmd": "close", "session": open.uuidString, "machine": "mac"], from: box)["error"] as? String == "Ask through that machine’s own connection.")
+        #expect(f.manager.live[open] != nil, "a server's relay can't touch this Mac")
+        f.manager.phoneOpen(outside) { answers.append($0) }
+        #expect((answers.last?["error"] as? String)?.contains("Background sessions are off") == true)
+        f.manager.phoneOpen(openHit) { answers.append($0) }
+        #expect((answers.last?["error"] as? String)?.contains("not in the background") == true)
+        f.manager.phoneOpen(outside, from: box) { answers.append($0) }
+        #expect(answers.last?["ok"] as? Bool == false)
+    }
+
     @Test func openSearchHitFocusesReopensOrResumes() {
         let f = Fixture()
         defer { f.cleanup() }

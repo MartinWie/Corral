@@ -191,7 +191,7 @@ public struct HostInstaller: Sendable {
             "r=$(cd \"$d\" 2>/dev/null && pwd -P || echo \"$d\")",
             "for g in TERM KILL; do pkill -$g -f \"^$d/bin/corral-server( |$)\" 2>/dev/null; pkill -$g -f \"^$r/bin/corral-server( |$)\" 2>/dev/null; [ $g = TERM ] && sleep 1; done",
             "rm -rf \"$d\"",
-            "if [ \"$(uname -s)\" = Linux ]; then for s in \"${XDG_STATE_HOME:-$HOME/.local/state}/corral\" \"$HOME/Library/Application Support/Corral\"; do rm -f \"$s/server.sock\" \"$s/server-hooks.sock\"; rmdir \"$s\" 2>/dev/null; done; rmdir \"$HOME/Library/Application Support\" \"$HOME/Library\" 2>/dev/null; fi",
+            "if [ \"$(uname -s)\" = Linux ]; then for s in \"${XDG_STATE_HOME:-$HOME/.local/state}/corral\" \"$HOME/Library/Application Support/Corral\"; do rm -f \"$s/server.sock\" \"$s/server-hooks.sock\" \"$s/server-phones-seen.json\" \"$s/shell-env.json\"; rmdir \"$s\" 2>/dev/null; done; rmdir \"$HOME/Library/Application Support\" \"$HOME/Library\" 2>/dev/null; fi",
             "true",
         ].joined(separator: "; ")
         let r = await Subprocess.run(host.command(running: script), environment: environment, timeout: timeout, askpass: host.askpassHost)

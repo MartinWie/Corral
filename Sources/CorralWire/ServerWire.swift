@@ -43,6 +43,11 @@ public enum ServerWire {
     public struct Frame: Equatable, Sendable {
         public var kind: Kind
         public var payload: Data
+
+        public init(kind: Kind, payload: Data) {
+            self.kind = kind
+            self.payload = payload
+        }
     }
 
     public struct WireError: Error, Equatable {
@@ -95,12 +100,12 @@ public enum ServerWire {
         return (id, Data(payload.dropFirst(16)))
     }
 
-    static func uuidBytes(_ id: UUID) -> Data {
+    public static func uuidBytes(_ id: UUID) -> Data {
         var u = id.uuid
         return withUnsafeBytes(of: &u) { Data($0) }
     }
 
-    static func uuid(_ bytes: Data) -> UUID? {
+    public static func uuid(_ bytes: Data) -> UUID? {
         guard bytes.count == 16 else { return nil }
         let b = Array(bytes)
         return UUID(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))

@@ -312,11 +312,12 @@ public struct Workspace: Codable, Equatable, Sendable {
 
     /// Takes the name the agent has for a session's conversation ("" for none). The first one only
     /// records it (a name the user gave stays); a new name after that is a rename inside the agent
-    /// and replaces the user's own: the latest rename wins. Returns whether the record changed.
+    /// and replaces the user's own: the latest rename wins, unless `keepsCustomName` (not a rename).
+    /// Returns whether the record changed.
     @discardableResult
-    public mutating func setAgentName(_ name: String, for id: UUID) -> Bool {
+    public mutating func setAgentName(_ name: String, for id: UUID, keepsCustomName: Bool = false) -> Bool {
         guard var r = sessions[id], r.agentName != name else { return false }
-        if r.agentName != nil, !name.isEmpty { r.customName = nil }
+        if r.agentName != nil, !name.isEmpty, !keepsCustomName { r.customName = nil }
         r.agentName = name
         sessions[id] = r
         return true
@@ -593,6 +594,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var collapsedDevices: [String] = []
     /// Which closed sessions stay listed (and searchable by their last screen); the rest are forgotten.
     public var keepClosed: KeepClosed = .all
+    /// Settings › Mobile.
+    public var phones: [PairedPhone] = []
+    /// iPhones removed while a server was out of reach (host id → phone ids): taken off there when it connects.
+    public var phoneRemovals: [String: [UUID]] = [:]
 
     public static let defaultSpawnNote = "When you are finished, run `~/.local/bin/corral report \"<result in one line>\"` "
         + "(add --fail if you could not do it), then end with a short summary of what you did."
@@ -602,7 +607,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.notifications = notifications
     }
 
-    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, applicationDefaultsVersion, resumePrograms, mirrorLimitGB }
+    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, applicationDefaultsVersion, resumePrograms, mirrorLimitGB, phones, phoneRemovals }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -640,6 +645,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         mirrorLimitGB = (try? c.decodeIfPresent(Int.self, forKey: .mirrorLimitGB)) ?? nil
         collapsedDevices = (try? c.decodeIfPresent([String].self, forKey: .collapsedDevices)) ?? []
         keepClosed = (try? c.decodeIfPresent(KeepClosed.self, forKey: .keepClosed)) ?? .all
+        phones = (try? c.decodeIfPresent([PairedPhone].self, forKey: .phones)) ?? []
+        phoneRemovals = (try? c.decodeIfPresent([String: [UUID]].self, forKey: .phoneRemovals)) ?? [:]
     }
 
     public func models(for agent: AgentKind) -> AgentModels {
