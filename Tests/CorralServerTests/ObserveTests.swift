@@ -122,9 +122,11 @@ struct ObserveTests {
         }
         #expect(choose(UUID().uuidString, [[1], [0, 2]]) == "error")
         #expect(choose(question, [[1]]) == "error", "every question needs its pick")
+        // The shell's prompt first: keys typed before its line editor runs may be lost on a slow machine.
+        #expect(c.until { _ in !c.output(id).isEmpty })
         #expect(choose(question, [[1], [0, 2]]) == "chosen")
-        // Typed as keys: "2", then "1" and "3", → to the review, "1" to submit.
-        #expect(c.until { _ in c.output(id).contains("213") })
+        // Typed as keys: "2", then "1" and "3", → to the review, "1" to submit (digits only: shells echo → differently).
+        #expect(c.until { _ in c.output(id).filter(\.isNumber).contains("2131") })
         #expect(phone.until { _ in statuses(phone, id).last?["activity"] as? String == "working" })
         #expect(statuses(phone, id).last?["questionId"] == nil)
         #expect(choose(question, [[1], [0, 2]]) == "error", "answered once")
