@@ -6,7 +6,8 @@ import Foundation
 /// Approve-only phones may only search. What a saved server relays acts on that server only: anything
 /// running there can send it, not just a phone.
 extension SessionManager {
-    static let phoneSearchLimit = 60
+    /// Results per search, the Mac's panel and the phone alike.
+    static let searchLimit = 80
 
     /// `host`: the server that relayed it (nil: this Mac's own). Answers once, on the main queue.
     func phoneRequest(_ request: [String: Any], from host: UUID?, restricted: Bool, answer: @escaping ([String: Any]) -> Void) {
@@ -42,7 +43,7 @@ extension SessionManager {
             answer(["ok": true])
         case "search":
             let scope = request["scope"] as? String ?? "all"
-            index.search(request["query"] as? String ?? "", limit: Self.phoneSearchLimit, context: searchContext()) { [weak self] hits in
+            index.search(request["query"] as? String ?? "", limit: Self.searchLimit, context: searchContext()) { [weak self] hits in
                 guard let self else { return }
                 let results = self.phoneResults(hits, scope: scope)
                 answer(["ok": true, "results": host.map { h in results.filter { $0["machine"] as? String == h.uuidString } } ?? results])
@@ -76,7 +77,7 @@ extension SessionManager {
         return agents.filter { info.has($0) } + [.shell]
     }
 
-    /// Hits as the phone lists them, in `scope` (open, closed, all).
+    /// Hits as the phone lists them, in `scope` (open, closed, all): the Mac panel's order and titles.
     func phoneResults(_ hits: [SearchHit], scope: String) -> [[String: Any]] {
         var byAgent: [String: SessionRecord]?
         var out: [[String: Any]] = []
@@ -88,7 +89,7 @@ extension SessionManager {
             default: break
             }
             let host = record?.host ?? hit.origin
-            var e: [String: Any] = ["key": hit.key, "agent": hit.agent.rawValue, "title": record?.displayTitle ?? hit.title,
+            var e: [String: Any] = ["key": hit.key, "agent": hit.agent.rawValue, "title": hit.title,
                                     "place": place == .open ? "open" : place == .closed ? "closed" : "outside",
                                     "machine": host?.uuidString ?? PairingInfo.Machine.thisMac]
             if let host { e["server"] = serverName(host) }

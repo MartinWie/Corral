@@ -190,7 +190,7 @@ private struct TerminalText: View {
     }
 }
 
-/// What sits under the terminal: the permission card while one is up, else the keyboard row.
+/// What sits under the terminal: the permission or question card while one is up, else the keyboard row.
 private struct BottomBar: View {
     let remote: Remote
     let status: SessionStatus
@@ -203,6 +203,9 @@ private struct BottomBar: View {
         VStack(spacing: 0) {
             if status.asksPermission {
                 PermissionCard(remote: remote, status: status)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            } else if status.asksQuestion {
+                QuestionCard(remote: remote, status: status)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             } else if !remote.canType {
                 Label("This iPhone can only approve prompts. Change it in Corral on your Mac.", systemImage: "lock")
@@ -218,6 +221,7 @@ private struct BottomBar: View {
             }
         }
         .animation(.spring(duration: 0.35), value: status.asksPermission)
+        .animation(.spring(duration: 0.35), value: status.asksQuestion)
     }
 }
 

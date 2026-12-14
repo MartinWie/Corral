@@ -17,6 +17,9 @@ struct SessionStatus: Identifiable, Equatable {
     var prompt: String?
     /// The prompt's whole tool input (JSON), when the server sends it.
     var input: String?
+    /// Claude's question up now (AskUserQuestion), answered with `choose` by `questionId`.
+    var questions: [AskedQuestion]?
+    var questionId: String?
     var meta: [String: String]
 
     init?(_ e: [String: Any]) {
@@ -30,6 +33,8 @@ struct SessionStatus: Identifiable, Equatable {
         cwd = e["cwd"] as? String
         prompt = e["prompt"] as? String
         input = e["input"] as? String
+        questionId = e["questionId"] as? String
+        questions = (e["question"] as? String).flatMap(AskedQuestion.parse)
         meta = e["meta"] as? [String: String] ?? [:]
     }
 
@@ -60,6 +65,34 @@ struct SessionStatus: Identifiable, Equatable {
     }
     var needsUser: Bool { activity == "needsInput" }
     var asksPermission: Bool { needsUser && need == "permission" && prompt != nil }
+    var asksQuestion: Bool { needsUser && questionId != nil && questions != nil }
+}
+
+/// One of Claude's questions and its choices.
+struct AskedQuestion: Equatable {
+    struct Option: Equatable {
+        let label: String
+        let detail: String
+    }
+
+    let question: String
+    let header: String
+    let multiSelect: Bool
+    let options: [Option]
+
+    /// AskUserQuestion's input; nil unless every question has 1…9 choices (what the server can type).
+    static func parse(_ json: String) -> [AskedQuestion]? {
+        guard let o = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let list = o["questions"] as? [[String: Any]], !list.isEmpty else { return nil }
+        let parsed = list.compactMap { q -> AskedQuestion? in
+            guard let text = q["question"] as? String, let raw = q["options"] as? [[String: Any]] else { return nil }
+            let options = raw.compactMap { o in (o["label"] as? String).map { Option(label: $0, detail: o["description"] as? String ?? "") } }
+            guard (1...9).contains(options.count) else { return nil }
+            return AskedQuestion(question: text, header: q["header"] as? String ?? "", multiSelect: q["multiSelect"] as? Bool == true,
+                                 options: options)
+        }
+        return parsed.count == list.count ? parsed : nil
+    }
 }
 
 /// One machine's connection: its sessions, kept current by `observe`. Every connect gets a generation;
@@ -248,6 +281,12 @@ final class Remote: Identifiable {
         guard let client, state == .ready else { throw WireClient.Closed() }
         guard let prompt = session.prompt else { return }
         _ = try await client.request("answer", ["session": session.id.uuidString, "prompt": prompt, "allow": allow])
+    }
+
+    /// Claude's question answered: the chosen options' indexes, per question.
+    func choose(_ session: SessionStatus, picks: [[Int]]) async throws {
+        guard let id = session.questionId else { return }
+        _ = try await request("choose", ["session": session.id.uuidString, "question": id, "picks": picks])
     }
 
     /// False when nothing could be sent (not connected, or watch-only).

@@ -2,45 +2,83 @@ import SwiftUI
 
 /// One message of an agent session, as the server reads it from the transcript.
 struct ChatMessage: Identifiable, Equatable {
-    /// Its content and how many times the same came before: stays put while the window slides.
+    /// Where its line starts (and which of the line's messages), else its content: stays put while the window slides.
     let id: String
     let role: String
     let text: String
     let date: Date?
+    /// Where its line starts in the transcript (none for OpenCode).
+    let at: Int64?
+    /// A question's parts and answers.
+    let asked: [Asked]?
+
+    struct Asked: Equatable {
+        let header: String
+        let question: String
+        let answer: String?
+    }
+}
+
+/// One answer to `conversation`: the messages before `before` (the end by default), or nil when the end
+/// is unchanged since `since` (the transcript's size).
+struct ConversationPage {
+    var messages: [ChatMessage]?
+    var size: Int64?
+    /// Where the first message's line starts: the page before ends there (0 or nil: none).
+    var start: Int64?
+    /// The transcript's file: another one is a new conversation.
+    var file: String?
+    var note: String?
 }
 
 extension Remote {
-    /// The conversation's last messages; nil messages: unchanged since `since` (the transcript's size).
-    func conversation(_ session: UUID, since: Int64?) async throws -> (messages: [ChatMessage]?, size: Int64?, note: String?) {
+    func conversation(_ session: UUID, since: Int64? = nil, before: Int64? = nil) async throws -> ConversationPage {
         var fields: [String: Any] = ["session": session.uuidString]
         if let since { fields["since"] = since }
+        if let before { fields["before"] = before }
         let r = try await request("conversation", fields)
-        let size = (r["size"] as? NSNumber)?.int64Value
-        if r["unchanged"] as? Bool == true { return (nil, size, nil) }
+        var page = ConversationPage(size: (r["size"] as? NSNumber)?.int64Value, start: (r["start"] as? NSNumber)?.int64Value,
+                                    file: r["file"] as? String, note: r["note"] as? String)
+        if r["unchanged"] as? Bool == true { return page }
         var seen: [String: Int] = [:]
-        let messages = (r["messages"] as? [[String: Any]] ?? []).compactMap { m -> ChatMessage? in
+        page.messages = (r["messages"] as? [[String: Any]] ?? []).compactMap { m -> ChatMessage? in
             guard let role = m["role"] as? String, let text = m["text"] as? String else { return nil }
-            let ts = m["ts"] as? Double
-            let base = "\(role)|\(ts ?? 0)|\(text.hashValue)"
+            let ts = m["ts"] as? Double, at = (m["at"] as? NSNumber)?.int64Value
+            let base = at.map { "@\($0)" } ?? "\(role)|\(ts ?? 0)|\(text.hashValue)"
             seen[base, default: 0] += 1
-            return ChatMessage(id: base + "|\(seen[base]!)", role: role, text: text, date: ts.map(Date.init(timeIntervalSince1970:)))
+            let asked = (m["asked"] as? [[String: Any]])?.compactMap { a in
+                (a["question"] as? String).map { ChatMessage.Asked(header: a["header"] as? String ?? "", question: $0, answer: a["answer"] as? String) }
+            }
+            return ChatMessage(id: base + "|\(seen[base]!)", role: role, text: text, date: ts.map(Date.init(timeIntervalSince1970:)),
+                               at: at, asked: asked)
         }
-        return (messages, size, r["note"] as? String)
+        return page
     }
 }
 
 /// An agent session as a conversation: what was asked, answered and run, in readable text. Reloaded when
-/// its status changes, and every 2 s while it works and this is on screen.
+/// its status changes, and every 2 s while it works and this is on screen. Scrolling to the top loads
+/// the messages before.
 struct ConversationView: View {
     let remote: Remote
     let session: UUID
     @State private var messages: [ChatMessage]?
     @State private var size: Int64?
+    @State private var file: String?
+    /// Where the first message shown starts: earlier pages end there (0 or nil: none).
+    @State private var earliest: Int64?
+    /// Earlier pages are shown: a refresh keeps them.
+    @State private var paged = false
+    @State private var loadingEarlier = false
     @State private var note: String?
     @State private var failure: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var activity: String? { remote.sessions.first { $0.id == session }?.activity }
+    /// What one screen keeps at most (earlier pages stop loading there).
+    static let maxMessages = 1000
+
+    private var status: SessionStatus? { remote.sessions.first { $0.id == session } }
+    private var activity: String? { status?.activity }
 
     var body: some View {
         Group {
@@ -52,7 +90,15 @@ struct ConversationView: View {
             } else if let messages {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
-                        ForEach(messages) { MessageRow(message: $0) }
+                        if let earliest, earliest > 0, messages.count < Self.maxMessages {
+                            ProgressView()
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .onAppear { Task { await loadEarlier() } }
+                        }
+                        ForEach(messages) { m in
+                            MessageRow(message: m, waiting: m.id == messages.last?.id && status?.asksQuestion == true)
+                        }
                         if activity == "working" {
                             HStack(spacing: 6) {
                                 ProgressView().controlSize(.small)
@@ -73,7 +119,7 @@ struct ConversationView: View {
                 ProgressView()
             }
         }
-        .animation(reduceMotion ? nil : .snappy, value: messages?.count)
+        .animation(reduceMotion ? nil : .snappy, value: messages?.last?.id)
         .task(id: Refresh(connection: remote.connection, activity: activity)) {
             repeat {
                 await load()
@@ -87,27 +133,55 @@ struct ConversationView: View {
         let activity: String?
     }
 
+    /// The latest page. With earlier pages shown, what it doesn't cover stays (unless a gap opened
+    /// since the last look: then it starts over).
     private func load() async {
         guard remote.state == .ready else { return }
-        let r: (messages: [ChatMessage]?, size: Int64?, note: String?)
+        let r: ConversationPage
         do {
-            r = try await remote.conversation(session, since: size)
+            r = try await remote.conversation(session, since: file == nil ? nil : size)
         } catch {
             if !(error is CancellationError) { failure = error.localizedDescription }
             return
         }
         failure = nil
-        size = r.size
         note = r.note
-        if let m = r.messages, m != messages { messages = m }
+        guard let latest = r.messages else { return }
+        let lastSize = size
+        size = r.size
+        let start = r.start ?? 0
+        if paged, r.file == file, let messages, let lastSize, start <= lastSize, latest.allSatisfy({ $0.at != nil }) {
+            let kept = messages.filter { ($0.at ?? .max) < start } + latest
+            if kept != messages { self.messages = kept }
+            return
+        }
+        file = r.file
+        paged = false
+        earliest = r.start
+        if latest != messages { messages = latest }
+    }
+
+    private func loadEarlier() async {
+        guard !loadingEarlier, remote.state == .ready, let earliest, earliest > 0, let current = messages else { return }
+        loadingEarlier = true
+        defer { loadingEarlier = false }
+        guard let r = try? await remote.conversation(session, before: earliest), let older = r.messages,
+              r.file == file, messages == current else { return }
+        paged = true
+        self.earliest = older.isEmpty ? 0 : r.start
+        messages = Array((older.filter { ($0.at ?? 0) < earliest } + current).suffix(Self.maxMessages))
     }
 }
 
 private struct MessageRow: View {
     let message: ChatMessage
+    /// The question up now (its card answers it).
+    var waiting = false
 
     var body: some View {
         switch message.role {
+        case "question":
+            QuestionRow(asked: message.asked ?? [], waiting: waiting)
         case "user":
             HStack {
                 Spacer(minLength: 48)
@@ -167,5 +241,37 @@ private struct MessageRow: View {
 
     static func markdown(_ text: String) -> AttributedString {
         (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+    }
+}
+
+/// A question Claude asked: each part with its answer, as a quiet card.
+private struct QuestionRow: View {
+    let asked: [ChatMessage.Asked]
+    let waiting: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(Array(asked.enumerated()), id: \.offset) { _, a in
+                VStack(alignment: .leading, spacing: 6) {
+                    if !a.header.isEmpty {
+                        Text(a.header.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    }
+                    Text(a.question).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                    if let answer = a.answer {
+                        Label(answer, systemImage: "checkmark")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                    } else {
+                        Text(waiting ? "Waiting for your answer" : "Not answered")
+                            .font(.footnote)
+                            .foregroundStyle(waiting ? Theme.attention : .secondary)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.35), in: .rect(cornerRadius: 16))
+        .accessibilityElement(children: .combine)
     }
 }

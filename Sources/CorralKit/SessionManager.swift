@@ -1110,6 +1110,25 @@ final class SessionManager: TerminalActionHandler {
         emit(.structure)
     }
 
+    /// Opens the folders and device group holding open session `id`; false when all were open.
+    private func unfold(around id: UUID) -> Bool {
+        guard let r = workspace.sessions[id], r.closedAt == nil else { return false }
+        var changed = false
+        if workspace.devices != nil, workspace.settings.collapsedDevices.contains(Workspace.deviceKey(r.host)) {
+            setDeviceCollapsed(r.host, false)
+            changed = true
+        }
+        var folder = workspace.parent(of: id) ?? nil
+        while let f = folder {
+            if workspace.folders[f]?.expanded == false {
+                setExpanded(f, true)
+                changed = true
+            }
+            folder = workspace.parent(of: f) ?? nil
+        }
+        return changed
+    }
+
     /// A sidebar device group folded or opened (kept across launches).
     func setDeviceCollapsed(_ device: UUID?, _ collapsed: Bool) {
         let key = Workspace.deviceKey(device)
@@ -1189,6 +1208,8 @@ final class SessionManager: TerminalActionHandler {
         if let id, workspace.sessions[id] != nil {
             workspace.sessions[id]?.lastActiveAt = Date()
         }
+        // A session started or picked inside a folded server or folder: its row shows.
+        if changed, let id, unfold(around: id) { emit(.structure) }
         emit(.selection)
         markSelectedViewed()
         if changed { scheduleSave() }

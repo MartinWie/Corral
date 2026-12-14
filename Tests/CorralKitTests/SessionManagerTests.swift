@@ -229,6 +229,9 @@ struct SessionManagerTests {
         let outside = SearchHit(key: "claude:new", agent: .claude, sessionId: "new", cwd: f.dir.path, title: "Old work", updated: nil, snippets: [])
         let all = f.manager.phoneResults([openHit, outside], scope: "all")
         #expect(all.map { $0["place"] as? String } == ["open", "outside"] && all[0]["session"] as? String == open.uuidString)
+        // As the Mac's panel shows them: the index's order and titles.
+        #expect(all.map { $0["title"] as? String } == ["t", "Old work"])
+        #expect(f.manager.phoneResults([outside, openHit], scope: "all").map { $0["key"] as? String } == ["claude:new", "opencode:ses_1"])
         #expect(f.manager.phoneResults([openHit, outside], scope: "open").count == 1)
         #expect(f.manager.phoneResults([openHit, outside], scope: "closed").map { $0["key"] as? String } == ["claude:new"])
 

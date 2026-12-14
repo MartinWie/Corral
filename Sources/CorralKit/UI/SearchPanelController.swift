@@ -501,7 +501,7 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
         }
         searching = slow
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.searchingDelay, execute: slow)
-        manager.index.search(q, limit: 80, context: manager.searchContext()) { [weak self] hits in
+        manager.index.search(q, limit: SessionManager.searchLimit, context: manager.searchContext()) { [weak self] hits in
             guard let self, gen == self.generation else { return }
             self.searching?.cancel()
             self.hits = hits

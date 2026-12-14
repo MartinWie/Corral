@@ -461,7 +461,9 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   indexes to tree indexes (`treeIndex`/`groupIndex`). A folder's device is its `host`: `move`, `addSession`
   and `reopen` never put an item in another device's folder, and `keepDevicesApart` moves strays to the top
   level. Folded
-  devices: `AppSettings.collapsedDevices` (Cmd+1…9 skip them); folded ones inside Closed: UserDefaults.
+  devices: `AppSettings.collapsedDevices` (Cmd+1…9 skip them); folded ones inside Closed: UserDefaults. A new
+  selection inside a folded device or folder (a session started there) unfolds them in the model (`SessionManager.unfold`,
+  then a structure reload): a hidden row can't be selected, and the old one stayed highlighted.
 - Sidebar rows: AppKit slides row views on every incremental outline change (insert, remove,
   `moveItem`, expand/collapse), whatever the animation context says, and a slide needs a display to
   finish. One that stalls (displays asleep, window hidden) or gets cut short leaves row views between
@@ -602,12 +604,19 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   host connection (`hostControl`). The app answers in `SessionManager+PhoneRequests` (`phoneRequest`): approve-only phones may only
   search; what a saved server relays acts on that server only and searches only its hits (anything running there can send `app`,
   `seen` proves nothing); on this Mac `new`, `open` and reopening need what the phone can see (background sessions on, a
-  server-hosted session); nothing it opens takes the Mac's selection (`reopen(select: false)`). Search places hits as the Mac's panel does (`searchPlace`). `meta.order` is each session's place in the sidebar
+  server-hosted session); nothing it opens takes the Mac's selection (`reopen(select: false)`). Search places, orders and titles hits as the Mac's panel does (`searchPlace`, `searchLimit`, the index's title). `meta.order` is each session's place in the sidebar
   (`sidebarOrder`): the phone lists sessions in it under their `folder` paths, folds folders and machines, and renames machines for
   itself only (`Remote.nickname`). `conversation` (approve-only too: it's watching): the server reads the session's transcript tail
   (`Conversation`, Foundation only: Claude and Codex by the hooks' `transcript_path` or the id, PI by its file, only beneath each agent's
   folder, links not followed, the found file kept per session; its own queue; OpenCode through `opencode export`, one at a time per
-  session with later asks waiting for it, reused for 3 s); `since` = the size last read answers `unchanged`.
+  session with later asks waiting for it, reused for 3 s); `since` = the size last read answers `unchanged`. Messages carry
+  their line's offset (`at`) and a reply its first message's (`start`): `before` reads the page ending there, so the phone loads
+  earlier pages at the top (kept across refreshes unless a gap opened; `file` changing starts over; 1000 at most). Claude's
+  AskUserQuestion shows as a `question` message with each answer (`toolUseResult.answers`, matched by the call's id). The one up
+  now reaches observers as `question` (its tool input) and `questionId` (`StatusBoard.questions`, from the PermissionRequest
+  hook); the phone's `QuestionCard` sends `choose` (approve-only too) with the picks, which the server types one key at a
+  time `keyGap` apart (`ClaudeQuestion.keys`: Claude's menu reads a burst as text; a digit picks a single choice and moves on or
+  toggles a multiple one, → leaves a tab, ↓ stops on a lone question's Submit, "1" submits a review).
   The phone shows agent sessions as that conversation (Settings › Raw Terminal View: the terminal; shells always), reloaded on status
   changes and every 2 s while working and on screen, with the terminal still attached for input.
   Settings › Mobile notes when this Mac's sshd still takes passwords (`SSHLoginMethods`: ssh with `PreferredAuthentications=none` reads the offered methods, no login tried) and shows the keys-only command for the user to run. Add Device first asks the background server for `machines` and offers a restart when it's older. Without Remote Login: Scan Updated Code (`PairView(updating:)`, the last step only, same pairing id required). `ServerWire.json` already frames its message. `scripts/ios-e2e.sh` runs the app's tests in the
@@ -618,8 +627,8 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   (`CorralUITests`, light and dark, video) into `dist/ios-demo/`. Simulator builds only (`Demo.swift`,
   `#if targetEnvironment(simulator)`): `CORRAL_DEMO_KEY`/`CORRAL_DEMO_PAIRING` from the environment, no Face ID
   or passcode check. Shared sandbox setup: `scripts/ios-sandbox.sh`.
-- Menu bar (`StatusBar`, `AppSettings.menuBarIcon`): the coral (app icon traced, `>_` box) shows while Corral runs, blinks its cursor while
-  agents work (timer only then; Reduce Motion and sleeping displays stop it), carries an orange badge and
+- Menu bar (`StatusBar`, `AppSettings.menuBarIcon`): the coral (app icon traced, `>_` box) shows while Corral runs (no animation, no
+  timer), carries an orange badge and
   count for sessions needing the user. Its menu answers permission prompts (`answerPrompt`, only Claude's
   hook prompts carry a token) and offers both quits. Quitting with background sessions asks Keep Running
   / End Sessions (`askOnQuit`, "Don't ask again"); ⌥⌘Q ends them (`endBackgroundSessionsForQuit`: `quit` to the server, so the next start gets the installed version's).

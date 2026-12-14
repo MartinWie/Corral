@@ -134,7 +134,9 @@ public final class SessionServer {
     /// An OpenCode export this recent answers again (each runs OpenCode).
     static let exportReuse: TimeInterval = 3
     /// What a restricted client (`restrict`) may ask.
-    static let restrictedRequests: Set<String> = ["hello", "ping", "list", "observe", "attach", "detach", "text", "answer", "restrict", "machines", "app", "conversation"]
+    /// Between keys `choose` types: Claude's menu reads a burst as one input.
+    static let keyGap: TimeInterval = 0.12
+    static let restrictedRequests: Set<String> = ["hello", "ping", "list", "observe", "attach", "detach", "text", "answer", "choose", "restrict", "machines", "app", "conversation"]
     /// Backlog of a client that shows only the screen (`viewport` attaches): past it a fresh, small snapshot
     /// beats replaying stale output.
     public var viewportBacklog = 1 << 20
@@ -390,6 +392,22 @@ public final class SessionServer {
             board.apply(allow ? .userSubmitted : .userCancelled, to: session)
             flushBoardSoon()
             reply(["t": "answered"])
+        case "choose":
+            // Claude's question: the picks typed one key at a time, as a hand would (a burst reads as text).
+            guard let (session, s) = running() else { return }
+            guard let q = board.question(session), m["question"] as? String == q.id.uuidString,
+                  let questions = ClaudeQuestion.parse(q.json), let picks = m["picks"] as? [[Int]],
+                  let keys = ClaudeQuestion.keys(questions, picks: picks) else {
+                return fail("That question is no longer up.")
+            }
+            board.apply(.userSubmitted, to: session)
+            flushBoardSoon()
+            for (i, key) in keys.enumerated() {
+                queue.asyncAfter(deadline: .now() + Self.keyGap * Double(i)) { [weak self] in
+                    if self?.sessions[session] === s { s.input(key) }
+                }
+            }
+            reply(["t": "chosen"])
         case "hello":
             if m["client"] as? String == "app" { client.isApp = true }
             reply(["t": "hello", "version": ServerWire.version, "server": "corral-server", "pid": Int(getpid()),
@@ -633,7 +651,8 @@ public final class SessionServer {
             let status = board.statuses[session], meta = board.metas[session] ?? [:]
             let agent = status.flatMap { $0.agent == .shell ? nil : $0.agent.rawValue } ?? meta["agent"] ?? ""
             let conversationId = status?.agentSessionId ?? meta["conversation"], path = board.transcripts[session]
-            let since = (m["since"] as? NSNumber)?.int64Value
+            // `before`: an earlier page, ending where the phone's first message starts.
+            let since = (m["since"] as? NSNumber)?.int64Value, before = (m["before"] as? NSNumber)?.int64Value
             var env = environment
             env["PATH"] = searchPath
             let send: ([String: Any]) -> Void = { fields in
@@ -647,9 +666,13 @@ public final class SessionServer {
                 let known = board.places[session].flatMap { $0.key == key ? $0.place : nil }
                 return conversationQueue.async { [weak self] in
                     guard let place = known ?? Conversation.locate(agent: agent, path: path, id: conversationId, roots: .standard(env)),
-                          let (data, size) = Conversation.tail(place) else { return send(["messages": []]) }
+                          let (data, start, size) = Conversation.tail(place, before: before) else { return send(["messages": []]) }
                     if known == nil { self?.queue.async { if self?.sessions[session] === s { self?.board.places[session] = (key, place) } } }
-                    send(since == size ? ["unchanged": true, "size": size] : ["messages": Conversation.parse(agent: agent, data).map(\.wire), "size": size])
+                    // `file`: a new conversation (Claude's /clear) starts the phone's list over.
+                    let file = place.parts.last ?? ""
+                    if before == nil, since == size { return send(["unchanged": true, "size": size, "file": file]) }
+                    let page = Conversation.page(agent: agent, data, start: start)
+                    send(["messages": page.messages.map(\.wire), "size": size, "start": page.start, "file": file])
                 }
             }
             guard let conversationId else { return send(["messages": []]) }

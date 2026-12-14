@@ -98,6 +98,38 @@ struct ObserveTests {
         #expect(phone.waitReply(phone.request(["t": "answer", "session": id.uuidString, "prompt": prompt, "allow": false]))?["t"] as? String == "error")
     }
 
+    /// Claude's question reaches observers whole; `choose` types its picks one key at a time, once.
+    @Test func chooseAnswersTheQuestionUpNow() throws {
+        let s = try base.hookServer()
+        defer { s.stop() }
+        let hooks = try #require(s.hookPath)
+        let c = try TestClient(path: s.path)
+        let id = try base.spawnShell(c)
+        _ = c.waitReply(c.request(["t": "attach", "session": id.uuidString]))
+        let phone = try TestClient(path: s.path)
+        _ = phone.waitReply(phone.request(["t": "observe"]))
+        let input = #"{"questions":[{"question":"Color?","header":"Color","options":[{"label":"Red"},{"label":"Blue"}]},"#
+            + #"{"question":"Sizes?","header":"Sizes","multiSelect":true,"options":[{"label":"S"},{"label":"M"},{"label":"L"}]}]}"#
+        #expect(EventClient.send(SessionServerTests.hookLine(id, "PermissionRequest",
+                                                              payload: #"{"tool_name":"AskUserQuestion","tool_input":"# + input + "}"), to: hooks))
+        #expect(phone.until { _ in statuses(phone, id).last?["questionId"] is String })
+        let entry = try #require(statuses(phone, id).last)
+        let question = try #require(entry["questionId"] as? String)
+        #expect((entry["question"] as? String)?.contains("Sizes?") == true && entry["prompt"] == nil)
+
+        func choose(_ q: String, _ picks: [[Int]]) -> String? {
+            phone.waitReply(phone.request(["t": "choose", "session": id.uuidString, "question": q, "picks": picks]))?["t"] as? String
+        }
+        #expect(choose(UUID().uuidString, [[1], [0, 2]]) == "error")
+        #expect(choose(question, [[1]]) == "error", "every question needs its pick")
+        #expect(choose(question, [[1], [0, 2]]) == "chosen")
+        // Typed as keys: "2", then "1" and "3", → to the review, "1" to submit.
+        #expect(c.until { _ in c.output(id).contains("213") })
+        #expect(phone.until { _ in statuses(phone, id).last?["activity"] as? String == "working" })
+        #expect(statuses(phone, id).last?["questionId"] == nil)
+        #expect(choose(question, [[1], [0, 2]]) == "error", "answered once")
+    }
+
     /// A restricted connection watches and answers; it can't type, start, close, resize or lift it.
     /// A phone's `app` request reaches the subscribed app (marked restricted for approve-only ones) and its
     /// answer comes back as the reply; without an app, or when it leaves, the phone hears why.

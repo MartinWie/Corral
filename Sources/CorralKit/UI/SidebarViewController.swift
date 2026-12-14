@@ -416,7 +416,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         outline.reloadData()
         outline.resetHover()
         restoring = true
-        restoreExpansion(roots)
+        // Reloading again keeps the expansion and puts row views back on their rows.
+        if restoreExpansion(roots) { outline.reloadData() }
         restoring = false
         // Cells were made before the expansion came back: chevrons follow it now.
         reconfigureVisibleRows(animated: false)
@@ -525,7 +526,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         restoring = true
         // New folders arrive expanded; a visible parent the model has open (e.g. an empty folder that
         // just got its first child) is reopened after its reload.
-        restoreExpansion(arrived + deferred.filter { outline.row(forItem: $0) >= 0 })
+        _ = restoreExpansion(arrived + deferred.filter { outline.row(forItem: $0) >= 0 })
         restoring = false
 
         guard rowsMatchModel() else { return false }
@@ -574,8 +575,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         reload(forceFull: true)
     }
 
-    /// The outline lists exactly the model's nodes in order, folders open or closed as the model has
-    /// them (sections follow the outline's own state).
+    /// The outline lists exactly the model's nodes in order, folders and devices open or closed as the
+    /// model has them (sections follow the outline's own state).
     func rowsMatchModel() -> Bool {
         var row = 0
         func walk(_ list: [SidebarNode]) -> Bool {
@@ -586,6 +587,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
                 // Empty folders can't open.
                 if case .folder(let id) = n.kind, !n.children.isEmpty,
                    open != (manager.workspace.folders[id]?.expanded ?? true) { return false }
+                if case .device(let d) = n.kind, !n.children.isEmpty,
+                   open == manager.workspace.settings.collapsedDevices.contains(Workspace.deviceKey(d)) { return false }
                 if open, !walk(n.children) { return false }
             }
             return true
@@ -618,35 +621,35 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         }
     }
 
-    private func restoreExpansion(_ list: [SidebarNode]) {
-        withoutAnimation { expand(list) }
+    /// True when an item opened or closed: AppKit slid the rows for it, and without a display the slide stays.
+    private func restoreExpansion(_ list: [SidebarNode]) -> Bool {
+        var changed = false
+        withoutAnimation { expand(list, changed: &changed) }
+        return changed
     }
 
-    private func expand(_ list: [SidebarNode]) {
+    private func expand(_ list: [SidebarNode], changed: inout Bool) {
+        func set(_ n: SidebarNode, _ open: Bool) {
+            guard outline.isItemExpanded(n) != open else { return }
+            if open { outline.expandItem(n) } else { outline.collapseItem(n) }
+            changed = true
+        }
         for n in list {
             switch n.kind {
             case .folder(let id):
                 // A reload keeps an item's expansion: one the model has closed is closed here.
-                if manager.workspace.folders[id]?.expanded ?? true { outline.expandItem(n) } else if outline.isItemExpanded(n) { outline.collapseItem(n) }
-                expand(n.children)
+                set(n, manager.workspace.folders[id]?.expanded ?? true)
+                expand(n.children, changed: &changed)
             case .backgroundHeader:
-                if !UserDefaults.standard.bool(forKey: "sidebar.background.collapsed") { outline.expandItem(n) }
+                if !UserDefaults.standard.bool(forKey: "sidebar.background.collapsed") { set(n, true) }
             case .closedHeader:
-                if UserDefaults.standard.bool(forKey: "sidebar.closed.expanded") { outline.expandItem(n) }
-                expand(n.children)
+                if UserDefaults.standard.bool(forKey: "sidebar.closed.expanded") { set(n, true) }
+                expand(n.children, changed: &changed)
             case .device(let d):
-                if manager.workspace.settings.collapsedDevices.contains(Workspace.deviceKey(d)) {
-                    if outline.isItemExpanded(n) { outline.collapseItem(n) }
-                } else {
-                    outline.expandItem(n)
-                }
-                expand(n.children)
+                set(n, !manager.workspace.settings.collapsedDevices.contains(Workspace.deviceKey(d)))
+                expand(n.children, changed: &changed)
             case .closedDevice(let d):
-                if Self.closedCollapsed.contains(Workspace.deviceKey(d)) {
-                    if outline.isItemExpanded(n) { outline.collapseItem(n) }
-                } else {
-                    outline.expandItem(n)
-                }
+                set(n, !Self.closedCollapsed.contains(Workspace.deviceKey(d)))
             default: break
             }
         }

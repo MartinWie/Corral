@@ -13,20 +13,41 @@ public enum Conversation {
     public static let maxText = 8_000
 
     public struct Message: Equatable, Sendable {
-        /// user, assistant or tool.
+        /// user, assistant, tool or question.
         public var role: String
         public var text: String
         public var ts: Double?
+        /// A question's parts: what was asked and, once answered, the answer.
+        public var asked: [Asked]?
+        /// The tool call a question came in, to match its answer (not sent).
+        var callId: String?
+        /// Where its line starts in the transcript: the phone merges pages by it.
+        public var at: Int64?
 
-        public init(role: String, text: String, ts: Double? = nil) {
+        public init(role: String, text: String, ts: Double? = nil, asked: [Asked]? = nil) {
             self.role = role
             self.text = String(text.prefix(Conversation.maxText))
             self.ts = ts
+            self.asked = asked
         }
 
         public var wire: [String: Any] {
             var o: [String: Any] = ["role": role, "text": text]
             if let ts { o["ts"] = ts }
+            if let asked { o["asked"] = asked.map(\.wire) }
+            if let at { o["at"] = at }
+            return o
+        }
+    }
+
+    public struct Asked: Equatable, Sendable {
+        public var header: String
+        public var question: String
+        public var answer: String?
+
+        var wire: [String: Any] {
+            var o: [String: Any] = ["header": header, "question": question]
+            if let answer { o["answer"] = answer }
             return o
         }
     }
@@ -110,33 +131,64 @@ public enum Conversation {
         return nil
     }
 
-    /// The file's last `window` bytes and its size; nil unless a regular file with one link.
-    public static func tail(_ place: Place, window: Int = Conversation.window) -> (data: Data, size: Int64)? {
+    /// The `window` bytes before `end` (the file's end by default), where they start, and the file's
+    /// size; nil unless a regular file with one link.
+    public static func tail(_ place: Place, before end: Int64? = nil, window: Int = Conversation.window)
+        -> (data: Data, start: Int64, size: Int64)? {
         Beneath.open(root: place.root, parts: place.parts) { _, _, fd, st in
             guard (st.st_mode & S_IFMT) == S_IFREG, st.st_nlink == 1 else { return nil }
             let size = Int64(st.st_size)
-            let start = max(0, size - Int64(window))
-            guard var data = Beneath.read(fd, count: Int(size - start), at: start) else { return nil }
+            let end = min(max(0, end ?? size), size)
+            var start = max(0, end - Int64(window))
+            guard var data = Beneath.read(fd, count: Int(end - start), at: start) else { return nil }
             // A cut first line isn't JSON; drop it so it can't parse as something else.
-            if start > 0, let nl = data.firstIndex(of: 0x0A) { data = data.subdata(in: (nl + 1)..<data.endIndex) }
-            return (data, size)
+            if start > 0, let nl = data.firstIndex(of: 0x0A) {
+                start += Int64(nl + 1 - data.startIndex)
+                data = data.subdata(in: (nl + 1)..<data.endIndex)
+            }
+            return (data, start, size)
         }
+    }
+
+    /// The last `maxMessages` messages of `data` (read from `start`), and where the first one's line
+    /// starts: the page before ends there (0: none earlier).
+    public static func page(agent: String, _ data: Data, start: Int64) -> (messages: [Message], start: Int64) {
+        let all = parseLines(agent: agent, data, base: start)
+        guard all.count > maxMessages else { return (all, start) }
+        let kept = Array(all.suffix(maxMessages))
+        return (kept, kept.first?.at ?? start)
     }
 
     /// The messages in JSONL `data`, oldest first, the last `maxMessages`.
     public static func parse(agent: String, _ data: Data) -> [Message] {
+        Array(parseLines(agent: agent, data, base: 0).suffix(maxMessages))
+    }
+
+    /// Each message and where its line starts (`base`: the data's place in the file).
+    static func parseLines(agent: String, _ data: Data, base: Int64) -> [Message] {
         var out: [Message] = []
+        // Claude's questions by tool call, for the answer a later line brings.
+        var questions: [String: Int] = [:]
         for line in data.split(separator: 0x0A) {
             guard let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { continue }
             let ts = timestamp(o["timestamp"])
+            let found: [Message]
             switch agent {
-            case "claude": out += claude(o, ts)
-            case "codex": out += codex(o, ts)
-            case "pi": out += pi(o, ts)
-            default: break
+            case "claude":
+                if answer(o, into: &out, questions: questions) { continue }
+                found = claude(o, ts)
+            case "codex": found = codex(o, ts)
+            case "pi": found = pi(o, ts)
+            default: found = []
+            }
+            let at = base + Int64(line.startIndex - data.startIndex)
+            for var m in found {
+                if let id = m.callId { questions[id] = out.count }
+                m.at = at
+                out.append(m)
             }
         }
-        return Array(out.suffix(maxMessages))
+        return out
     }
 
     /// `opencode export` JSON.
@@ -190,12 +242,34 @@ public enum Conversation {
             case "text":
                 guard let t = block["text"] as? String, !t.isEmpty, !(type == "user" && isSystemText(t)) else { continue }
                 out.append(Message(role: type, text: t, ts: ts))
+            case "tool_use" where block["name"] as? String == "AskUserQuestion":
+                let input = block["input"] as? [String: Any]
+                let asked = (input?["questions"] as? [[String: Any]] ?? []).compactMap { q -> Asked? in
+                    (q["question"] as? String).map { Asked(header: q["header"] as? String ?? "", question: $0) }
+                }
+                guard !asked.isEmpty else { continue }
+                var m = Message(role: "question", text: asked.map(\.question).joined(separator: "\n"), ts: ts, asked: asked)
+                m.callId = block["id"] as? String
+                out.append(m)
             case "tool_use":
                 out.append(Message(role: "tool", text: tool(block["name"] as? String ?? "Tool", block["input"] as? [String: Any]), ts: ts))
             default: continue
             }
         }
         return out
+    }
+
+    /// A Claude line answering an asked question (`toolUseResult.answers`, by question text): the
+    /// answers go onto that question. True when the line was that.
+    private static func answer(_ o: [String: Any], into out: inout [Message], questions: [String: Int]) -> Bool {
+        guard let result = o["toolUseResult"] as? [String: Any], let answers = result["answers"] as? [String: Any],
+              let blocks = (o["message"] as? [String: Any])?["content"] as? [[String: Any]],
+              let id = blocks.lazy.compactMap({ $0["tool_use_id"] as? String }).first, let i = questions[id],
+              out.indices.contains(i) else { return false }
+        for (n, a) in (out[i].asked ?? []).enumerated() {
+            out[i].asked?[n].answer = answers[a.question].map { "\($0)" }
+        }
+        return true
     }
 
     private static func codex(_ o: [String: Any], _ ts: Double?) -> [Message] {

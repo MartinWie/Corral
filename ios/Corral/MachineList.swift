@@ -76,7 +76,7 @@ private struct SessionItem: View {
                 Button("Close Session", systemImage: "xmark.circle", role: .destructive) { close() }
             }
         }
-        if session.asksPermission {
+        if session.asksPermission || session.asksQuestion {
             AnswerRow(remote: remote, session: session, link: link)
                 .listRowSeparator(.hidden, edges: .top)
                 .listRowInsets(EdgeInsets(top: 0, leading: 62, bottom: 12, trailing: 16))
@@ -339,13 +339,25 @@ struct SessionRow: View {
 }
 
 /// The prompt's command and Allow / Deny, as its own row under the session (not inside its link). A
-/// long or multi-line request is answered on the session's screen, where it shows in full.
+/// long or multi-line request, and Claude's questions, are answered on the session's screen.
 private struct AnswerRow: View {
     let remote: Remote
     let session: SessionStatus
     let link: SessionLink
 
     var body: some View {
+        if session.asksQuestion {
+            // Claude's question: its choices are on the session's screen.
+            NavigationLink(value: link) {
+                Text("Answer").fontWeight(.semibold).frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.glass)
+        } else {
+            permission
+        }
+    }
+
+    private var permission: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let d = session.answerableInList ? session.request : session.detail, !d.isEmpty { CommandText(text: d) }
             if session.answerableInList {

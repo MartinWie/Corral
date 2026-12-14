@@ -187,7 +187,7 @@ struct SessionServerTests {
         let s = try server()
         defer { s.stop() }
         let c = try TestClient(path: s.path)
-        for t in ["attach", "resize", "interrupt", "text", "foreground", "answer", "media", "conversation"] {
+        for t in ["attach", "resize", "interrupt", "text", "foreground", "answer", "choose", "media", "conversation"] {
             for session in [nil, "not-a-uuid", UUID().uuidString] as [String?] {
                 var m: [String: Any] = ["t": t]
                 m["session"] = session

@@ -298,6 +298,37 @@ struct SidebarTests {
         #expect(header?.countLabel.stringValue == "\(SidebarViewController.closedLimit + 3)")
     }
 
+    /// A session started on a folded server (or in a folded folder) unfolds it and is the selected row.
+    @Test func startingInAFoldedServerShowsTheSession() {
+        let f = Fixture(start: true) { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
+        let s = SidebarViewController(manager: f.manager)
+        _ = s.view
+        defer { f.cleanup() }
+        let o = s.outline
+        let host = RemoteHost(name: "Box", target: "box")
+        f.manager.newSession(agent: .shell, cwd: f.dir.path, folder: .some(nil))
+        let mac = f.selected!
+        f.manager.setHosts([host])
+        f.manager.newSession(agent: .shell, cwd: "/srv", folder: .some(nil), host: host.id)
+        s.toggle(s.node(.device(host.id)), animated: false)
+        f.manager.select(mac)
+        #expect(f.manager.workspace.settings.collapsedDevices == [host.id.uuidString])
+
+        f.manager.newSession(agent: .shell, cwd: "/srv", folder: .some(nil), host: host.id)
+        let started = f.selected!
+        #expect(started != mac && f.manager.workspace.settings.collapsedDevices.isEmpty)
+        #expect(o.selectedRow >= 0 && o.selectedRow == o.row(forItem: s.node(.session(started))))
+
+        let folder = f.manager.newFolder(name: "Box work", host: host.id)
+        f.manager.setExpanded(folder, false)
+        s.reload()
+        f.manager.select(mac)
+        f.manager.newSession(agent: .shell, cwd: "/srv", folder: .some(folder), host: host.id)
+        let inFolder = f.selected!
+        #expect(f.manager.workspace.folders[folder]?.expanded == true)
+        #expect(o.selectedRow >= 0 && o.selectedRow == o.row(forItem: s.node(.session(inFolder))))
+    }
+
     @Test func devicesGroupTheList() {
         let f = Fixture(start: true) { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
         let s = SidebarViewController(manager: f.manager)
@@ -624,7 +655,7 @@ struct SidebarTests {
 
         // Changes inside a collapsed folder reload that folder only.
         s.outline.collapseItem(s.node(.folder(folder)))
-        f.manager.newSession(agent: .shell, cwd: f.dir.path, folder: .some(folder))
+        f.manager.newSession(agent: .shell, cwd: f.dir.path, folder: .some(folder), select: false)
         #expect(shownItems(s) == expectedItems(s))
         s.outline.expandItem(s.node(.folder(folder)))
         #expect(shownItems(s) == expectedItems(s))

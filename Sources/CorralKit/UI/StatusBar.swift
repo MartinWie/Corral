@@ -1,8 +1,7 @@
 import AppKit
 import CorralCore
 
-/// The coral in the menu bar: shows Corral runs (also with its window closed), blinks its prompt cursor while
-/// an agent works, and carries an orange mark and count when sessions need the user. Its menu lists those sessions
+/// The coral in the menu bar: shows Corral runs (also with its window closed) and carries an orange mark and count when sessions need the user. Its menu lists those sessions
 /// with Allow/Deny, the working and recently done ones, and both ways to quit.
 final class StatusBar: NSObject, NSMenuDelegate {
     enum Look: Equatable { case idle, working, needs(Int) }
@@ -10,11 +9,6 @@ final class StatusBar: NSObject, NSMenuDelegate {
     private let manager: SessionManager
     private var item: NSStatusItem?
     private var look: Look = .idle
-    private var timer: Timer?
-    private var phase = 0
-    /// Cursor blink while working: on, off, one frame each `frameStep`.
-    static let frames = 2
-    static let frameStep: TimeInterval = 0.6
     static let doneShown = 5
 
     /// False in tests: the look and menu are worked out, nothing goes into the real menu bar.
@@ -56,35 +50,18 @@ final class StatusBar: NSObject, NSMenuDelegate {
             look = next
             draw()
         }
-        animate(places && working && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 
     private func remove() {
-        animate(false)
         if let item { NSStatusBar.system.removeStatusItem(item) }
         item = nil
-    }
-
-    private func animate(_ on: Bool) {
-        if !on {
-            timer?.invalidate()
-            timer = nil
-            if phase != 0 { phase = 0; draw() }
-            return
-        }
-        guard timer == nil else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: Self.frameStep, repeats: true) { [weak self] _ in
-            guard let self, !Motion.displaysAsleep else { return }
-            self.phase = (self.phase + 1) % Self.frames
-            self.draw()
-        }
     }
 
     private func draw() {
         guard let button = item?.button else { return }
         let needs: Int
         if case .needs(let n) = look { needs = n } else { needs = 0 }
-        button.image = Self.coral(cursor: timer == nil || phase == 0, badge: needs > 0)
+        button.image = Self.coral(badge: needs > 0)
         if needs > 0 {
             button.attributedTitle = NSAttributedString(string: "\(needs)", attributes: [
                 .foregroundColor: NSColor.systemOrange, .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)])
@@ -105,7 +82,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
     }
 
     /// The coral (18 pt, drawn in the menu bar's text color): the app icon's branches around its `>_` box.
-    static func coral(cursor: Bool, badge: Bool) -> NSImage {
+    static func coral(badge: Bool) -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
             // labelColor is translucent: drawn opaque in one layer, overlapping strokes don't darken.
             let label = NSColor.labelColor.usingColorSpace(.deviceRGB) ?? .black
@@ -145,10 +122,8 @@ final class StatusBar: NSObject, NSMenuDelegate {
                 prompt.move(to: NSPoint(x: 7, y: 7.6))
                 prompt.line(to: NSPoint(x: 8.3, y: 8.9))
                 prompt.line(to: NSPoint(x: 7, y: 10.2))
-                if cursor {
-                    prompt.move(to: NSPoint(x: 9.4, y: 10.2))
-                    prompt.line(to: NSPoint(x: 11.1, y: 10.2))
-                }
+                prompt.move(to: NSPoint(x: 9.4, y: 10.2))
+                prompt.line(to: NSPoint(x: 11.1, y: 10.2))
                 prompt.stroke()
             }
             if badge { clear { NSBezierPath(ovalIn: NSRect(x: 15 - 4.1, y: 14.4 - 4.1, width: 8.2, height: 8.2)).fill() } }

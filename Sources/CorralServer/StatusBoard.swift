@@ -11,6 +11,8 @@ final class StatusBoard {
     /// The permission prompt's whole tool input (JSON, `HookWire.maxToolInput`): the detail is a one-line
     /// summary, and an answer shouldn't rest on that alone.
     private var inputs: [UUID: (prompt: UUID, json: String)] = [:]
+    /// Claude's AskUserQuestion up now (its tool input), which `choose` may answer by its id.
+    private var questions: [UUID: (id: UUID, json: String)] = [:]
     /// The transcript each session's agent last reported (Claude, Codex), for `conversation`.
     private(set) var transcripts: [UUID: String] = [:]
     /// Each session's transcript once found, and what it was looked up by (agent, path, id).
@@ -34,6 +36,7 @@ final class StatusBoard {
         statuses[id] = nil
         metas[id] = nil
         inputs[id] = nil
+        questions[id] = nil
         transcripts[id] = nil
         places[id] = nil
         exports[id] = nil
@@ -49,6 +52,14 @@ final class StatusBoard {
             inputs[id] = (prompt, json)
         } else if s.promptId != inputs[id]?.prompt {
             inputs[id] = nil
+        }
+        if case .hook(let e) = signal, e.event == "PermissionRequest", e.tool == "AskUserQuestion", let json = e.toolInput,
+           s.activity == .needsInput {
+            questions[id] = (UUID(), json)
+            changed.insert(id)
+        } else if questions[id] != nil, s.activity != .needsInput || s.need != .input {
+            questions[id] = nil
+            changed.insert(id)
         }
         // Kept whatever observers see: the reducer's bookkeeping (compaction, hooks seen) matters later.
         statuses[id] = s
@@ -102,6 +113,12 @@ final class StatusBoard {
         return s.promptId?.uuidString
     }
 
+    /// The question up now and its id.
+    func question(_ id: UUID) -> (id: UUID, json: String)? {
+        guard let s = statuses[id], s.activity == .needsInput, s.need == .input else { return nil }
+        return questions[id]
+    }
+
     func entry(_ id: UUID) -> [String: Any]? {
         guard let s = statuses[id] else { return nil }
         var e: [String: Any] = ["session": id.uuidString, "agent": s.agent.rawValue, "activity": s.activity.rawValue,
@@ -113,6 +130,10 @@ final class StatusBoard {
         if let p = prompt(id) {
             e["prompt"] = p
             if let i = inputs[id], i.prompt.uuidString == p { e["input"] = i.json }
+        }
+        if let q = question(id) {
+            e["question"] = q.json
+            e["questionId"] = q.id.uuidString
         }
         if let m = metas[id] { e["meta"] = m }
         return e
