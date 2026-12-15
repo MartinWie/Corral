@@ -39,7 +39,10 @@ Where status comes from:
    (they check `CORRAL_SURFACE_ID` / `CORRAL_HOOK`). They report over a Unix socket
    (`~/Library/Application Support/Corral/corral.sock`).
 
-   PI's `corral_spawn_watch` lets the parent continue other work or end its turn to wait.
+   Corral ships one PI extension (`corral.ts`) and the Corral skill. No separate watcher is required.
+   Move any standalone `corral-watch.ts` out of extension discovery before updating and reloading.
+   `corral_spawn_watch` follows a new child through prompts; `corral_watch` checks direct ownership
+   and reports the next status once for an existing child. Both share eight slots and a callback queue.
    Corral keeps it working while children are watched or context is compacting. A blocking
    prompt takes priority. Child notices are grouped after the foreground run settles; a
    completion replaces a queued input request for that child. No prompt is answered automatically.

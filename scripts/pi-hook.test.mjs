@@ -16,12 +16,14 @@ function fixture(VERSION = '1.10.0') {
   const net = { createConnection: () => ({ on() { return this }, setTimeout() {}, end(line) { calls.push(JSON.parse(line)) } }) }
   const Type = new Proxy({}, { get: () => () => ({}) })
   const on = (name, fn) => { events[name] = fn }
-  let tool
+  const tools = {}, commands = [], status = {id:child, parent, state:'working'}
   const pi = {
-    on, events: {on}, registerTool(t) { tool = t },
+    on, events: {on}, registerTool(t) { tools[t.name] = t },
     sendMessage(m, o) { messages.push([m.content, o]) },
     async exec(_, args, {signal}) {
-      if (args[0] === 'spawn') return {stdout: JSON.stringify({ok:true, session:{id:child, parent}})}
+      commands.push(args)
+      if (args[0] === 'status') return {code:0, stdout:JSON.stringify({ok:true, session:status})}
+      if (args[0] === 'spawn') return {code:0, stdout: JSON.stringify({ok:true, session:{id:child, parent}})}
       assert.equal(args[0], 'wait')
       return new Promise(resolve => {
         waits.push(state => resolve({stdout:JSON.stringify({ok:true, session:{id:child, state}})}))
@@ -33,7 +35,9 @@ function fixture(VERSION = '1.10.0') {
   const ctx = {isIdle: () => true}
   const emit = (name, e = {}) => events[name]?.(e, ctx)
   emit('session_start')
-  return {emit, calls, messages, last: () => calls.at(-1), spawn: () => tool.execute('', {prompt:'test'}, undefined, undefined, ctx),
+  return {emit, calls, messages, commands, status, last: () => calls.at(-1),
+    spawn: () => tools.corral_spawn_watch.execute('', {prompt:'test'}, undefined, undefined, ctx),
+    watch: (id = child) => tools.corral_watch.execute('', {id}, undefined, undefined, ctx),
     startCallback() {
       emit('agent_start')
       emit('message_start', {message:{role:'custom', customType:'corral-child', content:messages.at(-1)[0]}})
@@ -110,10 +114,10 @@ test('report only terminal errors, not retries or Escape, never provider text', 
 })
 
 test('existing-child events wait for compaction; shutdown drops queued callbacks', async () => {
-  const f = fixture(), job = {id:child, controller:new AbortController(), ctx:{}}
-  f.emit('agent_start'); f.emit('corral:watch',job); f.end(); f.emit('agent_settled'); await tick()
+  const f = fixture()
+  f.emit('agent_start'); await f.watch(); f.end(); f.emit('agent_settled'); await tick()
   assert.match(f.last().payload.message, /background/)
-  f.emit('session_before_compact'); job.notify('done'); await tick(); assert.equal(f.messages.length, 0)
+  f.emit('session_before_compact'); await f.childState('done'); assert.equal(f.messages.length, 0)
   f.emit('session_compact'); await tick(); assert.equal(f.messages.length, 1)
   f.startCallback(); await f.spawn(); await f.childState('done'); f.emit('agent_settled'); f.emit('session_shutdown'); await tick()
   assert.equal(f.messages.length, 1); assert.equal(f.last().event, 'session_shutdown')
@@ -148,12 +152,61 @@ test('a concurrent user turn cannot acknowledge a failed callback launch', async
   assert.deepEqual(f.messages[1], [`Corral child ${child}: done.`, {triggerTurn:false}])
 })
 
-test('full queue rejects handoff instead of silently bypassing scheduling', async () => {
+test('existing child requires direct ownership and matching ID, and returns ready state inline', async () => {
+  const f = fixture()
+  await assert.rejects(f.watch('--help'), /Invalid/)
+  assert.equal(f.commands.length, 0)
+  await assert.rejects(f.watch('22222222'), /verified/)
+  f.status.parent = child
+  await assert.rejects(f.watch(), /verified/)
+  Object.assign(f.status, {parent, state:'done'})
+  assert.deepEqual((await f.watch(child.slice(0,8))).details, {id:child, state:'done'})
+  assert.ok(f.commands.every(args => args[0] === 'status'))
+  assert.equal(f.messages.length, 0)
+})
+
+test('one-shot watch uses the full ID, stops on input, and never duplicates a live watch', async () => {
+  const f = fixture()
+  await f.watch(child.slice(0,8))
+  assert.deepEqual(f.commands[1].slice(0,2), ['wait',child])
+  await assert.rejects(f.watch(), /Already watching/)
+  await f.childState('needs_input')
+  assert.equal(f.commands.filter(args => args[0] === 'wait').length,1)
+  assert.equal(f.messages[0][0], `Corral child ${child}: needs_input.`)
+  f.startCallback(); await f.spawn()
+  await assert.rejects(f.watch(), /Already watching/)
+  f.emit('session_shutdown')
+})
+
+test('one-shot callbacks reserve their child until delivery, even after wait exits', async () => {
+  for (const state of ['needs_input', 'done']) {
+    const f = fixture()
+    f.emit('agent_start'); await f.watch(); await f.childState(state)
+    f.status.state = state === 'done' ? 'done' : 'working'
+    await assert.rejects(f.watch(child.slice(0,8)), /callback is pending/)
+    assert.equal(f.messages.length, 0)
+    f.end(); f.emit('agent_settled'); await tick()
+    await assert.rejects(f.watch(), /callback is pending/)
+    assert.equal(f.messages.length, 1)
+    f.startCallback(); await f.watch(); f.emit('session_shutdown')
+  }
+})
+
+test('navigation during status lookup cancels registration', async () => {
+  const f = fixture(), lookup = f.watch()
+  f.emit('session_tree')
+  await assert.rejects(lookup, /verified/)
+  assert.equal(f.commands.length,1)
+})
+
+test('both tools share the same bounded queue', async () => {
   const f = fixture()
   f.emit('agent_start')
-  for (let i=0; i<8; i++) f.emit('corral:watch', {id:child, controller:new AbortController(), ctx:{}})
-  const next = {id:child, controller:new AbortController(), ctx:{}}
-  f.emit('corral:watch', next); assert.equal(next.full,true)
+  for (let i=0; i<8; i++) {
+    f.status.id = child.slice(0,-1) + i
+    await f.watch(f.status.id)
+  }
+  await assert.rejects(f.watch(), /another watch/)
   await assert.rejects(f.spawn(), /another watch/)
   f.emit('session_tree'); await tick(); assert.equal(f.last().event, 'agent_end')
 })
