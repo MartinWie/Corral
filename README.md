@@ -44,7 +44,7 @@ Corral uses your Ghostty config (theme, font, keybinds) and your shell setup.
 
 ## Agents that start agents
 
-Turn on **Settings › Agents › Command line** and install the skill there. A session can then hand work
+In **Settings › Agents**, install the **Corral skill** under your agent. This turns on command-line control. A session can then hand work
 to others and watch them, and so can a script:
 
 ```sh

@@ -1,25 +1,26 @@
 import Foundation
 
-/// The SKILL.md that teaches agents the `corral` command, and where it goes. Claude Code and OpenCode
-/// read `<skills>/<name>/SKILL.md`.
+/// The SKILL.md that teaches agents the `corral` command, and where it goes.
 public enum AgentSkill {
     public static let name = "corral"
 
-    public enum Target: Equatable, CaseIterable, Sendable {
-        case claudeCode, openCode, codex
+    public enum Target: String, CaseIterable, Sendable {
+        case claudeCode = "claude", openCode = "opencode", pi, codex
 
         public var title: String {
             switch self {
             case .claudeCode: return "Claude Code"
             case .openCode: return "OpenCode"
+            case .pi: return "PI"
             case .codex: return "Codex"
             }
         }
 
         /// The agent's skills folder. `claudeDir`: Claude's config folder when it isn't `~/.claude`.
-        public func skillsFolder(home: URL, claudeDir: URL? = nil) -> URL {
+        public func skillsFolder(home: URL, claudeDir: URL? = nil, piDir: URL? = nil) -> URL {
             switch self {
             case .claudeCode: return (claudeDir ?? home.appendingPathComponent(".claude")).appendingPathComponent("skills", isDirectory: true)
+            case .pi: return (piDir ?? home.appendingPathComponent(".pi/agent")).appendingPathComponent("skills", isDirectory: true)
             case .codex: return home.appendingPathComponent(".agents/skills", isDirectory: true)
             case .openCode: return home.appendingPathComponent(".config/opencode/skills", isDirectory: true)
             }
@@ -40,8 +41,8 @@ public enum AgentSkill {
         (try? String(contentsOf: file, encoding: .utf8))?.contains(marker) == true
     }
 
-    public static func isInstalled(_ target: Target, home: URL, claudeDir: URL? = nil) -> Bool {
-        isOurs(file(in: target.skillsFolder(home: home, claudeDir: claudeDir)))
+    public static func isInstalled(_ target: Target, home: URL, claudeDir: URL? = nil, piDir: URL? = nil) -> Bool {
+        isOurs(file(in: target.skillsFolder(home: home, claudeDir: claudeDir, piDir: piDir)))
     }
 
     /// Writes the skill into `skills` and points `~/.local/bin/corral` at `executable`. Returns SKILL.md.
@@ -62,26 +63,27 @@ public enum AgentSkill {
         return file
     }
 
-    /// `corral skill install [claude|opencode|codex|FOLDER]`, from the command line (no login-shell lookup:
+    /// `corral skill install [claude|opencode|pi|codex|FOLDER]`, from the command line (no login-shell lookup:
     /// CLAUDE_CONFIG_DIR is in the caller's environment).
     static func install(named target: String?, env: [String: String] = ProcessInfo.processInfo.environment,
-                        home: URL = FileManager.default.homeDirectoryForCurrentUser) throws -> URL {
-        let claudeDir = ClaudePaths.config(home) { env[$0] }
-        let skills: URL
-        switch target {
-        case nil, "claude": skills = Target.claudeCode.skillsFolder(home: home, claudeDir: claudeDir)
-        case "codex": skills = Target.codex.skillsFolder(home: home)
-        case "opencode": skills = Target.openCode.skillsFolder(home: home)
-        case let folder?: skills = URL(fileURLWithPath: (folder as NSString).expandingTildeInPath, isDirectory: true)
+                        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                        support: URL = CorralPaths.support) throws -> URL {
+        let name = target ?? Target.claudeCode.rawValue
+        if let agent = Target(rawValue: name) {
+            var environment = env
+            environment["HOME"] = home.path
+            return try SkillFolders.standard(environment, support: support).installCorralSkill(for: agent)
         }
-        return try install(into: skills, home: home)
+        let folder = URL(fileURLWithPath: (name as NSString).expandingTildeInPath, isDirectory: true)
+        return try install(into: folder, home: home)
     }
 
     /// At launch: installed copies follow the app's version of the text, and the link its location.
-    public static func refreshInstalled(home: URL, claudeDir: URL? = nil, executable: URL? = CommandLineLink.executable) {
+    public static func refreshInstalled(home: URL, claudeDir: URL? = nil, piDir: URL? = nil,
+                                        executable: URL? = CommandLineLink.executable) {
         var installed = false
         for target in Target.allCases {
-            let file = file(in: target.skillsFolder(home: home, claudeDir: claudeDir))
+            let file = file(in: target.skillsFolder(home: home, claudeDir: claudeDir, piDir: piDir))
             guard isOurs(file) else { continue }
             installed = true
             if (try? Data(contentsOf: file)) != Data(markdown.utf8) { try? Data(markdown.utf8).write(to: file, options: .atomic) }

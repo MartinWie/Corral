@@ -149,6 +149,7 @@ public final class SessionServer {
     public var transcripts = TranscriptFiles.standard()
     /// The agents' skills here (`skills`, `skill-*`), and the binary `corral` links to.
     public var skills = SkillFolders.standard()
+    private let skillQueue = DispatchQueue(label: "corral.server.skills", qos: .utility)
     public var executable: URL?
     static let maxListing = 5000
     /// One listing at a time: a hung mount holds this queue, not a thread per request.
@@ -177,12 +178,16 @@ public final class SessionServer {
         self.controlPath = controlPath
     }
 
-    /// Reads the login shell's PATH in the background (cached in `cache`, refreshed each run) for hello's `agents`.
+    /// Queue the probe before accepting skill requests so even the first install uses PI's login profile.
     public func learnShellPath(cache: URL) {
         let shell = loginShell, env = environment
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let path = ShellEnvironment.resolve(shell: shell, cache: cache, wait: 10, environment: env)["PATH"]
-            self?.queue.async { self?.shellPath = path }
+        skillQueue.async { [weak self] in
+            let login = ShellEnvironment.resolve(shell: shell, cache: cache, wait: 10, environment: env)
+            guard let self else { return }
+            self.queue.async { [weak self] in self?.shellPath = login["PATH"] }
+            if let profile = ShellEnvironment.value("PI_CODING_AGENT_DIR", process: env, shell: login) {
+                self.skills.pi = TerminalEnvironment.resolve(profile, home: self.skills.home)
+            }
         }
     }
 
@@ -620,8 +625,11 @@ public final class SessionServer {
                        "truncated": dirs.count > Self.maxListing])
             }
         case "skills", "skill-put", "skill-set", "skill-remove":
-            let skills = self.skills, executable = self.executable
-            listing.async { later(Self.skillReply(m, skills, executable: executable)) }
+            let executable = self.executable
+            skillQueue.async { [weak self] in
+                guard let self else { return }
+                later(Self.skillReply(m, self.skills, executable: executable))
+            }
         case "media", "media-read", "media-thumb":
             // The agent's folder (its hooks report it), else where the session started.
             guard let (session, s) = running("This session has ended.") else { return }

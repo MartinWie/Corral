@@ -105,10 +105,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     /// Model per tier (`ModelTier.allCases` order) and the tier new sessions start on, per agent.
     private(set) var modelFields: [AgentKind: [NSTextField]] = [:]
     private(set) var standardModelPopups: [AgentKind: NSPopUpButton] = [:]
-    /// Command line: the `corral` command's switch and the skill's install buttons.
+    /// Command-line control is global; each agent has its own skill.
     let controlSwitch = NSSwitch()
     private(set) var skillButtons: [AgentSkill.Target: NSButton] = [:]
-    private(set) var skillRow: SettingsRow!
+    private(set) var skillLabels: [AgentSkill.Target: NSView] = [:]
+    private(set) var disableSkillButtons: [AgentSkill.Target: NSButton] = [:]
     /// Standing addition to the prompt of sessions `corral spawn` starts, and the measuring of sessions.
     let spawnNoteSwitch = NSSwitch()
     let spawnNoteField = NSTextField(wrappingLabelWithString: "")
@@ -186,8 +187,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     static let agentDefaultModel = "Agent's default"
     static let controlCaption = "The corral command starts sessions, reads them and answers their permission prompts, "
         + "for any program running as you."
-    static let skillCaption = "Teaches agents the corral command and links it at ~/.local/bin/corral. Installing turns "
-        + "the command on. Settings › Skills installs it for PI and on servers too."
     static let controlAllCaption = "Off: a session can approve, type into and close only the sessions it started. "
         + "Your own scripts can always. This keeps agents out of each other's way; it doesn't stop a program of yours."
     static let quietCaption = "Sessions started through corral notify you only when one fails, or has waited for an "
@@ -322,6 +321,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         phones = PhonesPane(manager: manager)
         pages[.iphone] = phones.page
         skills = SkillsPane(manager: manager)
+        skills.onRefresh = { [weak self] in
+            // A toggle may finish after the user has switched back to Agents.
+            if self?.pane == .agents { self?.refreshSkillButtons() }
+        }
         pages[.skills] = skills.page
         if let shortcuts { pages[.shortcuts] = buildShortcuts(shortcuts) }
         pages[.terminal] = buildTerminal()
@@ -448,6 +451,25 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         return page
     }
 
+    private func installedStatus(_ text: String, action: NSButton, accessibility: String) -> NSStackView {
+        let check = NSImageView(image: NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil) ?? NSImage())
+        check.symbolConfiguration = .init(pointSize: 12, weight: .semibold)
+        let label = NSTextField(labelWithString: text)
+        label.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        // Keep the checkmarks and action columns aligned even when the other status is hidden.
+        label.widthAnchor.constraint(greaterThanOrEqualToConstant: 94).isActive = true
+        action.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        action.widthAnchor.constraint(greaterThanOrEqualToConstant: 68).isActive = true
+        let status = NSStackView(views: [check, label, action])
+        // Short captions leave extra space. Keep it in the caption, not inside a status row.
+        status.setHuggingPriority(.required, for: .horizontal)
+        status.spacing = 5
+        status.setCustomSpacing(10, after: label)
+        status.setAccessibilityElement(true)
+        status.setAccessibilityLabel(accessibility)
+        return status
+    }
+
     private func buildAgents() -> SettingsPage {
         let page = SettingsPage(title: SettingsPane.agents.title, subtitle: SettingsPane.agents.subtitle)
         for (i, agent) in AgentKind.allCases.enumerated() {
@@ -461,24 +483,36 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 install.tag = i
                 install.setAccessibilityLabel("Install \(agent.displayName) status hooks")
                 installButtons[agent] = install
-                let check = NSImageView(image: NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil) ?? NSImage())
-                check.symbolConfiguration = .init(pointSize: 12, weight: .semibold)
-                let label = NSTextField(labelWithString: "Status hooks on")
-                label.font = NSFont.systemFont(ofSize: 12, weight: .medium)
                 let remove = QuietButton(title: "Remove", kind: .destructive)
                 button(remove, #selector(removeIntegration(_:)))
                 remove.tag = i
                 remove.setAccessibilityLabel("Remove \(agent.displayName) status hooks")
                 removeButtons[agent] = remove
-                let installed = NSStackView(views: [check, label, remove])
-                installed.spacing = 5
-                installed.setCustomSpacing(10, after: label)
-                installed.setAccessibilityElement(true)
-                installed.setAccessibilityLabel("\(agent.displayName) status hooks installed")
+                let installed = installedStatus("Status hooks on", action: remove, accessibility: "\(agent.displayName) status hooks installed")
                 installedLabels[agent] = installed
-                let holder = NSStackView(views: [install, installed])
-                holder.orientation = .horizontal
-                accessory = holder
+                let controls = NSStackView(views: [install, installed])
+                controls.orientation = .vertical
+                controls.alignment = .trailing
+                controls.spacing = 5
+                if let target = AgentSkill.Target(rawValue: agent.rawValue) {
+                    let skill = QuietButton(title: "Install Skill")
+                    button(skill, #selector(installSkill(_:)))
+                    skill.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+                    skill.widthAnchor.constraint(greaterThanOrEqualToConstant: install.intrinsicContentSize.width).isActive = true
+                    skill.toolTip = "Teach \(target.title) to use corral and turn on command-line control."
+                    skill.setAccessibilityLabel("Install the Corral skill for \(target.title) and turn on command-line control")
+                    skillButtons[target] = skill
+                    let disable = QuietButton(title: "Disable", kind: .destructive)
+                    button(disable, #selector(disableSkill(_:)))
+                    disable.setAccessibilityLabel("Disable the Corral skill for \(target.title)")
+                    disableSkillButtons[target] = disable
+                    let on = installedStatus("Corral skill on", action: disable, accessibility: "\(target.title) Corral skill installed")
+                    on.toolTip = "The skill updates automatically when Corral launches."
+                    skillLabels[target] = on
+                    controls.addArrangedSubview(skill)
+                    controls.addArrangedSubview(on)
+                }
+                accessory = controls
             }
             let header = SettingsRow(title: agent.displayName, caption: integrationCaption(agent), leading: tile, accessory: accessory)
             header.titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
@@ -540,18 +574,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         controlSwitch.setAccessibilityLabel("Let agents and scripts control Corral")
         let control = SettingsRow(title: "Let agents and scripts control Corral", caption: Self.controlCaption,
                                   accessory: controlSwitch)
-        let buttons = AgentSkill.Target.allCases.enumerated().map { i, target -> NSButton in
-            let b = QuietButton(title: target.title, target: nil, action: nil)
-            button(b, #selector(installSkill(_:)))
-            b.tag = i
-            b.imagePosition = .imageLeading
-            skillButtons[target] = b
-            return b
-        }
-        let group = NSStackView(views: buttons)
-        group.orientation = .horizontal
-        group.spacing = 6
-        skillRow = SettingsRow(title: "Agent skill", caption: Self.skillCaption, accessory: group)
         for (toggle, action, label) in [(spawnNoteSwitch, #selector(spawnNoteChanged(_:)), "Add to the prompts of started sessions"),
                                         (measureSwitch, #selector(measureChanged(_:)), "Measure sessions"),
                                         (controlAllSwitch, #selector(controlAllChanged(_:)), "Let sessions steer any session"),
@@ -608,7 +630,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let remoteIO = SettingsRow(title: "Allow file copies and port forwarding",
                                    caption: "With command line control on, you and any agent or script running as your user on this Mac can use corral cp and forward with connected servers. Commands from servers cannot use either.",
                                    accessory: remoteIOSwitch)
-        page.addSection("Command line", SettingsList([control, remoteIO, all, gate, skillRow, note, noteText, tidy, quiet, measure]))
+        page.addSection("Command line", SettingsList([control, remoteIO, all, gate, note, noteText, tidy, quiet, measure]))
         return page
     }
 
@@ -760,6 +782,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         old?.isHidden = true
         next.isHidden = false
         window?.makeFirstResponder(nil)
+        if new == .agents { refreshIntegrations() } // The Skills pane can change installed copies.
         if new == .terminal { refreshTerminal() }
         if new == .notifications { notifications.refreshPermission() }
         if new == .servers { servers.refresh(); servers.loadSuggestions() }
@@ -941,15 +964,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if quietSwitch.state != quiet { quietSwitch.state = quiet }
         let measuring: NSControl.StateValue = settings.measure ? .on : .off
         if measureSwitch.state != measuring { measureSwitch.state = measuring }
-        let check = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Installed")
-        for (target, button) in skillButtons {
-            let on = manager.env.skillHome.map { AgentSkill.isInstalled(target, home: $0, claudeDir: claudeDir) } ?? false
-            button.image = on ? check : nil
-            button.isEnabled = manager.env.skillHome != nil
-            button.setAccessibilityLabel(on ? "Update the \(target.title) skill" : "Install the \(target.title) skill")
-        }
+        refreshSkillButtons()
         shortcutsView?.setUnavailable(Set(AgentKind.allCases.filter { !manager.offeredAgents.contains($0) }
             .map { NSStringFromSelector($0.newSessionAction) }))
+    }
+
+    private func refreshSkillButtons() {
+        for (target, button) in skillButtons {
+            let on = manager.env.skillHome.map { AgentSkill.isInstalled(target, home: $0, claudeDir: claudeDir, piDir: piDir) } ?? false
+            button.isHidden = on
+            skillLabels[target]?.isHidden = !on
+            let busy = manager.skills.isChanging(.init(device: .mac, agent: target.rawValue, name: AgentSkill.name))
+            button.isEnabled = manager.env.skillHome != nil && !busy
+            disableSkillButtons[target]?.isEnabled = !busy
+        }
     }
 
     static let keepAwakeCaption = "Only while a session or background job is working, never while it waits for you. "
@@ -1049,7 +1077,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         for (agent, path) in pathLabels {
             path.textColor = Self.pathColor(set: manager.workspace.defaults(for: agent).directory != nil, r)
         }
-        for v in installedLabels.values {
+        for v in Array(installedLabels.values) + Array(skillLabels.values) {
             for sub in (v as? NSStackView)?.arrangedSubviews ?? [] {
                 (sub as? NSTextField)?.textColor = t.status.done.fill
                 (sub as? NSImageView)?.contentTintColor = t.status.done.fill
@@ -1162,6 +1190,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    private var piDir: URL { manager.env.integrationPaths.piExtensionDir.deletingLastPathComponent() }
     private var claudeDir: URL { manager.env.integrationPaths.claudeSettings.deletingLastPathComponent() }
 
     @objc func controlChanged(_ sender: NSSwitch) {
@@ -1289,20 +1318,26 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc func installSkill(_ sender: NSButton) {
-        guard let home = manager.env.skillHome else { return }
-        let target = AgentSkill.Target.allCases[sender.tag]
-        do {
-            try AgentSkill.install(into: target.skillsFolder(home: home, claudeDir: claudeDir), home: home,
-                                   executable: skillExecutable())
-            manager.setControl(true)
-        } catch {
-            manager.env.alert("Couldn't install the \(target.title) skill", error.localizedDescription)
+        guard manager.env.skillHome != nil, let target = skillButtons.first(where: { $0.value === sender })?.key else { return }
+        sender.isEnabled = false
+        manager.skills.installCorralSkill(for: target) { [weak self, weak manager] error in
+            if let error {
+                manager?.env.alert("Couldn't install the \(target.title) skill", error)
+            } else {
+                manager?.setControl(true)
+            }
+            self?.refreshIntegrations()
         }
-        refreshIntegrations()
     }
 
-    /// The binary `~/.local/bin/corral` points at (tests pin it).
-    var skillExecutable: () -> URL? = { CommandLineLink.executable }
+    @objc func disableSkill(_ sender: NSButton) {
+        guard let target = disableSkillButtons.first(where: { $0.value === sender })?.key else { return }
+        sender.isEnabled = false
+        manager.skills.setEnabled(.mac, agent: target.rawValue, name: AgentSkill.name, false) { [weak self] error in
+            if let error { self?.manager.env.alert("Couldn't disable the \(target.title) skill", error) }
+            self?.refreshIntegrations()
+        }
+    }
 
     @objc func modelChanged(_ sender: NSTextField) {
         let tiers = ModelTier.allCases

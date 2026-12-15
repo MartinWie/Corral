@@ -135,7 +135,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         manager.start()
         // Installed skill copies follow this version's text, the command's link the app's location.
         if benchOutput == nil, let home = manager.env.skillHome {
-            AgentSkill.refreshInstalled(home: home, claudeDir: manager.env.integrationPaths.claudeSettings.deletingLastPathComponent())
+            let paths = manager.env.integrationPaths
+            AgentSkill.refreshInstalled(home: home, claudeDir: paths.claudeSettings.deletingLastPathComponent(),
+                                        piDir: paths.piExtensionDir.deletingLastPathComponent())
         }
         if let benchOutput {
             // A fixed size, whatever the displays and the real window's saved frame (shared defaults

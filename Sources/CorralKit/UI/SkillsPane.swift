@@ -119,6 +119,7 @@ final class SkillsPane: NSObject {
         refresh()
     }
 
+    var onRefresh: (() -> Void)?
     private var refreshQueued = false
 
     /// One refresh per run-loop pass, however many changes arrive in it.
@@ -133,6 +134,7 @@ final class SkillsPane: NSObject {
 
     func refresh() {
         refreshQueued = false
+        onRefresh?()
         rebuildDevices()
         entries = makeEntries()
         rebuildRows()

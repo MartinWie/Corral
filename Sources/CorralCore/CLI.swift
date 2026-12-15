@@ -45,7 +45,7 @@ public enum CorralCLI {
 
     public enum Parsed {
         case help
-        /// `skill install [claude|opencode|<folder>]`
+        /// `skill install [claude|opencode|pi|codex|<folder>]`
         case skill(String?)
         case request(Invocation)
     }
@@ -85,7 +85,7 @@ public enum CorralCLI {
                                            (move makes missing folders, / is the top level; delete keeps the sessions)
       corral cp SOURCE DESTINATION         copy one regular file to/from SERVER:PATH (Mac only; no overwrite)
       corral forward SERVER REMOTE_PORT[:LOCAL_PORT]   forward remote localhost to Mac localhost (Ctrl-C stops)
-      corral skill install [claude|opencode|codex|FOLDER]
+      corral skill install [claude|opencode|pi|codex|FOLDER]
       corral debug [ID]                    how a terminal is drawn right now (the shown session without ID)
 
     IDs may be shortened to a unique prefix. --json prints the app's answer as JSON.
@@ -284,7 +284,7 @@ public enum CorralCLI {
             }
         case "skill":
             guard positional.first == "install", positional.count <= 2 else {
-                throw UsageError("corral skill install [claude|opencode|codex|FOLDER]")
+                throw UsageError("corral skill install [claude|opencode|pi|codex|FOLDER]")
             }
             return .skill(positional.count == 2 ? positional[1] : nil)
         default:

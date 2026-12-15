@@ -15,6 +15,43 @@ struct SettingsTests {
         v.displayIfNeeded()
     }
 
+    @Test func installedAgentControlsAlign() throws {
+        let f = Fixture { $0.skillHome = $0.store.url.deletingLastPathComponent().appendingPathComponent("home") }
+        defer { f.cleanup() }
+        let paths = f.env.integrationPaths
+        _ = try Integrations.installClaude(settingsURL: paths.claudeSettings)
+        try Integrations.installOpenCode(pluginDir: paths.opencodePluginDir)
+        try Integrations.installPi(extensionDir: paths.piExtensionDir)
+        f.manager.refreshIntegrations()
+        let skills = f.manager.skills
+        let local = try #require(skills.local)
+        let agents: [AgentKind] = [.claude, .opencode, .pi]
+        for agent in agents {
+            try FileManager.default.createDirectory(atPath: try #require(local.config(agent.rawValue)), withIntermediateDirectories: true)
+            try local.put(agent: agent.rawValue, name: AgentSkill.name, files: skills.files(AgentSkill.name, from: .corral), enabled: true)
+        }
+        let w = SettingsWindowController(manager: f.manager)
+        w.show(.agents, animated: false)
+        w.agentHeaders[.opencode]?.caption = "A plugin in ~/.config/opencode/Plugins reports its status."
+        w.agentHeaders[.pi]?.caption = "An extension in ~/.pi/agent/extensions reports its status."
+        let content = try #require(w.window?.contentView)
+        content.layoutSubtreeIfNeeded()
+        for agent in agents {
+            let target = try #require(AgentSkill.Target(rawValue: agent.rawValue))
+            let header = try #require(w.agentHeaders[agent])
+            let remove = try #require(w.removeButtons[agent])
+            let disable = try #require(w.disableSkillButtons[target])
+            let hooks = try #require((w.installedLabels[agent] as? NSStackView)?.arrangedSubviews.first)
+            let skill = try #require((w.skillLabels[target] as? NSStackView)?.arrangedSubviews.first)
+            let right = header.bounds.maxX - SettingsRow.padding
+            for button in [remove, disable] {
+                #expect(abs(button.convert(button.bounds, to: header).maxX - right) < 0.5, "\(agent) \(button.title)")
+            }
+            let offset = hooks.convert(hooks.bounds, to: header).minX - skill.convert(skill.bounds, to: header).minX
+            #expect(abs(offset) < 0.5, "\(agent) checkmarks")
+        }
+    }
+
     @Test func perAgentDefaults() {
         let f = Fixture()
         defer { f.cleanup() }
@@ -273,7 +310,7 @@ struct SettingsTests {
         }
         _ = NSApplication.shared
         for (name, colors) in [("dark", Self.dark), ("light", Self.light)] {
-            let f = Fixture()
+            let f = Fixture { $0.skillHome = $0.store.url.deletingLastPathComponent().appendingPathComponent("home") }
             defer { f.cleanup() }
             Theme.update(background: colors.bg, foreground: colors.fg, windowTheme: nil)
             let m = f.manager!
@@ -286,6 +323,7 @@ struct SettingsTests {
                                              folder: cart), for: .opencode)
             m.setAgentDefaults(AgentDefaults(folder: cart), for: .pi)
             _ = try Integrations.installClaude(settingsURL: f.env.integrationPaths.claudeSettings)
+            try m.skills.local?.put(agent: "claude", name: AgentSkill.name, files: m.skills.files(AgentSkill.name, from: .corral), enabled: true)
             m.refreshIntegrations()
             m.setKeepAwake(true)
             m.setHosts([RemoteHost(name: "Build box", target: "dev@build.example.net"),
