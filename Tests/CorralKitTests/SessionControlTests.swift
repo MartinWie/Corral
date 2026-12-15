@@ -1382,30 +1382,34 @@ import Testing
         for target in AgentSkill.Target.allCases {
             let agent = try #require(AgentKind(rawValue: target.rawValue))
             let button = try #require(w.skillButtons[target])
-            #expect(button.isDescendant(of: try #require(w.agentLists[agent])))
-            #expect(button.image == nil && button.isEnabled && button.title == "Install")
+            let header = try #require(w.agentHeaders[agent])
+            let controls = try #require(header.accessory as? NSStackView)
+            #expect(controls.orientation == .vertical && button.isDescendant(of: header))
+            #expect(controls.arrangedSubviews.first === w.installButtons[agent])
+            #expect(button.isEnabled && button.title == "Install Skill" && !button.isHidden)
+            #expect(w.skillLabels[target]?.isHidden == true)
         }
         w.installSkill(claude)
-        await waitUntil { claude.title == "Update" }
+        await waitUntil { claude.isHidden }
         // Claude's skills sit next to its settings.json.
         let file = f.env.integrationPaths.claudeSettings.deletingLastPathComponent().appendingPathComponent("skills/corral/SKILL.md")
         #expect(try String(contentsOf: file, encoding: .utf8) == AgentSkill.markdown)
-        #expect(claude.image != nil && claude.title == "Update" && opencode.image == nil)
+        #expect(claude.isHidden && w.skillLabels[.claudeCode]?.isHidden == false && !opencode.isHidden)
         let pi = try #require(w.skillButtons[.pi])
         f.manager.setControl(false)
         w.installSkill(pi)
-        await waitUntil { pi.title == "Update" }
+        await waitUntil { pi.isHidden }
         #expect(f.manager.workspace.settings.control)
         let piDir = f.env.integrationPaths.piExtensionDir.deletingLastPathComponent()
-        #expect(pi.title == "Update" && AgentSkill.isInstalled(.pi, home: home, piDir: piDir))
+        #expect(w.skillLabels[.pi]?.isHidden == false && AgentSkill.isInstalled(.pi, home: home, piDir: piDir))
         w.show(.skills, animated: false)
         let folders = try #require(f.manager.skills.local)
         try folders.set(agent: "pi", name: AgentSkill.name, enabled: false)
         w.show(.agents, animated: false)
-        #expect(pi.title == "Install" && pi.image == nil)
+        #expect(!pi.isHidden && pi.title == "Install Skill")
         w.installSkill(pi)
-        await waitUntil { pi.title == "Update" }
-        #expect(pi.title == "Update")
+        await waitUntil { pi.isHidden }
+        #expect(w.skillLabels[.pi]?.isHidden == false)
         // No main-queue completion can run between these calls. The install must wait for Disable.
         let key = SkillManager.Key(device: .mac, agent: "pi", name: AgentSkill.name)
         f.manager.skills.setEnabled(.mac, agent: "pi", name: AgentSkill.name, false)
@@ -1413,7 +1417,9 @@ import Testing
         w.installSkill(pi)
         await waitUntil { !f.manager.skills.isChanging(key) }
         #expect(AgentSkill.isInstalled(.pi, home: home, piDir: piDir) && f.effects.alerts.isEmpty)
-        try folders.set(agent: "pi", name: AgentSkill.name, enabled: false)
+        w.disableSkill(try #require(w.disableSkillButtons[.pi]))
+        await waitUntil { !pi.isHidden }
+        #expect(pi.isEnabled && w.skillLabels[.pi]?.isHidden == true)
         #expect(!AgentSkill.isInstalled(.pi, home: home, piDir: piDir))
         #expect(f.manager.workspace.settings.control && w.controlSwitch.state == .on)
         #expect(FileManager.default.fileExists(atPath: CommandLineLink.url(home: home).path))
@@ -1421,7 +1427,7 @@ import Testing
         try Data("x".utf8).write(to: home.appendingPathComponent(".config"))
         w.installSkill(opencode)
         await waitUntil { !f.effects.alerts.isEmpty }
-        #expect(f.effects.alerts.last == "Couldn't install the OpenCode skill" && opencode.image == nil)
+        #expect(f.effects.alerts.last == "Couldn't install the OpenCode skill" && !opencode.isHidden && opencode.isEnabled)
         // Without a home (tests, benches) nothing is offered.
         let g = Fixture()
         defer { g.cleanup() }
