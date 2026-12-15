@@ -83,6 +83,20 @@ struct StatusTests {
         #expect(s.activity == .idle)
     }
 
+    @Test func piBackgroundAndFailure() {
+        var s = LiveStatus()
+        for detail in ["Waiting for background work", "Compacting"] {
+            StatusReducer.reduce(&s, hook(.pi, "agent_start", message: detail), focused: false)
+            #expect(s.activity == .working && s.detail == detail && !s.unread)
+        }
+        StatusReducer.reduce(&s, hook(.pi, "agent_end", status: "error", message: "API did not respond"), focused: false)
+        #expect(s.activity == .error && s.detail == "API did not respond" && s.unread)
+        StatusReducer.reduce(&s, hook(.pi, "agent_start"), focused: true)
+        #expect(s.activity == .working && s.detail == nil)
+        StatusReducer.reduce(&s, hook(.pi, "agent_end"), focused: true)
+        #expect(s.activity == .done && s.detail == nil)
+    }
+
     @Test func piEvents() {
         var s = LiveStatus()
         StatusReducer.reduce(&s, hook(.pi, "agent_start", sid: "/s.jsonl"), focused: false)

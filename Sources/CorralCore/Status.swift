@@ -387,7 +387,11 @@ public enum StatusReducer {
             if s.activity == .exited || s.activity == .error { s.activity = .idle }
         case (.pi, "agent_start"), (.pi, "turn_start"), (.pi, "tool_call"):
             s.activity = .working
-            s.detail = nil
+            s.detail = e.event == "agent_start" ? e.message : nil
+        case (.pi, "agent_end") where e.status == "error":
+            s.activity = .error
+            s.detail = e.message
+            if !focused { s.unread = true }
         case (.pi, "agent_end"):
             finish(&s, focused: focused)
         case (.pi, "needs_input"):
