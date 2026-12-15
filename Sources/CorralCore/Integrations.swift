@@ -351,11 +351,15 @@ public enum Integrations {
     private static func piHook(at url: URL) -> PiHook {
         var st = stat()
         guard lstat(url.path, &st) == 0 else { return errno == ENOENT ? .missing : .custom }
-        guard st.st_mode & S_IFMT == S_IFREG, st.st_size == 874 || st.st_size == piExtension.utf8.count,
+        guard st.st_mode & S_IFMT == S_IFREG, st.st_size == 874 || st.st_size == 5224 || st.st_size == piExtension.utf8.count,
               let bytes = try? Data(contentsOf: url) else { return .custom }
         if bytes.elementsEqual(piExtension.utf8) { return .current }
-        // SHA-256 of the shipped status-only extension (no trailing newline).
-        return SHA256Digest.hex(Array(bytes)) == "fac65a0fffd2744fe3efc35bbd9fced015f9ac7709cf48a11bbbcb24075cc5cf" ? .older : .custom
+        // Only byte-identical shipped hooks are eligible for replacement.
+        switch SHA256Digest.hex(Array(bytes)) {
+        case "fac65a0fffd2744fe3efc35bbd9fced015f9ac7709cf48a11bbbcb24075cc5cf",
+             "4745a95db31a89e032a93ab754514a9b26e8ae1631281578e1e7d17b879d1b98": return .older
+        default: return .custom
+        }
     }
 
     public static func installPi(extensionDir: URL, upgrade: Bool = false) throws {
@@ -502,37 +506,159 @@ public enum Integrations {
         } catch {}
       }
 
-      const [major, minor] = String(runtime.VERSION ?? "0.0").split(".").map(Number)
-      const settles = major > 1 || (major === 1 && minor >= 8)
-      let phase = "session_start", waiting = false
+      const [major, minor, patch] = String(runtime.VERSION ?? "0.0.0").split(".").map(Number)
+      const settles = major >= 1 || minor > 80 || (minor === 80 && patch >= 4)
+      const compactEvents = major >= 1 || minor > 84 || (minor === 84 && patch >= 3)
       const watches = new Set<AbortController>()
-      const cancelWatches = () => { for (const watch of watches) watch.abort(); watches.clear() }
-      pi.on("session_tree", cancelWatches)
-      for (const [ev, status] of [["session_start", "session_start"], ["agent_start", "agent_start"],
-          [settles ? "agent_settled" : "agent_end", "agent_end"], ["session_shutdown", "session_shutdown"]]) {
-        pi.on(ev, (_: any, ctx: any) => {
-          phase = status
-          if (status === "session_shutdown") { cancelWatches(); waiting = false }
-          if (!waiting) send(status, ctx)
+      // Hold only the most recent event per child while the parent is busy. A completion
+      // supersedes an earlier prompt; never pass child output or approve anything here.
+      const pending = new Map<AbortController, string>()
+      const full = () => new Set([...watches, ...pending.keys()]).size >= 8
+      const notices = new Set(["needs_input", "needs_permission", "done", "exited", "closed", "error"])
+      let running = false, compacting = false, waiting = false, stopped = false
+      let failure = "", attempt = "", last = ""
+      let scheduled: ReturnType<typeof setImmediate> | undefined
+      let launching: ReturnType<typeof setTimeout> | undefined
+      let batch: Map<AbortController, string> | undefined
+      const reason = (text: unknown) => {
+        // Never put raw provider errors (possibly request bodies) on the wire.
+        const s = String(text ?? "")
+        if (/quota|usage limit|rate.?limit|\b429\b/i.test(s)) return "Quota or rate limit reached"
+        if (/time[ -]?out|timed out|no response|did not respond|empty response/i.test(s)) return "API did not respond"
+        return "Provider request failed"
+      }
+      const report = (ctx: any) => {
+        if (stopped || waiting) return
+        const detail = compacting ? "Compacting" : running ? "" : failure || (watches.size ? "Waiting for background work" : "")
+        const busy = compacting || running || (!failure && watches.size > 0)
+        const key = `${busy}:${detail}`
+        if (last === key) return
+        last = key
+        send(busy ? "agent_start" : "agent_end", ctx, {message: detail || undefined, status: !busy && failure ? "error" : undefined})
+      }
+      const acknowledge = () => {
+        if (launching) clearTimeout(launching)
+        launching = undefined
+        // A newer notice can arrive while Pi prepares the callback turn.
+        for (const [watch, line] of batch ?? []) if (pending.get(watch) === line) pending.delete(watch)
+        batch = undefined
+      }
+      // Let all settled handlers run first: another extension may start compaction.
+      // Do not announce done between a watch finishing and its follow-up starting.
+      const schedule = (ctx: any) => {
+        if (stopped || scheduled) return
+        scheduled = setImmediate(() => {
+          scheduled = undefined
+          if (stopped || waiting || running || compacting || batch) return
+          if (pending.size) {
+            batch = new Map(pending)
+            const message = {customType: "corral-child", display: true, content: [...batch.values()].join("\n")}
+            // Pi returns void and logs startup rejections internally. A manual turn
+            // can race the launch, so only the matching message acknowledges it.
+            const check = () => {
+              if (!ctx.isIdle()) { launching = setTimeout(check, 1000); return }
+              failure = "Background callback failed"
+              batch = undefined; launching = undefined
+              schedule(ctx)
+            }
+            try {
+              if (!failure) {
+                launching = setTimeout(check, 1000)
+                pi.sendMessage(message, {triggerTurn: true, deliverAs: "followUp"})
+                return
+              }
+              // Show and persist the notices, without retrying a failed provider.
+              pi.sendMessage(message, {triggerTurn: false})
+            } catch {
+              failure = "Background callback failed"
+              ctx.ui?.notify(message.content, "warning")
+            }
+            acknowledge()
+          }
+          report(ctx)
         })
       }
+      const reset = () => {
+        if (scheduled) clearImmediate(scheduled)
+        scheduled = undefined
+        acknowledge()
+        for (const watch of watches) watch.abort()
+        watches.clear(); pending.clear()
+        running = compacting = waiting = false
+        last = failure = attempt = ""
+      }
+      pi.on("session_start", (_: any, ctx: any) => { reset(); stopped = false; send("session_start", ctx) })
+      pi.on("session_shutdown", (_: any, ctx: any) => { stopped = true; reset(); send("session_shutdown", ctx) })
+      pi.on("session_tree", (_: any, ctx: any) => {
+        const busy = watches.size || pending.size
+        reset()
+        if (busy) report(ctx)
+      })
+      pi.on("message_start", ({message}: any) => {
+        if (batch && message.role === "custom" && message.customType === "corral-child" &&
+            message.content === [...batch.values()].join("\n")) acknowledge()
+      })
+      pi.on("agent_start", (_: any, ctx: any) => {
+        running = true; failure = attempt = ""; report(ctx)
+      })
+      const settle = (e: any, ctx: any) => {
+        running = false
+        if (!e.aborted && attempt) failure = attempt
+        attempt = ""
+        schedule(ctx)
+      }
+      pi.on("agent_end", (e: any, ctx: any) => {
+        const reply = e.messages?.findLast((m: any) => m.role === "assistant")
+        attempt = reply?.stopReason === "error" ? reason(reply.errorMessage) : ""
+        if (!settles) settle(e, ctx)
+      })
+      if (settles) pi.on("agent_settled", settle)
+      if (compactEvents) pi.on("session_before_compact", (_: any, ctx: any) => { compacting = true; report(ctx) })
+      pi.on("session_compact", (_: any, ctx: any) => {
+        if (!compacting) return
+        compacting = false
+        if (running) report(ctx); else schedule(ctx)
+      })
+      pi.on("session_compact_failed", (e: any, ctx: any) => {
+        if (!compacting) return
+        compacting = false
+        if (!e.aborted) failure = `Compaction failed: ${reason(e.errorMessage)}`
+        if (running) report(ctx); else schedule(ctx)
+      })
       pi.on("ui_prompt_start", (e: any, ctx: any) => {
-        waiting = true
+        waiting = true; last = ""
         send("needs_input", ctx, { message: String(e.title || "Pi needs input").split("\n")[0].slice(0, 160) })
       })
-      pi.on("ui_prompt_end", (_: any, ctx: any) => { if (waiting) { waiting = false; send(phase, ctx) } })
+      pi.on("ui_prompt_end", (_: any, ctx: any) => {
+        if (!waiting) return
+        waiting = false
+        if (running || compacting) report(ctx); else schedule(ctx)
+      })
 
       const parent = process.env.CORRAL_SESSION?.toLowerCase()
       if (!parent) return
       const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
+      // An existing-child watcher can opt into the same queue. Its owner still
+      // verifies the child and cancels its own wait on session changes.
+      pi.events.on("corral:watch", (job: any) => {
+        if (stopped || !uuid.test(job?.id) || !(job.controller instanceof AbortController)) return
+        if (full()) { job.full = true; return }
+        const {id, controller, ctx} = job
+        watches.add(controller)
+        job.notify = (state: string) => {
+          if (!watches.delete(controller) || controller.signal.aborted) return
+          pending.set(controller, `Corral child ${id}: ${notices.has(state) ? state : "watch ended; check status"}.`)
+          schedule(ctx)
+        }
+      })
       pi.registerTool({
         name: "corral_spawn_watch", label: "Delegate in Corral",
         description: "Spawn a child and wake this session on input requests and completion. Watches for up to one hour. Never answers a prompt.",
-        promptGuidelines: ["Use corral_spawn_watch to delegate in Corral when you need a callback; do not also run corral wait on that child."],
+        promptGuidelines: ["Use corral_spawn_watch for delegation. Continue independent work, then end the turn to wait. A follow-up wakes you; do not poll or also run corral wait. Check current status before acting on a prompt."],
         parameters: Type.Object({prompt: Type.String(), name: Type.Optional(Type.String()), model: Type.Optional(Type.String()),
           cwd: Type.Optional(Type.String()), agent: Type.Optional(Type.String())}),
         async execute(_: string, p: any, signal: AbortSignal, _update: any, ctx: any) {
-          if (watches.size >= 8 || signal?.aborted) throw Error("Cannot start another watch")
+          if (full() || signal?.aborted) throw Error("Cannot start another watch")
           if (!p.prompt.trim() || p.prompt.startsWith("--")) throw Error("Give a prompt, not a CLI option")
           const args = ["spawn", "--json"]
           for (const k of ["name", "model", "agent", "cwd"]) if (p[k]) {
@@ -554,8 +680,9 @@ public enum Integrations {
           } catch (e) { watches.delete(controller); throw e }
           finally { signal?.removeEventListener("abort", abort) }
           const notify = (state: string) => {
-            if (!controller.signal.aborted) pi.sendMessage({customType: "corral-child", display: true,
-              content: `Corral child ${child.id}: ${state}.`}, {triggerTurn: true, deliverAs: "followUp"})
+            if (controller.signal.aborted) return
+            pending.set(controller, `Corral child ${child.id}: ${state}.`)
+            schedule(ctx)
           }
           void (async () => {
             const end = Date.now() + 3600000
@@ -566,14 +693,14 @@ public enum Integrations {
                 const r = await run(["wait", child.id, "--json", "--timeout", String(seconds)], seconds * 1000 + 10000)
                 const a = JSON.parse(r.stdout), state = a.session?.state
                 if (a.timeout) { notify("watch expired"); break }
-                if (!a.ok || a.session?.id !== child.id || !["needs_input", "needs_permission", "done", "exited", "closed", "error"].includes(state)) throw Error()
+                if (!a.ok || a.session?.id !== child.id || !notices.has(state)) throw Error()
                 notify(state)
                 if (state !== "needs_input" && state !== "needs_permission") break
               }
             } catch { notify("watch stopped; check status") }
             finally { watches.delete(controller) }
           })().catch(() => {})
-          return {content: [{type: "text", text: `Started and watching ${child.id}.` }], details: {id: child.id}}
+          return {content: [{type: "text", text: `Watching ${child.id}. Continue other work or end this turn to wait for the callback.` }], details: {id: child.id}}
         },
       })
     }
