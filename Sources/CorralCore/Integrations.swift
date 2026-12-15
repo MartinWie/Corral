@@ -517,6 +517,7 @@ public enum Integrations {
       const notices = new Set(["needs_input", "needs_permission", "done", "exited", "closed", "error"])
       let running = false, compacting = false, waiting = false, stopped = false
       let failure = "", attempt = "", last = ""
+      let scripts = 0, session: any
       let scheduled: ReturnType<typeof setImmediate> | undefined
       let launching: ReturnType<typeof setTimeout> | undefined
       let batch: Map<AbortController, string> | undefined
@@ -529,8 +530,9 @@ public enum Integrations {
       }
       const report = (ctx: any) => {
         if (stopped || waiting) return
-        const detail = compacting ? "Compacting" : running ? "" : failure || (watches.size ? "Waiting for background work" : "")
-        const busy = compacting || running || (!failure && watches.size > 0)
+        const background = watches.size + scripts > 0
+        const detail = compacting ? "Compacting" : running ? "" : failure || (background ? "Waiting for background work" : "")
+        const busy = compacting || running || (!failure && background)
         const key = `${busy}:${detail}`
         if (last === key) return
         last = key
@@ -583,14 +585,21 @@ public enum Integrations {
         scheduled = undefined
         acknowledge()
         for (const watch of watches) watch.abort()
-        watches.clear(); pending.clear()
+        watches.clear(); pending.clear(); scripts = 0
         running = compacting = waiting = false
         last = failure = attempt = ""
       }
-      pi.on("session_start", (_: any, ctx: any) => { reset(); stopped = false; send("session_start", ctx) })
+      pi.on("session_start", (_: any, ctx: any) => { reset(); session = ctx; stopped = false; send("session_start", ctx) })
+      // Pi owns script execution and follow-ups. Only observe the outstanding count.
+      pi.events.on("pi:background", ({count}: any) => {
+        if (stopped || !session || !Number.isSafeInteger(count) || count < 0 || count === scripts) return
+        scripts = count
+        if (!running && !compacting) schedule(session)
+      })
       pi.on("session_shutdown", (_: any, ctx: any) => { stopped = true; reset(); send("session_shutdown", ctx) })
       pi.on("session_tree", (_: any, ctx: any) => {
-        const busy = watches.size || pending.size
+        // A runner loaded first may already have queued a zero-count update.
+        const busy = watches.size || pending.size || scripts || scheduled
         reset()
         if (busy) report(ctx)
       })

@@ -45,7 +45,10 @@ Where status comes from:
    completion replaces a queued input request for that child. No prompt is answered automatically.
    Final provider failures show an error, not a successful finish. Later callbacks are added to
    the conversation without another provider request. Reloading or switching sessions cancels
-   watches, not the children. Update the PI hook in Settings › Agents, then reload PI.
+   watches, not the children. Independent PI script runners may publish their outstanding
+   job count with `pi.events.emit("pi:background", {count})` (one aggregate per session,
+   including undelivered results). Corral observes the count only; the runner owns its
+   callbacks and cleanup. Update the PI hook in Settings › Agents, then reload PI.
    Test the generated hook offline with `node --test scripts/pi-hook.test.mjs` (Node 22.13+).
 2. **Terminal signals** (fallback without hooks): OSC 9/777 notifications, bell, OSC 9;4 progress,
    shell-integration command-finished, the terminal's foreground process (detects `claude`,

@@ -59,6 +59,29 @@ test('parent remains working across a wait, a prompt and the callback turn', asy
   assert.equal(f.last().event, 'agent_end')
 })
 
+test('observe independent Pi jobs without starting a second callback', async () => {
+  const f = fixture()
+  f.emit('agent_start'); f.emit('pi:background', {count:2}); f.end(); f.emit('agent_settled'); await tick()
+  assert.match(f.last().payload.message, /background/)
+  f.emit('pi:background', {count:1}); await tick(); assert.equal(f.last().event, 'agent_start')
+  f.emit('agent_start'); f.emit('pi:background', {count:0}); await tick()
+  assert.ok(!f.calls.some(c => c.event === 'agent_end'))
+  f.end(); f.emit('agent_settled'); await tick()
+  assert.equal(f.last().event, 'agent_end'); assert.deepEqual(f.messages, [])
+})
+
+test('tree navigation clears busy in either script handler order', async () => {
+  for (const runnerFirst of [true,false]) {
+    const f = fixture()
+    f.emit('pi:background', {count:1}); await tick()
+    assert.equal(f.last().event, 'agent_start')
+    if (runnerFirst) f.emit('pi:background', {count:0})
+    f.emit('session_tree')
+    if (!runnerFirst) f.emit('pi:background', {count:0})
+    await tick(); assert.equal(f.last().event, 'agent_end')
+  }
+})
+
 test('manual compaction, cancellation, failure, and compaction inside a run', async () => {
   const f = fixture()
   for (const aborted of [true, false]) {
