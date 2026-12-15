@@ -671,7 +671,7 @@ extension SessionManager {
                     input: String? = nil, agentSessionId: String? = nil, bgJobId: String? = nil,
                     model: String? = nil, prompt: String? = nil, extra: [String] = [], parent: UUID? = nil,
                     name: String? = nil, spawned: Bool = false, select: Bool = true, host: UUID?? = nil,
-                    application: String? = nil, vars: [String: String] = [:]) -> UUID {
+                    application: String? = nil, vars: [String: String] = [:], piMode: String? = nil) -> UUID {
         let place = startPlace(agent, folder: folder, cwd: cwd, host: host, anywhere: application != nil)
         let dir = place.directory, host = place.host
         let resuming = agentSessionId != nil
@@ -695,6 +695,12 @@ extension SessionManager {
         if let name, !name.isEmpty { record.customName = name }
         if agentSessionId != nil { record.agentCwd = dir }
         workspace.addSession(record, in: place.folder, at: place.index)
+        // Launch-only: never store a parent's permission mode in the child's workspace record.
+        if spawned, !resuming, agent == .pi, let parent, workspace.sessions[parent]?.agent == .pi,
+           let mode = piMode, ["Auto", "Plan", "Ask", "YOLO"].contains(mode),
+           mode != "YOLO" || live[parent]?.piPermissionMode == mode {
+            record.env = (record.env ?? [:]).merging(["CORRAL_PI_MODE": mode]) { _, new in new }
+        }
         spawn(record, input: input ?? agent.launchCommand, resuming: resuming)
         emit(.structure)
         if select { self.select(record.id) } else { scheduleSave() }

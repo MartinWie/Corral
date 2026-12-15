@@ -145,6 +145,8 @@ public enum CorralCLI {
 
         switch command {
         case "spawn":
+            // Snapshot at invocation: a separate hook update may still be in flight.
+            if request["caller"] != nil, let mode = env["CORRAL_PI_DELEGATE_MODE"] { request["piMode"] = mode }
             // None given: the app uses the caller's agent (a server may only have that one).
             if let agent = values["agent"] { request["agent"] = agent }
             if let model = values["model"] { request["model"] = model }
@@ -586,7 +588,8 @@ public enum CorralCLI {
     /// a background job's `CLAUDE_CODE_SESSION_NAME` / `CLAUDE_JOB_DIR` named every Claude it resumed after it.
     public static func agentSessionVariables(in env: [String: String]) -> [String] {
         let exact: Set<String> = ["CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "CLAUDE_JOB_DIR", "OPENCODE", "CODEX_THREAD_ID",
-                                  sessionVariable, "CORRAL_SURFACE_ID", "CORRAL_HOOK", "CORRAL_SOCKET", "CORRAL_CONTROL"]
+                                  sessionVariable, "CORRAL_SURFACE_ID", "CORRAL_HOOK", "CORRAL_SOCKET", "CORRAL_CONTROL",
+                                  "CORRAL_PI_MODE", "CORRAL_PI_DELEGATE_MODE"]
         let prefixes = ["CLAUDE_CODE_SESSION", "CLAUDE_CODE_CHILD", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH",
                         "CLAUDE_CODE_MESSAGING", "CLAUDE_CODE_SSE", "CLAUDE_CODE_LAUNCHED_BY", "CLAUDE_BG_"]
         return env.keys.filter { key in exact.contains(key) || prefixes.contains { key.hasPrefix($0) } }.sorted()

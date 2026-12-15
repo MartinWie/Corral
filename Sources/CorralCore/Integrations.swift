@@ -352,14 +352,15 @@ public enum Integrations {
         var st = stat()
         guard lstat(url.path, &st) == 0 else { return errno == ENOENT ? .missing : .custom }
         guard st.st_mode & S_IFMT == S_IFREG, st.st_size == 874 || st.st_size == 5224 ||
-              st.st_size == 11202 || st.st_size == piExtension.utf8.count,
+              st.st_size == 11202 || st.st_size == 12228 || st.st_size == piExtension.utf8.count,
               let bytes = try? Data(contentsOf: url) else { return .custom }
         if bytes.elementsEqual(piExtension.utf8) { return .current }
         // Only byte-identical shipped hooks are eligible for replacement.
         switch SHA256Digest.hex(Array(bytes)) {
         case "fac65a0fffd2744fe3efc35bbd9fced015f9ac7709cf48a11bbbcb24075cc5cf",
              "4745a95db31a89e032a93ab754514a9b26e8ae1631281578e1e7d17b879d1b98",
-             "5b75b4c01dca7b50425eef10434f765e6f31ca0afd57426f7a7d05117cf83dc0": return .older
+             "5b75b4c01dca7b50425eef10434f765e6f31ca0afd57426f7a7d05117cf83dc0",
+             "469172e33286f6979c7a5936a8c4e522a3432d1ad278ab5c76b0855ee844353f": return .older
         default: return .custom
         }
     }
@@ -511,6 +512,23 @@ public enum Integrations {
         } catch {}
       }
 
+      // Optional permission guards publish the selected mode and request a launch default.
+      let initial = process.env.CORRAL_PI_MODE
+      delete process.env.CORRAL_PI_MODE
+      delete process.env.CORRAL_PI_DELEGATE_MODE
+      let permissionMode: string | undefined
+      pi.events.on("pi:delegation-default", (request: any) => {
+        if (initial) request.mode = initial
+        initial = undefined
+      })
+      const reportMode = () => send("pi_permission_mode", undefined, {message: permissionMode})
+      pi.events.on("pi:permission-mode", (event: any) => {
+        permissionMode = event?.mode
+        if (permissionMode) process.env.CORRAL_PI_DELEGATE_MODE = permissionMode
+        else delete process.env.CORRAL_PI_DELEGATE_MODE
+        reportMode()
+      })
+
       const [major, minor, patch] = String(runtime.VERSION ?? "0.0.0").split(".").map(Number)
       const settles = major >= 1 || minor > 80 || (minor === 80 && patch >= 4)
       const compactEvents = major >= 1 || minor > 84 || (minor === 84 && patch >= 3)
@@ -606,7 +624,10 @@ public enum Integrations {
         scripts = count
         if (!running && !compacting) schedule(session)
       })
-      pi.on("session_shutdown", (_: any, ctx: any) => { stopped = true; reset(); send("session_shutdown", ctx) })
+      pi.on("session_shutdown", (_: any, ctx: any) => {
+        delete process.env.CORRAL_PI_DELEGATE_MODE
+        stopped = true; reset(); send("session_shutdown", ctx)
+      })
       pi.on("session_tree", (_: any, ctx: any) => {
         // A runner loaded first may already have queued a zero-count update.
         const busy = watches.size || pending.size || scripts || scheduled
@@ -618,6 +639,7 @@ public enum Integrations {
             message.content === [...batch.values()].join("\n")) acknowledge()
       })
       pi.on("agent_start", (_: any, ctx: any) => {
+        if (permissionMode) reportMode()
         running = true; failure = attempt = ""; report(ctx)
       })
       const settle = (e: any, ctx: any) => {
@@ -670,7 +692,7 @@ public enum Integrations {
       pi.registerTool({
         name: "corral_spawn_watch", label: "Delegate in Corral",
         description: "Spawn a child and wake this session on input requests and completion. Watches for up to one hour. Never answers a prompt.",
-        promptGuidelines: ["Use corral_spawn_watch for delegation. Continue independent work, then end the turn to wait. A follow-up wakes you; do not poll or also run corral wait. Check current status before acting on a prompt."],
+        promptGuidelines: ["Use corral_spawn_watch for delegation. Continue independent work, then end the turn to wait. A follow-up wakes you; do not poll or also run corral wait. Inspect a child's current prompt and command. Handle permitted requests yourself; leave uncertain or denied actions to the user. Never blindly approve."],
         parameters: Type.Object({prompt: Type.String(), name: Type.Optional(Type.String()), model: Type.Optional(Type.String()),
           cwd: Type.Optional(Type.String()), agent: Type.Optional(Type.String())}),
         async execute(_: string, p: any, signal: AbortSignal, _update: any, ctx: any) {
@@ -696,6 +718,9 @@ public enum Integrations {
             const reply = await run(args, existing ? 10000 : 30000)
             let body
             try { body = JSON.parse(reply.stdout) } catch { throw Error("Invalid Corral response") }
+            if (!existing && body?.error?.startsWith?.("Pi permission mode not confirmed.")) {
+              throw Error("Pi permission mode not confirmed. Check the parent mode and reload its Corral hook before delegating.")
+            }
             child = body?.session
             if (controller.signal.aborted || reply.code !== 0 || !body?.ok || child?.parent !== parent ||
                 !uuid.test(child.id) || typeof child.id !== "string" || (existing && !child.id.startsWith(existing))) {

@@ -12,6 +12,14 @@ import Testing
         return call
     }
 
+    @Test func onlySpawnFromASessionCarriesItsPiMode() throws {
+        var env = ["CORRAL_PI_DELEGATE_MODE": "Ask"]
+        #expect(try request(["spawn"], env: env).request["piMode"] == nil)
+        env[CorralCLI.sessionVariable] = "caller"
+        #expect(try request(["spawn"], env: env).request["piMode"] as? String == "Ask")
+        #expect(try request(["list"], env: env).request["piMode"] == nil)
+    }
+
     @Test func spawnCarriesEverythingTheSessionNeeds() throws {
         let call = try request(["spawn", "--model", "easy", "--cwd", "sub", "--name", "Look", "--focus", "--wait",
                                 "check", "the", "logs", "--", "--permission-mode", "acceptEdits"],

@@ -73,6 +73,46 @@ import Testing
     }
 
     /// --beside / --below: on the caller's card, without taking the screen (unless --focus).
+    @Test func onlyNewPiDelegatesReceiveTheLiveParentMode() throws {
+        let (f, other) = try setup()
+        defer { f.cleanup() }
+        let m = try #require(f.manager)
+        let parent = m.newSession(agent: .pi, cwd: f.dir.path)
+        func mode(_ value: String, held: Bool = false) {
+            m.handleHook(.init(surface: parent, event: HookEvent(agent: .pi, event: "pi_permission_mode", message: value)), held: held)
+        }
+        func launch(_ caller: UUID?, _ agent: String = "pi", requested: String = "YOLO") throws -> String? {
+            let id = try spawn(f, from: caller, ["agent": agent, "piMode": requested])
+            #expect(m.workspace.sessions[id]?.env?["CORRAL_PI_MODE"] == nil)
+            return f.terminal(id)?.launch.env["CORRAL_PI_MODE"]
+        }
+        func expectUnconfirmed() {
+            let count = m.live.count
+            let reply = ask(f, ["cmd": "spawn", "agent": "pi", "caller": parent.uuidString, "piMode": "YOLO", "cwd": f.dir.path])
+            #expect((reply["error"] as? String)?.contains("mode not confirmed") == true)
+            #expect(m.live.count == count)
+        }
+        mode("YOLO", held: true)
+        expectUnconfirmed()
+        for value in ["Auto", "Plan", "Ask", "YOLO"] {
+            mode(value)
+            #expect(try launch(parent, requested: value) == value)
+        }
+        // Request sees the new selection before the mode hook reaches the manager.
+        #expect(try launch(parent, requested: "Ask") == "Ask")
+        #expect(try launch(parent, requested: "bad") == nil)
+        let legacy = try spawn(f, from: parent, ["agent":"pi"])
+        #expect(f.terminal(legacy)?.launch.env["CORRAL_PI_MODE"] == nil)
+        #expect(try launch(nil) == nil)
+        #expect(try launch(other) == nil)
+        #expect(try launch(parent, "claude") == nil)
+        mode("unknown")
+        expectUnconfirmed()
+        mode("YOLO")
+        m.handleHook(.init(surface: parent, event: HookEvent(agent: .pi, event: "session_shutdown")))
+        expectUnconfirmed()
+    }
+
     @Test func spawnBesideJoinsTheCallersCard() throws {
         let (f, boss) = try setup()
         defer { f.cleanup() }

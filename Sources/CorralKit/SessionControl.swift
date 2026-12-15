@@ -544,6 +544,11 @@ extension SessionManager {
                     return refuse("\(host.name) was removed from Settings › Servers.")
                 }
                 if let caller, self.live[caller] == nil { return refuse("The session that asked has closed.") }
+                let piMode = request["piMode"] as? String
+                if agent == .pi, callerAgent == .pi, let caller, piMode == "YOLO",
+                   self.live[caller]?.piPermissionMode != piMode {
+                    return refuse("Pi permission mode not confirmed. Check the parent mode and reload its Corral hook before delegating.")
+                }
                 if let anchor, request["beside"] != nil, self.live[anchor] == nil { return refuse("That session isn't open anymore.") }
                 // Trust only where the user already works: a spawned session can't vouch for a folder it picked.
                 if request["trust"] as? Bool == true, agent != .shell {
@@ -574,7 +579,7 @@ extension SessionManager {
                                          model: self.workspace.settings.model(for: agent, named: named),
                                          prompt: prompt, extra: extra, parent: caller, name: (request["name"] as? String).map(Self.plainName),
                                          spawned: true, select: select, host: .some(host?.id), application: application?.id,
-                                         vars: vars)
+                                         vars: vars, piMode: piMode)
                 }
                 // On the caller's (or --target's) card; what the user looked at stays in front unless --focus.
                 if let anchor, let side = request["beside"] as? String {

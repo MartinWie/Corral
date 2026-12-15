@@ -11,7 +11,7 @@ const hook = stripTypeScriptTypes(source).replace(/^import .*$/gm, '').replace('
 const factory = new Function('net', 'runtime', 'process', 'Type', 'homedir', hook)
 const child = '11111111-2222-3333-4444-555555555555'
 const parent = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
-function fixture(VERSION = '1.10.0') {
+function fixture(VERSION = '1.10.0', extraEnv = {}) {
   const events = {}, calls = [], messages = [], waits = []
   const net = { createConnection: () => ({ on() { return this }, setTimeout() {}, end(line) { calls.push(JSON.parse(line)) } }) }
   const Type = new Proxy({}, { get: () => () => ({}) })
@@ -31,11 +31,12 @@ function fixture(VERSION = '1.10.0') {
       })
     },
   }
-  factory(net, {VERSION}, {cwd: () => '/', env:{CORRAL_SURFACE_ID:'test', CORRAL_SOCKET:'mock', CORRAL_SESSION:parent}}, Type, () => '')(pi)
+  const env = {CORRAL_SURFACE_ID:'test', CORRAL_SOCKET:'mock', CORRAL_SESSION:parent, ...extraEnv}
+  factory(net, {VERSION}, {cwd: () => '/', env}, Type, () => '')(pi)
   const ctx = {isIdle: () => true}
   const emit = (name, e = {}) => events[name]?.(e, ctx)
   emit('session_start')
-  return {emit, calls, messages, commands, status, last: () => calls.at(-1),
+  return {emit, env, calls, messages, commands, status, last: () => calls.at(-1),
     spawn: () => tools.corral_spawn_watch.execute('', {prompt:'test'}, undefined, undefined, ctx),
     watch: (id = child) => tools.corral_watch.execute('', {id}, undefined, undefined, ctx),
     startCallback() {
@@ -46,6 +47,18 @@ function fixture(VERSION = '1.10.0') {
     end(errorMessage) { emit('agent_end', {messages:[{role:'assistant', stopReason:errorMessage ? 'error' : 'stop', errorMessage}]}) },
   }
 }
+
+test('hand off the launch mode once, and publish subsequent mode changes', () => {
+  const f = fixture('1.10.0', {CORRAL_PI_MODE:'YOLO'})
+  assert.equal(f.env.CORRAL_PI_MODE, undefined)
+  const first = {}, second = {}
+  f.emit('pi:delegation-default', first); f.emit('pi:delegation-default', second)
+  assert.deepEqual(first, {mode:'YOLO'}); assert.deepEqual(second, {})
+  f.emit('pi:permission-mode', {mode:'Ask'})
+  assert.equal(f.last().event, 'pi_permission_mode'); assert.equal(f.last().payload.message, 'Ask')
+  assert.equal(f.env.CORRAL_PI_DELEGATE_MODE, 'Ask')
+  f.emit('session_shutdown'); assert.equal(f.env.CORRAL_PI_DELEGATE_MODE, undefined)
+})
 
 test('parent remains working across a wait, a prompt and the callback turn', async () => {
   const f = fixture()

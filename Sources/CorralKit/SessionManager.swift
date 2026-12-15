@@ -11,6 +11,7 @@ final class LiveSession {
     var launch: LaunchState?
     /// The PI session file its hooks reported and its canonical path (resolved once per file).
     var piFile: (reported: String, canonical: String)?
+    var piPermissionMode: String?
 
     init(id: UUID, terminal: TerminalSurface) {
         self.id = id
@@ -1396,6 +1397,12 @@ final class SessionManager: TerminalActionHandler {
     func handleHook(_ msg: HookWire.Message, held: Bool = false) {
         let id = msg.surface
         if msg.event.event == ProgramResume.event { return noteResume(msg.event.resume, session: id) }
+        if msg.event.event == "pi_permission_mode" {
+            guard !held, msg.event.agent == .pi, workspace.sessions[id]?.agent == .pi else { return }
+            live[id]?.piPermissionMode = msg.event.message.flatMap { ["Auto", "Plan", "Ask", "YOLO"].contains($0) ? $0 : nil }
+            return
+        }
+        if msg.event.event == "session_shutdown" || msg.event.event == AgentLaunch.exitEvent { live[id]?.piPermissionMode = nil }
         if hooksWaiting[id] != nil { return hooksWaiting[id]!.later.append((msg, held)) }
         onHook?(msg)
         controlNote(msg)
