@@ -39,8 +39,8 @@ Where status comes from:
    (they check `CORRAL_SURFACE_ID` / `CORRAL_HOOK`). They report over a Unix socket
    (`~/Library/Application Support/Corral/corral.sock`).
 
-   PI's `corral_spawn_watch` lets the parent continue other work or end its turn to wait.
-   Corral keeps it working while children are watched or context is compacting. A blocking
+   Corral ships one PI extension (`corral.ts`). It keeps the parent session working while
+   children are watched or context is compacting. A blocking
    prompt takes priority. Child notices are grouped after the foreground run settles; a
    completion replaces a queued input request for that child. No prompt is answered automatically.
    Final provider failures show an error, not a successful finish. Later callbacks are added to

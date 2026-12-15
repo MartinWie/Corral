@@ -87,6 +87,12 @@ struct IntegrationRemovalTests {
         #expect(throws: Integrations.InstallError.self) { try Integrations.installPi(extensionDir: dir) }
         try Integrations.updateHost(remove: false, environment: env)
         #expect(try Data(contentsOf: file) == Data(old.utf8))
+        let legacy = dir.appendingPathComponent("corral-watch.ts")
+        try Data("user watcher".utf8).write(to: legacy)
+        #expect(throws: Integrations.InstallError.self) { try Integrations.updateHost(remove: false, upgradePi: true, environment: env) }
+        #expect(try Data(contentsOf: file) == Data(old.utf8))
+        #expect(try Data(contentsOf: legacy) == Data("user watcher".utf8))
+        try FileManager.default.removeItem(at: legacy)
         try Integrations.updateHost(remove: false, upgradePi: true, environment: env)
         #expect(Integrations.piHook(extensionDir: dir) == .current)
         try Integrations.installPi(extensionDir: dir)

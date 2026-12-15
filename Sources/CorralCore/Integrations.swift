@@ -351,19 +351,24 @@ public enum Integrations {
     private static func piHook(at url: URL) -> PiHook {
         var st = stat()
         guard lstat(url.path, &st) == 0 else { return errno == ENOENT ? .missing : .custom }
-        guard st.st_mode & S_IFMT == S_IFREG, st.st_size == 874 || st.st_size == 5224 || st.st_size == piExtension.utf8.count,
+        guard st.st_mode & S_IFMT == S_IFREG, st.st_size == 874 || st.st_size == 5224 ||
+              st.st_size == 11202 || st.st_size == piExtension.utf8.count,
               let bytes = try? Data(contentsOf: url) else { return .custom }
         if bytes.elementsEqual(piExtension.utf8) { return .current }
         // Only byte-identical shipped hooks are eligible for replacement.
         switch SHA256Digest.hex(Array(bytes)) {
         case "fac65a0fffd2744fe3efc35bbd9fced015f9ac7709cf48a11bbbcb24075cc5cf",
-             "4745a95db31a89e032a93ab754514a9b26e8ae1631281578e1e7d17b879d1b98": return .older
+             "4745a95db31a89e032a93ab754514a9b26e8ae1631281578e1e7d17b879d1b98",
+             "5b75b4c01dca7b50425eef10434f765e6f31ca0afd57426f7a7d05117cf83dc0": return .older
         default: return .custom
         }
     }
 
     public static func installPi(extensionDir: URL, upgrade: Bool = false) throws {
         let url = extensionDir.appendingPathComponent("corral.ts")
+        if FileManager.default.fileExists(atPath: extensionDir.appendingPathComponent("corral-watch.ts").path) {
+            throw InstallError(message: "Move corral-watch.ts outside the PI extensions folder first. Corral now supplies both watch tools.")
+        }
         switch piHook(extensionDir: extensionDir) {
         case .current: return
         case .missing:
@@ -509,18 +514,23 @@ public enum Integrations {
       const [major, minor, patch] = String(runtime.VERSION ?? "0.0.0").split(".").map(Number)
       const settles = major >= 1 || minor > 80 || (minor === 80 && patch >= 4)
       const compactEvents = major >= 1 || minor > 84 || (minor === 84 && patch >= 3)
-      const watches = new Set<AbortController>()
+      const watches = new Map<AbortController, string>()
       // Hold only the most recent event per child while the parent is busy. A completion
       // supersedes an earlier prompt; never pass child output or approve anything here.
-      const pending = new Map<AbortController, string>()
-      const full = () => new Set([...watches, ...pending.keys()]).size >= 8
+      const pending = new Map<string, string>()
+      // Each unresolved lookup reserves a slot, even before it has a child ID.
+      const full = () => {
+        const slots = new Set<string | AbortController>(pending.keys())
+        for (const [controller, id] of watches) slots.add(id || controller)
+        return slots.size >= 8
+      }
       const notices = new Set(["needs_input", "needs_permission", "done", "exited", "closed", "error"])
       let running = false, compacting = false, waiting = false, stopped = false
       let failure = "", attempt = "", last = ""
       let scripts = 0, session: any
       let scheduled: ReturnType<typeof setImmediate> | undefined
       let launching: ReturnType<typeof setTimeout> | undefined
-      let batch: Map<AbortController, string> | undefined
+      let batch: Map<string, string> | undefined
       const reason = (text: unknown) => {
         // Never put raw provider errors (possibly request bodies) on the wire.
         const s = String(text ?? "")
@@ -542,7 +552,7 @@ public enum Integrations {
         if (launching) clearTimeout(launching)
         launching = undefined
         // A newer notice can arrive while Pi prepares the callback turn.
-        for (const [watch, line] of batch ?? []) if (pending.get(watch) === line) pending.delete(watch)
+        for (const [id, line] of batch ?? []) if (pending.get(id) === line) pending.delete(id)
         batch = undefined
       }
       // Let all settled handlers run first: another extension may start compaction.
@@ -584,7 +594,7 @@ public enum Integrations {
         if (scheduled) clearImmediate(scheduled)
         scheduled = undefined
         acknowledge()
-        for (const watch of watches) watch.abort()
+        for (const watch of watches.keys()) watch.abort()
         watches.clear(); pending.clear(); scripts = 0
         running = compacting = waiting = false
         last = failure = attempt = ""
@@ -645,20 +655,17 @@ public enum Integrations {
       })
 
       const parent = process.env.CORRAL_SESSION?.toLowerCase()
-      if (!parent) return
       const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
-      // An existing-child watcher can opt into the same queue. Its owner still
-      // verifies the child and cancels its own wait on session changes.
-      pi.events.on("corral:watch", (job: any) => {
-        if (stopped || !uuid.test(job?.id) || !(job.controller instanceof AbortController)) return
-        if (full()) { job.full = true; return }
-        const {id, controller, ctx} = job
-        watches.add(controller)
-        job.notify = (state: string) => {
-          if (!watches.delete(controller) || controller.signal.aborted) return
-          pending.set(controller, `Corral child ${id}: ${notices.has(state) ? state : "watch ended; check status"}.`)
-          schedule(ctx)
-        }
+      if (!parent || !uuid.test(parent)) return
+      pi.registerTool({
+        name: "corral_watch", label: "Watch Corral child",
+        description: "Watch an existing direct child once for input or completion. Never answers prompts. Use an eight-character ID or full UUID.",
+        parameters: Type.Object({id: Type.String()}),
+        async execute(_: string, {id}: {id: string}, signal: AbortSignal, _update: any, ctx: any) {
+          const key = id.toLowerCase()
+          if (!/^[a-f0-9]{8}$/.test(key) && !uuid.test(key)) throw Error("Invalid Corral child ID")
+          return watch(["status", key, "--json"], signal, ctx, key)
+        },
       })
       pi.registerTool({
         name: "corral_spawn_watch", label: "Delegate in Corral",
@@ -667,30 +674,45 @@ public enum Integrations {
         parameters: Type.Object({prompt: Type.String(), name: Type.Optional(Type.String()), model: Type.Optional(Type.String()),
           cwd: Type.Optional(Type.String()), agent: Type.Optional(Type.String())}),
         async execute(_: string, p: any, signal: AbortSignal, _update: any, ctx: any) {
-          if (full() || signal?.aborted) throw Error("Cannot start another watch")
           if (!p.prompt.trim() || p.prompt.startsWith("--")) throw Error("Give a prompt, not a CLI option")
           const args = ["spawn", "--json"]
           for (const k of ["name", "model", "agent", "cwd"]) if (p[k]) {
             if (p[k] === "--") throw Error("Invalid option value")
             args.push("--" + k, p[k])
           }
+          return watch([...args, p.prompt], signal, ctx)
+        },
+      })
+      async function watch(args: string[], signal: AbortSignal, ctx: any, existing?: string) {
+          if (stopped || full() || signal?.aborted) throw Error("Cannot start another watch")
           const controller = new AbortController()
-          watches.add(controller)
+          watches.set(controller, "")
           const abort = () => controller.abort()
           signal?.addEventListener("abort", abort, { once: true })
           const run = (argv: string[], timeout: number) => pi.exec(homedir() + "/.local/bin/corral", argv,
             {cwd: ctx.cwd, timeout, signal: controller.signal, maxBuffer: 128 * 1024})
           let child: any
           try {
-            const reply = await run([...args, p.prompt], 30000)
-            const body = JSON.parse(reply.stdout)
-            child = body.session
-            if (!body.ok || child?.parent !== parent || !uuid.test(child.id)) throw Error(body.error || "No verified child returned")
+            const reply = await run(args, existing ? 10000 : 30000)
+            let body
+            try { body = JSON.parse(reply.stdout) } catch { throw Error("Invalid Corral response") }
+            child = body?.session
+            if (controller.signal.aborted || reply.code !== 0 || !body?.ok || child?.parent !== parent ||
+                !uuid.test(child.id) || typeof child.id !== "string" || (existing && !child.id.startsWith(existing))) {
+              throw Error("No verified direct child returned")
+            }
+            if ([...watches.values()].includes(child.id)) throw Error("Already watching that child")
+            if (pending.has(child.id)) throw Error("A callback is pending for that child; wait for delivery before rearming")
+            if (existing && notices.has(child.state)) {
+              watches.delete(controller)
+              return {content: [{type: "text", text: `Already ${child.state}: ${child.id}.`}], details: {id: child.id, state: child.state}}
+            }
+            watches.set(controller, child.id)
           } catch (e) { watches.delete(controller); throw e }
           finally { signal?.removeEventListener("abort", abort) }
           const notify = (state: string) => {
             if (controller.signal.aborted) return
-            pending.set(controller, `Corral child ${child.id}: ${state}.`)
+            pending.set(child.id, `Corral child ${child.id}: ${state}.`)
             schedule(ctx)
           }
           void (async () => {
@@ -704,14 +726,13 @@ public enum Integrations {
                 if (a.timeout) { notify("watch expired"); break }
                 if (!a.ok || a.session?.id !== child.id || !notices.has(state)) throw Error()
                 notify(state)
-                if (state !== "needs_input" && state !== "needs_permission") break
+                if (existing || (state !== "needs_input" && state !== "needs_permission")) break
               }
             } catch { notify("watch stopped; check status") }
             finally { watches.delete(controller) }
           })().catch(() => {})
           return {content: [{type: "text", text: `Watching ${child.id}. Continue other work or end this turn to wait for the callback.` }], details: {id: child.id}}
-        },
-      })
+      }
     }
     """#
 }
