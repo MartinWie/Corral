@@ -614,9 +614,10 @@ public enum Integrations {
           ? Array.from(crypto.getRandomValues(new Uint32Array(3)), n => String(n).padStart(10, "0")).join("") : ""
         send("needs_input", ctx, { message: heading, notification_type: confirmation ? `confirm:${confirmation}:${digest}` : undefined })
       }
-      // Kitty key releases, focus and mouse reports choose nothing. Arrows may come as kitty repeats.
+      // Kitty key releases, focus and mouse reports and terminal replies choose nothing. Arrows may come as kitty repeats.
       const passive = (data: string) =>
-        /^\x1b\[[\d;:]*:3[A-Za-z~]$/.test(data) || data === "\x1b[I" || data === "\x1b[O" || /^\x1b\[<[\d;]+[Mm]$/.test(data)
+        /^\x1b\[[\d;:]*:3[A-Za-z~]$/.test(data) || data === "\x1b[I" || data === "\x1b[O" || /^\x1b\[<[\d;]+[Mm]$/.test(data) ||
+        /^\x1b\[[?>][\d;:$]*[A-Za-z]$/.test(data) || /^\x1b[\]P][\s\S]*(\x07|\x1b\\)$/.test(data)
       const navigation = (data: string) => /^\x1b(?:\[(?:1;1(?::[12])?)?|O)[AB]$/.test(data) || data === "j" || data === "k"
       const terminalInput = (data: string) => {
         if (data.startsWith("\x1b[?7501;")) {
@@ -718,7 +719,9 @@ public enum Integrations {
       pi.on("ui_prompt_start", (e: any, ctx: any) => {
         waiting = true; last = ""
         heading = String(e.title || "Pi needs input").split("\n")[0].slice(0, 160)
-        selector = e.kind === "confirm" ? tui?.getFocusedComponent?.() : undefined
+        // A timed confirm cancels itself while the phone reviews it, and its countdown changes the body.
+        const focused = e.kind === "confirm" ? tui?.getFocusedComponent?.() : undefined
+        selector = focused?.countdown ? undefined : focused
         announce(ctx, !!selector)
       })
       pi.on("ui_prompt_end", (_: any, ctx: any) => {

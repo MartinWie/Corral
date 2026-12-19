@@ -120,7 +120,8 @@ test('terminal reports keep a Pi confirmation, and a refused or resized one is a
   const tag = () => f.last().payload.notification_type
   f.emit('ui_prompt_start', {title:'Confirm', kind:'confirm'})
   const first = tag(), sent = f.calls.length
-  for (const report of ['\x1b[1;1:3B', '\x1b[13;1:3u', '\x1b[I', '\x1b[O', '\x1b[<35;10;5M']) assert.equal(f.input(report), undefined)
+  for (const report of ['\x1b[1;1:3B', '\x1b[13;1:3u', '\x1b[I', '\x1b[O', '\x1b[<35;10;5M', '\x1b[?1;2c', '\x1b[?2026;2$y',
+    '\x1b]11;rgb:0000/0000/0000\x1b\\', '\x1bP1+r544e\x1b\\']) assert.equal(f.input(report), undefined)
   assert.equal(f.calls.length, sent)
   // A held arrow repeats as navigation.
   f.input('\x1b[1;1:2B')
@@ -141,6 +142,10 @@ test('terminal reports keep a Pi confirmation, and a refused or resized one is a
   f.resize()
   await new Promise(r => setTimeout(r, 300))
   assert.ok(f.calls.slice(ended).every(c => c.event !== 'needs_input'))
+  // A timed confirm cancels itself and rewrites its title: terminal-only.
+  f.selector.countdown = {}
+  f.emit('ui_prompt_start', {title:'Confirm', kind:'confirm'})
+  assert.equal(tag(), undefined)
   f.emit('session_shutdown')
   assert.equal(f.resizes.size, 0)
 })

@@ -133,27 +133,42 @@ struct ObserveTests {
             phone.waitReply(phone.request(["t": "answer", "session": id.uuidString, "prompt": prompt,
                                            "reviewed": text, "allow": allow]))?["t"] as? String
         }
+        func last() -> [String: Any] { statuses(phone, id).last ?? [:] }
+        /// The hook, then the prompt as the server offers it once its own screen matches the token.
         func announce(_ token: String) {
+            let before = last()["promptGeneration"] as? String
             let line = Data((#"{"surface":"\#(id.uuidString)","agent":"pi","event":"needs_input","payload":{"message":"Publish","notification_type":"confirm:\#(token)"}}"# + "\n").utf8)
             #expect(EventClient.send(line, to: hooks))
-            #expect(phone.until { _ in statuses(phone, id).last?["piConfirmation"] as? String == token })
+            #expect(phone.until { _ in (last()["promptGeneration"] as? String).map { $0 != before } ?? false })
+            #expect(last()["terminalPrompt"] as? Bool == true)
         }
-        // The next prompt has the same heading but its PTY redraw hasn't arrived yet.
+        func offered(_ token: String) -> Bool {
+            phone.until { _ in
+                let e = last()
+                return e["prompt"] as? String == token && e["request"] as? String == review && e["need"] as? String == "permission"
+                    && e["choices"] as? [String] == ["Yes", "No"]
+            }
+        }
+        // The next prompt has the same heading but its PTY redraw hasn't arrived yet: nothing to answer.
         let next = String(repeating: "3", count: 30) + ":" + SHA256Digest.hex(Array("Publish\nbash: different".utf8))
         announce(next)
+        Thread.sleep(forTimeInterval: 0.2)
+        phone.until(timeout: 0.1) { _ in false }
+        #expect(last()["prompt"] == nil && last()["request"] == nil)
         #expect(answer(next, review, allow: true) == "error")
         for allow in [true, false] {
             let nonce = String(repeating: allow ? "1" : "2", count: 30)
-            announce(nonce + ":" + digest)
-            let token = try #require(statuses(phone, id).last?["piConfirmation"] as? String)
-            #expect(statuses(phone, id).last?["prompt"] == nil)
+            let token = nonce + ":" + digest
+            announce(token)
+            try #require(offered(token), "\(last())")
+            #expect(last()["canAllow"] == nil)
             #expect(answer(token, "Publish", allow: allow) == "error")
             #expect(answer(UUID().uuidString, review, allow: allow) == "error")
             try #require(answer(token, review, allow: allow) == "answered", "\(viewport().debugDescription)")
             #expect(answer(token, review, allow: allow) == "error")
-            #expect(phone.until { _ in statuses(phone, id).last?["piConfirmation"] == nil })
+            #expect(phone.until { _ in last()["prompt"] == nil })
             // Pi may still refuse the answer, so only its hooks end the prompt.
-            #expect(statuses(phone, id).last?["activity"] as? String == "needsInput")
+            #expect(last()["activity"] as? String == "needsInput")
             let sequence = "\u{1b}[?7501;\(nonce);\(allow ? 1 : 0)z"
             #expect(c.until { _ in c.output(id).contains(sequence) })
         }
@@ -162,6 +177,7 @@ struct ObserveTests {
         try #require(c.until { _ in viewport().contains("→ No") }, "\(viewport().debugDescription)")
         let declined = String(repeating: "4", count: 30) + ":" + digest
         announce(declined)
+        #expect(phone.until { _ in last()["prompt"] as? String == declined && last()["canAllow"] as? Bool == false })
         #expect(answer(declined, review, allow: true) == "error")
         #expect(answer(declined, review, allow: false) == "answered")
     }
@@ -413,9 +429,9 @@ struct ObserveTests {
         for tag in ["confirm", "confirm:" + String(repeating: ";", count: 30), "confirm:123", "input"] {
             board.apply(.hook(HookEvent(agent: .pi, event: "needs_input", notificationType: tag)), to: id)
             #expect(board.piConfirmation(id) == nil)
-            let previous = board.entry(id)?["piInput"] as? String
+            let previous = board.entry(id)?["promptGeneration"] as? String
             board.apply(.hook(HookEvent(agent: .pi, event: "needs_input", notificationType: tag)), to: id)
-            #expect(previous != nil && previous != board.entry(id)?["piInput"] as? String)
+            #expect(previous != nil && previous != board.entry(id)?["promptGeneration"] as? String)
             for key in ["1", "y", "n", "\r"] {
                 board.typed(Data(key.utf8), into: id)
                 #expect(board.statuses[id]?.activity == .needsInput)
@@ -432,11 +448,13 @@ struct ObserveTests {
         let token = String(repeating: "1", count: 30) + ":" + String(repeating: "a", count: 64)
         board.apply(.hook(HookEvent(agent: .pi, event: "needs_input", notificationType: "confirm:" + token)), to: id)
         #expect(board.piConfirmation(id) == token)
-        for report in ["\u{1b}[1;1:3B", "\u{1b}[13;1:3u", "\u{1b}[I", "\u{1b}[O", "\u{1b}[<35;10;5M", "\u{1b}[<0;1;1m"] {
+        for report in ["\u{1b}[1;1:3B", "\u{1b}[13;1:3u", "\u{1b}[I", "\u{1b}[O", "\u{1b}[<35;10;5M", "\u{1b}[<0;1;1m",
+                       "\u{1b}[?1;2c", "\u{1b}[>1;10;0c", "\u{1b}[?2026;2$y", "\u{1b}[?7u", "\u{1b}[?997;1n",
+                       "\u{1b}]11;rgb:0000/0000/0000\u{1b}\\", "\u{1b}]10;rgb:ffff/ffff/ffff\u{7}", "\u{1b}P1+r544e=787465726d\u{1b}\\"] {
             board.typed(Data(report.utf8), into: id)
             #expect(board.piConfirmation(id) == token, "\(report.debugDescription)")
         }
-        for key in ["\u{1b}[B", "\u{1b}[1;1:2B", "a", "\u{1b}[1;1:3Bx"] {
+        for key in ["\u{1b}[B", "\u{1b}[1;1:2B", "a", "\u{1b}[1;1:3Bx", "\u{1b}]", "\u{1b}P"] {
             board.apply(.hook(HookEvent(agent: .pi, event: "needs_input", notificationType: "confirm:" + token)), to: id)
             board.typed(Data(key.utf8), into: id)
             #expect(board.piConfirmation(id) == nil, "\(key.debugDescription)")
@@ -453,6 +471,43 @@ struct ObserveTests {
         let token = String(repeating: "1", count: 30) + ":" + SHA256Digest.hex(Array(body.utf8))
         #expect(PiConfirmation.request(lines: ["older output", border] + rows, token: token)?.text == body)
         #expect(PiConfirmation.request(lines: Array(rows.dropFirst()), token: token) == nil)
+    }
+
+    /// Every agent's prompts carry a generation: new per prompt, gone when nothing waits. Pi's confirmation
+    /// is offered only once reviewed, and its prompts always show in the terminal.
+    @Test func promptsCarryAGeneration() {
+        let board = StatusBoard(), id = UUID()
+        board.open(id)
+        func generation() -> String? { board.entry(id)?["promptGeneration"] as? String }
+        #expect(generation() == nil)
+        var e = HookEvent(agent: .claude, event: "PermissionRequest")
+        e.tool = "Bash"
+        board.apply(.hook(e), to: id)
+        let first = generation()
+        #expect(first != nil && board.entry(id)?["terminalPrompt"] == nil)
+        board.apply(.hook(e), to: id)
+        #expect(generation() != nil && generation() != first)
+        board.typed(Data("1".utf8), into: id)
+        #expect(generation() == nil)
+
+        let pi = UUID()
+        board.open(pi)
+        let token = String(repeating: "1", count: 30) + ":" + String(repeating: "a", count: 64)
+        board.apply(.hook(HookEvent(agent: .pi, event: "needs_input", notificationType: "confirm:" + token)), to: pi)
+        #expect(board.entry(pi)?["terminalPrompt"] as? Bool == true && board.entry(pi)?["prompt"] == nil)
+        // Read until found, at most `maxPiReviews` times for a body that never matches.
+        #expect(board.piReviewDue(pi) == token)
+        #expect(!board.review(pi, token: "stale", PiConfirmation(text: "Run it", yesSelected: true)))
+        #expect(!board.review(pi, token: token, nil))
+        #expect(board.review(pi, token: token, PiConfirmation(text: "Run it", yesSelected: false)))
+        #expect(board.piReviewDue(pi) == nil)
+        let offered = board.entry(pi) ?? [:]
+        #expect(offered["prompt"] as? String == token && offered["request"] as? String == "Run it")
+        #expect(offered["need"] as? String == "permission" && offered["canAllow"] as? Bool == false)
+        let unseen = String(repeating: "2", count: 30) + ":" + String(repeating: "b", count: 64)
+        board.apply(.hook(HookEvent(agent: .pi, event: "needs_input", notificationType: "confirm:" + unseen)), to: pi)
+        for _ in 0..<StatusBoard.maxPiReviews { board.review(pi, token: unseen, nil) }
+        #expect(board.piReviewDue(pi) == nil && board.piConfirmation(pi) == unseen && board.entry(pi)?["prompt"] == nil)
     }
 
     /// Keys that answer a prompt: Return, a menu digit, Esc also in the kitty protocol's form; a paste

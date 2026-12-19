@@ -11,9 +11,13 @@ final class StatusBoard {
     /// The permission prompt's whole tool input (JSON, `HookWire.maxToolInput`): the detail is a one-line
     /// summary, and an answer shouldn't rest on that alone.
     private var inputs: [UUID: (prompt: UUID, json: String)] = [:]
-    /// Separate from Claude's prompt: older phones must never answer from a Pi title alone.
-    private var piConfirmations: [UUID: String] = [:]
-    private var piInputs: [UUID: UUID] = [:]
+    /// Pi's confirmation up now: the hook's one-use token, and the request once this server's screen shows
+    /// the selector it hashes (`review`). Only then is it offered as a prompt. Navigation and resizes bring a
+    /// new token, so a found review stands; a body that never matches stops being read after `maxPiReviews`.
+    private var piConfirmations: [UUID: (token: String, review: PiConfirmation?, tries: Int)] = [:]
+    static let maxPiReviews = 20
+    /// New for each prompt shown, any agent's: a phone's delayed Return must not reach a newer one.
+    private var promptGenerations: [UUID: UUID] = [:]
     /// Claude's AskUserQuestion up now (its tool input), which `choose` may answer by its id.
     private var questions: [UUID: (id: UUID, json: String)] = [:]
     /// The transcript each session's agent last reported (Claude, Codex), for `conversation`.
@@ -38,7 +42,7 @@ final class StatusBoard {
     func remove(_ id: UUID) {
         statuses[id] = nil
         metas[id] = nil
-        piInputs[id] = nil
+        promptGenerations[id] = nil
         piConfirmations[id] = nil
         inputs[id] = nil
         questions[id] = nil
@@ -53,15 +57,20 @@ final class StatusBoard {
         let before = s
         if case .hook(let e) = signal, let path = e.transcriptPath, !path.isEmpty { transcripts[id] = path }
         StatusReducer.reduce(&s, signal, focused: false)
-        if s.agent != .pi || s.activity != .needsInput {
+        if s.activity != .needsInput {
             piConfirmations[id] = nil
-            piInputs[id] = nil
-        } else if case .hook(let e) = signal, e.agent == .pi, e.event == "needs_input" {
-            piInputs[id] = UUID()
-            let tag = e.notificationType ?? ""
-            let token = String(tag.dropFirst("confirm:".count))
-            piConfirmations[id] = tag.hasPrefix("confirm:") && PiConfirmation.nonce(token) != nil ? token : nil
-            changed.insert(id)
+            promptGenerations[id] = nil
+        } else if case .hook(let e) = signal {
+            let pi = e.agent == .pi && e.event == "needs_input"
+            if pi || before.activity != .needsInput || s.promptId != before.promptId || e.event == "PermissionRequest" {
+                promptGenerations[id] = UUID()
+                changed.insert(id)
+            }
+            if pi {
+                let tag = e.notificationType ?? ""
+                let token = String(tag.dropFirst("confirm:".count))
+                piConfirmations[id] = tag.hasPrefix("confirm:") && PiConfirmation.nonce(token) != nil ? (token, nil, 0) : nil
+            }
         }
         if case .hook(let e) = signal, e.event == "PermissionRequest", let prompt = s.promptId, let json = e.toolInput {
             inputs[id] = (prompt, json)
@@ -133,7 +142,23 @@ final class StatusBoard {
         return s.promptId?.uuidString
     }
 
-    func piConfirmation(_ id: UUID) -> String? { piConfirmations[id] }
+    func piConfirmation(_ id: UUID) -> String? { piConfirmations[id]?.token }
+
+    /// The token whose request the screen should be read for: none found yet, tries left.
+    func piReviewDue(_ id: UUID) -> String? {
+        guard let c = piConfirmations[id], c.review == nil, c.tries < Self.maxPiReviews else { return nil }
+        return c.token
+    }
+
+    /// What the server's screen shows for the token (nil: not yet). False when nothing changed.
+    @discardableResult
+    func review(_ id: UUID, token: String, _ review: PiConfirmation?) -> Bool {
+        guard let c = piConfirmations[id], c.token == token else { return false }
+        piConfirmations[id] = (token, review, c.tries + 1)
+        guard review != nil else { return false }
+        changed.insert(id)
+        return true
+    }
 
     /// One answer per confirmation. Pi ends the prompt itself, or announces a new one if it refused.
     func dropPiConfirmation(_ id: UUID) {
@@ -158,8 +183,18 @@ final class StatusBoard {
             e["prompt"] = p
             if let i = inputs[id], i.prompt.uuidString == p { e["input"] = i.json }
         }
-        if let input = piInputs[id] { e["piInput"] = input.uuidString }
-        if let p = piConfirmation(id) { e["piConfirmation"] = p }
+        if let g = promptGenerations[id] { e["promptGeneration"] = g.uuidString }
+        if s.agent == .pi, s.activity == .needsInput {
+            // Pi's prompts live in its terminal UI, not the transcript.
+            e["terminalPrompt"] = true
+            if let c = piConfirmations[id], let r = c.review {
+                e["need"] = "permission"
+                e["prompt"] = c.token
+                e["request"] = r.text
+                e["choices"] = ["Yes", "No"]
+                if !r.yesSelected { e["canAllow"] = false }
+            }
+        }
         if let q = question(id) {
             e["question"] = q.json
             e["questionId"] = q.id.uuidString

@@ -144,6 +144,8 @@ public final class SessionServer {
     lazy var phoneSeen = PhoneSeen(socket: path)
     static let maxMetaBatch = 1000
     private var boardFlushQueued = false
+    /// Sessions whose Pi confirmation waits for the screen to be read again.
+    private var piReviewsQueued: Set<UUID> = []
     lazy var remoteIO = RemoteIOService(queue: queue)
     /// The agents' conversation files it hands out (`transcripts`, `read`, `forget`).
     public var transcripts = TranscriptFiles.standard()
@@ -516,6 +518,7 @@ public final class SessionServer {
                                     cwd: cwd, cols: cols, rows: rows, queue: queue)
                 s.onOutput = { [weak self, weak s] data, seq in
                     guard let self, let s else { return }
+                    if self.board.piReviewDue(s.id) != nil { self.reviewPiSoon(s.id) }
                     // Built once, and only when a client shows the session.
                     var frame: Data?
                     for c in self.clients.values where c.attached.contains(s.id) {
@@ -925,7 +928,10 @@ public final class SessionServer {
     private func hooked(_ hooks: [(line: Data, surface: UUID, event: HookEvent?)]) {
         let subscribers = clients.values.filter(\.subscribed)
         for (line, surface, event) in hooks where sessions[surface] != nil {
-            if let event { board.apply(.hook(event), to: surface) }
+            if let event {
+                board.apply(.hook(event), to: surface)
+                if board.piReviewDue(surface) != nil { reviewPiSoon(surface) }
+            }
             if subscribers.isEmpty {
                 hold(line)
             } else {
@@ -937,6 +943,19 @@ public final class SessionServer {
     }
 
     // MARK: Observers
+
+    /// Pi's hook can beat its redraw: its confirmation is offered once this screen shows the selector
+    /// the token hashes. Output-driven and bounded (`StatusBoard.maxPiReviews`), only until it's found.
+    private func reviewPiSoon(_ id: UUID) {
+        guard piReviewsQueued.insert(id).inserted else { return }
+        queue.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self else { return }
+            self.piReviewsQueued.remove(id)
+            guard let s = self.sessions[id], let token = self.board.piReviewDue(id) else { return }
+            let review = PiConfirmation.request(lines: s.screen.text(viewport: true).components(separatedBy: "\n"), token: token)
+            if self.board.review(id, token: token, review) { self.flushBoardSoon() }
+        }
+    }
 
     /// Changed statuses go out once per queue turn, the latest of each.
     private func flushBoardSoon() {

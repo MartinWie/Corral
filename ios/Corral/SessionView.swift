@@ -35,8 +35,8 @@ struct SessionView: View {
         let agent = status.map { $0.agent.isEmpty || $0.agent == "shell" ? $0.meta["agent"] ?? "" : $0.agent } ?? ""
         return !agent.isEmpty && agent != "shell"
     }
-    // Pi prompts are live terminal UI, not transcript messages. Restore the user's view after the prompt.
-    private var conversational: Bool { hasConversation && status?.needsPiInput != true && !(showsTerminal ?? rawTerminal) }
+    // A prompt in the agent's terminal UI shows there. The user's view comes back after it.
+    private var conversational: Bool { hasConversation && status?.terminalPrompt != true && !(showsTerminal ?? rawTerminal) }
     /// Full connections only: the server refuses it on approve-only ones.
     private var offersMedia: Bool { ready && remote.canType }
 
@@ -91,8 +91,7 @@ struct SessionView: View {
         .animation(.easeInOut(duration: 0.2), value: conversational)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if ready, let status {
-                let visible = status.reviewingPi(screen?.lines.map { String($0.characters) } ?? [])
-                BottomBar(remote: remote, status: visible, screen: screen, draft: $draft, covered: showsMedia)
+                BottomBar(remote: remote, status: status, screen: screen, draft: $draft, covered: showsMedia)
             }
         }
         .navigationTitle(status?.name ?? "Session")
@@ -118,7 +117,7 @@ struct SessionView: View {
         }
         .onChange(of: scheme) { _, now in screen?.setScheme(dark: now == .dark) }
         .toolbar {
-            if hasConversation && status?.needsPiInput != true {
+            if hasConversation && status?.terminalPrompt != true {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showsTerminal = !(showsTerminal ?? rawTerminal)
@@ -211,7 +210,7 @@ private struct BottomBar: View {
                 QuestionCard(remote: remote, status: status)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             } else if !remote.canType {
-                Label(status.needsPiInput ? "Review this prompt in Pi on your computer." : "This iPhone can only approve prompts. Change it in Corral on your Mac.", systemImage: "lock")
+                Label(status.terminalPrompt ? "Answer this prompt on your computer." : "This iPhone can only approve prompts. Change it in Corral on your Mac.", systemImage: "lock")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 20)
@@ -234,7 +233,7 @@ struct PermissionCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(status.reviewed == nil ? "Permission needed" : "PI confirmation", systemImage: "hand.raised.fill")
+            Label(status.choices == nil ? "Permission needed" : "Confirmation needed", systemImage: "hand.raised.fill")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.attention)
             // All of it (scrolls): what Allow lets run.

@@ -15,9 +15,16 @@ struct SessionStatus: Identifiable, Equatable {
     var title: String?
     var cwd: String?
     var prompt: String?
-    var piInput: String?
-    var piConfirmation: String?
-    private(set) var reviewed: PiConfirmation?
+    /// Changes with each prompt shown: a delayed Return goes out only while it's the same.
+    var promptGeneration: String?
+    /// The prompt lives in the agent's terminal UI, not its conversation.
+    var terminalPrompt: Bool
+    /// What answering approves, verbatim, when the server read it for us (echoed back as `reviewed`).
+    var requestText: String?
+    /// Labels for allow and deny, when the agent's prompt words them otherwise.
+    var choices: [String]?
+    /// False while the prompt's own selection would make Allow a deny.
+    var canAllow: Bool
     /// The prompt's whole tool input (JSON), when the server sends it.
     var input: String?
     /// Claude's question up now (AskUserQuestion), answered with `choose` by `questionId`.
@@ -35,37 +42,24 @@ struct SessionStatus: Identifiable, Equatable {
         title = e["title"] as? String
         cwd = e["cwd"] as? String
         prompt = e["prompt"] as? String
-        piInput = e["piInput"] as? String
-        piConfirmation = e["piConfirmation"] as? String
+        promptGeneration = e["promptGeneration"] as? String
+        terminalPrompt = e["terminalPrompt"] as? Bool ?? false
+        requestText = e["request"] as? String
+        choices = (e["choices"] as? [String]).flatMap { $0.count == 2 ? $0 : nil }
+        canAllow = e["canAllow"] as? Bool ?? true
         input = e["input"] as? String
         questionId = e["questionId"] as? String
         questions = (e["question"] as? String).flatMap(AskedQuestion.parse)
         meta = e["meta"] as? [String: String] ?? [:]
     }
 
-    var needsPiInput: Bool { agent == "pi" && needsUser }
-
     func acceptsDelayedSubmit(from original: Self) -> Bool {
-        guard id == original.id, piConfirmation == nil, original.piConfirmation == nil,
-              prompt == original.prompt, questionId == original.questionId, needsUser == original.needsUser else { return false }
-        if needsPiInput || original.needsPiInput { return piInput != nil && piInput == original.piInput }
-        return true
-    }
-
-    /// Only the open session has a live terminal. The list must never offer a title-only approval.
-    func reviewingPi(_ lines: @autoclosure () -> [String]) -> Self {
-        guard needsPiInput, let piConfirmation,
-              let body = PiConfirmation.request(lines: lines(), token: piConfirmation) else { return self }
-        var copy = self
-        copy.prompt = piConfirmation
-        copy.need = "permission"
-        copy.reviewed = body
-        return copy
+        id == original.id && promptGeneration == original.promptGeneration && !asksPermission
     }
 
     /// What the prompt would run, in full: the command, file or address, else the whole input.
     var request: String? {
-        if let reviewed { return reviewed.text }
+        if let requestText { return requestText }
         guard let input, let data = input.data(using: .utf8),
               let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return detail }
         // A command or an address is the whole story; a file change shows path and content (all of it).
@@ -309,7 +303,7 @@ final class Remote: Identifiable {
         guard let client, state == .ready else { throw WireClient.Closed() }
         guard let prompt = session.prompt else { return }
         var fields: [String: Any] = ["session": session.id.uuidString, "prompt": prompt, "allow": allow]
-        if let reviewed = session.reviewed { fields["reviewed"] = reviewed.text }
+        if let reviewed = session.requestText { fields["reviewed"] = reviewed }
         _ = try await client.request("answer", fields)
     }
 
@@ -333,7 +327,7 @@ final class Remote: Identifiable {
               failed: @escaping @MainActor @Sendable () -> Void = {},
               withheld: @escaping @MainActor @Sendable () -> Void = {}) -> Bool {
         guard canType, state == .ready, screens[session] === screen,
-              let original = sessions.first(where: { $0.id == session }), original.piConfirmation == nil else { return false }
+              let original = sessions.first(where: { $0.id == session }), !original.asksPermission else { return false }
         // Encoding and the paste delay both yield. Never submit to a new prompt or a reattached terminal.
         let sendIfCurrent: @MainActor @Sendable (Data, Bool) -> Bool = { [weak self] bytes, submit in
             guard let self, self.screens[session] === screen,

@@ -19,31 +19,19 @@ func eventually(_ seconds: Double = 5, _ check: () -> Bool) async -> Bool {
 
 @MainActor
 struct TerminalScreenTests {
-    @Test func piConfirmationNeedsTheLiveRequest() async throws {
-        let screen = try #require(TerminalScreen(cols: 80, rows: 24))
-        let border = String(repeating: "─", count: 80)
-        let lines = [border, "", " Publish — Confirm", " Directory: /demo", " bash: git push", "", " Allow once?", "",
-                     " → Yes", "   No", "", " ↑↓ navigate  enter select  escape/ctrl+c cancel", "", border]
+    @Test func serverReviewedPromptsShowAsCards() throws {
         let body = "Publish — Confirm\nDirectory: /demo\nbash: git push\n\nAllow once?"
-        let token = String(repeating: "1", count: 30) + ":" + SHA256Digest.hex(Array(body.utf8))
-        let status = try #require(SessionStatus(["session": UUID().uuidString, "agent": "pi", "activity": "needsInput",
-                                                "detail": "Publish — Confirm", "need": "input", "piConfirmation": token]))
-        #expect(status.needsPiInput && !status.asksPermission)
-        #expect(!status.reviewingPi([]).asksPermission)
-        screen.feed(Data(lines.joined(separator: "\r\n").utf8))
-        #expect(await eventually { String(screen.lines[13].characters).hasPrefix("─") })
-        let visible = status.reviewingPi(screen.lines.map { String($0.characters) })
-        #expect(visible.asksPermission && visible.prompt == token)
-        #expect(visible.request == body)
-        var previous = lines
-        previous[4] = " bash: another command"
-        #expect(!status.reviewingPi(previous).asksPermission)
-        var moved = lines
-        moved[8] = "   Yes"
-        moved[9] = " → No"
-        let decline = status.reviewingPi(moved)
-        #expect(decline.asksPermission && decline.reviewed?.yesSelected == false)
-        #expect(visible.reviewed?.yesSelected == true)
+        let fields: [String: Any] = ["session": UUID().uuidString, "agent": "pi", "activity": "needsInput",
+                                     "detail": "Publish — Confirm", "need": "input", "terminalPrompt": true]
+        let waiting = try #require(SessionStatus(fields))
+        #expect(waiting.terminalPrompt && !waiting.asksPermission && waiting.canAllow)
+        var offered = fields
+        offered.merge(["need": "permission", "prompt": "token", "request": body, "choices": ["Yes", "No"]]) { $1 }
+        let visible = try #require(SessionStatus(offered))
+        #expect(visible.asksPermission && visible.prompt == "token" && visible.request == body)
+        #expect(visible.choices == ["Yes", "No"] && visible.canAllow && !visible.answerableInList)
+        offered["canAllow"] = false
+        #expect(SessionStatus(offered)?.canAllow == false)
         let info = PairingInfo.Machine(id: "demo", name: "Demo", user: "demo", port: 22, addresses: [], hostKeys: [])
         let remote = Remote(machine: Machine(pairing: UUID(), info: info))
         let host = UIHostingController(rootView: PermissionCard(remote: remote, status: visible))
@@ -58,22 +46,25 @@ struct TerminalScreenTests {
             host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
         }
         let png = try #require(image.pngData())
-        Attachment.record(png, named: "pi-card.png")
-        var old = status
-        old.piConfirmation = nil
-        #expect(old.needsPiInput && !old.reviewingPi(lines).asksPermission)
+        Attachment.record(png, named: "confirm-card.png")
     }
 
-    @Test func delayedReturnCannotCrossPiPrompts() throws {
-        let input = try #require(SessionStatus(["session": UUID().uuidString, "agent": "pi", "activity": "needsInput",
-                                               "detail": "Name", "piInput": "first"]))
+    @Test func delayedReturnCannotCrossPrompts() throws {
+        let fields: [String: Any] = ["session": UUID().uuidString, "agent": "pi", "activity": "needsInput",
+                                     "detail": "Name", "promptGeneration": "first"]
+        let input = try #require(SessionStatus(fields))
         #expect(input.acceptsDelayedSubmit(from: input))
         var next = input
-        next.piInput = "second"
+        next.promptGeneration = "second"
         #expect(!next.acceptsDelayedSubmit(from: input))
-        next.piInput = nil
+        next.promptGeneration = nil
         #expect(!next.acceptsDelayedSubmit(from: input))
-        #expect(!next.acceptsDelayedSubmit(from: next))
+        let idle = try #require(SessionStatus(["session": input.id.uuidString, "agent": "claude", "activity": "idle"]))
+        #expect(idle.acceptsDelayedSubmit(from: idle))
+        var asks = fields
+        asks.merge(["session": input.id.uuidString, "need": "permission", "prompt": "p"]) { $1 }
+        let permission = try #require(SessionStatus(asks))
+        #expect(!permission.acceptsDelayedSubmit(from: input))
     }
 
     @Test func drawsTextAndColors() async throws {
