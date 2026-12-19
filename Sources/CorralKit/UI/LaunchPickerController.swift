@@ -98,7 +98,9 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
     required init?(coder: NSCoder) { fatalError() }
 
     /// Each agent on this Mac (where installed) and on every saved server, `only` one agent if given.
-    static func options(installed: Set<AgentKind>, hosts: [(RemoteHost, HostState)], only: AgentKind?) -> [Option] {
+    /// `last`: each host's last hello, for one that isn't connected now.
+    static func options(installed: Set<AgentKind>, hosts: [(RemoteHost, HostState)], only: AgentKind?,
+                        last: [UUID: HostInfo] = [:]) -> [Option] {
         let agents = AgentKind.allCases.filter { only == nil || $0 == only }
         var out: [Option] = []
         for a in agents where installed.contains(a) { out.append(.agent(a, host: nil, place: thisMac, status: "")) }
@@ -110,7 +112,7 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
             default: status = "Not connected"
             }
             // A shell always; agents only where their command is there (unknown: all).
-            for a in agents where { if case .connected(let info) = state { info.has(a) } else { true } }() {
+            for a in agents where HostManager.mayRun(a, state, last: last[host.id]) {
                 out.append(.agent(a, host: host.id, place: host.name, status: status))
             }
         }
@@ -204,7 +206,8 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
         self.agent = agent
         self.runner = runner && agent == nil
         options = Self.options(installed: manager.installedAgents,
-                               hosts: manager.workspace.settings.hosts.map { ($0, manager.hosts.state($0.id)) }, only: agent)
+                               hosts: manager.workspace.settings.hosts.map { ($0, manager.hosts.state($0.id)) }, only: agent,
+                               last: manager.hosts.lastInfo)
         if self.runner { options += Self.extras(manager, menu: NSApp.mainMenu, current: current) }
         field.stringValue = ""
         applyTheme()
@@ -254,7 +257,8 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
         let selected = table.selectedRow >= 0 && table.selectedRow < shown.count ? shown[table.selectedRow] : nil
         let extras = options.filter { $0.agent == nil }
         options = Self.options(installed: manager.installedAgents,
-                               hosts: manager.workspace.settings.hosts.map { ($0, manager.hosts.state($0.id)) }, only: agent) + extras
+                               hosts: manager.workspace.settings.hosts.map { ($0, manager.hosts.state($0.id)) }, only: agent,
+                               last: manager.hosts.lastInfo) + extras
         filter()
         if let selected, let row = shown.firstIndex(where: { $0.kind == selected.kind }) {
             table.selectRowIndexes([row], byExtendingSelection: false)
@@ -327,12 +331,30 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
             guard folderAsk != nil else { return false }
             choose(table.selectedRow, keep: true)
             return true
+        case #selector(NSResponder.insertTab(_:)):
+            // Tab: the selected folder's path into the field, to go on typing (a subfolder to make).
+            guard folderAsk != nil else { return false }
+            guard table.selectedRow >= 0, table.selectedRow < shown.count, let path = Self.completion(shown[table.selectedRow]) else {
+                NSSound.beep()
+                return true
+            }
+            field.stringValue = path
+            textView.setSelectedRange(NSRange(location: (path as NSString).length, length: 0))
+            filter()
+            return true
         case #selector(NSResponder.cancelOperation(_:)):
             dismiss()
             return true
         default:
             return false
         }
+    }
+
+    /// What Tab puts in the field for a folder row: its path, `~` for home, ending in `/`.
+    static func completion(_ o: Option, home: String = NSHomeDirectory()) -> String? {
+        guard case .folder(let path) = o.kind else { return nil }
+        let short = path == home ? "~" : path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+        return short.hasSuffix("/") ? short : short + "/"
     }
 
     // MARK: Table

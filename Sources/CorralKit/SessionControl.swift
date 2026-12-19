@@ -507,7 +507,8 @@ extension SessionManager {
             var cwd = request["cwd"] as? String
             // A folder that runs on a server takes the session there, unless a directory here was asked for.
             let folderPath = request["folder"] as? String
-            if host == nil, request["cwdDefault"] as? Bool == true, let folderPath,
+            // One on this Mac wins: spawns make same-named folders on each device.
+            if host == nil, request["cwdDefault"] as? Bool == true, let folderPath, resolveFolder(folderPath, create: false, on: .some(nil)) == nil,
                let existing = resolveFolder(folderPath, create: false), let id = workspace.folders[existing]?.host,
                let h = workspace.settings.hosts.first(where: { $0.id == id }) {
                 host = h
@@ -553,8 +554,9 @@ extension SessionManager {
                         return refuse("--trust works only in a folder you have a session open in yourself.")
                     }
                 }
-                let folder = folderPath.flatMap { self.resolveFolder($0, create: true, for: caller, server: origin) }
-                    ?? self.spawnFolder(for: caller, server: origin)
+                // Where it runs: a folder on this Mac would lose it to `keepDevicesApart`, left empty.
+                let folder = folderPath.flatMap { self.resolveFolder($0, create: true, for: caller, on: .some(host?.id)) }
+                    ?? self.spawnFolder(for: caller, on: host?.id)
                 var note: String?
                 if host == nil, agent != .shell, !self.integrations.installed(agent) {
                     note = "\(agent.displayName)'s status hooks aren't installed, so Corral can't tell when this session needs "
@@ -783,38 +785,41 @@ extension SessionManager {
     static let scriptFolder = "Automated"
 
     /// Where a spawn without `--folder` goes, so started sessions are always grouped: a folder of the
-    /// caller's own, right below it (reused while it exists), or "Automated" for scripts.
-    /// `server`: asked from that server, whose scripts get its own "Automated".
-    func spawnFolder(for caller: UUID?, server: UUID? = nil) -> UUID {
+    /// caller's own, right below it (reused while it exists), or "Automated" for scripts. Always on
+    /// `device`, where the session runs (nil: this Mac); a caller elsewhere gets its folder there.
+    func spawnFolder(for caller: UUID?, on device: UUID? = nil) -> UUID {
         guard let caller, workspace.contains(caller), let record = workspace.sessions[caller] else {
-            return resolveFolder(Self.scriptFolder, create: true, server: server)!
+            return resolveFolder(Self.scriptFolder, create: true, on: .some(device))!
         }
-        if let own = workspace.folders.values.first(where: { $0.owner == caller && $0.named != true && workspace.contains($0.id) }) {
+        if let own = workspace.folders.values.first(where: {
+            $0.owner == caller && $0.named != true && $0.host == device && workspace.contains($0.id)
+        }) {
             return own.id
         }
-        let parent = workspace.parent(of: caller) ?? nil
-        let index = workspace.children(of: parent).firstIndex { $0.id == caller }.map { $0 + 1 }
-        // On the caller's device, like the caller.
-        return newFolder(name: "\(record.displayTitle) · agents", in: parent, at: index, auto: true, owner: caller, host: record.host)
+        let beside = record.host == device
+        let parent = beside ? workspace.parent(of: caller) ?? nil : nil
+        let index = beside ? workspace.children(of: parent).firstIndex { $0.id == caller }.map { $0 + 1 } : nil
+        return newFolder(name: "\(record.displayTitle) · agents", in: parent, at: index, auto: true, owner: caller, host: device)
     }
 
     /// The folder at `path` (names separated by "/", matched without case), made on the way with
     /// `create`. Nil when there is none, or for an empty path (the top level). A top-level folder made
     /// for a session's request goes right below that session and is its own, like `spawnFolder`'s.
-    /// `server`: asked from that server: only its folders, and new ones are its.
-    func resolveFolder(_ path: String, create: Bool, for caller: UUID? = nil, server: UUID? = nil) -> UUID? {
+    /// `device`: only that device's folders (nil inside: this Mac), and new ones are its; nil: any, new ones here.
+    func resolveFolder(_ path: String, create: Bool, for caller: UUID? = nil, on device: UUID?? = nil) -> UUID? {
         var parent: UUID?
         for name in path.split(separator: "/").map({ $0.trimmingCharacters(in: .whitespaces) }) where !name.isEmpty {
-            let existing = workspace.children(of: parent).first {
-                $0.isFolder && workspace.folders[$0.id]?.name.caseInsensitiveCompare(name) == .orderedSame
-                    && (server == nil || workspace.folders[$0.id]?.host == server)
+            let existing = workspace.children(of: parent).first { item in
+                guard item.isFolder, let f = workspace.folders[item.id], f.name.caseInsensitiveCompare(name) == .orderedSame else { return false }
+                if case .some(let d) = device { return f.host == d }
+                return true
             }
             if let existing {
                 parent = existing.id
             } else if create {
                 let below = parent == nil ? caller.flatMap(slotBelow) : nil
                 parent = newFolder(name: name, in: parent, at: below, auto: true, owner: below == nil ? nil : caller,
-                                   named: below != nil, host: server)
+                                   named: below != nil, host: device ?? nil)
             } else {
                 return nil
             }

@@ -13,10 +13,12 @@ struct HostManagerTests {
         deinit { try? FileManager.default.removeItem(at: url) }
 
         /// A host whose "server" says hello as `instance`, then waits.
-        func host(_ instance: String, id: UUID = UUID()) throws -> RemoteHost {
+        func host(_ instance: String, id: UUID = UUID(), agents: [String]? = nil) throws -> RemoteHost {
             let file = url.appendingPathComponent("\(instance).bin")
-            try (ServerWire.stdioMarker + ServerWire.json(["t": "hello", "id": "hello", "version": ServerWire.version, "instance": instance,
-                                                          "features": Array(HostConnection.required)])).write(to: file)
+            var hello: [String: Any] = ["t": "hello", "id": "hello", "version": ServerWire.version, "instance": instance,
+                                        "features": Array(HostConnection.required)]
+            if let agents { hello["agents"] = agents }
+            try (ServerWire.stdioMarker + ServerWire.json(hello)).write(to: file)
             return RemoteHost(id: id, name: instance, target: instance, via: "cat '\(file.path)'; exec sleep 30")
         }
     }
@@ -54,6 +56,23 @@ struct HostManagerTests {
         m.stopAll()
         #expect(m.connections.isEmpty)
         #expect(await eventually { !FileManager.default.fileExists(atPath: m.relayPath(a.id)) })
+    }
+
+    /// New-session items offer an agent a server has, also while it's offline, and anything on one never reached.
+    @Test func agentsFollowTheLastHello() async throws {
+        let dir = try Dir()
+        let m = HostManager(relayDir: dir.url.appendingPathComponent("hosts"), environment: { ProcessInfo.processInfo.environment })
+        defer { m.stopAll() }
+        let a = try dir.host("box", agents: ["pi"])
+        #expect(m.mayRun(.codex, on: a.id))
+        m.sync([a])
+        #expect(await eventually { instance(m, a.id) == "box" })
+        #expect(m.mayRun(.pi, on: a.id) && m.mayRun(.shell, on: a.id) && !m.mayRun(.codex, on: a.id))
+        m.sync([RemoteHost(id: a.id, name: "box", target: "gone", via: "exit 1")])
+        #expect(await eventually { if case .connected = m.state(a.id) { false } else { m.connections[a.id] != nil } })
+        #expect(m.mayRun(.pi, on: a.id) && !m.mayRun(.codex, on: a.id))
+        m.sync([])
+        #expect(m.mayRun(.codex, on: a.id))
     }
 
     @Test func relayPathsFitASocketAddress() throws {

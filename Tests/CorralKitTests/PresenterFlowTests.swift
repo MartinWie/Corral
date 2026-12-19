@@ -63,9 +63,15 @@ struct PresenterFlowTests {
         #expect(panels == 2 && f.manager.workspace.defaults(for: .pi).directory == shown.path)
 
         // A typed folder that isn't there yet is made; one that can't be is said, the typed path kept.
+        // Tab puts the selected folder's path in the field to go on typing.
         let made = f.dir.appendingPathComponent("made")
         ask(.claude)
-        picker.field.stringValue = made.path
+        picker.field.stringValue = f.dir.path
+        picker.filter()
+        let tv = NSTextView()
+        #expect(picker.control(picker.field, textView: tv, doCommandBy: #selector(NSResponder.insertTab(_:))))
+        #expect(picker.field.stringValue.hasSuffix("/") && picker.shown.first?.kind == .folder(f.dir.path))
+        picker.field.stringValue += "made"
         picker.filter()
         #expect(picker.shown.first?.kind == .create(made.path))
         picker.choose(0)
@@ -117,6 +123,9 @@ struct PresenterFlowTests {
         #expect(kinds("~/file") == [.browse], "a file is there: nothing to make")
         #expect(kinds("~bob") == [.browse], "~user is filter text")
         #expect(kinds("b") == [.folder("/Users/example/b"), .browse])
+        let completion = { LaunchPickerController.completion(.init(kind: $0, title: "", detail: ""), home: home) }
+        #expect(completion(.folder("/Users/example/a")) == "~/a/" && completion(.folder(home)) == "~/")
+        #expect(completion(.folder("/")) == "/" && completion(.folder("/tmp")) == "/tmp/" && completion(.browse) == nil)
     }
 
     @Test func newSessionInChosenDirectory() {

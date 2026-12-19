@@ -628,10 +628,9 @@ final class SessionManager: TerminalActionHandler {
     /// menus offer only these; Settings greys out the others.
     private(set) var installedAgents: Set<AgentKind> = [.shell]
 
-    /// What the new-session items offer: the agents installed here, and every agent once a server is
-    /// saved (it may run there).
+    /// What the new-session items offer: the agents installed here or on a saved server (`HostManager.mayRun`).
     var offeredAgents: Set<AgentKind> {
-        workspace.settings.hosts.isEmpty ? installedAgents : Set(AgentKind.allCases)
+        installedAgents.union(AgentKind.allCases.filter { a in workspace.settings.hosts.contains { hosts.mayRun(a, on: $0.id) } })
     }
 
     static func detectInstalled(_ env: ManagerEnvironment) -> Set<AgentKind> {

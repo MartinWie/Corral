@@ -154,9 +154,11 @@ final class BenchRunner {
                 self.measureIdle {
                     self.measureAgentLaunch {
                         self.measureTabCompletion {
+                          self.measureFind {
                             self.measureSplit {
                                 self.measureResumeReveal { self.finish(completion) }
                             }
+                          }
                         }
                     }
                 }
@@ -337,6 +339,7 @@ final class BenchRunner {
             self.record("server_session_ready", "ms", [Self.ms(since: t0)])
             self.serverRoundTrips(id, remaining: 5, samples: []) {
               self.serverHookTrip(id, socket: socket) {
+               self.checkFind(id, "server_find_counts_matches") {
                 let pid = pid_t(self.manager.env.serverRequest(socket, ["t": "hello"])?["pid"] as? Int ?? 0)
                 let cpu0 = Self.processCPUSeconds(pid), wall0 = Self.now()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
@@ -355,6 +358,7 @@ final class BenchRunner {
                         done()
                     }
                 }
+               }
               }
             }
         }
@@ -724,6 +728,40 @@ final class BenchRunner {
                         done()
                     }
                 }
+            }
+        }
+    }
+
+    /// ⌘F through the window: the find bar's query must count the printed text.
+    func measureFind(done: @escaping () -> Void) {
+        manager.newSession(agent: .shell, cwd: Self.benchDirectory.path)
+        guard let id = manager.workspace.selected else { done(); return }
+        wait(for: id, in: \.readyWaiters) { [weak self] in
+            self?.checkFind(id, "find_counts_matches") {
+                self?.manager.close(id)
+                done()
+            }
+        }
+    }
+
+    /// The matches are scrolled out of view: the search must reach the scrollback.
+    private func checkFind(_ id: UUID, _ metric: String, done: @escaping () -> Void) {
+        guard let ls = manager.live[id], let w = window else { done(); return }
+        let needle = "corral-find-probe"
+        ls.terminal.perform(binding: "text:echo \(needle)-1 \(needle)-2; seq 1 400\\n")
+        poll(timeout: 5, until: { [weak self] in
+            let t = self?.text(id) ?? ""
+            return t.contains("400") && !t.contains(needle)
+        }) {
+            w.findInTerminal(nil)
+            let bar = w.container.findBar
+            bar.field.stringValue = needle
+            bar.fieldChanged()
+            self.poll(timeout: 3, until: { bar.total >= 4 }) {
+                self.record(metric, "bool", [bar.total >= 4 ? 1 : 0])
+                self.record(metric + "_total", "count", [Double(bar.total)])
+                w.container.endFind()
+                done()
             }
         }
     }
