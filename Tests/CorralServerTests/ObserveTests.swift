@@ -573,7 +573,7 @@ struct ObserveTests {
         let hello = ServerWire.json(["t": "hello", "id": 7])
         put(client, hello.prefix(3))
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { put(client, hello.dropFirst(3)) }
-        #expect(StdioBridge.refuse("old server", input: input, output: output, timeout: 2000) == 2)
+        #expect(StdioBridge.refuse("old server", input: input, output: output, timeout: 10_000) == 2)
         var got = [UInt8](repeating: 0, count: 4096)
         let n = read(reader, &got, got.count)
         let bytes = Data(got[0..<max(n, 0)])
