@@ -5,7 +5,7 @@ import Foundation
 public enum CorralCLI {
     public static let commands: Set<String> = [
         "spawn", "list", "status", "wait", "approve", "deny", "send", "output", "capture", "close", "rename", "report", "stats", "folder", "events",
-        "debug", "skill", "cp", "forward", "help",
+        "debug", "skill", "cp", "forward", "hosts", "help",
     ]
     /// Exit status of `wait` and `spawn --wait`, by what the session did, so a script can branch on it.
     public static func exitStatus(state: String?, failed: Bool) -> Int32 {

@@ -82,6 +82,16 @@ import Testing
         #expect(try request(["send", "1f", "-"], stdin: "typed").request["text"] as? String == "typed")
     }
 
+    /// Every command the usage lists runs through the `corral` link (`hosts` was missing, so it never did).
+    @Test func usageListsOnlyCommandsTheLinkTakes() {
+        let listed = Set(CorralCLI.usage.split(separator: "\n").compactMap { line -> String? in
+            let words = line.split(separator: " ")
+            return words.first == "corral" && words.count > 1 && words[1].first?.isLetter == true ? String(words[1]) : nil
+        })
+        #expect(listed.contains("hosts") && listed.contains("spawn"))
+        #expect(listed.subtracting(CorralCLI.commands).isEmpty, "\(listed.subtracting(CorralCLI.commands))")
+    }
+
     @Test func theOtherCommands() throws {
         #expect(try request(["list", "--mine"]).request["mine"] as? Bool == true)
         #expect(try request(["status", "1f3a"]).request["id"] as? String == "1f3a")
