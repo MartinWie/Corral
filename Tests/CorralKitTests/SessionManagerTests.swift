@@ -754,4 +754,29 @@ struct TerminalActionTests {
         f.manager.openURL("https://exa\u{202E}mple.com", kind: .unknown)
         #expect(f.effects.alerts.count == 2)
     }
+
+    @Test func corralsOlderPiHookIsUpdatedAtLaunchUnlessRemoved() throws {
+        let old = Data(piFixture().utf8)
+        try #require(old.count == 874)
+        func putOld(_ env: ManagerEnvironment) {
+            let dir = env.integrationPaths.piExtensionDir
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? old.write(to: dir.appendingPathComponent("corral.ts"))
+        }
+        let f = Fixture { putOld($0) }
+        defer { f.cleanup() }
+        #expect(f.manager.integrations.piHook == .current)
+        // Hooks the user removed stay as they are, even an older file put back by hand.
+        f.manager.setHooksRemoved(.pi, true)
+        putOld(f.manager.env)
+        f.manager.refreshIntegrations()
+        #expect(f.manager.integrations.piHook == .older)
+        f.manager.setHooksRemoved(.pi, false)
+        f.manager.refreshIntegrations()
+        #expect(f.manager.integrations.piHook == .current)
+        // The bench reads the user's hooks but never updates them.
+        let bench = Fixture { putOld($0); $0.upgradesPiHook = false }
+        defer { bench.cleanup() }
+        #expect(bench.manager.integrations.piHook == .older)
+    }
 }
