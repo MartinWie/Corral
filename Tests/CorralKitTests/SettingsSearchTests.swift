@@ -128,5 +128,12 @@ struct SettingsSearchTests {
         _ = search.field.target?.perform(search.field.action, with: search.field)
         #expect(search.results.isHidden && !s.w.nav.isHidden)
         search.results.applyTheme()
+        // Only spaces is no search; reopening Settings ends one.
+        s.command("f")
+        type(search, "   ")
+        #expect(!s.w.nav.isHidden && search.results.isHidden)
+        type(search, "shell")
+        s.keys.reset()
+        #expect(!search.active && !s.w.nav.isHidden)
     }
 }

@@ -262,4 +262,55 @@ struct SettingsKeyboardTests {
         s.press(kVK_UpArrow)
         #expect(s.keys.stop === s.w.keepAwakeRow)
     }
+
+    @Test func aShortcutFieldLeftBehindDoesNotTakeTheNextKey() throws {
+        let s = Setup()
+        s.command("7")
+        s.press(kVK_Tab)
+        let rows = s.keys.stops().filter { s.keys.controls(in: $0).first is ShortcutRecorderView }
+        try #require(rows.count >= 2)
+        while s.keys.stop !== rows[0] { s.press(kVK_DownArrow) }
+        let a = try #require(s.keys.highlightedControl as? ShortcutRecorderView)
+        s.window.sendEvent(keyEvent(UInt16(kVK_Return), chars: "\r"))
+        #expect(a.isRecording)
+        s.window.sendEvent(keyEvent(UInt16(kVK_Escape), chars: "\u{1b}"))
+        #expect(!a.isRecording && s.window.firstResponder === a)
+        // The ring moves on: the next Return is for the row it is on, not the field left behind.
+        s.window.sendEvent(keyEvent(UInt16(kVK_DownArrow), chars: ""))
+        #expect(s.window.firstResponder === s.w.pages[.shortcuts])
+        let b = try #require(s.keys.highlightedControl as? ShortcutRecorderView)
+        s.window.sendEvent(keyEvent(UInt16(kVK_Return), chars: "\r"))
+        #expect(!a.isRecording && b.isRecording)
+        b.cancelRecording()
+    }
+
+    @Test func escInATextFieldGoesBackToItsRow() throws {
+        let s = Setup()
+        var found: (NSView, NSTextField)?
+        for pane in s.keys.visiblePanes where found == nil {
+            s.keys.jump(to: pane, row: nil)
+            for row in s.keys.stops() {
+                if let f = s.keys.controls(in: row).first(where: { $0 is NSTextField }) as? NSTextField {
+                    found = (row, f)
+                    break
+                }
+            }
+        }
+        let (row, field) = try #require(found)
+        #expect(s.window.makeFirstResponder(field))
+        #expect((s.window.firstResponder as? NSTextView)?.isFieldEditor == true)
+        s.window.sendEvent(keyEvent(UInt16(kVK_Escape), chars: "\u{1b}"))
+        #expect(s.keys.area == .page && s.keys.stop === row && s.keys.ringShown)
+        #expect(s.window.firstResponder === s.w.pages[s.w.pane])
+    }
+
+    @Test func aRowThatOpensIsItsOwnFirstControl() {
+        let s = Setup()
+        let toggle = NSSwitch()
+        let row = SkillRow(name: "demo", tag: "", tagColor: nil, cells: [toggle], expanded: false)
+        let holder = NSView()
+        holder.addSubview(row)
+        let controls = s.keys.controls(in: row)
+        #expect(controls.first === row && controls.contains { $0 === toggle })
+    }
 }

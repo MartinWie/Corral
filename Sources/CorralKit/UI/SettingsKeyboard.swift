@@ -6,7 +6,9 @@ import Carbon.HIToolbox
 final class SettingsWindow: NSWindow {
     weak var keyboard: SettingsKeyboard?
 
+    /// Esc in a page's text field is caught here: the field editor would take it before `keyDown`.
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, keyboard?.leaveField(event) == true { return }
         if event.type == .leftMouseDown || event.type == .rightMouseDown { keyboard?.mouseUsed(at: event.locationInWindow) }
         super.sendEvent(event)
     }
@@ -41,6 +43,8 @@ final class SettingsKeyboard {
     /// controls ←→ and Space/Return act on.
     private(set) weak var stop: NSView?
     private(set) var controlIndex = 0
+    /// Where `stop` was among the page's rows: a list that rebuilds its rows keeps the place.
+    private var lastIndex = 0
     private let rowRing = SettingsFocusRing(radius: 7, inset: 3)
     private let controlRing = SettingsFocusRing(radius: 6, inset: -3)
     private weak var owner: SettingsWindowController?
@@ -113,6 +117,7 @@ final class SettingsKeyboard {
 
     /// The window opened or the section changed without a key: the list has the focus.
     func reset() {
+        owner?.search.dismiss()
         area = .nav
         stop = nil
         visible = false
@@ -181,9 +186,10 @@ final class SettingsKeyboard {
 
     private func focusPage() {
         guard let window, let page else { return }
-        // A control inside the page that has the keyboard (a shortcut field) keeps it: its keys bubble up.
-        if let r = window.firstResponder as? NSView, r.isDescendant(of: page) { return }
-        window.makeFirstResponder(page)
+        // The highlighted control keeps the keyboard if it has it (a shortcut field: its keys bubble up);
+        // anywhere else (a field left behind) it goes back to the page.
+        if let r = window.firstResponder as? NSView, let c = stop.flatMap(control(of:)), r === c || r.isDescendant(of: c) { return }
+        if window.firstResponder !== page { window.makeFirstResponder(page) }
     }
 
     // MARK: Page
@@ -204,6 +210,9 @@ final class SettingsKeyboard {
             } else if delta != 0, let stop, let page, stop.isDescendant(of: page) {
                 // A row the arrows skip (a search match whose controls are off): go on from where it is.
                 i = neighbour(of: stop, in: all, page: page, delta: delta)
+            } else if stop == nil, visible {
+                // The rows were rebuilt under the ring: go on from its place.
+                i = min(max(lastIndex + delta, 0), all.count - 1)
             } else {
                 i = 0
             }
@@ -286,14 +295,17 @@ final class SettingsKeyboard {
             }
         }
         controlIndex = min(max(i + delta, 0), cs.count - 1)
+        focusPage()
         render()
     }
 
     /// Space / Return on the row's control: a switch flips, a button clicks, a popup opens, a text field
-    /// starts editing (Return), and a view that takes keys itself (a shortcut field) gets the key.
+    /// starts editing (Return), a view that takes keys itself (a shortcut field) gets the key, and a row that
+    /// opens (a skill's details) opens or closes.
     private func activate(_ row: NSView, event: NSEvent) {
         guard let control = control(of: row) else { return }
         visible = true
+        focusPage()
         switch control {
         case let s as NSSwitch:
             s.state = s.state == .on ? .off : .on
@@ -305,10 +317,36 @@ final class SettingsKeyboard {
         case let f as NSTextField:
             window?.makeFirstResponder(f)
         default:
-            window?.makeFirstResponder(control)
-            control.keyDown(with: event)
+            if control.acceptsFirstResponder {
+                window?.makeFirstResponder(control)
+                control.keyDown(with: event)
+            } else {
+                _ = control.accessibilityPerformPress()
+            }
+        }
+        // Opening a skill rebuilds the list: the ring stays at the row's place.
+        let all = stops()
+        if !all.isEmpty, stop.map({ s in !all.contains { $0 === s } }) ?? true {
+            stop = all[min(lastIndex, all.count - 1)]
         }
         render()
+    }
+
+    /// Esc in a text field on the page: the text is kept, and the ring is back on the field's row.
+    func leaveField(_ event: NSEvent) -> Bool {
+        guard Int(event.keyCode) == kVK_Escape,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+              let window, let page, let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
+              let field = editor.delegate as? NSTextField, field.isDescendant(of: page) else { return false }
+        area = .page
+        visible = true
+        if let row = stops().first(where: { field.isDescendant(of: $0) }) {
+            stop = row
+            controlIndex = max(0, controls(in: row).firstIndex { $0 === field } ?? 0)
+        }
+        window.makeFirstResponder(page)
+        render()
+        return true
     }
 
     // MARK: Rows and controls
@@ -336,7 +374,8 @@ final class SettingsKeyboard {
 
     /// Controls in `row` that can be used now: enabled, shown and not faded out, in view order.
     func controls(in row: NSView) -> [NSView] {
-        var out: [NSView] = []
+        // A row that opens (a skill: its details) is its own first control.
+        var out: [NSView] = row.isAccessibilityElement() && row.accessibilityRole() == .disclosureTriangle ? [row] : []
         func usable(_ v: NSView) -> Bool {
             var a: NSView? = v
             while let x = a, x !== row.superview {
@@ -377,6 +416,7 @@ final class SettingsKeyboard {
             controlRing.detach()
             return
         }
+        if let i = stops().firstIndex(where: { $0 === stop }) { lastIndex = i }
         rowRing.attach(to: stop)
         // A second ring picks the control when the row has several.
         if controls(in: stop).count > 1, let control = control(of: stop) {

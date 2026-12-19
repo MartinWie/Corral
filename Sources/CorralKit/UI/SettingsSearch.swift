@@ -80,9 +80,9 @@ final class SettingsSearch: NSObject, NSSearchFieldDelegate {
     /// Matches for the field's text; the section list shows again once it's empty.
     func update() {
         let q = query
-        matches = q.trimmingCharacters(in: .whitespaces).isEmpty ? [] : Array(Self.rank(entries(), q).prefix(Self.limit))
+        let searching = !q.trimmingCharacters(in: .whitespaces).isEmpty
+        matches = searching ? Array(Self.rank(entries(), q).prefix(Self.limit)) : []
         selected = 0
-        let searching = !q.isEmpty
         owner?.nav.isHidden = searching
         results.isHidden = !searching
         results.show(matches, selected: selected, query: q)
