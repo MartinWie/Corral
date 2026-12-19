@@ -327,6 +327,9 @@ final class SettingsPage: NSView {
     static let inset: CGFloat = 28
     static let maxWidth: CGFloat = 640
 
+    /// Takes the keyboard while Settings' highlight is on one of its rows (`SettingsKeyboard`).
+    override var acceptsFirstResponder: Bool { true }
+
     init(title: String, subtitle: String, accessory: NSView? = nil) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -526,7 +529,18 @@ final class SettingsNavView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    /// The list has the keyboard (Settings' own keys, `SettingsKeyboard`): a ring marks the selected section.
+    var keyboardFocus = false { didSet { placeRing() } }
+    private let ring = SettingsFocusRing(radius: 7, inset: 0)
+
+    override var acceptsFirstResponder: Bool { true }
+
     func select(_ pane: SettingsPane) {
         for item in items { item.selected = item.pane == pane }
+        placeRing()
+    }
+
+    private func placeRing() {
+        if keyboardFocus, let item = items.first(where: \.selected) { ring.attach(to: item) } else { ring.detach() }
     }
 }

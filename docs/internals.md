@@ -127,6 +127,28 @@ loads after it. ⌘/ (or the keyboard icon next to the sidebar counts) shows eve
   the keys a custom shortcut moves to or away from are unbound in Ghostty, so the new key works over
   a terminal and a freed one reaches the terminal. Customize… in the ⌘/ sheet opens this page.
 - *Terminal*: open or create the Ghostty config and Corral's own overrides, reload, login shell.
+- Keyboard (`SettingsKeyboard`, works without macOS's Keyboard navigation setting): the section list
+  has the keys at first; ↑↓ change section (stopping at the ends), ↩, → or ⇥ go into the page. There an
+  accent ring moves row to row with ↑↓ and ⇥ (rows whose controls are all disabled or faded are
+  skipped, the row scrolls into view); space and ↩ flip a switch, press a button, open a popup, start
+  a shortcut field recording or open a skill's details; ←→ step a popup's value without opening it, or
+  pick between a row's controls (a second ring); esc and ⇧⇥ go back to the list (esc never closes
+  Settings), and esc in a text field keeps the text and puts the ring back on its row (unless text is
+  being composed, a search field still has text to clear, or it is a combo box). The ring shows only after a key: a click
+  hides it and makes the clicked row the one keys start from, and the first key after a click only
+  shows the ring, it never uses a control. When a list rebuilds its rows the ring keeps its place.
+  The main menu's Session 1–9 (9 the last section), Next/Previous Pane and Find in Scrollback change
+  section and search while Settings is in front: their items have no target, so the front window's
+  controller gets them first, with the user's own keys (Settings › Shortcuts) on any keyboard layout.
+  A recording shortcut field still gets every key first.
+- Search (Find in Scrollback's key, ⌘F by default, `SettingsSearch`): a field above the
+  section list. Its results replace the list while it has text: one list across all pages (row title,
+  then page › section), so a match on another page shows without switching, and no page re-lays out
+  around hidden rows. A row matches when every word is in its title, caption, section or page title,
+  ignoring case and accents; titles starting with the text come first, then a title word starting
+  with it, then other title matches, then the rest, in page and row order. ↑↓ pick, ↩ or a click opens
+  the page with the keyboard ring on the row, scrolled into view; esc clears the search and gives the
+  keys back to the section list. With no match it says so.
 
 **Split panes.** ⌘D splits the focused terminal to the right, ⇧⌘D down: a plain shell in the
 session's current directory, for a quick command next to an agent. ⌘] / ⌘[ move between panes, ⌘W
