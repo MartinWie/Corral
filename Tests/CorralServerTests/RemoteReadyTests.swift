@@ -54,7 +54,7 @@ struct RemoteReadyTests {
         let hello = try #require(c.waitReply(c.request(["t": "hello", "version": ServerWire.version])))
         #expect(hello["os"] as? String == SessionServer.os && hello["home"] as? String == home.path)
         #expect(hello["shell"] as? String == "/bin/zsh")
-        var features: Set = ["codex", "terminal", "watch", "ls", "transcripts", "control", "skills", "observe", "phones", "viewport", "ping", "media", "machines", "app", "conversation", RemoteIO.feature]
+        var features: Set = ["codex", "terminal", "watch", "ls", "transcripts", "control", "skills", "observe", "phones", "viewport", "ping", "media", "machines", "app", "conversation", "pi-confirm", RemoteIO.feature]
         #if canImport(ImageIO)
         features.insert("media-thumb")
         #endif

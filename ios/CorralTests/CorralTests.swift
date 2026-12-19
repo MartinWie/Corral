@@ -19,6 +19,54 @@ func eventually(_ seconds: Double = 5, _ check: () -> Bool) async -> Bool {
 
 @MainActor
 struct TerminalScreenTests {
+    @Test func serverReviewedPromptsShowAsCards() throws {
+        let body = "Publish — Confirm\nDirectory: /demo\nbash: git push\n\nAllow once?"
+        let fields: [String: Any] = ["session": UUID().uuidString, "agent": "pi", "activity": "needsInput",
+                                     "detail": "Publish — Confirm", "need": "input", "terminalPrompt": true]
+        let waiting = try #require(SessionStatus(fields))
+        #expect(waiting.terminalPrompt && !waiting.asksPermission && waiting.canAllow)
+        var offered = fields
+        offered.merge(["need": "permission", "prompt": "token", "request": body, "choices": ["Yes", "No"]]) { $1 }
+        let visible = try #require(SessionStatus(offered))
+        #expect(visible.asksPermission && visible.prompt == "token" && visible.request == body)
+        #expect(visible.choices == ["Yes", "No"] && visible.canAllow && !visible.answerableInList)
+        offered["canAllow"] = false
+        #expect(SessionStatus(offered)?.canAllow == false)
+        let info = PairingInfo.Machine(id: "demo", name: "Demo", user: "demo", port: 22, addresses: [], hostKeys: [])
+        let remote = Remote(machine: Machine(pairing: UUID(), info: info))
+        let host = UIHostingController(rootView: PermissionCard(remote: remote, status: visible))
+        host.safeAreaRegions = []
+        let size = CGSize(width: 375, height: 340)
+        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        let image = UIGraphicsImageRenderer(size: size).image { _ in
+            host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+        }
+        let png = try #require(image.pngData())
+        Attachment.record(png, named: "confirm-card.png")
+    }
+
+    @Test func delayedReturnCannotCrossPrompts() throws {
+        let fields: [String: Any] = ["session": UUID().uuidString, "agent": "pi", "activity": "needsInput",
+                                     "detail": "Name", "promptGeneration": "first"]
+        let input = try #require(SessionStatus(fields))
+        #expect(input.acceptsDelayedSubmit(from: input))
+        var next = input
+        next.promptGeneration = "second"
+        #expect(!next.acceptsDelayedSubmit(from: input))
+        next.promptGeneration = nil
+        #expect(!next.acceptsDelayedSubmit(from: input))
+        let idle = try #require(SessionStatus(["session": input.id.uuidString, "agent": "claude", "activity": "idle"]))
+        #expect(idle.acceptsDelayedSubmit(from: idle))
+        var asks = fields
+        asks.merge(["session": input.id.uuidString, "need": "permission", "prompt": "p"]) { $1 }
+        let permission = try #require(SessionStatus(asks))
+        #expect(!permission.acceptsDelayedSubmit(from: input))
+    }
+
     @Test func drawsTextAndColors() async throws {
         let screen = try #require(TerminalScreen(cols: 20, rows: 4))
         screen.feed(Data("plain\r\n\u{1b}[1;31mred\u{1b}[0m after".utf8))

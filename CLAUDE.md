@@ -617,6 +617,30 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   hook); the phone's `QuestionCard` sends `choose` (approve-only too) with the picks, which the server types one key at a
   time `keyGap` apart (`ClaudeQuestion.keys`: Claude's menu reads a burst as text; a digit picks a single choice and moves on or
   toggles a multiple one, → leaves a tab, ↓ stops on a lone question's Submit, "1" submits a review).
+  The phone knows no agent: the server describes each prompt with generic fields (`terminalPrompt`: it lives in the
+  agent's terminal UI, so the phone shows the terminal; `promptGeneration`: new per prompt shown, any agent, so a
+  delayed Return can't reach a newer one; for a card `prompt`, `request` (verbatim, echoed back as `reviewed`),
+  `choices` (allow/deny labels), `canAllow`). Agent knowledge stays in the server, which updates faster than the app.
+  PI: `ui_prompt_start` reports the title, not the body. For `confirm` only, the extension also reports a one-use ID and
+  digest of the focused selector body. The server reads its own viewport (`PiConfirmation`, bounded Yes/No selector)
+  after that hook and on output (`reviewPiSoon`, 50 ms batches) until the body hashes to the digest, at most
+  `StatusBoard.maxPiReviews` times per token, then offers the card: the hook can beat the redraw. Navigation and resizes
+  bring a new token, so a found card isn't read again. Timed confirms (`countdown`) stay terminal-only: they cancel
+  themselves and their title changes every second. `answer` re-reads the screen and requires the same ID and exact reviewed
+  text; Yes also requires Yes selected. The server sends a private CSI (`ESC [ ? 7501 ; <30 digits> ; <1 or 0> z`),
+  never bare Return. PI's `onTerminalInput` translates only the current ID into Return or Escape, rotating on navigation
+  (kitty repeats too) and clearing on other input or prompt end. Kitty key releases, focus and mouse reports and replies
+  to queries (`CSI ?`/`CSI >`, OSC, DCS: `PiConfirmation.passive`, and its twin in the extension) keep it: PI's
+  listeners see releases before PI filters them.
+  A refused answer (body redrawn since the server's check) and a resize announce a fresh ID. `answer` only drops the ID
+  and never sets the status: PI's hooks end the prompt. A box-line rule in the body can look like the top border, so
+  `request` tries each border above until the digest matches. Old hooks and incomplete selectors stay terminal-only.
+  Update PI hooks and reload PI to enable the card.
+  No compatibility paths for older servers: the phone refuses one missing `Remote.requiredFeatures` with `OutdatedServer`
+  (update or restart it), and a new entry in `RemoteHost.serverFeatures` makes the Mac offer that (`HostManager.behind`,
+  Settings › Mobile). A wire change older servers would get wrong adds a feature to both. The composer refuses to send
+  while a permission card is up (Return would answer it); a delayed Return the phone withholds (the session changed
+  during `submitDelay`) shows a notice, and the typed text stays in the agent's input.
   The phone shows agent sessions as that conversation (Settings › Raw Terminal View: the terminal; shells always), reloaded on status
   changes and every 2 s while working and on screen, with the terminal still attached for input.
   Settings › Mobile notes when this Mac's sshd still takes passwords (`SSHLoginMethods`: ssh with `PreferredAuthentications=none` reads the offered methods, no login tried) and shows the keys-only command for the user to run. Add Device first asks the background server for `machines` and offers a restart when it's older. Without Remote Login: Scan Updated Code (`PairView(updating:)`, the last step only, same pairing id required). `ServerWire.json` already frames its message. `scripts/ios-e2e.sh` runs the app's tests in the

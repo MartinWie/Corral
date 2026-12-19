@@ -15,6 +15,16 @@ struct SessionStatus: Identifiable, Equatable {
     var title: String?
     var cwd: String?
     var prompt: String?
+    /// Changes with each prompt shown: a delayed Return goes out only while it's the same.
+    var promptGeneration: String?
+    /// The prompt lives in the agent's terminal UI, not its conversation.
+    var terminalPrompt: Bool
+    /// What answering approves, verbatim, when the server read it for us (echoed back as `reviewed`).
+    var requestText: String?
+    /// Labels for allow and deny, when the agent's prompt words them otherwise.
+    var choices: [String]?
+    /// False while the prompt's own selection would make Allow a deny.
+    var canAllow: Bool
     /// The prompt's whole tool input (JSON), when the server sends it.
     var input: String?
     /// Claude's question up now (AskUserQuestion), answered with `choose` by `questionId`.
@@ -32,14 +42,24 @@ struct SessionStatus: Identifiable, Equatable {
         title = e["title"] as? String
         cwd = e["cwd"] as? String
         prompt = e["prompt"] as? String
+        promptGeneration = e["promptGeneration"] as? String
+        terminalPrompt = e["terminalPrompt"] as? Bool ?? false
+        requestText = e["request"] as? String
+        choices = (e["choices"] as? [String]).flatMap { $0.count == 2 ? $0 : nil }
+        canAllow = e["canAllow"] as? Bool ?? true
         input = e["input"] as? String
         questionId = e["questionId"] as? String
         questions = (e["question"] as? String).flatMap(AskedQuestion.parse)
         meta = e["meta"] as? [String: String] ?? [:]
     }
 
+    func acceptsDelayedSubmit(from original: Self) -> Bool {
+        id == original.id && promptGeneration == original.promptGeneration && !asksPermission
+    }
+
     /// What the prompt would run, in full: the command, file or address, else the whole input.
     var request: String? {
+        if let requestText { return requestText }
         guard let input, let data = input.data(using: .utf8),
               let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return detail }
         // A command or an address is the whole story; a file change shows path and content (all of it).
@@ -131,6 +151,8 @@ final class Remote: Identifiable {
     @ObservationIgnored private var retries = 0
     /// The server's `features` (from hello); views offer what it can do.
     private(set) var features: Set<String> = []
+    /// What this app can't work without. Add one when the wire changes in a way older servers get wrong.
+    static let requiredFeatures: Set = ["observe", "pi-confirm"]
 
     init(machine: Machine) { self.machine = machine }
 
@@ -164,8 +186,8 @@ final class Remote: Identifiable {
             guard gen == generation else { return client.close() }
             canType = hello["restricted"] as? Bool == false
             features = Set(hello["features"] as? [String] ?? [])
-            // A server from before iPhones (it keeps running across app updates) answers "unknown message".
-            guard features.contains("observe") else {
+            // An older server keeps running across app updates: ask for its update instead of half working.
+            guard Self.requiredFeatures.isSubset(of: features) else {
                 throw WireClient.ServerError(message: machine.info.isMac ? OutdatedServer.mac : OutdatedServer.server(machine.info.name))
             }
             self.client = client
@@ -280,7 +302,9 @@ final class Remote: Identifiable {
     func answer(_ session: SessionStatus, allow: Bool) async throws {
         guard let client, state == .ready else { throw WireClient.Closed() }
         guard let prompt = session.prompt else { return }
-        _ = try await client.request("answer", ["session": session.id.uuidString, "prompt": prompt, "allow": allow])
+        var fields: [String: Any] = ["session": session.id.uuidString, "prompt": prompt, "allow": allow]
+        if let reviewed = session.requestText { fields["reviewed"] = reviewed }
+        _ = try await client.request("answer", fields)
     }
 
     /// Claude's question answered: the chosen options' indexes, per question.
@@ -297,15 +321,25 @@ final class Remote: Identifiable {
     }
 
     /// A message, then Return after `TypedMessage.submitDelay` (at once, the agent reads both as one paste).
-    /// `failed` runs when the text couldn't go out after all (the link dropped meanwhile).
+    /// `failed` runs when the text couldn't go out after all (the link dropped meanwhile), `withheld` when
+    /// it went out but Return didn't: the text waits in the agent's input, so it isn't offered again.
     func send(message: String, to session: UUID, screen: TerminalScreen,
-              failed: @escaping @MainActor @Sendable () -> Void = {}) -> Bool {
-        guard canType, state == .ready, client != nil else { return false }
-        screen.encode(text: message) { [weak self] text in
-            guard let self, self.type(session, text) else { return failed() }
-            Task { [weak self] in
+              failed: @escaping @MainActor @Sendable () -> Void = {},
+              withheld: @escaping @MainActor @Sendable () -> Void = {}) -> Bool {
+        guard canType, state == .ready, screens[session] === screen,
+              let original = sessions.first(where: { $0.id == session }), !original.asksPermission else { return false }
+        // Encoding and the paste delay both yield. Never submit to a new prompt or a reattached terminal.
+        let sendIfCurrent: @MainActor @Sendable (Data, Bool) -> Bool = { [weak self] bytes, submit in
+            guard let self, self.screens[session] === screen,
+                  let current = self.sessions.first(where: { $0.id == session }),
+                  current.acceptsDelayedSubmit(from: original) || (!submit && current == original) else { return false }
+            return self.type(session, bytes)
+        }
+        screen.encode(text: message) { text in
+            guard sendIfCurrent(text, false) else { return failed() }
+            Task {
                 try? await Task.sleep(for: .seconds(TypedMessage.submitDelay))
-                screen.encode(.enter) { self?.type(session, $0) }
+                screen.encode(.enter) { if !sendIfCurrent($0, true) { withheld() } }
             }
         }
         return true
