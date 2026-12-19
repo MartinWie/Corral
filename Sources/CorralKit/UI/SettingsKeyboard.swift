@@ -198,7 +198,15 @@ final class SettingsKeyboard {
         }
         let current = stop.flatMap { s in all.firstIndex { $0 === s } }
         func move(_ delta: Int) {
-            let i = current.map { min(max($0 + delta, 0), all.count - 1) } ?? 0
+            let i: Int
+            if let current {
+                i = min(max(current + delta, 0), all.count - 1)
+            } else if delta != 0, let stop, let page, stop.isDescendant(of: page) {
+                // A row the arrows skip (a search match whose controls are off): go on from where it is.
+                i = neighbour(of: stop, in: all, page: page, delta: delta)
+            } else {
+                i = 0
+            }
             if stop !== all[i] { controlIndex = 0 }
             stop = all[i]
             visible = true
@@ -206,18 +214,18 @@ final class SettingsKeyboard {
             render()
         }
         switch code {
-        case kVK_DownArrow: move(current == nil || !visible ? 0 : 1)
-        case kVK_UpArrow: move(current == nil || !visible ? 0 : -1)
+        case kVK_DownArrow: move(visible ? 1 : 0)
+        case kVK_UpArrow: move(visible ? -1 : 0)
         case kVK_Tab:
-            if shift { backToNav() } else { move(current == nil || !visible ? 0 : 1) }
+            if shift { backToNav() } else { move(visible ? 1 : 0) }
         case kVK_Escape:
             backToNav()
         case kVK_LeftArrow, kVK_RightArrow:
             guard let stop, current != nil else { return false }
             step(stop, by: code == kVK_RightArrow ? 1 : -1)
         case kVK_Space, kVK_Return, kVK_ANSI_KeypadEnter:
-            guard let stop, current != nil else { move(0); return true }
-            activate(stop, event: event)
+            guard let stop else { move(0); return true }
+            if current != nil { activate(stop, event: event) }
         default:
             return false
         }
@@ -235,6 +243,17 @@ final class SettingsKeyboard {
         controlIndex = 0
         focusPage()
         render()
+    }
+
+    /// The stop just below `row` (delta 1) or just above it (-1), by position on the page.
+    private func neighbour(of row: NSView, in all: [NSView], page: NSView, delta: Int) -> Int {
+        func y(_ v: NSView) -> CGFloat {
+            let r = v.convert(v.bounds, to: page)
+            return page.isFlipped ? r.minY : -r.maxY
+        }
+        let at = y(row)
+        if delta > 0 { return all.firstIndex { y($0) > at } ?? all.count - 1 }
+        return all.lastIndex { y($0) < at } ?? 0
     }
 
     private func backToNav() {
@@ -350,8 +369,8 @@ final class SettingsKeyboard {
 
     // MARK: Drawing
 
-    /// Places the rings (and recolors them: theme changes call it too).
-    func render() {
+    /// Places the rings (and recolors them: theme changes call it without scrolling).
+    func render(scroll: Bool = true) {
         nav?.keyboardFocus = visible && area == .nav
         guard visible, area == .page, let stop else {
             rowRing.detach()
@@ -365,7 +384,7 @@ final class SettingsKeyboard {
         } else {
             controlRing.detach()
         }
-        stop.scrollToVisible(stop.bounds)
+        if scroll { stop.scrollToVisible(stop.bounds) }
     }
 
     /// The control of `row` that ←→ chose.

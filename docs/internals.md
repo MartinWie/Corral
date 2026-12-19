@@ -119,8 +119,8 @@ loads after it. ⌘/ (or the keyboard icon next to the sidebar counts) shows eve
   controls (a second ring); esc and ⇧⇥ go back to the list (esc never closes Settings). ⌘1…⌘9 and
   ⌘[ ⌘] change section from anywhere in the window. They are the window's own keys, not menu items:
   `SettingsWindow.performKeyEquivalent` runs before the main menu, whose ⌘1…9 (Session 1–9) and ⌘[ ⌘]
-  (panes) act on the main window and stay customizable; a recording shortcut field still gets every key
-  first. The ring shows only after a key, a click hides it and makes the clicked row the one arrows
+  (panes) act on the main window and stay customizable (a command moved onto one of these keys doesn't
+  run while Settings is in front); a recording shortcut field still gets every key first. The ring shows only after a key, a click hides it and makes the clicked row the one arrows
   start from.
 - Search (⌘F, `SettingsSearch`, also the window's own key over Find in Scrollback): a field above the
   section list. Its results replace the list while it has text: one list across all pages (row title,

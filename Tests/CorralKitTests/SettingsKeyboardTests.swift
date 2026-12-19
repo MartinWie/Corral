@@ -232,4 +232,34 @@ struct SettingsKeyboardTests {
         s.keys.reset()
         #expect(!s.keys.visible && !s.w.nav.keyboardFocus)
     }
+
+    @Test func keysReachTheHighlightThroughTheResponderChain() throws {
+        let s = Setup()
+        s.keys.reset()
+        #expect(s.window.firstResponder === s.w.nav)
+        s.window.sendEvent(keyEvent(UInt16(kVK_Tab), chars: "\t"))
+        #expect(s.keys.area == .page && s.window.firstResponder === s.w.pages[.general])
+        let first = try #require(s.keys.stop)
+        s.window.sendEvent(keyEvent(UInt16(kVK_DownArrow), chars: ""))
+        #expect(s.keys.stop !== first && s.keys.stop === s.keys.stops()[1])
+    }
+
+    @Test func aSearchMatchOnARowWithoutControlsGoesOnFromThere() throws {
+        let s = Setup()
+        s.f.manager.setKeepAwake(false)
+        s.w.refreshKeepAwake()
+        let stops = s.keys.stops()
+        let row = try #require(s.w.keepDisplayRow)
+        #expect(!stops.contains { $0 === row })
+        s.keys.jump(to: .general, row: row)
+        #expect(s.keys.stop === row && s.keys.ringShown)
+        // Space has nothing to use and leaves the ring where it is.
+        s.press(kVK_Space, " ")
+        #expect(s.keys.stop === row)
+        s.press(kVK_DownArrow)
+        #expect(s.keys.stop === stops[1])
+        s.keys.jump(to: .general, row: row)
+        s.press(kVK_UpArrow)
+        #expect(s.keys.stop === s.w.keepAwakeRow)
+    }
 }

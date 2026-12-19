@@ -1072,7 +1072,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         for item in nav.items { item.refresh() }
         for tile in tiles.values { tile.needsDisplay = true }
         search.results.applyTheme()
-        keyboard.render()
+        keyboard.render(scroll: false)
     }
 
     private var allRows: [SettingsRow] {

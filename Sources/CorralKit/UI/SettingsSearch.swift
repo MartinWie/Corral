@@ -63,10 +63,8 @@ final class SettingsSearch: NSObject, NSSearchFieldDelegate {
         update()
     }
 
-    /// The field's own clear button.
+    /// Every change, the clear button too (`sendsSearchStringImmediately`).
     @objc private func searchChanged(_ sender: Any?) { update() }
-
-    func controlTextDidChange(_ obj: Notification) { update() }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
