@@ -355,7 +355,7 @@ struct SettingsKeyboardTests {
         let toggle = s.w.keepAwakeSwitch
         s.keys.mouseUsed(at: toggle.convert(NSPoint(x: toggle.bounds.midX, y: toggle.bounds.midY), to: nil))
         #expect(s.keys.area == .page && s.keys.stop === s.w.keepAwakeRow && !s.keys.ringShown)
-        for code in [kVK_Space, kVK_Return, kVK_RightArrow] {
+        for code in [kVK_Space, kVK_Return, kVK_RightArrow, kVK_LeftArrow] {
             s.keys.mouseUsed(at: toggle.convert(NSPoint(x: toggle.bounds.midX, y: toggle.bounds.midY), to: nil))
             s.press(code, code == kVK_Space ? " " : "")
             #expect(!s.f.manager.workspace.settings.keepAwake && s.keys.ringShown && s.keys.stop === s.w.keepAwakeRow)
@@ -389,6 +389,13 @@ struct SettingsKeyboardTests {
         // An empty search field: Esc leaves it.
         editor.string = ""
         #expect(s.keys.leaveField(esc) && s.window.firstResponder === s.w.pages[searchPane])
+        // A combo box (Servers' field to add) keeps Esc for its list.
+        let combo = NSComboBox()
+        combo.isEditable = true
+        s.w.pages[searchPane]!.addSubview(combo)
+        #expect(s.window.makeFirstResponder(combo))
+        #expect(!s.keys.leaveField(esc))
+        combo.removeFromSuperview()
     }
 
     @Test func escFromThePageDuringASearchGoesBackToItsField() {

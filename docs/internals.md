@@ -118,7 +118,7 @@ loads after it. ⌘/ (or the keyboard icon next to the sidebar counts) shows eve
   a shortcut field recording or open a skill's details; ←→ step a popup's value without opening it, or
   pick between a row's controls (a second ring); esc and ⇧⇥ go back to the list (esc never closes
   Settings), and esc in a text field keeps the text and puts the ring back on its row (unless text is
-  being composed, or a search field still has text to clear). The ring shows only after a key: a click
+  being composed, a search field still has text to clear, or it is a combo box). The ring shows only after a key: a click
   hides it and makes the clicked row the one keys start from, and the first key after a click only
   shows the ring, it never uses a control. When a list rebuilds its rows the ring keeps its place.
   The main menu's Session 1–9 (9 the last section), Next/Previous Pane and Find in Scrollback change

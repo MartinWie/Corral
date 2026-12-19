@@ -338,8 +338,10 @@ final class SettingsKeyboard {
               event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
               let window, let page, let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
               let field = editor.delegate as? NSTextField, field.isDescendant(of: page),
-              // Esc is the field's own while text is being composed, or to clear a search field.
-              !editor.hasMarkedText(), !(field is NSSearchField && !field.stringValue.isEmpty) else { return false }
+              // Esc is the field's own while text is being composed, to clear a search field, or to close a
+              // combo box's list.
+              !editor.hasMarkedText(), !(field is NSSearchField && !field.stringValue.isEmpty), !(field is NSComboBox)
+        else { return false }
         area = .page
         visible = true
         if let row = stops().first(where: { field.isDescendant(of: $0) }) {

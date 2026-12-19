@@ -812,7 +812,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: Menu commands
     // Open-target menu items reach the front window's controller first: in Settings they change section and
-    // search instead of acting on the main window's sessions, panes and scrollback.
+    // search (they are the main window's sessions, panes and scrollback otherwise).
 
     @objc func selectSessionByNumber(_ sender: Any?) { keyboard.section(number: (sender as? NSMenuItem)?.tag ?? 0) }
     @objc func nextPane(_ sender: Any?) { keyboard.section(step: 1) }
