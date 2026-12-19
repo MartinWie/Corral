@@ -114,15 +114,18 @@ loads after it. ⌘/ (or the keyboard icon next to the sidebar counts) shows eve
 - Keyboard (`SettingsKeyboard`, works without macOS's Keyboard navigation setting): the section list
   has the keys at first; ↑↓ change section (stopping at the ends), ↩, → or ⇥ go into the page. There an
   accent ring moves row to row with ↑↓ and ⇥ (rows whose controls are all disabled or faded are
-  skipped, the row scrolls into view); space and ↩ flip a switch, press a button, open a popup or start
-  a shortcut field recording; ←→ step a popup's value without opening it, or pick between a row's
-  controls (a second ring); esc and ⇧⇥ go back to the list (esc never closes Settings). ⌘1…⌘9 and
-  ⌘[ ⌘] change section from anywhere in the window. They are the window's own keys, not menu items:
-  `SettingsWindow.performKeyEquivalent` runs before the main menu, whose ⌘1…9 (Session 1–9) and ⌘[ ⌘]
-  (panes) act on the main window and stay customizable (a command moved onto one of these keys doesn't
-  run while Settings is in front); a recording shortcut field still gets every key first. The ring shows only after a key, a click hides it and makes the clicked row the one arrows
-  start from.
-- Search (⌘F, `SettingsSearch`, also the window's own key over Find in Scrollback): a field above the
+  skipped, the row scrolls into view); space and ↩ flip a switch, press a button, open a popup, start
+  a shortcut field recording or open a skill's details; ←→ step a popup's value without opening it, or
+  pick between a row's controls (a second ring); esc and ⇧⇥ go back to the list (esc never closes
+  Settings), and esc in a text field keeps the text and puts the ring back on its row (unless text is
+  being composed, or a search field still has text to clear). The ring shows only after a key: a click
+  hides it and makes the clicked row the one keys start from, and the first key after a click only
+  shows the ring, it never uses a control. When a list rebuilds its rows the ring keeps its place.
+  The main menu's Session 1–9 (9 the last section), Next/Previous Pane and Find in Scrollback change
+  section and search while Settings is in front: their items have no target, so the front window's
+  controller gets them first, with the user's own keys (Settings › Shortcuts) on any keyboard layout.
+  A recording shortcut field still gets every key first.
+- Search (Find in Scrollback's key, ⌘F by default, `SettingsSearch`): a field above the
   section list. Its results replace the list while it has text: one list across all pages (row title,
   then page › section), so a match on another page shows without switching, and no page re-lays out
   around hidden rows. A row matches when every word is in its title, caption, section or page title,

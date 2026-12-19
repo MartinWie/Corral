@@ -810,6 +810,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.setFrameAutosaveName(frameName)
     }
 
+    // MARK: Menu commands
+    // Open-target menu items reach the front window's controller first: in Settings they change section and
+    // search instead of acting on the main window's sessions, panes and scrollback.
+
+    @objc func selectSessionByNumber(_ sender: Any?) { keyboard.section(number: (sender as? NSMenuItem)?.tag ?? 0) }
+    @objc func nextPane(_ sender: Any?) { keyboard.section(step: 1) }
+    @objc func previousPane(_ sender: Any?) { keyboard.section(step: -1) }
+    @objc func findInTerminal(_ sender: Any?) { search.begin() }
+
     func windowWillClose(_ notification: Notification) {
         shortcutsView?.endRecording()
         search.dismiss()

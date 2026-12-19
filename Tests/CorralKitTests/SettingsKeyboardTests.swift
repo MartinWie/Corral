@@ -12,6 +12,7 @@ struct SettingsKeyboardTests {
         let f = Fixture()
         let suite: String
         let w: SettingsWindowController
+        let menu: NSMenu
         var window: SettingsWindow { w.window as! SettingsWindow }
         var keys: SettingsKeyboard { w.keyboard }
 
@@ -19,12 +20,13 @@ struct SettingsKeyboardTests {
             suite = scratchSuite("corral-settings-keys")
             let defaults = UserDefaults(suiteName: suite)!
             var store: ShortcutStore?
+            _ = NSApplication.shared
+            let app = AppDelegate(makeTerminals: { FakeFactory() }, shortcutDefaults: defaults)
+            app.trackerAvailable = { false }
+            menu = app.buildMenu()
             if shortcuts {
                 let s = ShortcutStore(defaults: defaults)
-                _ = NSApplication.shared
-                let app = AppDelegate(makeTerminals: { FakeFactory() }, shortcutDefaults: defaults)
-                app.trackerAvailable = { false }
-                s.register(app.buildMenu())
+                s.register(menu)
                 store = s
             }
             w = SettingsWindowController(manager: f.manager, shortcuts: store)
@@ -40,9 +42,19 @@ struct SettingsKeyboardTests {
             window.keyDown(with: keyEvent(UInt16(code), chars: chars, modifiers: mods))
         }
 
+        /// The main menu's ⌘`chars` item, sent the way the menu sends it while Settings is in front (its
+        /// target is open, so the front window's controller gets it); false when Settings doesn't take it.
         @discardableResult
         func command(_ chars: String) -> Bool {
-            window.performKeyEquivalent(with: keyEvent(0, chars: chars, modifiers: .command))
+            func find(_ m: NSMenu) -> NSMenuItem? {
+                for item in m.items {
+                    if item.keyEquivalent == chars, item.keyEquivalentModifierMask == .command { return item }
+                    if let sub = item.submenu, let hit = find(sub) { return hit }
+                }
+                return nil
+            }
+            guard let item = find(menu), item.target == nil, let action = item.action, w.responds(to: action) else { return false }
+            return NSApp.sendAction(action, to: w, from: item)
         }
     }
 
@@ -77,16 +89,15 @@ struct SettingsKeyboardTests {
         #expect(s.command("1"))
         #expect(s.command("["))
         #expect(s.w.pane == .general)
-        // Other ⌘ keys stay the menu's.
+        // Other menu commands aren't Settings'.
         #expect(!s.command("k"))
-        #expect(!s.window.performKeyEquivalent(with: keyEvent(0, chars: "1", modifiers: [.command, .shift])))
-        // Without a Shortcuts page there are eight sections: ⌘9 is still taken, so it never reaches the main window.
+        // Without a Shortcuts page there are eight sections: ⌘9 is the last, like Last Session.
         let plain = Setup(shortcuts: false)
         #expect(plain.keys.visiblePanes.count == 8)
         #expect(plain.command("7"))
         #expect(plain.w.pane == .skills)
         #expect(plain.command("9"))
-        #expect(plain.w.pane == .skills)
+        #expect(plain.w.pane == plain.keys.visiblePanes.last)
     }
 
     @Test func tabGoesIntoThePageAndBack() throws {
@@ -209,8 +220,8 @@ struct SettingsKeyboardTests {
         #expect(view.rows.contains { $0.recorder === recorder })
         s.press(kVK_Return)
         #expect(recorder.isRecording && s.window.firstResponder === recorder)
-        // While it records, ⌘ keys and Esc are the field's: no section change, still on the page.
-        s.command("1")
+        // While it records, ⌘ keys and Esc are the field's: the window's views get ⌘1 before the menu.
+        #expect(s.window.performKeyEquivalent(with: keyEvent(UInt16(kVK_ANSI_1), chars: "1", modifiers: .command)))
         #expect(s.w.pane == .shortcuts)
         recorder.beginRecording()
         recorder.keyDown(with: keyEvent(UInt16(kVK_Escape), chars: "\u{1b}"))
@@ -325,11 +336,74 @@ struct SettingsKeyboardTests {
         while s.keys.stop !== old, s.keys.stop !== s.keys.stops().last { s.press(kVK_DownArrow) }
         try #require(s.keys.stop === old)
         // New views for the same rows, as after an edit; the old one is still around (held here).
-        let fresh = list.rows.map { _ in SettingsRow(title: "Row", caption: nil, accessory: NSSwitch()) as NSView }
+        let toggles = list.rows.map { _ in NSSwitch() }
+        let fresh = toggles.map { SettingsRow(title: "Row", caption: nil, accessory: $0) as NSView }
         list.setRows(fresh)
+        // Space is for the row now at the ring's place.
+        s.press(kVK_Space, " ")
+        #expect(toggles[1].state == .on && s.keys.stop === fresh[1])
         s.press(kVK_DownArrow)
         #expect(s.keys.stop === fresh[2])
         s.press(kVK_UpArrow)
         #expect(s.keys.stop === fresh[1])
     }
+
+    @Test func theFirstKeyAfterAClickOnlyShowsTheRing() throws {
+        let s = Setup()
+        s.f.manager.setKeepAwake(false)
+        s.w.refreshKeepAwake()
+        let toggle = s.w.keepAwakeSwitch
+        s.keys.mouseUsed(at: toggle.convert(NSPoint(x: toggle.bounds.midX, y: toggle.bounds.midY), to: nil))
+        #expect(s.keys.area == .page && s.keys.stop === s.w.keepAwakeRow && !s.keys.ringShown)
+        for code in [kVK_Space, kVK_Return, kVK_RightArrow] {
+            s.keys.mouseUsed(at: toggle.convert(NSPoint(x: toggle.bounds.midX, y: toggle.bounds.midY), to: nil))
+            s.press(code, code == kVK_Space ? " " : "")
+            #expect(!s.f.manager.workspace.settings.keepAwake && s.keys.ringShown && s.keys.stop === s.w.keepAwakeRow)
+        }
+        s.press(kVK_Space, " ")
+        #expect(s.f.manager.workspace.settings.keepAwake)
+    }
+
+    @Test func escStaysWithAFieldThatNeedsIt() throws {
+        let s = Setup()
+        var fields: [(NSTextField, SettingsPane)] = []
+        for pane in s.keys.visiblePanes {
+            s.keys.jump(to: pane, row: nil)
+            for row in s.keys.stops() {
+                fields += s.keys.controls(in: row).compactMap { $0 as? NSTextField }.map { ($0, pane) }
+            }
+        }
+        let (search, searchPane) = try #require(fields.first { $0.0 is NSSearchField })
+        s.keys.jump(to: searchPane, row: nil)
+        #expect(s.window.makeFirstResponder(search))
+        let editor = try #require(s.window.firstResponder as? NSTextView)
+        // A search field with text clears it first.
+        search.stringValue = "x"
+        let esc = keyEvent(UInt16(kVK_Escape), chars: "\u{1b}")
+        #expect(!s.keys.leaveField(esc))
+        // Text being composed (an input method) is the field's to cancel.
+        search.stringValue = ""
+        editor.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(editor.hasMarkedText() && !s.keys.leaveField(esc))
+        editor.unmarkText()
+        // An empty search field: Esc leaves it.
+        editor.string = ""
+        #expect(s.keys.leaveField(esc) && s.window.firstResponder === s.w.pages[searchPane])
+    }
+
+    @Test func escFromThePageDuringASearchGoesBackToItsField() {
+        let s = Setup()
+        let search = s.w.search!
+        s.command("f")
+        search.field.stringValue = "shell"
+        search.update()
+        // The page, as after a click there.
+        let page = s.w.pages[s.w.pane]!
+        s.keys.mouseUsed(at: page.convert(NSPoint(x: page.bounds.midX, y: page.bounds.midY), to: nil))
+        #expect(s.keys.area == .page)
+        s.press(kVK_Escape)
+        #expect(search.active && s.window.firstResponder === search.field.currentEditor())
+        #expect(s.w.nav.isHidden && s.w.pane == .general)
+    }
 }
+

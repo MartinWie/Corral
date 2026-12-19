@@ -16,21 +16,15 @@ final class SettingsWindow: NSWindow {
     override func keyDown(with event: NSEvent) {
         if keyboard?.key(event) != true { super.keyDown(with: event) }
     }
-
-    /// Ahead of the main menu: the view hierarchy first (a recording shortcut field takes every ⌘ key),
-    /// then Settings' section keys.
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        super.performKeyEquivalent(with: event) || keyboard?.keyEquivalent(event) == true
-    }
 }
 
 /// Keyboard navigation of Settings, without macOS's Keyboard navigation setting (which alone lets Tab
 /// reach switches and popups). Two areas: the section list (↑↓ change section, Return / → / Tab go into
 /// the page) and the page, where a highlight moves row to row (↑↓, Tab), Space and Return use the row's
 /// control, ←→ step a popup's value or move between a row's controls, and Esc / ⇧Tab go back to the list.
-/// ⌘1…⌘9 and ⌘[ ⌘] change section and ⌘F searches (`SettingsSearch`), from anywhere in the window:
-/// Settings-local keys, since the same keys in the main menu (Session 1–9, previous/next pane, Find in
-/// Scrollback) act on the main window, not on Settings.
+/// The main menu's Session 1–9, Next/Previous Pane and Find in Scrollback change section and search
+/// (`SettingsSearch`) while Settings is in front: their targets are open, so the front window's
+/// controller gets them first, with the user's own keys on any keyboard layout.
 /// The highlight shows only after a key was used, like `:focus-visible`; a click hides it.
 @MainActor
 final class SettingsKeyboard {
@@ -62,28 +56,19 @@ final class SettingsKeyboard {
 
     // MARK: Entry points
 
-    /// ⌘ keys the window's views left (`SettingsWindow.performKeyEquivalent`).
-    func keyEquivalent(_ event: NSEvent) -> Bool {
-        guard let owner, event.type == .keyDown else { return false }
-        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.numericPad, .function, .capsLock])
-        guard mods == .command, let chars = event.charactersIgnoringModifiers else { return false }
+    /// Session `n` from the menu: section `n`, 9 the last (like Last Session).
+    func section(number n: Int) {
         let panes = visiblePanes
-        guard let i = panes.firstIndex(of: owner.pane) else { return false }
-        let target: SettingsPane?
-        switch chars {
-        case "f":
-            owner.search.begin()
-            return true
-        case "[": target = i > 0 ? panes[i - 1] : nil
-        case "]": target = i + 1 < panes.count ? panes[i + 1] : nil
-        default:
-            guard let n = Int(chars), (1...9).contains(n) else { return false }
-            target = n <= panes.count ? panes[n - 1] : nil
-        }
-        if let target { select(target) }
-        // A key past either end does nothing, but is still Settings': the main menu's item would act on
-        // the main window behind.
-        return true
+        guard let last = panes.last, n >= 1 else { return }
+        if n >= 9 { select(last) } else if n <= panes.count { select(panes[n - 1]) }
+    }
+
+    /// Next / Previous Pane from the menu: the section below or above, stopping at the ends.
+    func section(step delta: Int) {
+        guard let owner else { return }
+        let panes = visiblePanes
+        guard let i = panes.firstIndex(of: owner.pane), panes.indices.contains(i + delta) else { return }
+        select(panes[i + delta])
     }
 
     /// Keys from the section list, the page (and what's inside it that leaves a key) and the window.
@@ -202,18 +187,21 @@ final class SettingsKeyboard {
             render()
             return code == kVK_Escape
         }
-        let current = stop.flatMap { s in all.firstIndex { $0 === s } }
+        var current = stop.flatMap { s in all.firstIndex { $0 === s } }
+        let onPage = stop.flatMap { s in page.map { s.isDescendant(of: $0) } } ?? false
+        if current == nil, visible, !onPage {
+            // The rows were rebuilt under the ring: the row now at its place.
+            let i = min(lastIndex, all.count - 1)
+            current = i
+            stop = all[i]
+        }
         func move(_ delta: Int) {
-            let onPage = stop.flatMap { s in page.map { s.isDescendant(of: $0) } } ?? false
             let i: Int
             if let current {
                 i = min(max(current + delta, 0), all.count - 1)
             } else if delta != 0, onPage, let stop, let page {
                 // A row the arrows skip (a search match whose controls are off): go on from where it is.
                 i = neighbour(of: stop, in: all, page: page, delta: delta)
-            } else if visible, !onPage {
-                // The rows were rebuilt under the ring: go on from its place.
-                i = min(max(lastIndex + delta, 0), all.count - 1)
             } else {
                 i = 0
             }
@@ -230,11 +218,13 @@ final class SettingsKeyboard {
             if shift { backToNav() } else { move(visible ? 1 : 0) }
         case kVK_Escape:
             backToNav()
+        // After a click the ring is hidden: the first of these keys only shows it, never uses a control.
         case kVK_LeftArrow, kVK_RightArrow:
+            guard visible else { move(0); return true }
             guard let stop, current != nil else { return false }
             step(stop, by: code == kVK_RightArrow ? 1 : -1)
         case kVK_Space, kVK_Return, kVK_ANSI_KeypadEnter:
-            guard let stop else { move(0); return true }
+            guard visible, let stop else { move(0); return true }
             if current != nil { activate(stop, event: event) }
         default:
             return false
@@ -268,6 +258,14 @@ final class SettingsKeyboard {
     }
 
     private func backToNav() {
+        // While a search shows, its field has the keys, not the hidden section list.
+        if let search = owner?.search, search.active {
+            area = .nav
+            visible = false
+            window?.makeFirstResponder(search.field)
+            render()
+            return
+        }
         area = .nav
         visible = true
         focusNav()
@@ -339,7 +337,9 @@ final class SettingsKeyboard {
         guard Int(event.keyCode) == kVK_Escape,
               event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
               let window, let page, let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
-              let field = editor.delegate as? NSTextField, field.isDescendant(of: page) else { return false }
+              let field = editor.delegate as? NSTextField, field.isDescendant(of: page),
+              // Esc is the field's own while text is being composed, or to clear a search field.
+              !editor.hasMarkedText(), !(field is NSSearchField && !field.stringValue.isEmpty) else { return false }
         area = .page
         visible = true
         if let row = stops().first(where: { field.isDescendant(of: $0) }) {
