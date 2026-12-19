@@ -389,11 +389,18 @@ public final class SessionServer {
             reply(["t": "meta", "unknown": unknown])
         case "answer":
             guard let (session, s) = running() else { return }
-            guard let prompt = m["prompt"] as? String, board.prompt(session) == prompt else {
+            guard let prompt = m["prompt"] as? String, let allow = m["allow"] as? Bool else { return fail("Invalid answer.") }
+            if board.piConfirmation(session) == prompt {
+                // The extension also checks the prompt ID at the point of input, after any local keys.
+                guard let nonce = PiConfirmation.nonce(prompt), let reviewed = m["reviewed"] as? String,
+                      let current = PiConfirmation.request(lines: s.screen.text(viewport: true).components(separatedBy: "\n"), token: prompt),
+                      (!allow || current.yesSelected), current.text.utf8.elementsEqual(reviewed.utf8) else { return fail("The Pi prompt changed. Review it again.") }
+                s.input(Data("\u{1b}[?7501;\(nonce);\(allow ? 1 : 0)z".utf8))
+            } else if board.prompt(session) == prompt {
+                s.input(Data((allow ? "1" : "\u{1b}").utf8))
+            } else {
                 return fail("That prompt is no longer up.")
             }
-            let allow = m["allow"] as? Bool == true
-            s.input(Data((allow ? "1" : "\u{1b}").utf8))
             board.apply(allow ? .userSubmitted : .userCancelled, to: session)
             flushBoardSoon()
             reply(["t": "answered"])

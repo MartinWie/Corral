@@ -352,14 +352,15 @@ public enum Integrations {
         var st = stat()
         guard lstat(url.path, &st) == 0 else { return errno == ENOENT ? .missing : .custom }
         guard st.st_mode & S_IFMT == S_IFREG, st.st_size == 874 || st.st_size == 5224 ||
-              st.st_size == 11202 || st.st_size == piExtension.utf8.count,
+              st.st_size == 11202 || st.st_size == 12228 || st.st_size == piExtension.utf8.count,
               let bytes = try? Data(contentsOf: url) else { return .custom }
         if bytes.elementsEqual(piExtension.utf8) { return .current }
         // Only byte-identical shipped hooks are eligible for replacement.
         switch SHA256Digest.hex(Array(bytes)) {
         case "fac65a0fffd2744fe3efc35bbd9fced015f9ac7709cf48a11bbbcb24075cc5cf",
              "4745a95db31a89e032a93ab754514a9b26e8ae1631281578e1e7d17b879d1b98",
-             "5b75b4c01dca7b50425eef10434f765e6f31ca0afd57426f7a7d05117cf83dc0": return .older
+             "5b75b4c01dca7b50425eef10434f765e6f31ca0afd57426f7a7d05117cf83dc0",
+             "469172e33286f6979c7a5936a8c4e522a3432d1ad278ab5c76b0855ee844353f": return .older
         default: return .custom
         }
     }
@@ -491,6 +492,8 @@ public enum Integrations {
     // Corral status reporter for PI. Installed by Corral; no-op outside Corral terminals.
     import net from "node:net"
     import { homedir } from "node:os"
+    import { createHash } from "node:crypto"
+    import { stripVTControlCharacters } from "node:util"
     import * as runtime from "@mariozechner/pi-coding-agent"
     import { Type } from "@sinclair/typebox"
 
@@ -590,7 +593,45 @@ public enum Integrations {
           report(ctx)
         })
       }
+      // A phone answer travels as one private CSI, never a bare Return. Translate it only
+      // while this exact confirmation still owns the keyboard, even if the server is behind.
+      let confirmation = "", heading = ""
+      let detachInput: (() => void) | undefined
+      let tui: any, selector: any, digest = ""
+      // A new hook may beat its redraw to both server and phone. Bind the ID to the body
+      // Pi is actually showing, without putting the command itself in the hook stream.
+      const bodyDigest = () => {
+        if (!selector || tui?.getFocusedComponent?.() !== selector) return ""
+        try {
+          const rows = selector.render(tui.terminal.columns).map((s: string) => stripVTControlCharacters(s).trimEnd())
+          const body = rows.slice(2, -7).map((s: string) => s.replace(/^ /, "")).join("\n")
+          return body ? createHash("sha256").update(body).digest("hex") : ""
+        } catch { return "" }
+      }
+      const announce = (ctx: any, confirm: boolean) => {
+        digest = confirm ? bodyDigest() : ""
+        confirmation = digest && detachInput
+          ? Array.from(crypto.getRandomValues(new Uint32Array(3)), n => String(n).padStart(10, "0")).join("") : ""
+        send("needs_input", ctx, { message: heading, notification_type: confirmation ? `confirm:${confirmation}:${digest}` : undefined })
+      }
+      const terminalInput = (data: string) => {
+        if (data.startsWith("\x1b[?7501;")) {
+          if (!confirmation || !waiting || stopped) return { consume: true }
+          const prefix = `\x1b[?7501;${confirmation};`
+          if (data !== prefix + "1z" && data !== prefix + "0z") return { consume: true }
+          confirmation = ""
+          if (bodyDigest() !== digest) return { consume: true }
+          return { data: data === prefix + "1z" ? "\r" : "\x1b" }
+        }
+        // Local selection or dismissal takes precedence over an in-flight answer.
+        if (confirmation) {
+          // Navigation leaves the selector open but invalidates taps on the previous selection.
+          announce(session, ["\x1b[A", "\x1b[B", "\x1bOA", "\x1bOB", "j", "k"].includes(data))
+        }
+      }
       const reset = () => {
+        selector = undefined
+        confirmation = heading = digest = ""
         if (scheduled) clearImmediate(scheduled)
         scheduled = undefined
         acknowledge()
@@ -599,14 +640,27 @@ public enum Integrations {
         running = compacting = waiting = false
         last = failure = attempt = ""
       }
-      pi.on("session_start", (_: any, ctx: any) => { reset(); session = ctx; stopped = false; send("session_start", ctx) })
+      pi.on("session_start", (_: any, ctx: any) => {
+        reset(); session = ctx; stopped = false
+        detachInput?.()
+        detachInput = ctx.ui?.onTerminalInput?.(terminalInput)
+        // The widget factory exposes Pi's TUI. Keep no widget or rendered rows.
+        tui = undefined
+        if (detachInput && ctx.ui.setWidget) {
+          ctx.ui.setWidget("corral-focus", (ui: any) => { tui = ui; return { render: () => [], invalidate() {} } })
+          ctx.ui.setWidget("corral-focus", undefined)
+        }
+        send("session_start", ctx)
+      })
       // Pi owns script execution and follow-ups. Only observe the outstanding count.
       pi.events.on("pi:background", ({count}: any) => {
         if (stopped || !session || !Number.isSafeInteger(count) || count < 0 || count === scripts) return
         scripts = count
         if (!running && !compacting) schedule(session)
       })
-      pi.on("session_shutdown", (_: any, ctx: any) => { stopped = true; reset(); send("session_shutdown", ctx) })
+      pi.on("session_shutdown", (_: any, ctx: any) => {
+        stopped = true; reset(); detachInput?.(); detachInput = undefined; send("session_shutdown", ctx)
+      })
       pi.on("session_tree", (_: any, ctx: any) => {
         // A runner loaded first may already have queued a zero-count update.
         const busy = watches.size || pending.size || scripts || scheduled
@@ -646,10 +700,14 @@ public enum Integrations {
       })
       pi.on("ui_prompt_start", (e: any, ctx: any) => {
         waiting = true; last = ""
-        send("needs_input", ctx, { message: String(e.title || "Pi needs input").split("\n")[0].slice(0, 160) })
+        heading = String(e.title || "Pi needs input").split("\n")[0].slice(0, 160)
+        selector = e.kind === "confirm" ? tui?.getFocusedComponent?.() : undefined
+        announce(ctx, !!selector)
       })
       pi.on("ui_prompt_end", (_: any, ctx: any) => {
         if (!waiting) return
+        selector = undefined
+        confirmation = heading = digest = ""
         waiting = false
         if (running || compacting) report(ctx); else schedule(ctx)
       })

@@ -617,6 +617,13 @@ image metadata) or build output. `scripts/leak-scan.py` checks shipped files; ex
   hook); the phone's `QuestionCard` sends `choose` (approve-only too) with the picks, which the server types one key at a
   time `keyGap` apart (`ClaudeQuestion.keys`: Claude's menu reads a burst as text; a digit picks a single choice and moves on or
   toggles a multiple one, → leaves a tab, ↓ stops on a lone question's Submit, "1" submits a review).
+  PI input temporarily shows the live terminal. `ui_prompt_start` reports the title, not the body. For `confirm` only,
+  the extension also reports a one-use ID and digest of the focused selector body (`piConfirmation` on observe). Every
+  PI prompt has a `piInput` generation so delayed Return cannot cross observed prompts. Phone and server both check
+  the bounded Yes/No selector from the viewport against the digest (`PiConfirmation`). `answer` requires the same ID and exact reviewed text; Yes also requires
+  Yes selected. The server sends a private CSI (`ESC [ ? 7501 ; <30 digits> ; <1 or 0> z`), never bare Return. PI's
+  `onTerminalInput` translates only the current ID into Return or Escape, rotating on navigation and clearing on other input
+  or prompt end. Old hooks and incomplete selectors stay terminal-only. Update PI hooks and reload PI to enable the card.
   The phone shows agent sessions as that conversation (Settings › Raw Terminal View: the terminal; shells always), reloaded on status
   changes and every 2 s while working and on screen, with the terminal still attached for input.
   Settings › Mobile notes when this Mac's sshd still takes passwords (`SSHLoginMethods`: ssh with `PreferredAuthentications=none` reads the offered methods, no login tried) and shows the keys-only command for the user to run. Add Device first asks the background server for `machines` and offers a restart when it's older. Without Remote Login: Scan Updated Code (`PairView(updating:)`, the last step only, same pairing id required). `ServerWire.json` already frames its message. `scripts/ios-e2e.sh` runs the app's tests in the

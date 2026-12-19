@@ -98,6 +98,65 @@ struct ObserveTests {
         #expect(phone.waitReply(phone.request(["t": "answer", "session": id.uuidString, "prompt": prompt, "allow": false]))?["t"] as? String == "error")
     }
 
+    @Test func piConfirmationRequiresCurrentSelectorAndReviewedText() throws {
+        let server = try base.hookServer()
+        defer { server.stop() }
+        let hooks = try #require(server.hookPath)
+        let c = try TestClient(path: server.path)
+        let phone = try TestClient(path: server.path)
+        _ = phone.waitReply(phone.request(["t": "restrict"]))
+        _ = phone.waitReply(phone.request(["t": "observe"]))
+        let border = String(repeating: "─", count: 80)
+        let rows = [border, "", " Publish", " bash: example", "", " → Yes", "   No", "",
+                    " ↑↓ navigate  enter select  escape/ctrl+c cancel", "", border]
+        let review = "Publish\nbash: example"
+        let digest = SHA256Digest.hex(Array(review.utf8))
+        let first = String(repeating: "1", count: 30) + ":" + digest
+        #expect(PiConfirmation.request(lines: rows, token: first)?.text == review)
+        var no = rows
+        no[5] = "   Yes"
+        no[6] = " → No"
+        #expect(PiConfirmation.request(lines: no, token: first)?.yesSelected == false)
+        #expect(PiConfirmation.request(lines: Array(rows.dropFirst()), token: first) == nil)
+        #expect(PiConfirmation.request(lines: rows.map { $0 == " → Yes" ? " Yes" : $0 }, token: first) == nil)
+        // A raw PTY echoes the exact private CSI back to the attached test client.
+        let command = "stty raw -echo; printf '%s' '" + rows.joined(separator: "\r\n")
+            + "\r\n'; cat"
+        let spawn = c.request(["t": "spawn", "path": "/bin/sh", "args": ["-c", command],
+                               "env": ["PATH": "/usr/bin:/bin"], "cwd": NSTemporaryDirectory(), "cols": 80, "rows": 24])
+        let reply = try #require(c.waitReply(spawn))
+        let id = try #require((reply["session"] as? String).flatMap(UUID.init(uuidString:)))
+        _ = c.waitReply(c.request(["t": "attach", "session": id.uuidString]))
+        func viewport() -> String { server.sync { server.sessions[id]?.screen.text(viewport: true) ?? "" } }
+        try #require(c.until { _ in viewport().contains("↑↓ navigate") }, "\(viewport().debugDescription)")
+        func answer(_ prompt: String, _ text: String, allow: Bool) -> String? {
+            phone.waitReply(phone.request(["t": "answer", "session": id.uuidString, "prompt": prompt,
+                                           "reviewed": text, "allow": allow]))?["t"] as? String
+        }
+        func announce(_ token: String) {
+            let line = Data((#"{"surface":"\#(id.uuidString)","agent":"pi","event":"needs_input","payload":{"message":"Publish","notification_type":"confirm:\#(token)"}}"# + "\n").utf8)
+            #expect(EventClient.send(line, to: hooks))
+            #expect(phone.until { _ in statuses(phone, id).last?["piConfirmation"] as? String == token })
+        }
+        // The next prompt has the same heading but its PTY redraw hasn't arrived yet.
+        let next = String(repeating: "3", count: 30) + ":" + SHA256Digest.hex(Array("Publish\nbash: different".utf8))
+        announce(next)
+        #expect(answer(next, review, allow: true) == "error")
+        for allow in [true, false] {
+            let nonce = String(repeating: allow ? "1" : "2", count: 30)
+            announce(nonce + ":" + digest)
+            let token = try #require(statuses(phone, id).last?["piConfirmation"] as? String)
+            #expect(statuses(phone, id).last?["prompt"] == nil)
+            #expect(answer(token, "Publish", allow: allow) == "error")
+            #expect(answer(UUID().uuidString, review, allow: allow) == "error")
+            try #require(answer(token, review, allow: allow) == "answered", "\(viewport().debugDescription)")
+            #expect(answer(token, review, allow: allow) == "error")
+            #expect(phone.until { _ in statuses(phone, id).last?["piConfirmation"] == nil })
+            let sequence = "\u{1b}[?7501;\(nonce);\(allow ? 1 : 0)z"
+            #expect(c.until { _ in c.output(id).contains(sequence) })
+        }
+    }
+
     /// Claude's question reaches observers whole; `choose` types its picks one key at a time, once.
     @Test func chooseAnswersTheQuestionUpNow() throws {
         let s = try base.hookServer()
@@ -340,6 +399,24 @@ struct ObserveTests {
 
     /// Keys that answer a prompt: Return, a menu digit, Esc also in the kitty protocol's form; a paste
     /// with a newline and Ctrl-C don't.
+    @Test func piInputStaysUpUntilTheHookEndsIt() {
+        let board = StatusBoard(), id = UUID()
+        board.open(id)
+        for tag in ["confirm", "confirm:" + String(repeating: ";", count: 30), "confirm:123", "input"] {
+            board.apply(.hook(HookEvent(agent: .pi, event: "needs_input", notificationType: tag)), to: id)
+            #expect(board.piConfirmation(id) == nil)
+            let previous = board.entry(id)?["piInput"] as? String
+            board.apply(.hook(HookEvent(agent: .pi, event: "needs_input", notificationType: tag)), to: id)
+            #expect(previous != nil && previous != board.entry(id)?["piInput"] as? String)
+            for key in ["1", "y", "n", "\r"] {
+                board.typed(Data(key.utf8), into: id)
+                #expect(board.statuses[id]?.activity == .needsInput)
+            }
+        }
+        board.apply(.hook(HookEvent(agent: .pi, event: "agent_start")), to: id)
+        #expect(board.statuses[id]?.activity == .working)
+    }
+
     @Test func typedKeysAnswerPrompts() {
         let board = StatusBoard(), id = UUID()
         board.open(id)

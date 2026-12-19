@@ -3,12 +3,14 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
+import { createHash } from 'node:crypto'
+import { stripVTControlCharacters } from 'node:util'
 import { setImmediate as tick } from 'node:timers/promises'
 
 const swift = readFileSync(new URL('../Sources/CorralCore/Integrations.swift', import.meta.url), 'utf8')
 const source = swift.split('let piExtension = #"""\n')[1].split('\n    """#')[0].replace(/^    /gm, '')
 const hook = stripTypeScriptTypes(source).replace(/^import .*$/gm, '').replace('export default function', 'return function')
-const factory = new Function('net', 'runtime', 'process', 'Type', 'homedir', hook)
+const factory = new Function('net', 'runtime', 'process', 'Type', 'homedir', 'createHash', 'stripVTControlCharacters', hook)
 const child = '11111111-2222-3333-4444-555555555555'
 const parent = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
 function fixture(VERSION = '1.10.0') {
@@ -31,11 +33,16 @@ function fixture(VERSION = '1.10.0') {
       })
     },
   }
-  factory(net, {VERSION}, {cwd: () => '/', env:{CORRAL_SURFACE_ID:'test', CORRAL_SOCKET:'mock', CORRAL_SESSION:parent}}, Type, () => '')(pi)
-  const ctx = {isIdle: () => true}
+  factory(net, {VERSION}, {cwd: () => '/', env:{CORRAL_SURFACE_ID:'test', CORRAL_SOCKET:'mock', CORRAL_SESSION:parent}}, Type, () => '', createHash, stripVTControlCharacters)(pi)
+  let input
+  const selector = { body:'Action', render: () => ['─', '', ' Confirm', ' ' + selector.body, '', ' → Yes', ' No', '', ' hints', '', '─'] }
+  const ctx = {isIdle: () => true, ui: {
+    onTerminalInput(fn) { input = fn; return () => { input = undefined } },
+    setWidget(_, factory) { factory?.({terminal:{columns:80}, getFocusedComponent:() => selector}) },
+  }}
   const emit = (name, e = {}) => events[name]?.(e, ctx)
   emit('session_start')
-  return {emit, calls, messages, commands, status, last: () => calls.at(-1),
+  return {emit, calls, messages, commands, status, selector, last: () => calls.at(-1), input: data => input?.(data),
     spawn: () => tools.corral_spawn_watch.execute('', {prompt:'test'}, undefined, undefined, ctx),
     watch: (id = child) => tools.corral_watch.execute('', {id}, undefined, undefined, ctx),
     startCallback() {
@@ -53,7 +60,9 @@ test('parent remains working across a wait, a prompt and the callback turn', asy
   assert.equal(f.last().event, 'agent_start'); assert.match(f.last().payload.message, /background/)
   await f.childState('needs_input')
   assert.deepEqual(f.messages, [[`Corral child ${child}: needs_input.`, {triggerTurn:true, deliverAs:'followUp'}]])
-  f.startCallback(); f.emit('ui_prompt_start', {title:'Confirm'})
+  f.startCallback(); f.emit('ui_prompt_start', {title:'Confirm', kind:'confirm'})
+  assert.match(f.last().payload.notification_type, /^confirm:\d{30}:[a-f0-9]{64}$/)
+  assert.equal(f.last().payload.notification_type.split(':')[2], createHash('sha256').update('Confirm\nAction').digest('hex'))
   await f.childState('needs_input'); await f.childState('done')
   assert.equal(f.messages.length, 1); assert.equal(f.last().event, 'needs_input')
   f.emit('ui_prompt_end'); f.end(); f.emit('agent_settled'); await tick()
@@ -61,6 +70,45 @@ test('parent remains working across a wait, a prompt and the callback turn', asy
   assert.ok(!f.calls.some(c => c.event === 'agent_end'))
   f.startCallback(); f.end(); f.emit('agent_settled'); await tick()
   assert.equal(f.last().event, 'agent_end')
+})
+
+test('only the current untouched Pi confirmation translates one mobile answer', () => {
+  const f = fixture()
+  const ask = () => {
+    f.emit('ui_prompt_start', {title:'Confirm', kind:'confirm'})
+    return `\x1b[?7501;${f.last().payload.notification_type.split(':')[1]};`
+  }
+  const changed = ask()
+  f.selector.body = 'Different action'
+  assert.deepEqual(f.input(changed + '1z'), {consume:true})
+  f.emit('ui_prompt_end')
+  const stale = ask()
+  f.emit('ui_prompt_end')
+  assert.deepEqual(f.input(stale + '1z'), {consume:true})
+  const current = ask()
+  assert.deepEqual(f.input(stale + '1z'), {consume:true})
+  assert.deepEqual(f.input(current + '1z'), {data:'\r'})
+  assert.deepEqual(f.input(current + '1z'), {consume:true})
+  f.emit('ui_prompt_end')
+  assert.deepEqual(f.input(ask() + '0z'), {data:'\x1b'})
+  f.emit('ui_prompt_end')
+  const local = ask()
+  assert.equal(f.input('\x1b[B'), undefined)
+  const moved = `\x1b[?7501;${f.last().payload.notification_type.split(':')[1]};`
+  assert.notEqual(moved, local)
+  assert.deepEqual(f.input(local + '1z'), {consume:true})
+  assert.deepEqual(f.input(moved + '0z'), {data:'\x1b'})
+  f.emit('ui_prompt_end')
+  const dismissed = ask()
+  assert.equal(f.input('\r'), undefined)
+  assert.equal(f.last().payload.notification_type, undefined)
+  assert.deepEqual(f.input(dismissed + '1z'), {consume:true})
+  f.emit('ui_prompt_end')
+  f.emit('ui_prompt_start', {kind:'input'})
+  assert.equal(f.last().payload.notification_type, undefined)
+  assert.deepEqual(f.input(local + '1z'), {consume:true})
+  f.emit('session_shutdown')
+  assert.equal(f.input(local + '1z'), undefined)
 })
 
 test('observe independent Pi jobs without starting a second callback', async () => {

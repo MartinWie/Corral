@@ -19,6 +19,63 @@ func eventually(_ seconds: Double = 5, _ check: () -> Bool) async -> Bool {
 
 @MainActor
 struct TerminalScreenTests {
+    @Test func piConfirmationNeedsTheLiveRequest() async throws {
+        let screen = try #require(TerminalScreen(cols: 80, rows: 24))
+        let border = String(repeating: "─", count: 80)
+        let lines = [border, "", " Publish — Confirm", " Directory: /demo", " bash: git push", "", " Allow once?", "",
+                     " → Yes", "   No", "", " ↑↓ navigate  enter select  escape/ctrl+c cancel", "", border]
+        let body = "Publish — Confirm\nDirectory: /demo\nbash: git push\n\nAllow once?"
+        let token = String(repeating: "1", count: 30) + ":" + SHA256Digest.hex(Array(body.utf8))
+        let status = try #require(SessionStatus(["session": UUID().uuidString, "agent": "pi", "activity": "needsInput",
+                                                "detail": "Publish — Confirm", "need": "input", "piConfirmation": token]))
+        #expect(status.needsPiInput && !status.asksPermission)
+        #expect(!status.reviewingPi([]).asksPermission)
+        screen.feed(Data(lines.joined(separator: "\r\n").utf8))
+        #expect(await eventually { String(screen.lines[13].characters).hasPrefix("─") })
+        let visible = status.reviewingPi(screen.lines.map { String($0.characters) })
+        #expect(visible.asksPermission && visible.prompt == token)
+        #expect(visible.request == body)
+        var previous = lines
+        previous[4] = " bash: another command"
+        #expect(!status.reviewingPi(previous).asksPermission)
+        var moved = lines
+        moved[8] = "   Yes"
+        moved[9] = " → No"
+        let decline = status.reviewingPi(moved)
+        #expect(decline.asksPermission && decline.reviewed?.yesSelected == false)
+        #expect(visible.reviewed?.yesSelected == true)
+        let info = PairingInfo.Machine(id: "demo", name: "Demo", user: "demo", port: 22, addresses: [], hostKeys: [])
+        let remote = Remote(machine: Machine(pairing: UUID(), info: info))
+        let host = UIHostingController(rootView: PermissionCard(remote: remote, status: visible))
+        host.safeAreaRegions = []
+        let size = CGSize(width: 375, height: 340)
+        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        let image = UIGraphicsImageRenderer(size: size).image { _ in
+            host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+        }
+        let png = try #require(image.pngData())
+        Attachment.record(png, named: "pi-card.png")
+        var old = status
+        old.piConfirmation = nil
+        #expect(old.needsPiInput && !old.reviewingPi(lines).asksPermission)
+    }
+
+    @Test func delayedReturnCannotCrossPiPrompts() throws {
+        let input = try #require(SessionStatus(["session": UUID().uuidString, "agent": "pi", "activity": "needsInput",
+                                               "detail": "Name", "piInput": "first"]))
+        #expect(input.acceptsDelayedSubmit(from: input))
+        var next = input
+        next.piInput = "second"
+        #expect(!next.acceptsDelayedSubmit(from: input))
+        next.piInput = nil
+        #expect(!next.acceptsDelayedSubmit(from: input))
+        #expect(!next.acceptsDelayedSubmit(from: next))
+    }
+
     @Test func drawsTextAndColors() async throws {
         let screen = try #require(TerminalScreen(cols: 20, rows: 4))
         screen.feed(Data("plain\r\n\u{1b}[1;31mred\u{1b}[0m after".utf8))

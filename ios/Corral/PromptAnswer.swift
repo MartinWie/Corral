@@ -19,12 +19,13 @@ struct PromptAnswer: View {
                 Text(error.text).font(.footnote).foregroundStyle(Theme.failed)
             }
             HStack(spacing: 10) {
-                Button { answer(false) } label: { Text("Deny").frame(maxWidth: .infinity) }
+                Button { answer(false) } label: { Text(session.reviewed == nil ? "Deny" : "No").frame(maxWidth: .infinity) }
                     .buttonStyle(.glass)
                     .foregroundStyle(Color.primary)
                 Button { answer(true) } label: {
-                    Text("Allow").fontWeight(.semibold).frame(maxWidth: .infinity)
+                    Text(session.reviewed == nil ? "Allow" : "Yes").fontWeight(.semibold).frame(maxWidth: .infinity)
                 }
+                .disabled(session.reviewed?.yesSelected == false)
                 .buttonStyle(.glassProminent)
                 .tint(Theme.accentFill)
             }

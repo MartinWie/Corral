@@ -11,6 +11,9 @@ final class StatusBoard {
     /// The permission prompt's whole tool input (JSON, `HookWire.maxToolInput`): the detail is a one-line
     /// summary, and an answer shouldn't rest on that alone.
     private var inputs: [UUID: (prompt: UUID, json: String)] = [:]
+    /// Separate from Claude's prompt: older phones must never answer from a Pi title alone.
+    private var piConfirmations: [UUID: String] = [:]
+    private var piInputs: [UUID: UUID] = [:]
     /// Claude's AskUserQuestion up now (its tool input), which `choose` may answer by its id.
     private var questions: [UUID: (id: UUID, json: String)] = [:]
     /// The transcript each session's agent last reported (Claude, Codex), for `conversation`.
@@ -35,6 +38,8 @@ final class StatusBoard {
     func remove(_ id: UUID) {
         statuses[id] = nil
         metas[id] = nil
+        piInputs[id] = nil
+        piConfirmations[id] = nil
         inputs[id] = nil
         questions[id] = nil
         transcripts[id] = nil
@@ -48,6 +53,16 @@ final class StatusBoard {
         let before = s
         if case .hook(let e) = signal, let path = e.transcriptPath, !path.isEmpty { transcripts[id] = path }
         StatusReducer.reduce(&s, signal, focused: false)
+        if s.agent != .pi || s.activity != .needsInput {
+            piConfirmations[id] = nil
+            piInputs[id] = nil
+        } else if case .hook(let e) = signal, e.agent == .pi, e.event == "needs_input" {
+            piInputs[id] = UUID()
+            let tag = e.notificationType ?? ""
+            let token = String(tag.dropFirst("confirm:".count))
+            piConfirmations[id] = tag.hasPrefix("confirm:") && PiConfirmation.nonce(token) != nil ? token : nil
+            changed.insert(id)
+        }
         if case .hook(let e) = signal, e.event == "PermissionRequest", let prompt = s.promptId, let json = e.toolInput {
             inputs[id] = (prompt, json)
         } else if s.promptId != inputs[id]?.prompt {
@@ -78,6 +93,11 @@ final class StatusBoard {
     /// is left to hooks (it may only clear the composer).
     func typed(_ bytes: Data, into id: UUID) {
         guard let s = statuses[id], !bytes.starts(with: Self.pasteStart) else { return }
+        // Pi owns the prompt lifecycle. A digit or y/n can just be text in an input field.
+        if s.agent == .pi, s.activity == .needsInput {
+            if piConfirmations.removeValue(forKey: id) != nil { changed.insert(id) }
+            return
+        }
         if Self.cancelKeys.contains(bytes) {
             apply(.userCancelled, to: id)
         } else if Self.submitKeys.contains(bytes) || bytes.contains(0x0d)
@@ -113,6 +133,8 @@ final class StatusBoard {
         return s.promptId?.uuidString
     }
 
+    func piConfirmation(_ id: UUID) -> String? { piConfirmations[id] }
+
     /// The question up now and its id.
     func question(_ id: UUID) -> (id: UUID, json: String)? {
         guard let s = statuses[id], s.activity == .needsInput, s.need == .input else { return nil }
@@ -131,6 +153,8 @@ final class StatusBoard {
             e["prompt"] = p
             if let i = inputs[id], i.prompt.uuidString == p { e["input"] = i.json }
         }
+        if let input = piInputs[id] { e["piInput"] = input.uuidString }
+        if let p = piConfirmation(id) { e["piConfirmation"] = p }
         if let q = question(id) {
             e["question"] = q.json
             e["questionId"] = q.id.uuidString

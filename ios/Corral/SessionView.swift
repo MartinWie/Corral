@@ -35,7 +35,8 @@ struct SessionView: View {
         let agent = status.map { $0.agent.isEmpty || $0.agent == "shell" ? $0.meta["agent"] ?? "" : $0.agent } ?? ""
         return !agent.isEmpty && agent != "shell"
     }
-    private var conversational: Bool { hasConversation && !(showsTerminal ?? rawTerminal) }
+    // Pi prompts are live terminal UI, not transcript messages. Restore the user's view after the prompt.
+    private var conversational: Bool { hasConversation && status?.needsPiInput != true && !(showsTerminal ?? rawTerminal) }
     /// Full connections only: the server refuses it on approve-only ones.
     private var offersMedia: Bool { ready && remote.canType }
 
@@ -90,7 +91,8 @@ struct SessionView: View {
         .animation(.easeInOut(duration: 0.2), value: conversational)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if ready, let status {
-                BottomBar(remote: remote, status: status, screen: screen, draft: $draft, covered: showsMedia)
+                let visible = status.reviewingPi(screen?.lines.map { String($0.characters) } ?? [])
+                BottomBar(remote: remote, status: visible, screen: screen, draft: $draft, covered: showsMedia)
             }
         }
         .navigationTitle(status?.name ?? "Session")
@@ -116,7 +118,7 @@ struct SessionView: View {
         }
         .onChange(of: scheme) { _, now in screen?.setScheme(dark: now == .dark) }
         .toolbar {
-            if hasConversation {
+            if hasConversation && status?.needsPiInput != true {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showsTerminal = !(showsTerminal ?? rawTerminal)
@@ -203,12 +205,13 @@ private struct BottomBar: View {
         VStack(spacing: 0) {
             if status.asksPermission {
                 PermissionCard(remote: remote, status: status)
+                    .id(status.prompt)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             } else if status.asksQuestion {
                 QuestionCard(remote: remote, status: status)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             } else if !remote.canType {
-                Label("This iPhone can only approve prompts. Change it in Corral on your Mac.", systemImage: "lock")
+                Label(status.needsPiInput ? "Review this prompt in Pi on your computer." : "This iPhone can only approve prompts. Change it in Corral on your Mac.", systemImage: "lock")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 20)
@@ -231,7 +234,7 @@ struct PermissionCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("Permission needed", systemImage: "hand.raised.fill")
+            Label(status.reviewed == nil ? "Permission needed" : "PI confirmation", systemImage: "hand.raised.fill")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.attention)
             // All of it (scrolls): what Allow lets run.
