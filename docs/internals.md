@@ -48,7 +48,11 @@ Where status comes from:
    watches, not the children. Independent PI script runners may publish their outstanding
    job count with `pi.events.emit("pi:background", {count})` (one aggregate per session,
    including undelivered results). Corral observes the count only; the runner owns its
-   callbacks and cleanup. Update the PI hook in Settings › Agents, then reload PI.
+   callbacks and cleanup. On the Mac, an unchanged older Corral extension (its SHA-256 in
+   `Integrations.olderPiHashes`; a change to the extension adds the previous one there) is replaced
+   whenever Corral reads its hooks (launch, Settings, Install Hooks), unless the user removed PI's
+   hooks; an edited one stays and Settings › Agents explains. Hosts update it with the server.
+   Running PI sessions load it on reload.
    Test the generated hook offline with `node --test scripts/pi-hook.test.mjs` (Node 22.13+).
 2. **Terminal signals** (fallback without hooks): OSC 9/777 notifications, bell, OSC 9;4 progress,
    shell-integration command-finished, the terminal's foreground process (detects `claude`,

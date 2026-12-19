@@ -351,18 +351,29 @@ public enum Integrations {
     private static func piHook(at url: URL) -> PiHook {
         var st = stat()
         guard lstat(url.path, &st) == 0 else { return errno == ENOENT ? .missing : .custom }
-        guard st.st_mode & S_IFMT == S_IFREG, st.st_size == 874 || st.st_size == 5224 ||
-              st.st_size == 11202 || st.st_size == 12228 || st.st_size == piExtension.utf8.count,
+        guard st.st_mode & S_IFMT == S_IFREG, st.st_size <= 1 << 16,
               let bytes = try? Data(contentsOf: url) else { return .custom }
         if bytes.elementsEqual(piExtension.utf8) { return .current }
         // Only byte-identical shipped hooks are eligible for replacement.
-        switch SHA256Digest.hex(Array(bytes)) {
-        case "fac65a0fffd2744fe3efc35bbd9fced015f9ac7709cf48a11bbbcb24075cc5cf",
-             "4745a95db31a89e032a93ab754514a9b26e8ae1631281578e1e7d17b879d1b98",
-             "5b75b4c01dca7b50425eef10434f765e6f31ca0afd57426f7a7d05117cf83dc0",
-             "469172e33286f6979c7a5936a8c4e522a3432d1ad278ab5c76b0855ee844353f": return .older
-        default: return .custom
-        }
+        return olderPiHashes.contains(SHA256Digest.hex(Array(bytes))) ? .older : .custom
+    }
+
+    /// SHA-256 of every PI extension Corral shipped before `piExtension`. A change to it adds the one it
+    /// replaces here, or installed copies stop updating and count as the user's own.
+    static let olderPiHashes: Set<String> = [
+        "fac65a0fffd2744fe3efc35bbd9fced015f9ac7709cf48a11bbbcb24075cc5cf",
+        "4745a95db31a89e032a93ab754514a9b26e8ae1631281578e1e7d17b879d1b98",
+        "5b75b4c01dca7b50425eef10434f765e6f31ca0afd57426f7a7d05117cf83dc0",
+        "469172e33286f6979c7a5936a8c4e522a3432d1ad278ab5c76b0855ee844353f",
+    ]
+
+    /// Writes `data` complete beside `url`, then links it in: never over an existing file, and never a
+    /// half-written one at `url` if Corral stops midway.
+    private static func placeNew(_ data: Data, at url: URL) throws {
+        let temp = url.deletingLastPathComponent().appendingPathComponent(".corral-\(UUID().uuidString).new")
+        try data.write(to: temp, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        guard link(temp.path, url.path) == 0 else { throw CocoaError(.fileWriteFileExists) }
     }
 
     public static func installPi(extensionDir: URL, upgrade: Bool = false) throws {
@@ -374,7 +385,7 @@ public enum Integrations {
         case .current: return
         case .missing:
             try FileManager.default.createDirectory(at: extensionDir, withIntermediateDirectories: true)
-            try Data(piExtension.utf8).write(to: url, options: .withoutOverwriting)
+            try placeNew(Data(piExtension.utf8), at: url)
         case .older where upgrade:
             // Move first, then check the displaced file: an editor may have saved after the UI check.
             // Exclusive creation also protects anything saved at the original path during the upgrade.
@@ -383,7 +394,9 @@ public enum Integrations {
             try fm.moveItem(at: url, to: saved)
             do {
                 guard piHook(at: saved) == .older else { throw InstallError(message: "PI extension changed during upgrade.") }
-                try Data(piExtension.utf8).write(to: url, options: .withoutOverwriting)
+                try placeNew(Data(piExtension.utf8), at: url)
+                // Byte-identical to a version Corral shipped: nothing of the user's to keep.
+                try? fm.removeItem(at: saved)
             } catch {
                 if link(saved.path, url.path) == 0 { try? fm.removeItem(at: saved); throw error }
                 throw InstallError(message: "Could not update the PI extension. Its previous file is preserved at \(saved.path).")
@@ -391,6 +404,15 @@ public enum Integrations {
         case .older: throw InstallError(message: "Use Update Hooks to upgrade the older PI extension.")
         case .custom: throw InstallError(message: "Move the existing file at \(url.path) aside before installing Corral’s extension.")
         }
+    }
+
+    /// Corral's own older PI extension, unchanged since it was installed, is replaced by the current one;
+    /// a missing, current or edited one is left alone (and so is one the watcher conflict blocks).
+    /// True when it was replaced.
+    @discardableResult
+    public static func upgradeOlderPi(extensionDir: URL) -> Bool {
+        guard piHook(extensionDir: extensionDir) == .older else { return false }
+        return (try? installPi(extensionDir: extensionDir, upgrade: true)) != nil
     }
 
     public static func uninstallOpenCode(pluginDir: URL) throws {

@@ -1,6 +1,14 @@
 import Foundation
 import Testing
 @testable import CorralCore
+import CorralWire
+
+/// A PI extension Corral shipped, from Tests/Fixtures (shared with CorralKitTests).
+func piFixture(_ name: String = "pi-hook-874.ts") -> String {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Fixtures").appendingPathComponent(name)
+    return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+}
 
 /// Removing the status hooks takes out only Corral's parts and keeps a backup of Claude's settings.
 struct IntegrationRemovalTests {
@@ -49,6 +57,10 @@ struct IntegrationRemovalTests {
         #expect(try String(contentsOf: settings, encoding: .utf8) == #"{"hooks": [1, 2]}"#)
     }
 
+    /// The first PI extension Corral shipped (874 bytes), byte for byte.
+    static var oldPi: String { piFixture() }
+
+
     @Test func piUpgradesOnlyTheExactShippedHookOnRequest() throws {
         let home = try dir()
         defer { try? FileManager.default.removeItem(at: home) }
@@ -56,32 +68,7 @@ struct IntegrationRemovalTests {
         let file = dir.appendingPathComponent("corral.ts")
         let env = ["HOME": home.path]
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let old = #"""
-        // Corral status reporter for PI. Installed by Corral; no-op outside Corral terminals.
-        import net from "node:net"
-
-        export default function (pi: any) {
-          const surface = process.env.CORRAL_SURFACE_ID
-          const socketPath = process.env.CORRAL_SOCKET
-          if (!surface || !socketPath) return
-
-          const send = (event: string, ctx?: any, extra: Record<string, unknown> = {}) => {
-            try {
-              const sessionFile = ctx?.sessionManager?.getSessionFile?.()
-              const s = net.createConnection(socketPath)
-              s.on("error", () => {})
-              s.end(JSON.stringify({
-                surface, agent: "pi", event,
-                payload: { session_id: sessionFile, cwd: ctx?.cwd ?? process.cwd(), ...extra },
-              }) + "\n")
-            } catch {}
-          }
-
-          for (const ev of ["session_start", "agent_start", "agent_end", "session_shutdown"]) {
-            pi.on(ev, async (_event: any, ctx: any) => { send(ev, ctx) })
-          }
-        }
-        """#
+        let old = Self.oldPi
         try Data(old.utf8).write(to: file)
         #expect(Integrations.piHook(extensionDir: dir) == .older)
         #expect(throws: Integrations.InstallError.self) { try Integrations.installPi(extensionDir: dir) }
@@ -102,6 +89,50 @@ struct IntegrationRemovalTests {
         #expect(throws: Integrations.InstallError.self) { try Integrations.updateHost(remove: false, upgradePi: true, environment: env) }
         #expect(throws: Integrations.InstallError.self) { try Integrations.uninstallPi(extensionDir: dir) }
         #expect(try Data(contentsOf: file) == custom)
+    }
+
+    @Test func corralsOwnOlderPiHookIsUpdatedWithoutAsking() throws {
+        let d = try dir()
+        defer { try? FileManager.default.removeItem(at: d) }
+        let ext = d.appendingPathComponent("extensions"), file = ext.appendingPathComponent("corral.ts")
+        // Nothing there: nothing is installed (that stays the user's choice).
+        #expect(!Integrations.upgradeOlderPi(extensionDir: ext))
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        try FileManager.default.createDirectory(at: ext, withIntermediateDirectories: true)
+        try Data(Self.oldPi.utf8).write(to: file)
+        // The user's own watcher blocks it, untouched.
+        let watcher = ext.appendingPathComponent("corral-watch.ts")
+        try Data("user watcher".utf8).write(to: watcher)
+        #expect(!Integrations.upgradeOlderPi(extensionDir: ext))
+        #expect(try Data(contentsOf: file) == Data(Self.oldPi.utf8))
+        try FileManager.default.removeItem(at: watcher)
+        // Corral's older file: replaced, and no backup of it is left behind.
+        #expect(Integrations.upgradeOlderPi(extensionDir: ext))
+        #expect(Integrations.piHook(extensionDir: ext) == .current)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: ext.path) == ["corral.ts"])
+        #expect(!Integrations.upgradeOlderPi(extensionDir: ext))
+        // An edited one is the user's.
+        let edited = Data(Self.oldPi.replacingOccurrences(of: "agent_start", with: "agent_other").utf8)
+        try edited.write(to: file)
+        #expect(!Integrations.upgradeOlderPi(extensionDir: ext))
+        #expect(try Data(contentsOf: file) == edited)
+    }
+
+    /// Every PI extension Corral shipped, oldest first; the last is `piExtension`. A change to it appends
+    /// the new hash here, which makes the one before it older: it must then be in `olderPiHashes`, or
+    /// installed copies stop updating themselves and count as the user's.
+    static let shippedPi = [
+        "fac65a0fffd2744fe3efc35bbd9fced015f9ac7709cf48a11bbbcb24075cc5cf",
+        "4745a95db31a89e032a93ab754514a9b26e8ae1631281578e1e7d17b879d1b98",
+        "5b75b4c01dca7b50425eef10434f765e6f31ca0afd57426f7a7d05117cf83dc0",
+        "469172e33286f6979c7a5936a8c4e522a3432d1ad278ab5c76b0855ee844353f",
+        "cb93aa4c91ec10195cfadcca32bee2f9890b62fd907ddcc6fa0e6eaacddff1f7",
+    ]
+
+    @Test func everyShippedPiExtensionIsRecorded() {
+        #expect(SHA256Digest.hex(Array(Integrations.piExtension.utf8)) == Self.shippedPi.last)
+        #expect(Integrations.olderPiHashes == Set(Self.shippedPi.dropLast()))
+        #expect(SHA256Digest.hex(Array(Self.oldPi.utf8)) == Self.shippedPi.first)
     }
 
     @Test func pluginsAreRemovedOnlyWhenTheyAreCorrals() throws {

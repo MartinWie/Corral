@@ -176,6 +176,8 @@ public struct ManagerEnvironment {
     /// Notification Center (Settings › Notifications). Tests swap in a recorder.
     public var notifier: Notifier = .system
     public var integrationPaths: Integrations.Paths
+    /// Corral's own older PI extension is replaced by the current one (off for the bench: the user's file).
+    public var upgradesPiHook = true
     public var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
     /// Selects the item in a Finder window (a folder like an .app bundle isn't opened).
     public var reveal: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
@@ -367,7 +369,7 @@ final class SessionManager: TerminalActionHandler {
         index = SearchIndex(path: env.indexPath)
         workspace = env.store.load()
         workspace.keepDevicesApart()
-        integrations = Integrations.status(paths: env.integrationPaths)
+        integrations = Self.readIntegrations(env, removed: workspace.settings.hooksRemoved)
         installedAgents = Self.detectInstalled(env)
         installedCommands = Self.detectCommands(env)
         terminals.actionHandler = self
@@ -1641,8 +1643,15 @@ final class SessionManager: TerminalActionHandler {
 
     // MARK: Integrations
 
+    /// The hooks' state, after updating Corral's own older PI extension: it is code copied once, so unlike
+    /// Claude's hooks (which run the app's corral-hook) it wouldn't follow an app update by itself.
+    static func readIntegrations(_ env: ManagerEnvironment, removed: Set<AgentKind>) -> Integrations.Status {
+        if env.upgradesPiHook, !removed.contains(.pi) { Integrations.upgradeOlderPi(extensionDir: env.integrationPaths.piExtensionDir) }
+        return Integrations.status(paths: env.integrationPaths)
+    }
+
     func refreshIntegrations() {
-        integrations = Integrations.status(paths: env.integrationPaths)
+        integrations = Self.readIntegrations(env, removed: workspace.settings.hooksRemoved)
         installedAgents = Self.detectInstalled(env)
         refreshInstalledCommands()
         emit(.integrations)

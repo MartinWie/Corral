@@ -124,6 +124,13 @@ final class Effects {
 }
 
 /// A manager on temp dirs with fake terminals. Keep `fixture` alive for the test's duration.
+/// A PI extension Corral shipped, from Tests/Fixtures (shared with CorralCoreTests).
+func piFixture(_ name: String = "pi-hook-874.ts") -> String {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Fixtures").appendingPathComponent(name)
+    return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+}
+
 final class Fixture {
     let dir: URL
     let factory = FakeFactory()
