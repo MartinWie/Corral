@@ -33,7 +33,9 @@ function fixture(VERSION = '1.10.0') {
       })
     },
   }
-  factory(net, {VERSION}, {cwd: () => '/', env:{CORRAL_SURFACE_ID:'test', CORRAL_SOCKET:'mock', CORRAL_SESSION:parent}}, Type, () => '', createHash, stripVTControlCharacters)(pi)
+  const resizes = new Set()
+  const stdout = { on(e, fn) { if (e === 'resize') resizes.add(fn) }, off(e, fn) { if (e === 'resize') resizes.delete(fn) } }
+  factory(net, {VERSION}, {cwd: () => '/', env:{CORRAL_SURFACE_ID:'test', CORRAL_SOCKET:'mock', CORRAL_SESSION:parent}, stdout}, Type, () => '', createHash, stripVTControlCharacters)(pi)
   let input
   const selector = { body:'Action', render: () => ['─', '', ' Confirm', ' ' + selector.body, '', ' → Yes', ' No', '', ' hints', '', '─'] }
   const ctx = {isIdle: () => true, ui: {
@@ -43,6 +45,7 @@ function fixture(VERSION = '1.10.0') {
   const emit = (name, e = {}) => events[name]?.(e, ctx)
   emit('session_start')
   return {emit, calls, messages, commands, status, selector, last: () => calls.at(-1), input: data => input?.(data),
+    resize: () => resizes.forEach(fn => fn()), resizes,
     spawn: () => tools.corral_spawn_watch.execute('', {prompt:'test'}, undefined, undefined, ctx),
     watch: (id = child) => tools.corral_watch.execute('', {id}, undefined, undefined, ctx),
     startCallback() {
@@ -109,6 +112,37 @@ test('only the current untouched Pi confirmation translates one mobile answer', 
   assert.deepEqual(f.input(local + '1z'), {consume:true})
   f.emit('session_shutdown')
   assert.equal(f.input(local + '1z'), undefined)
+})
+
+test('terminal reports keep a Pi confirmation, and a refused or resized one is announced again', async () => {
+  const f = fixture()
+  const digest = body => createHash('sha256').update(`Confirm\n${body}`).digest('hex')
+  const tag = () => f.last().payload.notification_type
+  f.emit('ui_prompt_start', {title:'Confirm', kind:'confirm'})
+  const first = tag(), sent = f.calls.length
+  for (const report of ['\x1b[1;1:3B', '\x1b[13;1:3u', '\x1b[I', '\x1b[O', '\x1b[<35;10;5M']) assert.equal(f.input(report), undefined)
+  assert.equal(f.calls.length, sent)
+  // A held arrow repeats as navigation.
+  f.input('\x1b[1;1:2B')
+  const moved = tag()
+  assert.match(moved, /^confirm:\d{30}:/); assert.notEqual(moved, first)
+  // Pi redrew after the server's check: the answer is dropped and the new body offered.
+  f.selector.body = 'Other'
+  assert.deepEqual(f.input(`\x1b[?7501;${moved.split(':')[1]};1z`), {consume:true})
+  const fresh = tag()
+  assert.notEqual(fresh, moved); assert.equal(fresh.split(':')[2], digest('Other'))
+  f.resize(); f.resize()
+  const before = f.calls.length
+  await new Promise(r => setTimeout(r, 300))
+  assert.equal(f.calls.length, before + 1)
+  assert.match(tag(), /^confirm:/); assert.notEqual(tag(), fresh)
+  f.emit('ui_prompt_end')
+  const ended = f.calls.length
+  f.resize()
+  await new Promise(r => setTimeout(r, 300))
+  assert.ok(f.calls.slice(ended).every(c => c.event !== 'needs_input'))
+  f.emit('session_shutdown')
+  assert.equal(f.resizes.size, 0)
 })
 
 test('observe independent Pi jobs without starting a second callback', async () => {

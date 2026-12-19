@@ -614,24 +614,37 @@ public enum Integrations {
           ? Array.from(crypto.getRandomValues(new Uint32Array(3)), n => String(n).padStart(10, "0")).join("") : ""
         send("needs_input", ctx, { message: heading, notification_type: confirmation ? `confirm:${confirmation}:${digest}` : undefined })
       }
+      // Kitty key releases, focus and mouse reports choose nothing. Arrows may come as kitty repeats.
+      const passive = (data: string) =>
+        /^\x1b\[[\d;:]*:3[A-Za-z~]$/.test(data) || data === "\x1b[I" || data === "\x1b[O" || /^\x1b\[<[\d;]+[Mm]$/.test(data)
+      const navigation = (data: string) => /^\x1b(?:\[(?:1;1(?::[12])?)?|O)[AB]$/.test(data) || data === "j" || data === "k"
       const terminalInput = (data: string) => {
         if (data.startsWith("\x1b[?7501;")) {
           if (!confirmation || !waiting || stopped) return { consume: true }
           const prefix = `\x1b[?7501;${confirmation};`
           if (data !== prefix + "1z" && data !== prefix + "0z") return { consume: true }
+          // The server checked a screen Pi has since redrawn: ask for a fresh review.
+          if (bodyDigest() !== digest) { announce(session, true); return { consume: true } }
           confirmation = ""
-          if (bodyDigest() !== digest) return { consume: true }
           return { data: data === prefix + "1z" ? "\r" : "\x1b" }
         }
         // Local selection or dismissal takes precedence over an in-flight answer.
-        if (confirmation) {
-          // Navigation leaves the selector open but invalidates taps on the previous selection.
-          announce(session, ["\x1b[A", "\x1b[B", "\x1bOA", "\x1bOB", "j", "k"].includes(data))
-        }
+        // Navigation leaves the selector open but invalidates taps on the previous selection.
+        if (confirmation && !passive(data)) announce(session, navigation(data))
       }
-      const reset = () => {
+      // A resize rewraps the body, so the phone and server would never match the old digest.
+      let resizing: ReturnType<typeof setTimeout> | undefined
+      const resized = () => {
+        clearTimeout(resizing)
+        resizing = setTimeout(() => { if (waiting && selector && !stopped) announce(session, true) }, 200)
+      }
+      const forget = () => {
+        clearTimeout(resizing)
         selector = undefined
         confirmation = heading = digest = ""
+      }
+      const reset = () => {
+        forget()
         if (scheduled) clearImmediate(scheduled)
         scheduled = undefined
         acknowledge()
@@ -644,6 +657,8 @@ public enum Integrations {
         reset(); session = ctx; stopped = false
         detachInput?.()
         detachInput = ctx.ui?.onTerminalInput?.(terminalInput)
+        process.stdout?.off?.("resize", resized)
+        if (detachInput) process.stdout?.on?.("resize", resized)
         // The widget factory exposes Pi's TUI. Keep no widget or rendered rows.
         tui = undefined
         if (detachInput && ctx.ui.setWidget) {
@@ -659,7 +674,9 @@ public enum Integrations {
         if (!running && !compacting) schedule(session)
       })
       pi.on("session_shutdown", (_: any, ctx: any) => {
-        stopped = true; reset(); detachInput?.(); detachInput = undefined; send("session_shutdown", ctx)
+        stopped = true; reset(); detachInput?.(); detachInput = undefined
+        process.stdout?.off?.("resize", resized)
+        send("session_shutdown", ctx)
       })
       pi.on("session_tree", (_: any, ctx: any) => {
         // A runner loaded first may already have queued a zero-count update.
@@ -706,8 +723,7 @@ public enum Integrations {
       })
       pi.on("ui_prompt_end", (_: any, ctx: any) => {
         if (!waiting) return
-        selector = undefined
-        confirmation = heading = digest = ""
+        forget()
         waiting = false
         if (running || compacting) report(ctx); else schedule(ctx)
       })

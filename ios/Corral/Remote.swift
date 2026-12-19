@@ -157,6 +157,8 @@ final class Remote: Identifiable {
     @ObservationIgnored private var retries = 0
     /// The server's `features` (from hello); views offer what it can do.
     private(set) var features: Set<String> = []
+    /// What this app can't work without. Add one when the wire changes in a way older servers get wrong.
+    static let requiredFeatures: Set = ["observe", "pi-confirm"]
 
     init(machine: Machine) { self.machine = machine }
 
@@ -190,8 +192,8 @@ final class Remote: Identifiable {
             guard gen == generation else { return client.close() }
             canType = hello["restricted"] as? Bool == false
             features = Set(hello["features"] as? [String] ?? [])
-            // A server from before iPhones (it keeps running across app updates) answers "unknown message".
-            guard features.contains("observe") else {
+            // An older server keeps running across app updates: ask for its update instead of half working.
+            guard Self.requiredFeatures.isSubset(of: features) else {
                 throw WireClient.ServerError(message: machine.info.isMac ? OutdatedServer.mac : OutdatedServer.server(machine.info.name))
             }
             self.client = client
@@ -325,9 +327,11 @@ final class Remote: Identifiable {
     }
 
     /// A message, then Return after `TypedMessage.submitDelay` (at once, the agent reads both as one paste).
-    /// `failed` runs when the text couldn't go out after all (the link dropped meanwhile).
+    /// `failed` runs when the text couldn't go out after all (the link dropped meanwhile), `withheld` when
+    /// it went out but Return didn't: the text waits in the agent's input, so it isn't offered again.
     func send(message: String, to session: UUID, screen: TerminalScreen,
-              failed: @escaping @MainActor @Sendable () -> Void = {}) -> Bool {
+              failed: @escaping @MainActor @Sendable () -> Void = {},
+              withheld: @escaping @MainActor @Sendable () -> Void = {}) -> Bool {
         guard canType, state == .ready, screens[session] === screen,
               let original = sessions.first(where: { $0.id == session }), original.piConfirmation == nil else { return false }
         // Encoding and the paste delay both yield. Never submit to a new prompt or a reattached terminal.
@@ -341,7 +345,7 @@ final class Remote: Identifiable {
             guard sendIfCurrent(text, false) else { return failed() }
             Task {
                 try? await Task.sleep(for: .seconds(TypedMessage.submitDelay))
-                screen.encode(.enter) { _ = sendIfCurrent($0, true) }
+                screen.encode(.enter) { if !sendIfCurrent($0, true) { withheld() } }
             }
         }
         return true

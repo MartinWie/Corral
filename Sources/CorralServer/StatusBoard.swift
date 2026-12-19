@@ -95,7 +95,7 @@ final class StatusBoard {
         guard let s = statuses[id], !bytes.starts(with: Self.pasteStart) else { return }
         // Pi owns the prompt lifecycle. A digit or y/n can just be text in an input field.
         if s.agent == .pi, s.activity == .needsInput {
-            if piConfirmations.removeValue(forKey: id) != nil { changed.insert(id) }
+            if !PiConfirmation.passive(bytes) { dropPiConfirmation(id) }
             return
         }
         if Self.cancelKeys.contains(bytes) {
@@ -134,6 +134,11 @@ final class StatusBoard {
     }
 
     func piConfirmation(_ id: UUID) -> String? { piConfirmations[id] }
+
+    /// One answer per confirmation. Pi ends the prompt itself, or announces a new one if it refused.
+    func dropPiConfirmation(_ id: UUID) {
+        if piConfirmations.removeValue(forKey: id) != nil { changed.insert(id) }
+    }
 
     /// The question up now and its id.
     func question(_ id: UUID) -> (id: UUID, json: String)? {

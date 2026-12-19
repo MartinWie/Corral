@@ -269,6 +269,8 @@ private struct InputBar: View {
     var covered = false
     @State private var taps = 0
     @State private var failed = 0
+    /// Why the last message's Return didn't go out.
+    @State private var notice: String?
     @State private var dictation = Dictation()
     /// The keyboard is up: the key row offers to put it away.
     @State private var typing = false
@@ -314,6 +316,14 @@ private struct InputBar: View {
             // Fades at the edge: the strip scrolls.
             .mask(LinearGradient(stops: [.init(color: .black, location: 0.88), .init(color: .clear, location: 1)],
                                  startPoint: .leading, endPoint: .trailing))
+            if let notice {
+                Text(notice)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.failed)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 24)
+                    .transition(.opacity)
+            }
             HStack(spacing: 8) {
                 MessageField(text: $text, placeholder: dictation.phase == .listening ? "Listening…" : "Message",
                              onSubmit: submit, onEdit: { dictation.cancel() }, onFocus: { typing = $0 })
@@ -342,6 +352,8 @@ private struct InputBar: View {
         .sensoryFeedback(.impact(weight: .light), trigger: taps)
         .sensoryFeedback(.error, trigger: failed)
         .sensoryFeedback(.start, trigger: dictation.phase == .listening) { _, now in now }
+        .animation(.easeInOut(duration: 0.2), value: notice)
+        .onChange(of: text) { if !text.isEmpty { notice = nil } }
         .onDisappear { dictation.cancel() }
         // Not on inactive: the permission sheets make the scene inactive too.
         .onChange(of: scenePhase) { _, now in if now == .background { dictation.stop() } }
@@ -366,6 +378,7 @@ private struct InputBar: View {
     }
 
     private func send(_ key: TerminalScreen.Key) {
+        notice = nil
         screen.encode(key) { [remote, session] data in
             if remote.type(session, data) { taps += 1 } else { failed += 1 }
         }
@@ -380,9 +393,13 @@ private struct InputBar: View {
         guard dictation.phase == .idle else { return dictation.stop() }
         guard !text.isEmpty else { return }
         let message = text
+        notice = nil
         // Cleared at once; back in the field if it didn't go out after all.
         if remote.send(message: message, to: session, screen: screen, failed: { [$text] in
             if $text.wrappedValue.isEmpty { $text.wrappedValue = message }
+            failed += 1
+        }, withheld: {
+            notice = "Return not sent: the session changed. Check it, then tap return."
             failed += 1
         }) {
             text = ""

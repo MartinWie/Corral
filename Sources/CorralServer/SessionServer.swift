@@ -396,12 +396,13 @@ public final class SessionServer {
                       let current = PiConfirmation.request(lines: s.screen.text(viewport: true).components(separatedBy: "\n"), token: prompt),
                       (!allow || current.yesSelected), current.text.utf8.elementsEqual(reviewed.utf8) else { return fail("The Pi prompt changed. Review it again.") }
                 s.input(Data("\u{1b}[?7501;\(nonce);\(allow ? 1 : 0)z".utf8))
+                board.dropPiConfirmation(session)
             } else if board.prompt(session) == prompt {
                 s.input(Data((allow ? "1" : "\u{1b}").utf8))
+                board.apply(allow ? .userSubmitted : .userCancelled, to: session)
             } else {
                 return fail("That prompt is no longer up.")
             }
-            board.apply(allow ? .userSubmitted : .userCancelled, to: session)
             flushBoardSoon()
             reply(["t": "answered"])
         case "choose":

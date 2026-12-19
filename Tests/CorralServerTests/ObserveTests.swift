@@ -152,9 +152,18 @@ struct ObserveTests {
             try #require(answer(token, review, allow: allow) == "answered", "\(viewport().debugDescription)")
             #expect(answer(token, review, allow: allow) == "error")
             #expect(phone.until { _ in statuses(phone, id).last?["piConfirmation"] == nil })
+            // Pi may still refuse the answer, so only its hooks end the prompt.
+            #expect(statuses(phone, id).last?["activity"] as? String == "needsInput")
             let sequence = "\u{1b}[?7501;\(nonce);\(allow ? 1 : 0)z"
             #expect(c.until { _ in c.output(id).contains(sequence) })
         }
+        // No selected on the Mac: Yes is refused even with a fresh token, No still answers.
+        c.send(ServerWire.input(session: id, bytes: Data("\u{1b}[6;1H\u{1b}[2K   Yes\u{1b}[7;1H\u{1b}[2K → No".utf8)))
+        try #require(c.until { _ in viewport().contains("→ No") }, "\(viewport().debugDescription)")
+        let declined = String(repeating: "4", count: 30) + ":" + digest
+        announce(declined)
+        #expect(answer(declined, review, allow: true) == "error")
+        #expect(answer(declined, review, allow: false) == "answered")
     }
 
     /// Claude's question reaches observers whole; `choose` types its picks one key at a time, once.
@@ -397,8 +406,7 @@ struct ObserveTests {
         #expect(kept == reference)
     }
 
-    /// Keys that answer a prompt: Return, a menu digit, Esc also in the kitty protocol's form; a paste
-    /// with a newline and Ctrl-C don't.
+    /// Pi's own keys may be text in an input field: only its hooks end the prompt.
     @Test func piInputStaysUpUntilTheHookEndsIt() {
         let board = StatusBoard(), id = UUID()
         board.open(id)
@@ -417,6 +425,38 @@ struct ObserveTests {
         #expect(board.statuses[id]?.activity == .working)
     }
 
+    /// Key releases and terminal reports keep a phone's confirmation; a real key on the Mac ends it.
+    @Test func piConfirmationSurvivesTerminalReports() {
+        let board = StatusBoard(), id = UUID()
+        board.open(id)
+        let token = String(repeating: "1", count: 30) + ":" + String(repeating: "a", count: 64)
+        board.apply(.hook(HookEvent(agent: .pi, event: "needs_input", notificationType: "confirm:" + token)), to: id)
+        #expect(board.piConfirmation(id) == token)
+        for report in ["\u{1b}[1;1:3B", "\u{1b}[13;1:3u", "\u{1b}[I", "\u{1b}[O", "\u{1b}[<35;10;5M", "\u{1b}[<0;1;1m"] {
+            board.typed(Data(report.utf8), into: id)
+            #expect(board.piConfirmation(id) == token, "\(report.debugDescription)")
+        }
+        for key in ["\u{1b}[B", "\u{1b}[1;1:2B", "a", "\u{1b}[1;1:3Bx"] {
+            board.apply(.hook(HookEvent(agent: .pi, event: "needs_input", notificationType: "confirm:" + token)), to: id)
+            board.typed(Data(key.utf8), into: id)
+            #expect(board.piConfirmation(id) == nil, "\(key.debugDescription)")
+            #expect(board.statuses[id]?.activity == .needsInput)
+        }
+    }
+
+    /// A rule of box lines inside the request isn't mistaken for the selector's top border.
+    @Test func piConfirmationFindsItsBorderPastARule() {
+        let border = String(repeating: "─", count: 80)
+        let rows = [border, "", " Apply", " ──────────", "", " one", " two", " three", " four", "", " → Yes", "   No", "",
+                    " ↑↓ navigate  enter select  esc cancel", "", border]
+        let body = "Apply\n──────────\n\none\ntwo\nthree\nfour"
+        let token = String(repeating: "1", count: 30) + ":" + SHA256Digest.hex(Array(body.utf8))
+        #expect(PiConfirmation.request(lines: ["older output", border] + rows, token: token)?.text == body)
+        #expect(PiConfirmation.request(lines: Array(rows.dropFirst()), token: token) == nil)
+    }
+
+    /// Keys that answer a prompt: Return, a menu digit, Esc also in the kitty protocol's form; a paste
+    /// with a newline and Ctrl-C don't.
     @Test func typedKeysAnswerPrompts() {
         let board = StatusBoard(), id = UUID()
         board.open(id)
