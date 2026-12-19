@@ -121,7 +121,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         showInstalledAgents(in: menu)
         refreshAppItems(in: menu)
         manager.observe { [weak self, weak menu] change in
-            // Agents installed here, or servers added or removed (they offer every agent).
+            // Agents installed here or on servers (added, removed, connected).
             switch change {
             case .integrations, .hosts: if let self, let menu { self.showInstalledAgents(in: menu) }
             case .settings: if let self, let menu { self.refreshAppItems(in: menu) }

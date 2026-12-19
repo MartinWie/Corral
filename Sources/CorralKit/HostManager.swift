@@ -73,6 +73,17 @@ final class HostManager {
 
     func state(_ id: UUID) -> HostState { connections[id]?.state ?? .stopped }
 
+    /// Each host's last hello, kept while it's offline.
+    private(set) var lastInfo: [UUID: HostInfo] = [:]
+
+    /// Whether `agent` may start on `id`: its server has it, or had it when last connected; yes when never connected.
+    func mayRun(_ agent: AgentKind, on id: UUID) -> Bool { Self.mayRun(agent, state(id), last: lastInfo[id]) }
+
+    static func mayRun(_ agent: AgentKind, _ state: HostState, last: HostInfo?) -> Bool {
+        if case .connected(let info) = state { return info.has(agent) }
+        return last?.has(agent) ?? true
+    }
+
     // MARK: Server updates
 
     /// The server build this app installs (its bundled one); nil without one (tests, a bare build).
@@ -139,6 +150,7 @@ final class HostManager {
         let ids = Set(hosts.map(\.id))
         updated.formIntersection(ids)
         askedToUpdate.formIntersection(ids)
+        lastInfo = lastInfo.filter { ids.contains($0.key) }
         let byId = Dictionary(hosts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for (id, c) in connections {
             if let host = byId[id], host.reaches(like: c.host) { continue }
@@ -155,7 +167,8 @@ final class HostManager {
             let id = host.id
             c.onState = { [weak self] s in
                 guard let self else { return }
-                if case .connected = s {
+                if case .connected(let info) = s {
+                    self.lastInfo[id] = info
                     self.flushClosing(id)
                     // Restarted on the new build.
                     if !self.behind(id) { self.updated.remove(id) }

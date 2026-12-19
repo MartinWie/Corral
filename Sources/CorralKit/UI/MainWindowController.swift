@@ -134,7 +134,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
                 self.container.placeholder.showAgents(self.manager.installedAgents)
                 self.toolbarDelegate.showInstalledAgents()
             case .hosts:
-                // Servers offer every agent; the picker's places and statuses follow.
+                // Agents on servers; the picker's places and statuses follow.
                 self.toolbarDelegate.showInstalledAgents()
                 if self.launchPickerLoaded { self.launchPicker.refresh() }
             case .settings:

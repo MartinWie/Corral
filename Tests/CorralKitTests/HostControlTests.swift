@@ -105,6 +105,24 @@ struct HostControlTests {
         #expect(await ask(f, ["cmd": "list", "host": "nope"])["ok"] as? Bool == false)
         let counted = try #require(await ask(f, ["cmd": "hosts"])["hosts"] as? [[String: Any]])
         #expect(counted[0]["sessions"] as? Int == 3 && counted[1]["sessions"] as? Int == 0)
+
+        // Folders are where their sessions run: none left empty on this Mac.
+        #expect(m.workspace.folders[try #require(m.workspace.parent(of: here) ?? nil)]?.host == nil)
+        let auto = try #require(m.workspace.parent(of: there) ?? nil)
+        #expect(m.workspace.folders[auto]?.host == s.box.id && m.workspace.folders[auto]?.name == "Automated")
+        let boss = m.newSession(agent: .shell, cwd: "/tmp")
+        let sub = try spawned(await ask(f, ["cmd": "spawn", "agent": "claude", "host": "Box", "caller": boss.uuidString]))
+        let own = try #require(m.workspace.parent(of: sub) ?? nil)
+        #expect(m.workspace.folders[own]?.host == s.box.id && m.workspace.folders[own]?.owner == boss)
+        #expect(!m.workspace.folders.values.contains { $0.host == nil && $0.owner == boss })
+        let local2 = try spawned(await ask(f, ["cmd": "spawn", "agent": "claude", "cwd": "/tmp", "caller": boss.uuidString]))
+        let ownHere = try #require(m.workspace.parent(of: local2) ?? nil)
+        #expect(ownHere != own && m.workspace.folders[ownHere]?.host == nil && m.workspace.parent(of: ownHere) ?? nil == m.workspace.parent(of: boss) ?? nil)
+        // Same-named folders on both: a spawn into one without --cwd stays on this Mac.
+        let toBox = try spawned(await ask(f, ["cmd": "spawn", "agent": "claude", "host": "Box"]))
+        _ = try spawned(await ask(f, ["cmd": "spawn", "agent": "claude", "cwd": "/tmp"]))
+        let auto2 = try spawned(await ask(f, ["cmd": "spawn", "agent": "claude", "folder": "Automated", "cwd": "/tmp", "cwdDefault": true]))
+        #expect(m.workspace.sessions[toBox]?.host == s.box.id && m.workspace.sessions[auto2]?.host == nil)
     }
 
     /// `corral` on the server: through its control socket to this app, which lets it see and steer only

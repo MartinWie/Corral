@@ -113,6 +113,8 @@ struct HostSessionTests {
         // Connected, its server says which agents it has: only those (and a shell).
         let info = HostInfo(hello: ["instance": "i", "agents": ["pi"]])!
         #expect(LaunchPickerController.options(installed: [], hosts: [(other, .connected(info))], only: nil).map(\.agent) == [.shell, .pi])
+        // Offline: what it had when last connected.
+        #expect(LaunchPickerController.options(installed: [], hosts: [(other, .offline("x"))], only: nil, last: [other.id: info]).map(\.agent) == [.shell, .pi])
     }
 
     /// A new-session shortcut starts on the server its settings name; the agent is offered once a server is saved.
