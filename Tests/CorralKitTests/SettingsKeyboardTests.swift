@@ -313,4 +313,23 @@ struct SettingsKeyboardTests {
         let controls = s.keys.controls(in: row)
         #expect(controls.first === row && controls.contains { $0 === toggle })
     }
+
+    @Test func rebuiltRowsKeepTheRingsPlace() throws {
+        let s = Setup()
+        s.command("3")
+        let page = try #require(s.w.pages[.applications])
+        func lists(_ v: NSView) -> [SettingsList] { (v as? SettingsList).map { [$0] } ?? v.subviews.flatMap(lists) }
+        let list = try #require(lists(page).first { $0.rows.count >= 3 })
+        s.press(kVK_Tab)
+        let old = list.rows[1]
+        while s.keys.stop !== old, s.keys.stop !== s.keys.stops().last { s.press(kVK_DownArrow) }
+        try #require(s.keys.stop === old)
+        // New views for the same rows, as after an edit; the old one is still around (held here).
+        let fresh = list.rows.map { _ in SettingsRow(title: "Row", caption: nil, accessory: NSSwitch()) as NSView }
+        list.setRows(fresh)
+        s.press(kVK_DownArrow)
+        #expect(s.keys.stop === fresh[2])
+        s.press(kVK_UpArrow)
+        #expect(s.keys.stop === fresh[1])
+    }
 }

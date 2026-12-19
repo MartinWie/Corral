@@ -204,13 +204,14 @@ final class SettingsKeyboard {
         }
         let current = stop.flatMap { s in all.firstIndex { $0 === s } }
         func move(_ delta: Int) {
+            let onPage = stop.flatMap { s in page.map { s.isDescendant(of: $0) } } ?? false
             let i: Int
             if let current {
                 i = min(max(current + delta, 0), all.count - 1)
-            } else if delta != 0, let stop, let page, stop.isDescendant(of: page) {
+            } else if delta != 0, onPage, let stop, let page {
                 // A row the arrows skip (a search match whose controls are off): go on from where it is.
                 i = neighbour(of: stop, in: all, page: page, delta: delta)
-            } else if stop == nil, visible {
+            } else if visible, !onPage {
                 // The rows were rebuilt under the ring: go on from its place.
                 i = min(max(lastIndex + delta, 0), all.count - 1)
             } else {
@@ -250,6 +251,7 @@ final class SettingsKeyboard {
         visible = true
         stop = row
         controlIndex = 0
+        lastIndex = 0
         focusPage()
         render()
     }
