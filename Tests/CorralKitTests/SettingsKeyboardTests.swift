@@ -22,7 +22,6 @@ struct SettingsKeyboardTests {
             var store: ShortcutStore?
             _ = NSApplication.shared
             let app = AppDelegate(makeTerminals: { FakeFactory() }, shortcutDefaults: defaults)
-            app.trackerAvailable = { false }
             menu = app.buildMenu()
             if shortcuts {
                 let s = ShortcutStore(defaults: defaults)
@@ -56,6 +55,13 @@ struct SettingsKeyboardTests {
             guard let item = find(menu), item.target == nil, let action = item.action, w.responds(to: action) else { return false }
             return NSApp.sendAction(action, to: w, from: item)
         }
+
+        /// Opens `pane` with the menu's section commands (⌘1…⌘8, ⌘9 the last, ⌘[ back from there).
+        @MainActor func open(_ pane: SettingsPane) {
+            guard let i = keys.visiblePanes.firstIndex(of: pane) else { return }
+            command(i < 8 ? String(i + 1) : "9")
+            while w.pane != pane, command("["), w.pane != keys.visiblePanes.first {}
+        }
     }
 
     @Test func arrowsMoveTheSectionAndStopAtTheEnds() {
@@ -81,7 +87,7 @@ struct SettingsKeyboardTests {
         #expect(s.command("3"))
         #expect(s.w.pane == .applications)
         #expect(s.command("9"))
-        #expect(s.w.pane == .terminal)
+        #expect(s.w.pane == .terminal && s.keys.visiblePanes.last == .terminal)
         #expect(s.command("["))
         #expect(s.w.pane == .skills)
         #expect(s.command("]") && s.command("]"))
@@ -91,13 +97,14 @@ struct SettingsKeyboardTests {
         #expect(s.w.pane == .general)
         // Other menu commands aren't Settings'.
         #expect(!s.command("k"))
-        // Without a Shortcuts page there are eight sections: ⌘9 is the last, like Last Session.
+        // Without a Shortcuts page there is one section less: ⌘9 is still the last, like Last Session.
         let plain = Setup(shortcuts: false)
-        #expect(plain.keys.visiblePanes.count == 8)
+        let panes = plain.keys.visiblePanes
+        #expect(panes.count == s.keys.visiblePanes.count - 1 && !panes.contains(.shortcuts))
         #expect(plain.command("7"))
-        #expect(plain.w.pane == .skills)
+        #expect(plain.w.pane == panes[6])
         #expect(plain.command("9"))
-        #expect(plain.w.pane == plain.keys.visiblePanes.last)
+        #expect(plain.w.pane == panes.last)
     }
 
     @Test func tabGoesIntoThePageAndBack() throws {
@@ -164,7 +171,7 @@ struct SettingsKeyboardTests {
         SettingsKeyboard.openPopup = { opened.append($0) }
         defer { SettingsKeyboard.openPopup = saved }
         let s = Setup()
-        s.command("6")
+        s.open(.sessions)
         #expect(s.w.pane == .sessions)
         s.press(kVK_Tab)
         let stops = s.keys.stops()
@@ -210,7 +217,7 @@ struct SettingsKeyboardTests {
 
     @Test func shortcutRecorderStillTakesItsKeys() throws {
         let s = Setup()
-        s.command("7")
+        s.open(.shortcuts)
         #expect(s.w.pane == .shortcuts)
         let view = try #require(s.w.shortcutsView)
         s.press(kVK_Tab)
@@ -276,7 +283,7 @@ struct SettingsKeyboardTests {
 
     @Test func aShortcutFieldLeftBehindDoesNotTakeTheNextKey() throws {
         let s = Setup()
-        s.command("7")
+        s.open(.shortcuts)
         s.press(kVK_Tab)
         let rows = s.keys.stops().filter { s.keys.controls(in: $0).first is ShortcutRecorderView }
         try #require(rows.count >= 2)
