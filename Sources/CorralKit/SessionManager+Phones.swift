@@ -78,7 +78,10 @@ extension SessionManager {
                 let found = lookup(host, environment)
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    if let found, self.workspace.settings.hosts.contains(where: { $0.id == host.id }) { self.phoneReach[host.id] = found }
+                    if let found, found != self.phoneReach[host.id], self.workspace.settings.hosts.contains(where: { $0.id == host.id }) {
+                        self.phoneReach[host.id] = found
+                        self.emit(.settings) // Settings › Mobile names servers open to any network.
+                    }
                     let message = Self.phonesMessage(self.workspace.settings.phones, reach: self.phoneReach[host.id] ?? .tailnet, remove: remove)
                     self.hosts.request(host.id, message) { [weak self] reply in
                         waiting -= 1

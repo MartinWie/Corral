@@ -94,6 +94,10 @@ struct PhonePairingTests {
         for near in ["169.254.1.1", "fe80::1", "::ffff:10.0.0.4"] { #expect(PhoneReach(addresses: [near]) == .lan, "\(near)") }
         #expect(PhoneReach(addresses: ["::ffff:203.0.113.7"]) == .anywhere)
         #expect(PhoneReach(addresses: ["not an address"]) == .tailnet)
+        #expect(RemoteHost.directHostName("user root\nhostname 203.0.113.7\nport 22\n") == "203.0.113.7")
+        #expect(RemoteHost.directHostName("hostname 203.0.113.7\nproxyjump none\nproxycommand none\n") == "203.0.113.7")
+        #expect(RemoteHost.directHostName("hostname 203.0.113.7\nproxyjump bastion\n") == nil)
+        #expect(RemoteHost.directHostName("proxycommand nc %h %p\nhostname 203.0.113.7\n") == nil)
         #expect(PhoneReach.addresses(of: "203.0.113.7") == ["203.0.113.7"])
         #expect(PhoneReach.addresses(of: "fd7a:115c:a1e0::5") == ["fd7a:115c:a1e0::5"])
 

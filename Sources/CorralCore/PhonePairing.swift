@@ -301,16 +301,28 @@ public enum SSHHostKeys {
 }
 
 extension RemoteHost {
-    /// The HostName ssh really goes to (`ssh -G`), without the known_hosts lookups of `resolved`.
+    /// The HostName ssh really goes to (`ssh -G`), without the known_hosts lookups of `resolved`; nil for a
+    /// host reached through a jump or proxy (the Mac's way there isn't that address).
     public func hostName(environment: [String: String]) -> String? {
         guard via == nil || via?.isEmpty == true,
               let out = try? ChildProcess.run("/usr/bin/ssh", ["-G"] + sshOptions + ["--", target], environment: environment, timeout: 5),
               out.status == 0 else { return nil }
-        for line in String(decoding: out.out, as: UTF8.self).split(separator: "\n") where line.hasPrefix("hostname ") {
-            let name = String(line.dropFirst(9))
-            return name.isEmpty ? nil : name
+        return Self.directHostName(String(decoding: out.out, as: UTF8.self))
+    }
+
+    /// `ssh -G` output's HostName, unless a ProxyJump or ProxyCommand stands in between.
+    static func directHostName(_ config: String) -> String? {
+        var name: String?
+        for line in config.split(separator: "\n") {
+            let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { continue }
+            switch parts[0] {
+            case "proxyjump", "proxycommand": if parts[1] != "none" { return nil }
+            case "hostname": name = name ?? parts[1]
+            default: break
+            }
         }
-        return nil
+        return name?.isEmpty == false ? name : nil
     }
 
     /// Where ssh really goes for this host (its config's HostName, User and Port), for a phone that has no
