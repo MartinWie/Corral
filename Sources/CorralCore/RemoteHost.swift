@@ -24,11 +24,13 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
     public var port: Int?
     /// Logs in with a password the app keeps (Keychain) and hands ssh through `SSH_ASKPASS`.
     public var password: Bool?
+    /// Where paired iPhones may log in from (nil: its tailnet only).
+    public var phones: PhoneReach?
     /// Tests on a real host: every remote command runs with HOME at this folder under the login's home
     /// (XDG locations cleared), so install, socket and hooks stay out of the user's own. Never saved.
     public var sandboxHome: String?
 
-    private enum CodingKeys: String, CodingKey { case id, name, target, via, identityFile, port, password }
+    private enum CodingKeys: String, CodingKey { case id, name, target, via, identityFile, port, password, phones }
 
     public init(id: UUID = UUID(), name: String, target: String, via: String? = nil, identityFile: String? = nil, port: Int? = nil,
                 password: Bool? = nil) {
@@ -41,7 +43,21 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
         self.password = password
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        target = try c.decode(String.self, forKey: .target)
+        via = try c.decodeIfPresent(String.self, forKey: .via)
+        identityFile = try c.decodeIfPresent(String.self, forKey: .identityFile)
+        port = try c.decodeIfPresent(Int.self, forKey: .port)
+        password = try c.decodeIfPresent(Bool.self, forKey: .password)
+        // One this version doesn't know is the narrowest.
+        phones = (try? c.decodeIfPresent(PhoneReach.self, forKey: .phones)) ?? nil
+    }
+
     public var usesPassword: Bool { password == true }
+    public var phoneReach: PhoneReach { phones ?? .tailnet }
 
     /// The host askpass may answer for: a password host Corral's own ssh reaches (never `via`).
     public var askpassHost: UUID? { usesPassword && (via ?? "").isEmpty ? id : nil }

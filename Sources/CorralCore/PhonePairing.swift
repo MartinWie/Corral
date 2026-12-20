@@ -51,68 +51,20 @@ public struct PairedPhone: Codable, Equatable, Sendable {
 
     public var grant: PhoneGrant { PhoneGrant(id: id, key: key, access: access, lan: lan, expires: expires) }
 
-    /// Its grant for a server reached at `reach`: the phone gets in wherever this Mac does.
-    public func grant(reaching reach: PhoneReach) -> PhoneGrant {
+    /// Its grant on a server: where the phone may log in from is the server's setting (Settings ›
+    /// Servers), not the phone's, which is for this Mac.
+    public func grant(on reach: PhoneReach) -> PhoneGrant {
         var g = grant
-        switch reach {
-        case .tailnet: break
-        case .lan: g.lan = true
-        case .anywhere: g.anywhere = true
-        }
+        g.lan = reach != .tailnet
+        g.anywhere = reach == .anywhere
         return g
     }
 }
 
-/// Where a phone must be to log in to a server: as near as this Mac's own way there (ssh's HostName).
-public enum PhoneReach: Equatable, Sendable {
+/// Where iPhones may log in to a server from, chosen per server: its tailnet only, private networks too,
+/// or any address.
+public enum PhoneReach: String, Codable, CaseIterable, Sendable {
     case tailnet, lan, anywhere
-
-    /// From the addresses the HostName resolves to; nil when there are none (unknown). Only a global
-    /// address opens it to any network; loopback and unspecified ones can't be the phone's way there.
-    public init?(addresses: [String]) {
-        guard !addresses.isEmpty else { return nil }
-        let kinds = addresses.map(Self.kind)
-        if kinds.contains(.global) { self = .anywhere }
-        else if kinds.contains(.local) { self = .lan }
-        else { self = .tailnet }
-    }
-
-    enum Kind { case tailnet, local, global, unusable }
-
-    static func kind(_ address: String) -> Kind {
-        var ip = address.lowercased()
-        if ip.hasPrefix("::ffff:"), ip.contains(".") { ip = String(ip.dropFirst(7)) }
-        if NetworkAddresses.isTailnet(ip) { return .tailnet }
-        var v4 = in_addr(), v6 = in6_addr()
-        if inet_pton(AF_INET, ip, &v4) == 1 {
-            let o = ip.split(separator: ".").compactMap { Int($0) }
-            if o[0] == 0 || o[0] == 127 { return .unusable }
-            return NetworkAddresses.isPrivate(ip) || (o[0] == 169 && o[1] == 254) ? .local : .global
-        }
-        guard inet_pton(AF_INET6, ip, &v6) == 1 else { return .unusable }
-        if ip == "::" || ip == "::1" { return .unusable }
-        return NetworkAddresses.isPrivate(ip) || ["fe8", "fe9", "fea", "feb"].contains(where: ip.hasPrefix) ? .local : .global
-    }
-
-    /// `host`'s IP addresses (a literal stays as it is); empty when it doesn't resolve.
-    public static func addresses(of host: String) -> [String] {
-        var hints = addrinfo()
-        hints.ai_socktype = Sys.stream
-        var list: UnsafeMutablePointer<addrinfo>?
-        guard getaddrinfo(host, nil, &hints, &list) == 0, let first = list else { return [] }
-        defer { freeaddrinfo(list) }
-        var out: [String] = []
-        var p: UnsafeMutablePointer<addrinfo>? = first
-        while let a = p {
-            defer { p = a.pointee.ai_next }
-            var name = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            guard let sa = a.pointee.ai_addr, getnameinfo(sa, a.pointee.ai_addrlen, &name, socklen_t(name.count), nil, 0, NI_NUMERICHOST) == 0
-            else { continue }
-            let ip = String(cString: name).split(separator: "%").first.map(String.init) ?? ""
-            if !ip.isEmpty, !out.contains(ip) { out.append(ip) }
-        }
-        return out
-    }
 }
 
 /// What a machine needs to write a phone's line (`phones` request).
@@ -301,30 +253,6 @@ public enum SSHHostKeys {
 }
 
 extension RemoteHost {
-    /// The HostName ssh really goes to (`ssh -G`), without the known_hosts lookups of `resolved`; nil for a
-    /// host reached through a jump or proxy (the Mac's way there isn't that address).
-    public func hostName(environment: [String: String]) -> String? {
-        guard via == nil || via?.isEmpty == true,
-              let out = try? ChildProcess.run("/usr/bin/ssh", ["-G"] + sshOptions + ["--", target], environment: environment, timeout: 5),
-              out.status == 0 else { return nil }
-        return Self.directHostName(String(decoding: out.out, as: UTF8.self))
-    }
-
-    /// `ssh -G` output's HostName, unless a ProxyJump or ProxyCommand stands in between.
-    static func directHostName(_ config: String) -> String? {
-        var name: String?
-        for line in config.split(separator: "\n") {
-            let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
-            guard parts.count == 2 else { continue }
-            switch parts[0] {
-            case "proxyjump", "proxycommand": if parts[1] != "none" { return nil }
-            case "hostname": name = name ?? parts[1]
-            default: break
-            }
-        }
-        return name?.isEmpty == false ? name : nil
-    }
-
     /// Where ssh really goes for this host (its config's HostName, User and Port), for a phone that has no
     /// ssh config, and the fingerprints this Mac's known_hosts has for it; nil when ssh can't say.
     public func resolved(environment: [String: String]) -> (address: String, user: String?, port: Int, known: Set<String>)? {

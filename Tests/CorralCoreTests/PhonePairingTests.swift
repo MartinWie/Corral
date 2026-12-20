@@ -81,38 +81,48 @@ struct PhonePairingTests {
         #expect(AuthorizedKeys.updated(mine, set: [phone.id: line], remove: []) == mine + "\n" + line + "\n")
     }
 
-    /// A server's line lets the phone in from where this Mac reaches it, never from less.
-    @Test func serversTakeThePhoneFromWhereTheMacReachesThem() throws {
-        #expect(PhoneReach(addresses: []) == nil)
-        #expect(PhoneReach(addresses: ["100.101.1.2", "fd7a:115c:a1e0::5"]) == .tailnet)
-        #expect(PhoneReach(addresses: ["192.168.1.9"]) == .lan)
-        #expect(PhoneReach(addresses: ["100.101.1.2", "10.0.0.4", "fd12::1"]) == .lan)
-        #expect(PhoneReach(addresses: ["203.0.113.7"]) == .anywhere)
-        #expect(PhoneReach(addresses: ["192.168.1.9", "2001:db8::7"]) == .anywhere)
-        // A tunnel or VM on this Mac never opens a line; link-local and mapped private stay local.
-        for local in ["127.0.0.1", "::1", "0.0.0.0", "::"] { #expect(PhoneReach(addresses: [local]) == .tailnet, "\(local)") }
-        for near in ["169.254.1.1", "fe80::1", "::ffff:10.0.0.4"] { #expect(PhoneReach(addresses: [near]) == .lan, "\(near)") }
-        #expect(PhoneReach(addresses: ["::ffff:203.0.113.7"]) == .anywhere)
-        #expect(PhoneReach(addresses: ["not an address"]) == .tailnet)
-        #expect(RemoteHost.directHostName("user root\nhostname 203.0.113.7\nport 22\n") == "203.0.113.7")
-        #expect(RemoteHost.directHostName("hostname 203.0.113.7\nproxyjump none\nproxycommand none\n") == "203.0.113.7")
-        #expect(RemoteHost.directHostName("hostname 203.0.113.7\nproxyjump bastion\n") == nil)
-        #expect(RemoteHost.directHostName("proxycommand nc %h %p\nhostname 203.0.113.7\n") == nil)
-        #expect(PhoneReach.addresses(of: "203.0.113.7") == ["203.0.113.7"])
-        #expect(PhoneReach.addresses(of: "fd7a:115c:a1e0::5") == ["fd7a:115c:a1e0::5"])
-
-        let phone = PairedPhone(name: "P", key: try #require(PhoneKey(point: Self.point(7))))
+    /// A server's line lets the phone in from the networks that server allows (its setting, not the phone's).
+    @Test func serversTakeThePhoneFromTheNetworksTheyAllow() throws {
+        var phone = PairedPhone(name: "P", key: try #require(PhoneKey(point: Self.point(7))))
+        phone.lan = true
         let server = "/x/corral-server"
-        let tailnet = try #require(AuthorizedKeys.line(for: phone.grant(reaching: .tailnet), server: server))
-        #expect(tailnet == AuthorizedKeys.line(for: phone.grant, server: server))
-        let lan = try #require(AuthorizedKeys.line(for: phone.grant(reaching: .lan), server: server))
+        let tailnet = try #require(AuthorizedKeys.line(for: phone.grant(on: .tailnet), server: server))
+        #expect(tailnet.contains(#"from="100.64.0.0/10,fd7a:115c:a1e0::/48""#), "the phone's own LAN choice is for this Mac")
+        let lan = try #require(AuthorizedKeys.line(for: phone.grant(on: .lan), server: server))
         #expect(lan.contains(#"from="100.64.0.0/10,fd7a:115c:a1e0::/48,10.0.0.0/8"#))
-        let open = try #require(AuthorizedKeys.line(for: phone.grant(reaching: .anywhere), server: server))
+        let open = try #require(AuthorizedKeys.line(for: phone.grant(on: .anywhere), server: server))
         #expect(!open.contains("from=") && open.hasPrefix(#"restrict,command="/x/corral-server stdio --phone"#))
         #expect(open.contains("--approve-only") && open.contains("expiry-time="))
         // The wire keeps it; an older grant without it stays limited.
-        #expect(PhoneGrant(wire: phone.grant(reaching: .anywhere).wire)?.anywhere == true)
+        #expect(PhoneGrant(wire: phone.grant(on: .anywhere).wire)?.anywhere == true)
         #expect(PhoneGrant(wire: phone.grant.wire)?.anywhere == false && phone.grant.wire["anywhere"] == nil)
+
+        // Saved per server; one saved before this setting existed allows its tailnet only.
+        var host = RemoteHost(name: "box", target: "box")
+        #expect(host.phoneReach == .tailnet)
+        host.phones = .anywhere
+        let back = try JSONDecoder().decode(RemoteHost.self, from: try JSONEncoder().encode(host))
+        #expect(back.phoneReach == .anywhere)
+        let old = try JSONDecoder().decode(RemoteHost.self, from: Data(#"{"id":"\#(host.id.uuidString)","name":"box","target":"box"}"#.utf8))
+        #expect(old.phoneReach == .tailnet)
+        let unknown = try JSONDecoder().decode(RemoteHost.self, from: Data(#"{"id":"\#(host.id.uuidString)","name":"box","target":"box","phones":"mars"}"#.utf8))
+        #expect(unknown.phoneReach == .tailnet)
+
+        // Settings from before: servers where a phone allowed on the local network is set up keep exactly that.
+        var lanPhone = PairedPhone(name: "L", key: try #require(PhoneKey(point: Self.point(8))))
+        lanPhone.lan = true
+        let a = RemoteHost(name: "a", target: "a"), b = RemoteHost(name: "b", target: "b")
+        lanPhone.installed = [a.id.uuidString]
+        var settings = AppSettings()
+        settings.hosts = [a, b]
+        settings.phones = [lanPhone]
+        var json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(settings)) as? [String: Any])
+        json["phonesPerServer"] = nil
+        let migrated = try JSONDecoder().decode(AppSettings.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(migrated.hosts.map(\.phoneReach) == [.lan, .tailnet] && migrated.phonesPerServer)
+        // Once saved with the setting, a server narrowed back to Tailscale stays so.
+        let saved = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings))
+        #expect(saved.hosts.map(\.phoneReach) == [.tailnet, .tailnet])
     }
 
     @Test func applyWritesWithSSHPermissions() throws {

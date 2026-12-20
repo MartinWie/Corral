@@ -144,10 +144,6 @@ public struct ManagerEnvironment {
     /// This Mac for an iPhone's pairing code: sshd's host keys, addresses, and whether Remote Login answers.
     public var sshHostKeys: () -> [String] = { SSHHostKeys.local() }
     public var localAddresses: () -> (tailnet: [String], lan: [String]) = { NetworkAddresses.local() }
-    /// How near a phone must be to log in to a server, from this Mac's way there; nil: unknown.
-    public var phoneReach: (RemoteHost, [String: String]) -> PhoneReach? = { host, environment in
-        host.hostName(environment: environment).flatMap { PhoneReach(addresses: PhoneReach.addresses(of: $0)) }
-    }
     public var remoteLoginOn: @Sendable () -> Bool = { RemoteLogin.answers() }
     /// What sshd here accepts (`SSHLoginMethods`): passwords too gets a note in Settings › Mobile.
     public var sshLoginMethods: @Sendable () -> Set<String>? = { SSHLoginMethods.local() }
@@ -471,6 +467,7 @@ final class SessionManager: TerminalActionHandler {
 
     func setHosts(_ list: [RemoteHost]) {
         guard workspace.settings.hosts != list else { return }
+        let before = Dictionary(workspace.settings.hosts.map { ($0.id, $0.phoneReach) }, uniquingKeysWith: { a, _ in a })
         let kept = Set(list.map(\.id))
         phonesHostsRemoved(Set(workspace.settings.hosts.map(\.id)).subtracting(kept))
         defer { schedulePhoneMachines() }
@@ -502,6 +499,14 @@ final class SessionManager: TerminalActionHandler {
         workspace.settings.collapsedDevices.removeAll { !shown.contains($0) }
         hosts.sync(list)
         mirrors.keep(kept)
+        // A changed setting: its phones count as not set up there until the server confirms the new line.
+        let rewritten = Set(list.filter { host in before[host.id].map { $0 != host.phoneReach } == true }.map(\.id.uuidString))
+        if !rewritten.isEmpty {
+            var phones = workspace.settings.phones
+            for i in phones.indices { phones[i].installed.removeAll(where: rewritten.contains) }
+            setPhones(phones, removals: workspace.settings.phoneRemovals)
+            for id in rewritten.compactMap(UUID.init(uuidString:)) { syncPhoneKeys(host: id) }
+        }
         scheduleSave()
         emit(.hosts)
         emit(.structure)
@@ -1061,9 +1066,6 @@ final class SessionManager: TerminalActionHandler {
     /// Sessions with a retry timer running: one at a time each.
     var metaRetryPending: Set<UUID> = []
     var metaQueued = false
-    /// Each server's last known `PhoneReach`: kept when a later lookup fails, so a line never narrows on a
-    /// DNS hiccup. Dropped with the server.
-    var phoneReach: [UUID: PhoneReach] = [:]
     /// The phones' machine lists last handed to this Mac's server (`syncPhoneMachines`); nil: send again.
     var machinesSent: Data?
     var machinesQueued = false

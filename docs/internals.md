@@ -674,11 +674,13 @@ question counts only sessions that end with the app (`endsWithApp`).
   in as a QR (`PhoneQR`, camera via `PhoneScanner`, paste fallback); both sides show six EFF words from its SHA-256,
   Touch ID confirms (also edits that widen access), then `AuthorizedKeys` writes `restrict,command="<corral-server>
   stdio --phone <id>[ --approve-only]",from=<tailnet[+private]>,expiry-time=<local>` here (`env.phoneHome`, rewritten
-  at launch) and on servers (`phones` request; removals wait in `phoneRemovals` for offline ones). A server's line
-  takes the phone from where this Mac reaches it (`PhoneReach` of ssh's HostName, resolved here): its tailnet,
-  private networks too, or any address (no `from=`) only for a global one; loopback never widens it. A failed lookup
-  keeps the server's last known reach (`SessionManager.phoneReach`), so a line never narrows on a DNS hiccup. The
-  phone's row names servers open to any network. Pairing offers full access first. The phone then
+  at launch) and on servers (`phones` request; removals wait in `phoneRemovals` for offline ones). Where iPhones may
+  log in from is chosen per server (`RemoteHost.phones`: Tailscale only by default, local networks too, or any
+  address, which drops `from=`); widening it takes Touch ID, and the pairing code lists a server's own address only
+  when its setting isn't Tailscale only. The phone's own network choice is for this Mac (settings saved before
+  `phonesPerServer` give servers where such a phone is set up "local networks too", the access they had). A changed
+  setting drops the server from the phones' `installed` until it confirms the new line. Pairing offers full access
+  first. The phone then
   scans `PairingInfo` (addresses, user, port, host-key fingerprints from hello's `hostKeys`/`tailnet`, pinned only
   where this Mac's known_hosts, user and global, agrees and ssh checks them; others are left out and the Mac says so).
 - With a phone paired the app sends `meta` (title, name, folder, agent, conversation, order, hidden for Undo Close

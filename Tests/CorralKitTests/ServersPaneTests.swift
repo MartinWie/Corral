@@ -194,6 +194,20 @@ struct ServersPaneTests {
         let edited = try #require(f.manager.workspace.settings.hosts.first)
         #expect(edited.id == host.id && edited.name == "Build box" && edited.identityFile == nil && edited.port == nil)
         #expect(!edited.reaches(like: host) && edited.reaches(like: RemoteHost(id: host.id, name: "x", target: host.target)))
+        #expect(edited.phoneReach == .tailnet)
+
+        // iPhones from more networks take Touch ID; refused, nothing changes. Narrowing doesn't ask.
+        var asked: [String] = [], allow = false
+        pane.authenticate = { reason, done in asked.append(reason); done(allow) }
+        fill = { form in form.phones.selectItem(at: PhoneReach.allCases.firstIndex(of: .anywhere)!) }
+        pane.editClicked(try #require(pane.rows[host.id]).edit)
+        #expect(asked == ["let iPhones reach Build box from any network"] && f.manager.workspace.settings.hosts.first?.phoneReach == .tailnet)
+        allow = true
+        pane.editClicked(try #require(pane.rows[host.id]).edit)
+        #expect(f.manager.workspace.settings.hosts.first?.phoneReach == .anywhere)
+        fill = { form in form.phones.selectItem(at: PhoneReach.allCases.firstIndex(of: .lan)!) }
+        pane.editClicked(try #require(pane.rows[host.id]).edit)
+        #expect(asked.count == 2 && f.manager.workspace.settings.hosts.first?.phoneReach == .lan)
     }
 
     /// A password goes to the store (never the Keychain in tests), and ssh asks for it through the app.
