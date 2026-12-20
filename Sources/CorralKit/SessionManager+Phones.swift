@@ -71,13 +71,22 @@ extension SessionManager {
             let key = host.id.uuidString
             let remove = workspace.settings.phoneRemovals[key] ?? []
             guard !workspace.settings.phones.isEmpty || !remove.isEmpty, case .connected = hosts.state(host.id) else { continue }
-            let message: [String: Any] = ["t": "phones", "set": workspace.settings.phones.map(\.grant.wire), "remove": remove.map(\.uuidString)]
             waiting += 1
-            hosts.request(host.id, message) { [weak self] reply in
-                waiting -= 1
-                defer { if waiting == 0 { finish() } }
-                guard let self, let installed = reply?["installed"] as? [String] else { return }
-                self.notePhones(installed: Set(installed.compactMap(UUID.init(uuidString:))), at: key, removed: Set(remove))
+            let environment = hosts.environment(), lookup = env.phoneReach
+            // ssh -G and DNS can wait: off the main thread.
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let found = lookup(host, environment)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if let found, self.workspace.settings.hosts.contains(where: { $0.id == host.id }) { self.phoneReach[host.id] = found }
+                    let message = Self.phonesMessage(self.workspace.settings.phones, reach: self.phoneReach[host.id] ?? .tailnet, remove: remove)
+                    self.hosts.request(host.id, message) { [weak self] reply in
+                        waiting -= 1
+                        defer { if waiting == 0 { finish() } }
+                        guard let self, let installed = reply?["installed"] as? [String] else { return }
+                        self.notePhones(installed: Set(installed.compactMap(UUID.init(uuidString:))), at: key, removed: Set(remove))
+                    }
+                }
             }
         }
         waiting -= 1
@@ -86,6 +95,11 @@ extension SessionManager {
     }
 
     static let syncWait: TimeInterval = 8
+
+    /// A server's `phones` request: each phone's line as near as this Mac's own way there.
+    static func phonesMessage(_ phones: [PairedPhone], reach: PhoneReach, remove: [UUID]) -> [String: Any] {
+        ["t": "phones", "set": phones.map { $0.grant(reaching: reach).wire }, "remove": remove.map(\.uuidString)]
+    }
 
     /// This Mac's file holds the paired phones' lines; it drops only lines of phones removed here (another
     /// Mac using this one as a server writes its own).
@@ -140,6 +154,7 @@ extension SessionManager {
             guard !(ids + pending).isEmpty, case .connected = hosts.state(host) else { continue }
             hosts.request(host, ["t": "phones", "remove": (ids + pending).map(\.uuidString)]) { _ in }
         }
+        for host in removed { phoneReach[host] = nil }
         var phones = workspace.settings.phones
         for i in phones.indices { phones[i].installed.removeAll(where: keys.contains) }
         setPhones(phones, removals: workspace.settings.phoneRemovals.filter { !keys.contains($0.key) })

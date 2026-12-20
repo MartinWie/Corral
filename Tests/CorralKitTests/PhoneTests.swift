@@ -156,4 +156,18 @@ struct PhoneTests {
         f.manager.refreshPhonesSeen()
         #expect(f.manager.workspace.settings.phones.first?.lastSeen == clamped)
     }
+
+    /// Each server gets the phones' lines as near as this Mac's own way there, and keeps the last known
+    /// one when a lookup fails.
+    @Test func serversGetLinesForHowThisMacReachesThem() throws {
+        let phone = PairedPhone(name: "P", key: Self.key(5))
+        let gone = UUID()
+        let open = SessionManager.phonesMessage([phone], reach: .anywhere, remove: [gone])
+        let set = try #require(open["set"] as? [[String: Any]])
+        #expect(open["t"] as? String == "phones" && set.first?["anywhere"] as? Bool == true && open["remove"] as? [String] == [gone.uuidString])
+        let strict = try #require(SessionManager.phonesMessage([phone], reach: .tailnet, remove: [])["set"] as? [[String: Any]])
+        #expect(strict.first?["anywhere"] == nil && strict.first?["lan"] as? Bool == false)
+        let near = try #require(SessionManager.phonesMessage([phone], reach: .lan, remove: [])["set"] as? [[String: Any]])
+        #expect(near.first?["lan"] as? Bool == true)
+    }
 }

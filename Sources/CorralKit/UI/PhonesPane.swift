@@ -127,6 +127,8 @@ final class PhonesPane: NSObject {
             parts.append("Key doesn't expire")
         }
         if p.lan { parts.append("Tailscale and local network") }
+        let open = manager.workspace.settings.hosts.filter { p.installed.contains($0.id.uuidString) && manager.phoneReach[$0.id] == .anywhere }
+        if !open.isEmpty { parts.append("Any network for " + open.map(\.name).joined(separator: ", ")) }
         if let seen = p.lastSeen {
             let f = RelativeDateTimeFormatter()
             f.unitsStyle = .full
@@ -295,7 +297,7 @@ final class PhonesPane: NSObject {
         }
         let grid = Self.wordGrid(key.words)
         // What Edit offers, asked now. Without Tailscale here, Tailscale only would leave it nothing to reach.
-        let choices = Self.choiceGrid(access: .approve, expiryDays: 90,
+        let choices = Self.choiceGrid(access: .full, expiryDays: 90,
                                       lan: manager.env.localAddresses().tailnet.isEmpty, width: grid.frame.width)
         let words = NSView(frame: NSRect(x: 0, y: 0, width: grid.frame.width, height: grid.frame.height + 20 + choices.grid.frame.height))
         grid.frame.origin.y = words.frame.height - grid.frame.height

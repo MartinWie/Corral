@@ -684,6 +684,12 @@ struct ObserveTests {
         #expect(app.waitReply(app.request(request))?["installed"] as? [String] == [phone.id.uuidString])
         let text = try String(contentsOfFile: home + "/.ssh/authorized_keys", encoding: .utf8)
         #expect(text.hasPrefix(#"restrict,command="/opt/corral/bin/corral-server stdio --phone \#(phone.id.uuidString.lowercased()) --approve-only""#))
+        #expect(text.contains("from="))
+        // A server the Mac reaches over the internet takes the phone from any address.
+        let anywhere: [String: Any] = ["t": "phones", "set": [phone.grant(reaching: .anywhere).wire]]
+        #expect(app.waitReply(app.request(anywhere))?["installed"] as? [String] == [phone.id.uuidString])
+        let open = try String(contentsOfFile: home + "/.ssh/authorized_keys", encoding: .utf8)
+        #expect(!open.contains("from=") && open.contains("--approve-only") && open.split(separator: "\n").count == 1)
         #expect(app.waitReply(app.request(["t": "phones", "set": [["id": phone.id.uuidString, "key": "ssh-rsa AAAA"]]]))?["t"] as? String == "error")
         #expect(app.waitReply(app.request(["t": "phones", "remove": [phone.id.uuidString]]))?["installed"] as? [String] == [])
     }

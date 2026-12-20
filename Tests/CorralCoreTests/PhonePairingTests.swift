@@ -81,6 +81,36 @@ struct PhonePairingTests {
         #expect(AuthorizedKeys.updated(mine, set: [phone.id: line], remove: []) == mine + "\n" + line + "\n")
     }
 
+    /// A server's line lets the phone in from where this Mac reaches it, never from less.
+    @Test func serversTakeThePhoneFromWhereTheMacReachesThem() throws {
+        #expect(PhoneReach(addresses: []) == nil)
+        #expect(PhoneReach(addresses: ["100.101.1.2", "fd7a:115c:a1e0::5"]) == .tailnet)
+        #expect(PhoneReach(addresses: ["192.168.1.9"]) == .lan)
+        #expect(PhoneReach(addresses: ["100.101.1.2", "10.0.0.4", "fd12::1"]) == .lan)
+        #expect(PhoneReach(addresses: ["203.0.113.7"]) == .anywhere)
+        #expect(PhoneReach(addresses: ["192.168.1.9", "2001:db8::7"]) == .anywhere)
+        // A tunnel or VM on this Mac never opens a line; link-local and mapped private stay local.
+        for local in ["127.0.0.1", "::1", "0.0.0.0", "::"] { #expect(PhoneReach(addresses: [local]) == .tailnet, "\(local)") }
+        for near in ["169.254.1.1", "fe80::1", "::ffff:10.0.0.4"] { #expect(PhoneReach(addresses: [near]) == .lan, "\(near)") }
+        #expect(PhoneReach(addresses: ["::ffff:203.0.113.7"]) == .anywhere)
+        #expect(PhoneReach(addresses: ["not an address"]) == .tailnet)
+        #expect(PhoneReach.addresses(of: "203.0.113.7") == ["203.0.113.7"])
+        #expect(PhoneReach.addresses(of: "fd7a:115c:a1e0::5") == ["fd7a:115c:a1e0::5"])
+
+        let phone = PairedPhone(name: "P", key: try #require(PhoneKey(point: Self.point(7))))
+        let server = "/x/corral-server"
+        let tailnet = try #require(AuthorizedKeys.line(for: phone.grant(reaching: .tailnet), server: server))
+        #expect(tailnet == AuthorizedKeys.line(for: phone.grant, server: server))
+        let lan = try #require(AuthorizedKeys.line(for: phone.grant(reaching: .lan), server: server))
+        #expect(lan.contains(#"from="100.64.0.0/10,fd7a:115c:a1e0::/48,10.0.0.0/8"#))
+        let open = try #require(AuthorizedKeys.line(for: phone.grant(reaching: .anywhere), server: server))
+        #expect(!open.contains("from=") && open.hasPrefix(#"restrict,command="/x/corral-server stdio --phone"#))
+        #expect(open.contains("--approve-only") && open.contains("expiry-time="))
+        // The wire keeps it; an older grant without it stays limited.
+        #expect(PhoneGrant(wire: phone.grant(reaching: .anywhere).wire)?.anywhere == true)
+        #expect(PhoneGrant(wire: phone.grant.wire)?.anywhere == false && phone.grant.wire["anywhere"] == nil)
+    }
+
     @Test func applyWritesWithSSHPermissions() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("cp-\(UUID().uuidString)").path
         try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)

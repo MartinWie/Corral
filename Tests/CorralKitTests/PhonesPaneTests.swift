@@ -31,8 +31,15 @@ struct PhonesPaneTests {
         let qr = PhoneQR.encode(point: point, name: "Test Phone")
         var asked: [String] = [], answers: [String: NSApplication.ModalResponse] = [:]
         var shownCode: NSImage?
+        var pairingAccess = -1
         Presenter.alert = { a, _, done in
             asked.append(a.messageText)
+            // Full access is offered first; this test pairs approve-only to check widening later.
+            if a.messageText.hasPrefix("Do these words"), let grid = a.accessoryView?.subviews.compactMap({ $0 as? NSGridView }).first,
+               let access = grid.cell(atColumnIndex: 1, rowIndex: 0).contentView as? NSPopUpButton {
+                pairingAccess = access.indexOfSelectedItem
+                access.selectItem(at: 0)
+            }
             if let field = a.accessoryView as? NSTextField, a.messageText.hasPrefix("Paste") { field.stringValue = qr }
             if let image = a.accessoryView as? NSImageView { shownCode = image.image }
             done(answers.first { a.messageText.hasPrefix($0.key) }?.value ?? .alertFirstButtonReturn)
@@ -53,7 +60,7 @@ struct PhonesPaneTests {
         asked = []
         pane.addClicked(nil)
         let phone = try #require(f.manager.workspace.settings.phones.first)
-        #expect(phone.name == "Test Phone" && phone.access == .approve && phone.expiryDays == 90)
+        #expect(phone.name == "Test Phone" && phone.access == .approve && phone.expiryDays == 90 && pairingAccess == 1)
         #expect(await eventually(5) { asked.last == "Scan this with Test Phone" && shownCode != nil })
         let line = try String(contentsOf: home.appendingPathComponent(".ssh/authorized_keys"), encoding: .utf8)
         #expect(line.contains("--approve-only") && line.contains(#"from="100.64.0.0/10,fd7a:115c:a1e0::/48""#))

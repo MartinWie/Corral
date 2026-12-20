@@ -50,6 +50,69 @@ public struct PairedPhone: Codable, Equatable, Sendable {
     }
 
     public var grant: PhoneGrant { PhoneGrant(id: id, key: key, access: access, lan: lan, expires: expires) }
+
+    /// Its grant for a server reached at `reach`: the phone gets in wherever this Mac does.
+    public func grant(reaching reach: PhoneReach) -> PhoneGrant {
+        var g = grant
+        switch reach {
+        case .tailnet: break
+        case .lan: g.lan = true
+        case .anywhere: g.anywhere = true
+        }
+        return g
+    }
+}
+
+/// Where a phone must be to log in to a server: as near as this Mac's own way there (ssh's HostName).
+public enum PhoneReach: Equatable, Sendable {
+    case tailnet, lan, anywhere
+
+    /// From the addresses the HostName resolves to; nil when there are none (unknown). Only a global
+    /// address opens it to any network; loopback and unspecified ones can't be the phone's way there.
+    public init?(addresses: [String]) {
+        guard !addresses.isEmpty else { return nil }
+        let kinds = addresses.map(Self.kind)
+        if kinds.contains(.global) { self = .anywhere }
+        else if kinds.contains(.local) { self = .lan }
+        else { self = .tailnet }
+    }
+
+    enum Kind { case tailnet, local, global, unusable }
+
+    static func kind(_ address: String) -> Kind {
+        var ip = address.lowercased()
+        if ip.hasPrefix("::ffff:"), ip.contains(".") { ip = String(ip.dropFirst(7)) }
+        if NetworkAddresses.isTailnet(ip) { return .tailnet }
+        var v4 = in_addr(), v6 = in6_addr()
+        if inet_pton(AF_INET, ip, &v4) == 1 {
+            let o = ip.split(separator: ".").compactMap { Int($0) }
+            if o[0] == 0 || o[0] == 127 { return .unusable }
+            return NetworkAddresses.isPrivate(ip) || (o[0] == 169 && o[1] == 254) ? .local : .global
+        }
+        guard inet_pton(AF_INET6, ip, &v6) == 1 else { return .unusable }
+        if ip == "::" || ip == "::1" { return .unusable }
+        return NetworkAddresses.isPrivate(ip) || ["fe8", "fe9", "fea", "feb"].contains(where: ip.hasPrefix) ? .local : .global
+    }
+
+    /// `host`'s IP addresses (a literal stays as it is); empty when it doesn't resolve.
+    public static func addresses(of host: String) -> [String] {
+        var hints = addrinfo()
+        hints.ai_socktype = Sys.stream
+        var list: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, nil, &hints, &list) == 0, let first = list else { return [] }
+        defer { freeaddrinfo(list) }
+        var out: [String] = []
+        var p: UnsafeMutablePointer<addrinfo>? = first
+        while let a = p {
+            defer { p = a.pointee.ai_next }
+            var name = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard let sa = a.pointee.ai_addr, getnameinfo(sa, a.pointee.ai_addrlen, &name, socklen_t(name.count), nil, 0, NI_NUMERICHOST) == 0
+            else { continue }
+            let ip = String(cString: name).split(separator: "%").first.map(String.init) ?? ""
+            if !ip.isEmpty, !out.contains(ip) { out.append(ip) }
+        }
+        return out
+    }
 }
 
 /// What a machine needs to write a phone's line (`phones` request).
@@ -58,19 +121,23 @@ public struct PhoneGrant: Equatable, Sendable {
     public var key: PhoneKey
     public var access: PairedPhone.Access
     public var lan: Bool
+    /// From any address: a server this Mac reaches over the internet.
+    public var anywhere = false
     public var expires: Date?
 
     public var wire: [String: Any] {
         var w: [String: Any] = ["id": id.uuidString, "key": key.openSSH, "access": access.rawValue, "lan": lan]
+        if anywhere { w["anywhere"] = true }
         if let expires { w["expires"] = expires.timeIntervalSince1970 }
         return w
     }
 
-    public init(id: UUID, key: PhoneKey, access: PairedPhone.Access, lan: Bool, expires: Date?) {
+    public init(id: UUID, key: PhoneKey, access: PairedPhone.Access, lan: Bool, anywhere: Bool = false, expires: Date?) {
         self.id = id
         self.key = key
         self.access = access
         self.lan = lan
+        self.anywhere = anywhere
         self.expires = expires
     }
 
@@ -78,12 +145,14 @@ public struct PhoneGrant: Equatable, Sendable {
         guard let id = (w["id"] as? String).flatMap(UUID.init(uuidString:)), let key = (w["key"] as? String).flatMap(PhoneKey.init(openSSH:))
         else { return nil }
         self.init(id: id, key: key, access: (w["access"] as? String).flatMap(PairedPhone.Access.init(rawValue:)) ?? .approve,
-                  lan: w["lan"] as? Bool == true, expires: (w["expires"] as? Double).map(Date.init(timeIntervalSince1970:)))
+                  lan: w["lan"] as? Bool == true, anywhere: w["anywhere"] as? Bool == true,
+                  expires: (w["expires"] as? Double).map(Date.init(timeIntervalSince1970:)))
     }
 }
 
 /// The phone's lines in ~/.ssh/authorized_keys: a forced command, nothing else (`restrict`), from the
-/// tailnet only unless the phone may use private networks too, until it expires. A machine only drops
+/// tailnet only unless the phone may use private networks too (or any address, on a server this Mac
+/// reaches over the internet), until it expires. A machine only drops
 /// lines it is told to (several Macs may share a server).
 public enum AuthorizedKeys {
     /// Tailscale's address ranges.
@@ -105,7 +174,8 @@ public enum AuthorizedKeys {
         guard usable(server: server) else { return nil }
         var command = server + " stdio --phone " + phone.id.uuidString.lowercased()
         if phone.access == .approve { command += " --approve-only" }
-        var options = ["restrict", "command=\"\(command)\"", "from=\"\((tailnet + (phone.lan ? privateNetworks : [])).joined(separator: ","))\""]
+        var options = ["restrict", "command=\"\(command)\""]
+        if !phone.anywhere { options.append("from=\"\((tailnet + (phone.lan ? privateNetworks : [])).joined(separator: ","))\"") }
         if let expires = phone.expires {
             let f = DateFormatter()
             f.locale = Locale(identifier: "en_US_POSIX")
@@ -231,6 +301,18 @@ public enum SSHHostKeys {
 }
 
 extension RemoteHost {
+    /// The HostName ssh really goes to (`ssh -G`), without the known_hosts lookups of `resolved`.
+    public func hostName(environment: [String: String]) -> String? {
+        guard via == nil || via?.isEmpty == true,
+              let out = try? ChildProcess.run("/usr/bin/ssh", ["-G"] + sshOptions + ["--", target], environment: environment, timeout: 5),
+              out.status == 0 else { return nil }
+        for line in String(decoding: out.out, as: UTF8.self).split(separator: "\n") where line.hasPrefix("hostname ") {
+            let name = String(line.dropFirst(9))
+            return name.isEmpty ? nil : name
+        }
+        return nil
+    }
+
     /// Where ssh really goes for this host (its config's HostName, User and Port), for a phone that has no
     /// ssh config, and the fingerprints this Mac's known_hosts has for it; nil when ssh can't say.
     public func resolved(environment: [String: String]) -> (address: String, user: String?, port: Int, known: Set<String>)? {
@@ -296,7 +378,7 @@ public enum NetworkAddresses {
         return o.count == 4 && o[0] == 100 && (64...127).contains(o[1])
     }
 
-    static func isPrivate(_ ip: String) -> Bool {
+    public static func isPrivate(_ ip: String) -> Bool {
         let o = ip.split(separator: ".").compactMap { Int($0) }
         if o.count == 4 { return o[0] == 10 || (o[0] == 172 && (16...31).contains(o[1])) || (o[0] == 192 && o[1] == 168) }
         let l = ip.lowercased()

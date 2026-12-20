@@ -144,6 +144,10 @@ public struct ManagerEnvironment {
     /// This Mac for an iPhone's pairing code: sshd's host keys, addresses, and whether Remote Login answers.
     public var sshHostKeys: () -> [String] = { SSHHostKeys.local() }
     public var localAddresses: () -> (tailnet: [String], lan: [String]) = { NetworkAddresses.local() }
+    /// How near a phone must be to log in to a server, from this Mac's way there; nil: unknown.
+    public var phoneReach: (RemoteHost, [String: String]) -> PhoneReach? = { host, environment in
+        host.hostName(environment: environment).flatMap { PhoneReach(addresses: PhoneReach.addresses(of: $0)) }
+    }
     public var remoteLoginOn: @Sendable () -> Bool = { RemoteLogin.answers() }
     /// What sshd here accepts (`SSHLoginMethods`): passwords too gets a note in Settings › Mobile.
     public var sshLoginMethods: @Sendable () -> Set<String>? = { SSHLoginMethods.local() }
@@ -1057,6 +1061,9 @@ final class SessionManager: TerminalActionHandler {
     /// Sessions with a retry timer running: one at a time each.
     var metaRetryPending: Set<UUID> = []
     var metaQueued = false
+    /// Each server's last known `PhoneReach`: kept when a later lookup fails, so a line never narrows on a
+    /// DNS hiccup. Dropped with the server.
+    var phoneReach: [UUID: PhoneReach] = [:]
     /// The phones' machine lists last handed to this Mac's server (`syncPhoneMachines`); nil: send again.
     var machinesSent: Data?
     var machinesQueued = false
