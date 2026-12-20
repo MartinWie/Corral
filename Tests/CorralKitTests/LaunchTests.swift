@@ -20,6 +20,7 @@ struct LaunchTests {
         #expect(t.launch.agentInput == start)
         #expect(t.launch.command == AgentLaunch.command(input: start, shell: "/bin/zsh", agent: .claude))
         #expect(t.launch.env["CORRAL_HOOK"] == "/bin/true")
+        #expect(t.launch.env["CLAUDE_CODE_NO_FLICKER"] == "1")
         #expect(f.manager.launchKind(id) == .starting)
         #expect(f.manager.launchingCount == 1)
         // The terminal's process is the agent from the start.
@@ -29,6 +30,27 @@ struct LaunchTests {
 
     /// A shell with its own quoting rules (pwsh: `'x'\''; calc; #'` runs calc) gets nothing typed: sh runs
     /// the command, then the shell.
+    /// Claude starts fullscreen (it turns that off on its own after interrupted starts), unless the user
+    /// picked classic; `--env` still wins, and other agents get nothing.
+    @Test func claudeKeepsItsFullscreenRenderer() throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let key = "CLAUDE_CODE_NO_FLICKER"
+        f.manager.newSession(agent: .codex, cwd: f.dir.path)
+        #expect(f.terminal(f.selected)?.launch.env[key] == nil)
+        f.manager.newSession(agent: .claude, cwd: f.dir.path, vars: [key: "0"])
+        #expect(f.terminal(f.selected)?.launch.env[key] == "0")
+
+        let settings = f.env.integrationPaths.claudeSettings
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"tui": "default"}"#.utf8).write(to: settings)
+        f.manager.newSession(agent: .claude, cwd: f.dir.path)
+        #expect(f.terminal(f.selected)?.launch.env[key] == nil)
+        try Data(#"{"tui": "fullscreen"}"#.utf8).write(to: settings)
+        f.manager.newSession(agent: .claude, cwd: f.dir.path)
+        #expect(f.terminal(f.selected)?.launch.env[key] == "1")
+    }
+
     @Test func unknownShellsGetNothingTyped() throws {
         let f = Fixture { $0.loginShell = "/usr/local/bin/pwsh" }
         defer { f.cleanup() }

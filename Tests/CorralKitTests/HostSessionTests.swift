@@ -30,7 +30,8 @@ struct HostSessionTests {
         // Its home there: no directory of this Mac's.
         #expect(command.hasPrefix("/Apps/Corral.app/Contents/MacOS/corral-server attach --socket \(relay) --session \(id.uuidString) --wait --terminal --spawn -- "), "\(command)")
         #expect(command.contains("-lic") && command.contains("claude"))
-        #expect(f.terminal(id)?.launch.env.isEmpty == true)
+        // Claude keeps its fullscreen renderer there too; nothing else of this Mac's environment goes along.
+        #expect(f.terminal(id)?.launch.env == [ServerWire.spawnEnvVariable: #"{"CLAUDE_CODE_NO_FLICKER":"1"}"#])
 
         f.manager.newSession(agent: .shell, cwd: "/srv/app", host: host.id)
         let shell = try #require(f.selected)
