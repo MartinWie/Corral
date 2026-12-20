@@ -158,7 +158,9 @@ public enum StdioBridge {
             let left = Int32(deadline.timeIntervalSinceNow * 1000)
             guard left > 0 else { return 2 }
             var p = pollfd(fd: input, events: Int16(POLLIN), revents: 0)
-            guard poll(&p, 1, left) > 0 else { return 2 }
+            let ready = poll(&p, 1, left)
+            if ready < 0, errno == EINTR { continue }
+            guard ready > 0 else { return 2 }
             let n = read(input, &chunk, chunk.count)
             if n < 0, errno == EINTR || errno == EAGAIN { continue }
             guard n > 0 else { return 2 }
