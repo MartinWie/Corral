@@ -431,6 +431,30 @@ final class TerminalContainerViewController: NSViewController {
         return out.isEmpty ? nil : out
     }
 
+    /// Grow Pane / Shrink Pane: moves the divider of the split nearest the shown card's focused terminal,
+    /// as dragging it would (the layout keeps no sizes). False when that terminal isn't on a split.
+    @discardableResult
+    func resizeFocusedPane(grow: Bool) -> Bool {
+        guard let owner = shownHost, let host = splitHosts[owner], !host.isHidden,
+              let focused = shownSession.flatMap({ manager.focusedTerminal($0)?.view }),
+              focused.isDescendant(of: host) else { return false }
+        var child: NSView = focused
+        while let parent = child.superview, parent !== host {
+            if let split = parent as? PaneSplitView, let index = split.subviews.firstIndex(of: child),
+               split.subviews.count == 2 {
+                let first = split.subviews[0].frame
+                let position = PaneResize.position(
+                    first: split.isVertical ? first.width : first.height,
+                    length: split.isVertical ? split.bounds.width : split.bounds.height,
+                    divider: split.dividerThickness, focusedFirst: index == 0, grow: grow)
+                split.setPosition(position, ofDividerAt: 0)
+                return true
+            }
+            child = parent
+        }
+        return false
+    }
+
     /// Some terminal of `layout` exists.
     private static func present(_ layout: PaneLayout, _ manager: SessionManager) -> Bool {
         layout.leaves.contains { manager.panes[$0] != nil || manager.live[$0] != nil }

@@ -604,6 +604,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     @objc func nextPane(_ sender: Any?) { if let sel = manager.workspace.selected { manager.focusPane(in: sel, offset: 1) } }
     @objc func previousPane(_ sender: Any?) { if let sel = manager.workspace.selected { manager.focusPane(in: sel, offset: -1) } }
 
+    @objc func growPane(_ sender: Any?) { container.resizeFocusedPane(grow: true) }
+    @objc func shrinkPane(_ sender: Any?) { container.resizeFocusedPane(grow: false) }
+
     @objc func focusUp(_ sender: Any?) { moveFocus(.toward(.up)) }
     @objc func focusDown(_ sender: Any?) { moveFocus(.toward(.down)) }
     @objc func focusLeft(_ sender: Any?) { moveFocus(.toward(.left)) }
