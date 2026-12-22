@@ -150,6 +150,29 @@ struct MainWindowTests {
         #expect(window.firstResponder === editor, "a delayed click must not steal focus back from search")
     }
 
+    /// Agents keep their history themselves: ⌘F is off while one runs, back once it exits to its shell.
+    @Test func findIsOffWhileAnAgentRuns() {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let w = MainWindowController(manager: f.manager)
+        let item = NSMenuItem(title: "", action: #selector(MainWindowController.findInTerminal(_:)), keyEquivalent: "")
+        #expect(!w.validateMenuItem(item), "no session")
+        f.manager.newSession(agent: .claude, cwd: f.dir.path)
+        let id = f.selected!, t = f.terminal(id)!
+        #expect(!w.validateMenuItem(item))
+        w.findInTerminal(nil)
+        #expect(!t.bindings.contains("start_search"))
+        // Ghostty's own ⌘F binding ends here too.
+        #expect(f.manager.perform(.startSearch(nil), terminal: t) && f.ui.finds.isEmpty)
+        f.manager.workspace.sessions[id]?.agentRunning = false
+        #expect(w.validateMenuItem(item))
+        w.findInTerminal(nil)
+        #expect(t.bindings.last == "start_search")
+        f.manager.newSession(agent: .shell, cwd: f.dir.path)
+        #expect(w.validateMenuItem(item))
+        #expect(f.manager.canFind(in: FakeTerminal(sessionId: UUID(), launch: t.launch)), "a split pane is a shell")
+    }
+
     @Test func actionsAndTitle() {
         let f = Fixture()
         defer { f.cleanup() }

@@ -467,6 +467,7 @@ final class SessionManager: TerminalActionHandler {
 
     func setHosts(_ list: [RemoteHost]) {
         guard workspace.settings.hosts != list else { return }
+        let before = Dictionary(workspace.settings.hosts.map { ($0.id, $0.phoneReach) }, uniquingKeysWith: { a, _ in a })
         let kept = Set(list.map(\.id))
         phonesHostsRemoved(Set(workspace.settings.hosts.map(\.id)).subtracting(kept))
         defer { schedulePhoneMachines() }
@@ -498,6 +499,14 @@ final class SessionManager: TerminalActionHandler {
         workspace.settings.collapsedDevices.removeAll { !shown.contains($0) }
         hosts.sync(list)
         mirrors.keep(kept)
+        // A changed setting: its phones count as not set up there until the server confirms the new line.
+        let rewritten = Set(list.filter { host in before[host.id].map { $0 != host.phoneReach } == true }.map(\.id.uuidString))
+        if !rewritten.isEmpty {
+            var phones = workspace.settings.phones
+            for i in phones.indices { phones[i].installed.removeAll(where: rewritten.contains) }
+            setPhones(phones, removals: workspace.settings.phoneRemovals)
+            for id in rewritten.compactMap(UUID.init(uuidString:)) { syncPhoneKeys(host: id) }
+        }
         scheduleSave()
         emit(.hosts)
         emit(.structure)
@@ -1892,6 +1901,7 @@ final class SessionManager: TerminalActionHandler {
             reloadTerminalConfig()
         case .startSearch, .endSearch, .searchTotal, .searchSelected:
             guard let terminal else { return false }
+            if case .startSearch = action, !canFind(in: terminal) { return true }
             ui?.findAction(action, terminal: terminal)
         case .undoClose:
             return reopenLastClosed(within: max(600, TimeInterval(workspace.settings.undoCloseMinutes * 60)))

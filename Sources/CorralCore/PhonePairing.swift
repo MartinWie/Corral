@@ -50,6 +50,21 @@ public struct PairedPhone: Codable, Equatable, Sendable {
     }
 
     public var grant: PhoneGrant { PhoneGrant(id: id, key: key, access: access, lan: lan, expires: expires) }
+
+    /// Its grant on a server: where the phone may log in from is the server's setting (Settings ›
+    /// Servers), not the phone's, which is for this Mac.
+    public func grant(on reach: PhoneReach) -> PhoneGrant {
+        var g = grant
+        g.lan = reach != .tailnet
+        g.anywhere = reach == .anywhere
+        return g
+    }
+}
+
+/// Where iPhones may log in to a server from, chosen per server: its tailnet only, private networks too,
+/// or any address.
+public enum PhoneReach: String, Codable, CaseIterable, Sendable {
+    case tailnet, lan, anywhere
 }
 
 /// What a machine needs to write a phone's line (`phones` request).
@@ -58,19 +73,23 @@ public struct PhoneGrant: Equatable, Sendable {
     public var key: PhoneKey
     public var access: PairedPhone.Access
     public var lan: Bool
+    /// From any address: a server this Mac reaches over the internet.
+    public var anywhere = false
     public var expires: Date?
 
     public var wire: [String: Any] {
         var w: [String: Any] = ["id": id.uuidString, "key": key.openSSH, "access": access.rawValue, "lan": lan]
+        if anywhere { w["anywhere"] = true }
         if let expires { w["expires"] = expires.timeIntervalSince1970 }
         return w
     }
 
-    public init(id: UUID, key: PhoneKey, access: PairedPhone.Access, lan: Bool, expires: Date?) {
+    public init(id: UUID, key: PhoneKey, access: PairedPhone.Access, lan: Bool, anywhere: Bool = false, expires: Date?) {
         self.id = id
         self.key = key
         self.access = access
         self.lan = lan
+        self.anywhere = anywhere
         self.expires = expires
     }
 
@@ -78,12 +97,14 @@ public struct PhoneGrant: Equatable, Sendable {
         guard let id = (w["id"] as? String).flatMap(UUID.init(uuidString:)), let key = (w["key"] as? String).flatMap(PhoneKey.init(openSSH:))
         else { return nil }
         self.init(id: id, key: key, access: (w["access"] as? String).flatMap(PairedPhone.Access.init(rawValue:)) ?? .approve,
-                  lan: w["lan"] as? Bool == true, expires: (w["expires"] as? Double).map(Date.init(timeIntervalSince1970:)))
+                  lan: w["lan"] as? Bool == true, anywhere: w["anywhere"] as? Bool == true,
+                  expires: (w["expires"] as? Double).map(Date.init(timeIntervalSince1970:)))
     }
 }
 
 /// The phone's lines in ~/.ssh/authorized_keys: a forced command, nothing else (`restrict`), from the
-/// tailnet only unless the phone may use private networks too, until it expires. A machine only drops
+/// tailnet only unless the phone may use private networks too (or any address, on a server this Mac
+/// reaches over the internet), until it expires. A machine only drops
 /// lines it is told to (several Macs may share a server).
 public enum AuthorizedKeys {
     /// Tailscale's address ranges.
@@ -105,7 +126,8 @@ public enum AuthorizedKeys {
         guard usable(server: server) else { return nil }
         var command = server + " stdio --phone " + phone.id.uuidString.lowercased()
         if phone.access == .approve { command += " --approve-only" }
-        var options = ["restrict", "command=\"\(command)\"", "from=\"\((tailnet + (phone.lan ? privateNetworks : [])).joined(separator: ","))\""]
+        var options = ["restrict", "command=\"\(command)\""]
+        if !phone.anywhere { options.append("from=\"\((tailnet + (phone.lan ? privateNetworks : [])).joined(separator: ","))\"") }
         if let expires = phone.expires {
             let f = DateFormatter()
             f.locale = Locale(identifier: "en_US_POSIX")
@@ -296,7 +318,7 @@ public enum NetworkAddresses {
         return o.count == 4 && o[0] == 100 && (64...127).contains(o[1])
     }
 
-    static func isPrivate(_ ip: String) -> Bool {
+    public static func isPrivate(_ ip: String) -> Bool {
         let o = ip.split(separator: ".").compactMap { Int($0) }
         if o.count == 4 { return o[0] == 10 || (o[0] == 172 && (16...31).contains(o[1])) || (o[0] == 192 && o[1] == 168) }
         let l = ip.lowercased()

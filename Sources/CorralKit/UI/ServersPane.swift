@@ -1,5 +1,6 @@
 import AppKit
 import CorralCore
+import LocalAuthentication
 
 /// Settings › Servers: the machines Corral reaches over SSH, where each connection stands and what moves
 /// it on (log in, install, retry). Adding offers the hosts in the ssh config and on the tailnet.
@@ -34,6 +35,12 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
     /// Lets the host's user manager outlive logins (`loginctl enable-linger`).
     var keepRunning: @MainActor (RemoteHost) async -> Result<Void, HostInstaller.Failure>
     var passwords: Passwords
+    /// Touch ID or the password before iPhones may reach a server from more networks (tests: a stub).
+    var authenticate: (String, @escaping (Bool) -> Void) -> Void = { reason, done in
+        LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in
+            DispatchQueue.main.async { done(ok) }
+        }
+    }
 
     /// Where passwords go (tests keep theirs in memory).
     struct Passwords {
@@ -349,18 +356,29 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
                 if self.hosts.contains(where: { $0.id != host.id && $0.target.lowercased() == host.target.lowercased() && $0.port == host.port }) {
                     return self.alert("\(host.target) is already a server", "")
                 }
-                // Before the connection starts: ssh asks for it at once.
-                if let password { self.passwords.save(password, host) }
-                else if !host.usesPassword { self.passwords.remove(host.id) }
-                if new {
-                    self.addField.stringValue = ""
-                    self.manager.setHosts(self.hosts + [host])
-                } else {
-                    self.manager.setHosts(self.hosts.map { $0.id == host.id ? host : $0 })
-                    // A new password for the same address: no reconnect from the change itself.
-                    if password != nil { self.manager.hosts.retry(host.id) }
+                let order = PhoneReach.allCases
+                if (order.firstIndex(of: host.phoneReach) ?? 0) > (order.firstIndex(of: draft.phoneReach) ?? 0) {
+                    let wider = host.phoneReach == .anywhere ? "from any network" : "from local networks too"
+                    return self.authenticate("let iPhones reach \(host.name) \(wider)") { [weak self] ok in
+                        if ok { self?.save(host, password: password, new: new) }
+                    }
                 }
+                self.save(host, password: password, new: new)
             }
+        }
+    }
+
+    private func save(_ host: RemoteHost, password: String?, new: Bool) {
+        // Before the connection starts: ssh asks for it at once.
+        if let password { passwords.save(password, host) }
+        else if !host.usesPassword { passwords.remove(host.id) }
+        if new {
+            addField.stringValue = ""
+            manager.setHosts(hosts + [host])
+        } else {
+            manager.setHosts(hosts.map { $0.id == host.id ? host : $0 })
+            // A new password for the same address: no reconnect from the change itself.
+            if password != nil { manager.hosts.retry(host.id) }
         }
     }
 
@@ -572,6 +590,7 @@ final class HostForm: NSObject {
     let auth = NSPopUpButton(frame: .zero, pullsDown: false)
     let key = NSPopUpButton(frame: .zero, pullsDown: false)
     let password = NSSecureTextField()
+    let phones = NSPopUpButton(frame: .zero, pullsDown: false)
     private(set) var view: NSView!
     private var grid: NSGridView!
     /// A password is saved for this host: an empty field keeps it.
@@ -582,6 +601,7 @@ final class HostForm: NSObject {
     static let choose = "Choose…"
 
     enum Auth: Int { case ssh, key, password }
+    static let phoneTitles: [PhoneReach: String] = [.tailnet: "Tailscale only", .lan: "Tailscale and local network", .anywhere: "Any network"]
 
     init(host: RemoteHost, keys: [String], hasPassword: Bool) {
         self.hasPassword = hasPassword
@@ -607,6 +627,12 @@ final class HostForm: NSObject {
         key.target = self
         key.action = #selector(keyChosen(_:))
         password.placeholderString = hasPassword ? "Saved in the Keychain" : "Kept in the Keychain"
+        for reach in PhoneReach.allCases {
+            phones.addItem(withTitle: Self.phoneTitles[reach] ?? reach.rawValue)
+            phones.lastItem?.representedObject = reach.rawValue
+        }
+        phones.selectItem(at: PhoneReach.allCases.firstIndex(of: host.phoneReach) ?? 0)
+        phones.setAccessibilityLabel("iPhones connect from")
         for (field, label) in [(name, "Name"), (hostname, "Host"), (user, "User"), (port, "Port"), (password, "Password")] {
             field.setAccessibilityLabel(label)
         }
@@ -620,12 +646,13 @@ final class HostForm: NSObject {
             [NSTextField(labelWithString: "Sign in with:"), auth],
             [NSTextField(labelWithString: "Key:"), key],
             [NSTextField(labelWithString: "Password:"), password],
+            [NSTextField(labelWithString: "iPhones from:"), phones],
         ])
         grid.column(at: 0).xPlacement = .trailing
         grid.rowAlignment = .firstBaseline
         grid.rowSpacing = 8
         grid.columnSpacing = 8
-        for f in [name, hostname, auth, key, password] as [NSView] { f.widthAnchor.constraint(equalToConstant: 260).isActive = true }
+        for f in [name, hostname, auth, key, password, phones] as [NSView] { f.widthAnchor.constraint(equalToConstant: 260).isActive = true }
         user.widthAnchor.constraint(equalToConstant: 160).isActive = true
         port.widthAnchor.constraint(equalToConstant: 70).isActive = true
         // Sized once for the taller of the key and password rows: the alert lays out its accessory only when
@@ -704,6 +731,8 @@ final class HostForm: NSObject {
         out.port = p
         out.identityFile = chosenAuth == .key ? key.selectedItem?.representedObject as? String : nil
         out.password = chosenAuth == .password ? true : nil
+        let reach = (phones.selectedItem?.representedObject as? String).flatMap(PhoneReach.init(rawValue:)) ?? .tailnet
+        out.phones = reach == .tailnet ? nil : reach
         if chosenAuth == .key, out.identityFile == nil { return .failure(Invalid(why: "Choose the key file to sign in with.")) }
         let typed = password.stringValue
         if chosenAuth == .password, typed.isEmpty {

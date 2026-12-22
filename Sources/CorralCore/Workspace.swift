@@ -564,6 +564,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var phones: [PairedPhone] = []
     /// iPhones removed while a server was out of reach (host id → phone ids): taken off there when it connects.
     public var phoneRemovals: [String: [UUID]] = [:]
+    /// Saved once servers have their own iPhone setting (`RemoteHost.phones`).
+    public var phonesPerServer = true
 
     public static let defaultSpawnNote = "When you are finished, run `~/.local/bin/corral report \"<result in one line>\"` "
         + "(add --fail if you could not do it), then end with a short summary of what you did."
@@ -573,7 +575,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.notifications = notifications
     }
 
-    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, sidebarOnRight, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, applicationDefaultsVersion, resumePrograms, mirrorLimitGB, phones, phoneRemovals }
+    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, sidebarOnRight, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, applicationDefaultsVersion, resumePrograms, mirrorLimitGB, phones, phoneRemovals, phonesPerServer }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -614,6 +616,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
         keepClosed = (try? c.decodeIfPresent(KeepClosed.self, forKey: .keepClosed)) ?? .all
         phones = (try? c.decodeIfPresent([PairedPhone].self, forKey: .phones)) ?? []
         phoneRemovals = (try? c.decodeIfPresent([String: [UUID]].self, forKey: .phoneRemovals)) ?? [:]
+        // Before servers had their own setting, a phone allowed on the local network got it on servers too:
+        // they keep that, nothing more.
+        if (try? c.decodeIfPresent(Bool.self, forKey: .phonesPerServer)) != true {
+            for i in hosts.indices where hosts[i].phones == nil
+                && phones.contains(where: { $0.lan && $0.installed.contains(hosts[i].id.uuidString) }) {
+                hosts[i].phones = .lan
+            }
+        }
     }
 
     public func models(for agent: AgentKind) -> AgentModels {

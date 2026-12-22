@@ -127,8 +127,7 @@ the repo.
   changes and on show (a link left on a vanished display keeps the terminal blank). Keep vsync on (kernel panics
   without it on macOS 14.4+). Draw, heal and frame-drop rules and light/dark theming: docs/internals.md › Rendering.
 - ⌘F: agents (Claude, PI) run on the alternate screen and scroll their own history, so the terminal holds only the
-  visible page. In an agent session find lists the conversation's matches from the index (`FindResultsView`), Ghostty's
-  search only highlights the screen. Details: docs/internals.md › Terminal.
+  visible page and ⌘F is off while one runs (`SessionManager.canFind`). ⌘K searches conversations.
 - Ghostty config: default files load only when one exists; fixes that must beat the user's includes go in
   `GhosttyDefaults.lateConfig`.
 - Direct agent launch (`AgentLaunch`, zsh logins only): `zsh -fc '<outer>'` runs `zsh -lic '<agent>…'`, reports, then

@@ -99,11 +99,10 @@ directory), ⇧⌘N (new folder), ⇧⌘R (rename), ⇧⌘E (focus sidebar), ⌃
 ⌘, (Corral settings), ⌥⌘, (open Ghostty config). Ghostty bindings that also have a Corral menu
 item go through the menu (as in Ghostty.app), so ⌘W gets Corral's busy-agent confirmation.
 
-⌘F in an agent session also searches its conversation (`TerminalContainerViewController.searchConversation`,
-`SearchIndex.detail(newestFirst:)`): Claude and PI run on the alternate screen and scroll their own history, so
-nothing above the visible page is in the terminal, Ghostty's search included. The matching messages list below the bar
-(`FindResultsView`, the newest 100), the count and ↩/⇧↩ follow that list, and Ghostty still highlights the matches on
-screen. A query with no match in the conversation (not indexed yet, a shell) falls back to Ghostty's screen search.
+⌘F (Ghostty's search) is off while an agent runs in the terminal (`SessionManager.canFind`: menu item disabled,
+Ghostty's `start_search` ignored): Claude and PI run on the alternate screen and scroll their own history, so nothing
+above the visible page is in the terminal. Shells, split panes and a session whose agent exited keep it; ⌘K searches
+conversations.
 ⌥⌘←↑↓→ (Go › Focus …) move to the terminal on that side of the focused one (a pane or a session side
 by side, by position, not reading order); off the card's top or bottom, or with nothing split,
 ⌥⌘↑ / ⌥⌘↓ go on to the previous / next session in the sidebar (rows as shown, the card's own sessions
@@ -674,7 +673,13 @@ question counts only sessions that end with the app (`endsWithApp`).
   in as a QR (`PhoneQR`, camera via `PhoneScanner`, paste fallback); both sides show six EFF words from its SHA-256,
   Touch ID confirms (also edits that widen access), then `AuthorizedKeys` writes `restrict,command="<corral-server>
   stdio --phone <id>[ --approve-only]",from=<tailnet[+private]>,expiry-time=<local>` here (`env.phoneHome`, rewritten
-  at launch) and on servers (`phones` request; removals wait in `phoneRemovals` for offline ones). The phone then
+  at launch) and on servers (`phones` request; removals wait in `phoneRemovals` for offline ones). Where iPhones may
+  log in from is chosen per server (`RemoteHost.phones`: Tailscale only by default, local networks too, or any
+  address, which drops `from=`); widening it takes Touch ID, and the pairing code lists a server's own address only
+  when its setting isn't Tailscale only. The phone's own network choice is for this Mac (settings saved before
+  `phonesPerServer` give servers where such a phone is set up "local networks too", the access they had). A changed
+  setting drops the server from the phones' `installed` until it confirms the new line. Pairing offers full access
+  first. The phone then
   scans `PairingInfo` (addresses, user, port, host-key fingerprints from hello's `hostKeys`/`tailnet`, pinned only
   where this Mac's known_hosts, user and global, agrees and ssh checks them; others are left out and the Mac says so).
 - With a phone paired the app sends `meta` (title, name, folder, agent, conversation, order, hidden for Undo Close

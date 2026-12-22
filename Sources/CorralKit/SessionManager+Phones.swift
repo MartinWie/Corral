@@ -71,9 +71,8 @@ extension SessionManager {
             let key = host.id.uuidString
             let remove = workspace.settings.phoneRemovals[key] ?? []
             guard !workspace.settings.phones.isEmpty || !remove.isEmpty, case .connected = hosts.state(host.id) else { continue }
-            let message: [String: Any] = ["t": "phones", "set": workspace.settings.phones.map(\.grant.wire), "remove": remove.map(\.uuidString)]
             waiting += 1
-            hosts.request(host.id, message) { [weak self] reply in
+            hosts.request(host.id, Self.phonesMessage(workspace.settings.phones, reach: host.phoneReach, remove: remove)) { [weak self] reply in
                 waiting -= 1
                 defer { if waiting == 0 { finish() } }
                 guard let self, let installed = reply?["installed"] as? [String] else { return }
@@ -86,6 +85,11 @@ extension SessionManager {
     }
 
     static let syncWait: TimeInterval = 8
+
+    /// A server's `phones` request: each phone's line from where that server lets iPhones in.
+    static func phonesMessage(_ phones: [PairedPhone], reach: PhoneReach, remove: [UUID]) -> [String: Any] {
+        ["t": "phones", "set": phones.map { $0.grant(on: reach).wire }, "remove": remove.map(\.uuidString)]
+    }
 
     /// This Mac's file holds the paired phones' lines; it drops only lines of phones removed here (another
     /// Mac using this one as a server writes its own).
@@ -366,8 +370,10 @@ extension SessionManager {
                 // come from someone in between. A server reached without one is left out of the code.
                 let keys = info.hostKeys.compactMap(SSHHostKeys.fingerprint).filter(r.known.contains)
                 guard !keys.isEmpty else { return nil }
+                // Only what its line lets in: over Tailscale only, its own address isn't the phone's way there.
                 var addresses = info.tailnet
-                if !addresses.contains(r.address) { addresses.append(r.address) }
+                if host.phoneReach != .tailnet, !addresses.contains(r.address) { addresses.append(r.address) }
+                guard !addresses.isEmpty else { return nil }
                 return .init(id: host.id.uuidString, name: host.name, user: user, port: r.port, addresses: addresses, hostKeys: keys)
             }
             var infos: [UUID: PairingInfo] = [:]

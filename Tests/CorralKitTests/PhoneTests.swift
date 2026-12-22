@@ -125,6 +125,26 @@ struct PhoneTests {
         #expect(f.manager.workspace.settings.phoneRemovals.isEmpty)
     }
 
+    /// A server's iPhone setting changed: its phones count as not set up there until it confirms the new
+    /// line (a server offline keeps the old one meanwhile, and Settings › Mobile says so).
+    @Test func changedServerSettingWaitsForTheServer() throws {
+        let server = ServerModeTests.FakeServer()
+        let f = modes.fixture(server)
+        defer { f.cleanup() }
+        var host = RemoteHost(name: "box", target: "box")
+        let other = RemoteHost(name: "other", target: "other")
+        f.manager.setHosts([host, other])
+        var phone = f.manager.addPhone(key: Self.key(6), name: "P")
+        phone.installed = [PairingInfo.Machine.thisMac, host.id.uuidString, other.id.uuidString]
+        f.manager.setPhones([phone], removals: [:])
+        host.name = "renamed"
+        f.manager.setHosts([host, other])
+        #expect(f.manager.workspace.settings.phones.first?.installed.count == 3)
+        host.phones = .anywhere
+        f.manager.setHosts([host, other])
+        #expect(f.manager.workspace.settings.phones.first?.installed == [PairingInfo.Machine.thisMac, other.id.uuidString])
+    }
+
     /// Last connected: read against the server's clock, never later than now, never going back; an old
     /// server's error changes nothing.
     @Test func lastSeenFollowsTheServersClock() throws {
@@ -155,5 +175,18 @@ struct PhoneTests {
         answer = ["t": "phones-seen", "now": ahead, "seen": [phone.id.uuidString: ahead - 7200]]
         f.manager.refreshPhonesSeen()
         #expect(f.manager.workspace.settings.phones.first?.lastSeen == clamped)
+    }
+
+    /// Each server gets the phones' lines for the networks it allows.
+    @Test func serversGetLinesForHowThisMacReachesThem() throws {
+        let phone = PairedPhone(name: "P", key: Self.key(5))
+        let gone = UUID()
+        let open = SessionManager.phonesMessage([phone], reach: .anywhere, remove: [gone])
+        let set = try #require(open["set"] as? [[String: Any]])
+        #expect(open["t"] as? String == "phones" && set.first?["anywhere"] as? Bool == true && open["remove"] as? [String] == [gone.uuidString])
+        let strict = try #require(SessionManager.phonesMessage([phone], reach: .tailnet, remove: [])["set"] as? [[String: Any]])
+        #expect(strict.first?["anywhere"] == nil && strict.first?["lan"] as? Bool == false)
+        let near = try #require(SessionManager.phonesMessage([phone], reach: .lan, remove: [])["set"] as? [[String: Any]])
+        #expect(near.first?["lan"] as? Bool == true)
     }
 }
