@@ -32,21 +32,27 @@ public enum AgentKind: String, Codable, CaseIterable, Sendable {
         if self == .claude, let sessionId { command += " --session-id \(shellQuote(sessionId))" }
         if let model, !model.isEmpty { command += " --model \(shellQuote(model))" }
         for arg in extra { command += " \(shellQuote(arg))" }
-        if let prompt, !prompt.isEmpty {
-            // A prompt starting with "-" (a list) must not read as an option.
-            if self == .codex {
-                command += " -- \(shellQuote(prompt))"
-            } else {
-                let text = prompt.hasPrefix("-") ? " " + prompt : prompt
-                command += self == .opencode ? " --prompt=\(shellQuote(text))" : " \(shellQuote(text))"
-            }
-        }
+        if let prompt, !prompt.isEmpty { command += promptArgument(prompt) }
         return command
+    }
+
+    private func promptArgument(_ prompt: String) -> String {
+        // A prompt starting with "-" (a list) must not read as an option.
+        if self == .codex { return " -- \(shellQuote(prompt))" }
+        let text = prompt.hasPrefix("-") ? " " + prompt : prompt
+        return self == .opencode ? " --prompt=\(shellQuote(text))" : " \(shellQuote(text))"
     }
 
     /// Command that resumes an existing agent session; the terminal falls back to a shell when the
     /// agent exits.
-    public func resumeCommand(sessionId: String, model: String? = nil, extra: [String] = []) -> String? {
+    /// `prompt`: what it goes on with (a bot's next message).
+    public func resumeCommand(sessionId: String, model: String? = nil, extra: [String] = [], prompt: String? = nil) -> String? {
+        let base = resumeBase(sessionId: sessionId, model: model, extra: extra)
+        guard let base, let prompt, !prompt.isEmpty else { return base }
+        return base + promptArgument(prompt)
+    }
+
+    private func resumeBase(sessionId: String, model: String?, extra: [String]) -> String? {
         let id = shellQuote(sessionId)
         let on = (model.flatMap { $0.isEmpty ? nil : " --model \(shellQuote($0))" } ?? "")
             + extra.map { " " + shellQuote($0) }.joined()
@@ -164,7 +170,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         case legacyAgent = "agent", extendedAgent
         case id, customName, agentName, promptTitle, autoTitle, cwd, agentSessionId, agentCwd, bgJobId, model, extra, env
         case parent, spawned, unreported, lastActivity, lastUnread, serverHosted, host, hostInstance, agentRunning
-        case createdAt, lastActiveAt, closedAt, lastFolder, app, resume
+        case createdAt, lastActiveAt, closedAt, lastFolder, app, resume, bot
     }
     public var agentSessionId: String?
     /// Directory the agent session started in. Claude finds conversations by project
@@ -208,6 +214,8 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var app: String?
     /// What a program in this shell session reported to start it again (OSC 7577).
     public var resume: ProgramResume.Command?
+    /// The bot answering through this session (`BotManager`).
+    public var bot: UUID?
 
     public init(id: UUID = UUID(), cwd: String, agent: AgentKind = .shell, title: String = "",
                 agentSessionId: String? = nil, now: Date = Date()) {

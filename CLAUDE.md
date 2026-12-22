@@ -179,6 +179,13 @@ the repo.
 - Agent names sync from the index (`syncAgentNames`); a rename inside the agent clears `customName` unless another
   conversation already has that name (Claude background jobs pass their name to what they start).
 
+## Bots
+
+`BotManager` (Kit) and `Bots.swift` (Core); behaviour: docs/internals.md › Bots. A bot's chat, channel and thread each are
+an ordinary session. Rules: event-driven like the status; a turn begins only once hooks report it; trust is answered only
+for the bot's own folder; bot text is data (web links only, no `!`/`/` commands typed bare); after changing how bots start
+or end turns run `LiveBotTests` (fake terminals passed while real Claude ended every first turn).
+
 ## Session server
 
 `corral-server` owns the PTYs so sessions outlive the app (Settings › Sessions › Run sessions in the background, on by

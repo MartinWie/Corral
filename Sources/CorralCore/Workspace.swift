@@ -160,7 +160,8 @@ public struct Workspace: Codable, Equatable, Sendable {
     /// Closed sessions `keep` lets go: past the newest `count`, or closed more than `days` days before `now`.
     public func pastKeeping(_ keep: KeepClosed, now: Date = Date()) -> [UUID] {
         let cutoff = keep.days.map { now.addingTimeInterval(-Double(max(0, $0)) * 86_400) }
-        return closedOrder.enumerated().compactMap { i, id in
+        // A bot's sessions stay with its chat and don't count.
+        return closedOrder.filter { sessions[$0]?.bot == nil }.enumerated().compactMap { i, id in
             let old = cutoff.map { (sessions[id]?.closedAt ?? now) < $0 } ?? false
             let over = keep.count.map { i >= max(0, $0) } ?? false
             return old || over ? id : nil
@@ -188,7 +189,8 @@ public struct Workspace: Codable, Equatable, Sendable {
     public func recentlyClosed(perDevice limit: Int) -> (records: [SessionRecord], counts: [UUID?: Int]) {
         var counts: [UUID?: Int] = [:], out: [SessionRecord] = []
         for id in closedOrder {
-            guard let r = sessions[id] else { continue }
+            // A bot's sessions come back with its chat, not from here.
+            guard let r = sessions[id], r.bot == nil else { continue }
             counts[r.host, default: 0] += 1
             if counts[r.host]! <= limit { out.append(r) }
         }
@@ -537,6 +539,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// `corral spawn --command` and agent arguments that skip permission prompts.
     public var unrestrictedSpawn = SpawnGate.off
     public var allowRemoteIO = false
+    /// What bots may do without asking, unless a bot has its own setting.
+    public var botAccess = BotAccess.full
     /// Models per agent (`AgentKind.rawValue`); agents without an entry use `AgentModels.defaults`.
     public var models: [String: AgentModels] = [:]
     /// Text added to the prompt of every session `corral spawn` starts, while `spawnNoteOn`.
@@ -598,7 +602,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.notifications = notifications
     }
 
-    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, sidebarOnRight, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, applicationDefaultsVersion, resumePrograms, mirrorLimitGB, phones, phoneRemovals, phonesPerServer }
+    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, botAccess, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, sidebarOnRight, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, applicationDefaultsVersion, resumePrograms, mirrorLimitGB, phones, phoneRemovals, phonesPerServer }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -608,6 +612,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         hooksRemoved = (try? c.decodeIfPresent(Set<AgentKind>.self, forKey: .hooksRemoved)) ?? []
         control = (try? c.decodeIfPresent(Bool.self, forKey: .control)) ?? false
         allowRemoteIO = (try? c.decode(Bool.self, forKey: .allowRemoteIO)) ?? false
+        botAccess = (try? c.decodeIfPresent(BotAccess.self, forKey: .botAccess)) ?? .full
         controlAll = (try? c.decodeIfPresent(Bool.self, forKey: .controlAll)) ?? false
         unrestrictedSpawn = (try? c.decodeIfPresent(SpawnGate.self, forKey: .unrestrictedSpawn)) ?? .off
         models = (try? c.decodeIfPresent([String: AgentModels].self, forKey: .models)) ?? [:]

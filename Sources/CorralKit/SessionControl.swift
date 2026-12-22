@@ -223,7 +223,7 @@ extension SessionManager {
 
     /// Answers the permission prompt that is up: Claude's (1 / Esc) or OpenCode's (Return on its
     /// preselected "Allow once" / Esc).
-    private func answerPermission(_ id: UUID, allow: Bool) -> Bool {
+    func answerPermission(_ id: UUID, allow: Bool) -> Bool {
         guard let ls = live[id] else { return false }
         if ls.status.activity == .needsInput, ls.status.detail == Self.trustDetail { return answerTrust(id, yes: allow) }
         if let prompt = Self.promptToken(ls.status) {

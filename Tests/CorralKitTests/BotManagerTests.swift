@@ -1,0 +1,355 @@
+import AppKit
+import Testing
+@testable import CorralCore
+@testable import CorralKit
+
+extension Fixture {
+    /// Started, with Claude's status hooks in its settings.
+    static func withHooks() -> Fixture {
+        let f = Fixture(start: true)
+        _ = try? Integrations.installClaude(settingsURL: f.env.integrationPaths.claudeSettings)
+        f.manager.refreshIntegrations()
+        // Fake terminals leave no process behind.
+        f.manager.bots.restartDelay = 0
+        return f
+    }
+}
+
+@MainActor
+@Suite struct BotManagerTests {
+    let f = Fixture.withHooks()
+    var m: SessionManager { f.manager }
+    var bots: BotManager { f.manager.bots }
+
+    func bot(_ name: String, _ change: (inout Bot) -> Void = { _ in }) throws -> Bot {
+        var b = Bot(name: name)
+        change(&b)
+        try bots.save(b, soul: "You are \(name).")
+        return bots.bot(b.id)!
+    }
+
+    func hook(_ id: UUID, _ event: String, text: String? = nil) {
+        var e = HookEvent(agent: .claude, event: event)
+        e.sessionId = m.workspace.sessions[id]?.agentSessionId
+        e.lastMessage = text
+        if event == "PermissionRequest" { e.tool = "Bash"; e.toolInput = #"{"command":"\#(text ?? "ls")"}"# }
+        m.handleHook(HookWire.Message(surface: id, event: e))
+    }
+
+    /// The seat's session takes its message and ends the turn with `text`.
+    func answer(_ b: Bot, _ place: BotPlace, _ text: String) async throws {
+        let id = try #require(bots.seats(place).first { $0.bot == b.id }?.session)
+        m.launchReady(id)
+        hook(id, "UserPromptSubmit")
+        #expect(bots.seat(session: id)?.running?.started == true)
+        hook(id, "Stop", text: text)
+        await settle()
+    }
+
+    func settle() async { try? await Task.sleep(for: .milliseconds(30)) }
+    func texts(_ p: BotPlace) -> [String] { bots.messages(p).map(\.text) }
+
+    @Test func aDirectChatRunsInOneSession() async throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        let before = f.selected
+        bots.post("hi there", in: place)
+        let id = try #require(bots.seats(place).first?.session), launch = try #require(f.terminal(id)?.launch)
+        let command = launch.command ?? ""
+        #expect(command.contains("--dangerously-skip-permissions") && command.contains("hi there") && command.contains("You are Scout."))
+        #expect(launch.cwd == bots.store.home(b).path)
+        #expect(f.selected == before)
+        #expect(m.workspace.sessions[id]?.bot == b.id && m.workspace.sessions[id]?.customName == "Scout")
+        // Written meanwhile: waits for the turn's end, then goes into the same session.
+        bots.post("second", in: place)
+        #expect(bots.seats(place).first?.queue.count == 1)
+        try await answer(b, place, "hello")
+        #expect(texts(place) == ["hi there", "second", "hello"])
+        #expect(f.terminal(id)?.bindings.contains("text:second") == true)
+        #expect(bots.unread(b.id) == 1)
+        bots.markSeen(place)
+        #expect(bots.unread(b.id) == 0)
+        try await answer(b, place, "again")
+        #expect(texts(place).last == "again")
+        #expect(f.factory.made.count { $0.sessionId == id } == 1)
+    }
+
+    @Test func accessFollowsTheSettingAndTheBot() async throws {
+        defer { f.cleanup() }
+        m.setBotAccess(.ask)
+        let a = try bot("Asks"), b = try bot("Free") { $0.access = .full }
+        for x in [a, b] { bots.post("go", in: BotPlace(room: x.id)) }
+        func command(_ x: Bot) -> String { bots.seats(BotPlace(room: x.id)).first?.session.flatMap { f.terminal($0)?.launch.command } ?? "" }
+        #expect(!command(a).contains("--dangerously-skip-permissions") && command(a).contains("--permission-mode"))
+        #expect(command(b).contains("--dangerously-skip-permissions"))
+        #expect(bots.access(Bot(name: "p", agent: .pi, access: .ask)) == .full)
+    }
+
+    /// Answering the trust question reads as working, then the agent's start as idle: the turn hasn't begun.
+    @Test func theTrustQuestionDoesNotEndTheTurn() async throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        bots.post("hi", in: place)
+        let id = try #require(bots.seats(place).first?.session)
+        m.launchReady(id)
+        m.apply(.userSubmitted, to: id)
+        hook(id, "SessionStart")
+        #expect(bots.seats(place).first?.running?.started == false)
+        try await answer(b, place, "hello")
+        #expect(texts(place) == ["hi", "hello"])
+    }
+
+    @Test func withoutHooksItSaysSo() throws {
+        defer { f.cleanup() }
+        try FileManager.default.removeItem(at: f.env.integrationPaths.claudeSettings)
+        m.refreshIntegrations()
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        bots.post("hi", in: place)
+        #expect(bots.messages(place).last?.text.contains("status hooks are missing") == true)
+        #expect(bots.seats(place).first.map { $0.running == nil && $0.queue.isEmpty } == true)
+    }
+
+    @Test func onlyItsOwnFolderIsTrustedUnasked() async throws {
+        defer { f.cleanup() }
+        let own = try bot("Own"), project = try bot("Project") { $0.directory = f.dir.path }
+        for x in [own, project] { bots.post("go", in: BotPlace(room: x.id)) }
+        func session(_ x: Bot) throws -> UUID { try #require(bots.seats(BotPlace(room: x.id)).first?.session) }
+        #expect(m.control.trusted.contains(try session(own)))
+        #expect(!m.control.trusted.contains(try session(project)))
+    }
+
+    @Test func channelsRouteThreadsAndHandOver() async throws {
+        defer { f.cleanup() }
+        let a = try bot("Ada"), b = try bot("Bob")
+        let c = BotChannel(name: "dev", members: [a.id, b.id], lead: a.id)
+        bots.save(c)
+        let place = BotPlace(room: c.id)
+        bots.post("who fixes it?", in: place)
+        #expect(bots.seats(place).map(\.bot) == [a.id])
+        try await answer(a, place, "@Bob please do")
+        #expect(bots.seats(place).map(\.bot) == [a.id, b.id])
+        let bobs = try #require(bots.seats(place).last?.session)
+        #expect(f.terminal(bobs)?.launch.command?.contains("Ada (another bot) in #dev mentioned you") == true)
+        try await answer(b, place, "NO_REPLY")
+        #expect(texts(place) == ["who fixes it?", "@Bob please do"])
+        // A thread is a session of its own; its last speaker answers.
+        let thread = BotPlace(room: c.id, thread: bots.messages(place)[1].id)
+        bots.post("@Bob how?", in: thread)
+        try await answer(b, thread, "like so")
+        bots.post("sure?", in: thread)
+        #expect(bots.seats(thread).map(\.bot) == [b.id])
+        #expect(bots.seats(thread).first?.session != bobs)
+        #expect(texts(place).count == 2 && texts(thread).count == 4)
+    }
+
+    @Test func handoversStopAtTheLimit() async throws {
+        defer { f.cleanup() }
+        let a = try bot("Ada"), b = try bot("Bob")
+        let c = BotChannel(name: "loop", members: [a.id, b.id], lead: a.id), place = BotPlace(room: c.id)
+        bots.save(c)
+        bots.post("start", in: place)
+        for i in 0...BotTalk.maxHandoffs {
+            try await answer(i % 2 == 0 ? a : b, place, i % 2 == 0 ? "@Bob you" : "@Ada you")
+        }
+        #expect(bots.seats(place).allSatisfy { $0.running == nil && $0.queue.isEmpty })
+        #expect(bots.messages(place).last?.notice == true)
+    }
+
+    @Test func stopInterruptsAndDropsTheQueue() async throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        bots.post("one", in: place)
+        let id = try #require(bots.seats(place).first?.session)
+        m.launchReady(id)
+        hook(id, "UserPromptSubmit")
+        bots.post("two", in: place)
+        bots.stop(place)
+        #expect(f.terminal(id)?.bindings.contains("text:\\x1b") == true)
+        #expect(bots.seats(place).first.map { $0.running == nil && $0.queue.isEmpty } == true)
+        hook(id, "Stop", text: "late")
+        await settle()
+        #expect(texts(place) == ["one", "two", "Stopped."])
+    }
+
+    /// Claude sends no hook after an interrupt, and its screen may not say so either.
+    @Test func afterStopTheNextMessageGetsThrough() async throws {
+        defer { f.cleanup() }
+        bots.stopGrace = 0.05
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        bots.post("one", in: place)
+        let id = try #require(bots.seats(place).first?.session)
+        f.transcripts(try #require(m.workspace.sessions[id]?.agentSessionId))
+        m.launchReady(id)
+        hook(id, "UserPromptSubmit")
+        bots.stop(place)
+        bots.post("two", in: place)
+        await waitUntil { bots.seats(place).first?.running != nil }
+        #expect(f.terminal(id)?.launch.command?.contains("two") == true)
+    }
+
+    @Test func aCommandLeftRunningDoesNotHoldTheAnswer() async throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        bots.post("start the server", in: place)
+        let id = try #require(bots.seats(place).first?.session)
+        m.launchReady(id)
+        hook(id, "UserPromptSubmit")
+        func stop(_ text: String) {
+            var e = HookEvent(agent: .claude, event: "Stop")
+            e.lastMessage = text
+            bots.note(HookWire.Message(surface: id, event: e))
+            m.apply(.backgroundCommands, to: id)
+        }
+        stop("It runs.")
+        #expect(texts(place).last == "It runs.")
+        #expect(bots.seats(place).first?.running == nil)
+        // It ends, and the agent adds to it.
+        hook(id, "PreToolUse")
+        hook(id, "Stop", text: "It crashed.")
+        #expect(texts(place).last == "It crashed.")
+        #expect(bots.seats(place).first?.open == nil)
+        // At its prompt with one running: a message goes in.
+        m.apply(.backgroundCommands, to: id)
+        bots.post("and now?", in: place)
+        #expect(bots.seats(place).first?.running != nil)
+    }
+
+    @Test func changedAccessReachesAnOpenChat() async throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        bots.post("one", in: place)
+        let id = try #require(bots.seats(place).first?.session)
+        f.transcripts(try #require(m.workspace.sessions[id]?.agentSessionId))
+        try await answer(b, place, "ok")
+        m.setBotAccess(.ask)
+        bots.post("two", in: place)
+        let command = f.terminal(id)?.launch.command ?? ""
+        #expect(bots.seats(place).first?.session == id && command.contains("--resume"))
+        #expect(!command.contains("--dangerously-skip-permissions") && command.contains("manual"))
+        #expect(command.contains("Your instructions changed"))
+        try await answer(b, place, "ok")
+        // Another agent: a conversation of its own.
+        var pi = b
+        pi.agent = .pi
+        try bots.save(pi, soul: "x")
+        bots.post("three", in: place)
+        #expect(bots.seats(place).first?.session != id)
+    }
+
+    @Test func aRestartedSessionEndsTheTurn() async throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        bots.post("one", in: place)
+        let id = try #require(bots.seats(place).first?.session)
+        m.resumeAgain(try #require(m.workspace.sessions[id]), showing: LiveStatus())
+        #expect(bots.seats(place).first?.running == nil)
+        #expect(texts(place).last?.hasPrefix("Interrupted") == true)
+    }
+
+    @Test func reopenClosedSkipsBots() async throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        bots.post("one", in: place)
+        let id = try #require(bots.seats(place).first?.session)
+        f.transcripts(try #require(m.workspace.sessions[id]?.agentSessionId))
+        try await answer(b, place, "ok")
+        m.close(id)
+        #expect(!m.reopenLastClosed())
+        m.forgetAllClosed()
+        #expect(m.workspace.sessions[id] != nil)
+    }
+
+    @Test func aClosedSessionResumesWithTheNextMessage() async throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        bots.post("one", in: place)
+        let id = try #require(bots.seats(place).first?.session)
+        try await answer(b, place, "ok")
+        f.transcripts(try #require(m.workspace.sessions[id]?.agentSessionId))
+        m.close(id)
+        // Not among the closed sessions in the sidebar.
+        #expect(m.workspace.closedSessions.contains { $0.id == id })
+        #expect(m.workspace.recentlyClosed(perDevice: 10).records.isEmpty)
+        bots.post("two", in: place)
+        #expect(bots.seats(place).first?.session == id)
+        let command = f.terminal(id)?.launch.command ?? ""
+        #expect(command.contains("--resume") && command.contains("two"))
+        // Closed under a running turn: said so, not stuck.
+        m.close(id)
+        #expect(bots.seats(place).first?.running == nil)
+        #expect(texts(place).last == "Its session was closed.")
+    }
+
+    @Test func aTurnThatDiedWithCorralIsReported() async throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        bots.post("one", in: place)
+        m.prepareForTermination()
+        f.makeManager()
+        m.start()
+        #expect(bots.seats(place).first?.running == nil)
+        #expect(texts(place).last?.hasPrefix("Interrupted when Corral quit") == true)
+    }
+
+    @Test func permissionPromptsShowAndCanBeAnswered() async throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout") { $0.access = .ask }, place = BotPlace(room: b.id)
+        bots.post("one", in: place)
+        let id = try #require(bots.seats(place).first?.session)
+        m.launchReady(id)
+        hook(id, "UserPromptSubmit")
+        hook(id, "PermissionRequest")
+        let seat = try #require(bots.seats(place).first)
+        guard case .waiting(let old) = bots.work(seat) else { Issue.record("not waiting"); return }
+        #expect(old.canAllow && old.text == "Bash\ncommand: ls")
+        // Another one meanwhile: a click on the old one answers nothing, and which is on screen isn't known.
+        hook(id, "PermissionRequest", text: "rm x")
+        #expect(!bots.answer(seat, old, allow: true))
+        guard case .waiting(let two) = bots.work(seat) else { Issue.record("not waiting"); return }
+        #expect(!two.canAllow && !bots.answer(seat, two, allow: true) && f.terminal(id)?.bindings.contains("text:1") != true)
+        m.apply(.userSubmitted, to: id)
+        hook(id, "PermissionRequest", text: "pwd")
+        guard case .waiting(let now) = bots.work(seat) else { Issue.record("not waiting"); return }
+        #expect(bots.answer(seat, now, allow: true))
+        #expect(f.terminal(id)?.bindings.last == "text:1")
+        #expect(bots.work(try #require(bots.seats(place).first)) == .working)
+    }
+
+    @Test func askFirstDoesNotReachFullAccessUnasked() async throws {
+        defer { f.cleanup() }
+        let a = try bot("Ada") { $0.access = .ask }, b = try bot("Bob") { $0.access = .full }
+        let c = BotChannel(name: "dev", members: [a.id, b.id], lead: a.id), place = BotPlace(room: c.id)
+        bots.save(c)
+        bots.post("look", in: place)
+        try await answer(a, place, "@Bob run it")
+        #expect(!bots.seats(place).contains { $0.bot == b.id && $0.running != nil })
+        #expect(texts(place).last?.hasPrefix("Not passed on to @Bob") == true)
+        // The other way round is fine, and so is the user's own word.
+        bots.post("@Bob go on", in: place)
+        try await answer(b, place, "@Ada check it")
+        #expect(bots.seats(place).contains { $0.bot == a.id && $0.running != nil })
+    }
+
+    @Test func aStricterSpawnGateKeepsAskFirst() throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout") { $0.access = .ask }, place = BotPlace(room: b.id)
+        bots.post("one", in: place)
+        let id = try #require(bots.seats(place).first?.session)
+        m.setUnrestrictedSpawn(m.workspace.settings.unrestrictedSpawn == .off ? .ask : .off)
+        m.setUnrestrictedSpawn(.off)
+        #expect(m.workspace.sessions[id]?.extra?.contains("manual") == true)
+    }
+
+    @Test func deletingKeepsTheFiles() async throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout"), other = try bot("Max")
+        bots.save(BotChannel(name: "dev", members: [b.id, other.id], lead: b.id))
+        bots.post("one", in: BotPlace(room: b.id))
+        let id = try #require(bots.seats(BotPlace(room: b.id)).first?.session)
+        #expect(bots.nameTaken("scout", except: nil) && !bots.nameTaken("scout", except: b.id) && bots.nameTaken("Everyone", except: nil))
+        bots.delete(bot: b.id)
+        #expect(m.live[id] == nil && bots.bots == [other])
+        #expect(bots.channels.first?.members == [other.id] && bots.channels.first?.lead == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: bots.store.root.appendingPathComponent("removed").path).count == 2)
+    }
+}

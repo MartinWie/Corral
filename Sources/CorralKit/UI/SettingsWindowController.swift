@@ -123,6 +123,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     /// Sessions started through `corral`: closed some time after they finish, and quiet unless they fail or wait.
     let tidyPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let gatePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let botAccessPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    static let botAccessCaption = "What bots may do unless one has its own setting. Full access runs commands and edits "
+        + "files without asking; Ask first shows each permission prompt in the chat."
     static let gateChoices: [(SpawnGate, String)] = [(.off, "Off"), (.ask, "Ask each time"), (.allow, "Allow")]
     static let gateCaption = "corral spawn --command, --env, your own applications and unchecked agent arguments "
         + "can run code outside an agent's permission prompts. Ask shows each one to you first."
@@ -652,6 +655,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let remoteIO = SettingsRow(title: "Allow file copies and port forwarding",
                                    caption: "With command line control on, you and any agent or script running as your user on this Mac can use corral cp and forward with connected servers. Commands from servers cannot use either.",
                                    accessory: remoteIOSwitch)
+        botAccessPopup.addItems(withTitles: BotAccess.allCases.map { BotEditor.accessNames[$0]! })
+        botAccessPopup.target = self
+        botAccessPopup.action = #selector(botAccessChanged(_:))
+        botAccessPopup.controlSize = .small
+        botAccessPopup.font = Self.smallFont
+        botAccessPopup.setAccessibilityLabel("Bot access")
+        botAccessPopup.widthAnchor.constraint(equalToConstant: Self.popupWidth).isActive = true
+        page.addSection("Bots", SettingsList([SettingsRow(title: "Bot access", caption: Self.botAccessCaption, accessory: botAccessPopup)]))
         page.addSection("Command line", SettingsList([control, remoteIO, all, gate, note, noteText, tidy, quiet, measure]))
         return page
     }
@@ -992,6 +1003,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         spawnNoteField.isEnabled = settings.spawnNoteOn
         remoteIOSwitch.isEnabled = settings.control
         gatePopup.isEnabled = settings.control
+        botAccessPopup.selectItem(at: BotAccess.allCases.firstIndex(of: settings.botAccess) ?? 0)
         let gate = Self.gateChoices.firstIndex { $0.0 == settings.unrestrictedSpawn } ?? 0
         if gatePopup.indexOfSelectedItem != gate { gatePopup.selectItem(at: gate) }
         remoteIOSwitch.state = settings.allowRemoteIO ? .on : .off
@@ -1251,6 +1263,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     @objc func controlAllChanged(_ sender: NSSwitch) {
         manager.setControlAll(sender.state == .on)
     }
+
+    @objc func botAccessChanged(_ sender: NSPopUpButton) { manager.setBotAccess(BotAccess.allCases[max(0, sender.indexOfSelectedItem)]) }
 
     @objc func gateChanged(_ sender: NSPopUpButton) {
         guard Self.gateChoices.indices.contains(sender.indexOfSelectedItem) else { return }

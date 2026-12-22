@@ -343,6 +343,9 @@ final class SessionManager: TerminalActionHandler {
         }
         return h
     }()
+    /// Bots and their chats.
+    private(set) lazy var bots = BotManager(manager: self, store: BotStore(
+        root: env.store.url.deletingLastPathComponent().appendingPathComponent("bots", isDirectory: true)))
     /// What the `corral` command needs beyond the status (see SessionControl.swift).
     let control = ControlState()
     private var watchers: [String: FSWatcher] = [:]
@@ -562,7 +565,8 @@ final class SessionManager: TerminalActionHandler {
         guard workspace.settings.unrestrictedSpawn != gate else { return }
         workspace.settings.unrestrictedSpawn = gate
         if gate == .off {
-            for (id, r) in workspace.sessions {
+            // A bot's arguments are Corral's own: without them "Ask first" would be gone.
+            for (id, r) in workspace.sessions where r.bot == nil {
                 if let extra = r.extra, !SessionManager.checkedArguments(extra, agent: r.agent) { workspace.sessions[id]?.extra = nil }
                 if r.env != nil { workspace.sessions[id]?.env = nil }
             }
@@ -733,6 +737,7 @@ final class SessionManager: TerminalActionHandler {
         // time (see `restoreConcurrency`).
         pendingRestore = order
         serverAlive = liveServerSessions()
+        bots.start(alive: serverAlive)
         // Before the restores: host panes attach through relays bound here.
         if !workspace.settings.hosts.isEmpty { hosts.sync(workspace.settings.hosts) }
         if let sel = workspace.selected, order.contains(sel) { restore(sel) }
@@ -1464,6 +1469,7 @@ final class SessionManager: TerminalActionHandler {
         if workspace.sessions[id]?.host == nil, let s = live[id]?.status, nestedAgents.covers(msg.event, in: id, running: s) { return }
         onHook?(msg)
         controlNote(msg)
+        bots.note(msg)
         // An agent started in a split pane becomes a session of its own.
         if panes[id] != nil, msg.event.agent != .shell { promotePane(id, agent: msg.event.agent) }
         guard Self.endsTurn(msg.event), !flushingHooks else { return replaying(held) { hookApplies(msg) } }
@@ -1533,7 +1539,7 @@ final class SessionManager: TerminalActionHandler {
 
     static func showsInterrupt(_ screen: String) -> Bool { ClaudeInterrupt.shown(screen) }
 
-    private func scheduleInterruptChecks(_ id: UUID) {
+    func scheduleInterruptChecks(_ id: UUID) {
         guard let ls = live[id], ls.status.agent == .claude, ls.status.hooksSeen, ls.status.activity == .working else { return }
         let turn = ls.status.turn
         for delay in Self.interruptChecks {
@@ -1810,7 +1816,7 @@ final class SessionManager: TerminalActionHandler {
         let prefs = workspace.settings.notifications
         control.quiet.removeValue(forKey: id)?.cancel()
         // Not for what an orchestrator is waiting to handle itself (`corral wait`).
-        if let kind = Self.notificationKind(before: before, after: after), prefs[kind].on, !isFocused(id), !controlWatched(id),
+        if let kind = Self.notificationKind(before: before, after: after), prefs[kind].on, !isFocused(id), !controlWatched(id), !bots.mutes(kind, session: id),
            prefs.whileActive || !env.appIsActive(), let record = workspace.sessions[id] {
             let post = { [env] (status: LiveStatus) in
                 env.notifier.post(Self.note(kind, session: id, record: record, status: status, sound: prefs[kind].sound,

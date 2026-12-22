@@ -328,6 +328,7 @@ extension SessionManager {
         var record = record
         let (input, resuming) = restartInput(&record)
         carryOver(previous, to: spawn(record, input: input, resuming: resuming))
+        bots.sessionRestarted(record.id)
     }
 
     /// A resume (no attach) shows how the session's last turn ended and whether it was looked at, as
@@ -440,6 +441,8 @@ extension SessionManager {
     }
 
     func setUndoCloseMinutes(_ minutes: Int) { update(\.undoCloseMinutes, minutes) { if minutes == 0 { endHeldCloses(Array(heldCloses.keys)) } } }
+
+    func setBotAccess(_ access: BotAccess) { update(\.botAccess, access) }
 
     func setAskOnQuit(_ on: Bool) { update(\.askOnQuit, on) }
 
@@ -715,7 +718,7 @@ extension SessionManager {
                     input: String? = nil, agentSessionId: String? = nil, bgJobId: String? = nil,
                     model: String? = nil, prompt: String? = nil, extra: [String] = [], parent: UUID? = nil,
                     name: String? = nil, spawned: Bool = false, select: Bool = true, host: UUID?? = nil,
-                    application: String? = nil, vars: [String: String] = [:]) -> UUID {
+                    application: String? = nil, vars: [String: String] = [:], bot: UUID? = nil) -> UUID {
         let place = startPlace(agent, folder: folder, cwd: cwd, host: host, anywhere: application != nil)
         let dir = place.directory, host = place.host
         let resuming = agentSessionId != nil
@@ -736,6 +739,7 @@ extension SessionManager {
         record.parent = parent
         record.host = host
         if spawned { record.spawned = true }
+        record.bot = bot
         if let name, !name.isEmpty { record.customName = name }
         if agentSessionId != nil { record.agentCwd = dir }
         workspace.addSession(record, in: place.folder, at: place.index)
@@ -951,10 +955,26 @@ extension SessionManager {
         if shows { select(id) }
     }
 
+    /// A bot's closed session goes on with `prompt`; false when it can't (no conversation left to resume).
+    func resume(_ id: UUID, prompt: String, extra: [String], vars: [String: String], model: String?, folder: UUID?) -> Bool {
+        guard let record = workspace.sessions[id], record.closedAt != nil, live[id] == nil, heldCloses[id] == nil,
+              let sid = record.agentSessionId, !missingTranscript(record),
+              let input = record.agent.resumeCommand(sessionId: sid, model: model, extra: extra, prompt: prompt) else { return false }
+        workspace.reopen(id, in: .some(folder))
+        workspace.sessions[id]?.extra = extra.isEmpty ? nil : extra
+        workspace.sessions[id]?.env = vars.isEmpty ? nil : vars
+        workspace.sessions[id]?.model = model
+        guard let reopened = workspace.sessions[id] else { return false }
+        spawn(reopened, input: input, resuming: true)
+        emit(.structure)
+        scheduleSave()
+        return true
+    }
+
     /// Undo-close: only for something closed moments ago, never a days-old session.
     @discardableResult
     func reopenLastClosed(within window: TimeInterval? = nil) -> Bool {
-        guard let last = workspace.closedSessions.first else { return false }
+        guard let last = workspace.closedSessions.first(where: { $0.bot == nil }) else { return false }
         if let window, let closed = last.closedAt, Date().timeIntervalSince(closed) > window { return false }
         reopen(last.id)
         return true
@@ -965,7 +985,7 @@ extension SessionManager {
         forgetClosed([id])
     }
 
-    func forgetAllClosed() { forgetClosed(workspace.closedSessions.map(\.id)) }
+    func forgetAllClosed() { forgetClosed(workspace.closedSessions.filter { $0.bot == nil }.map(\.id)) }
 
     /// Closed sessions past what Settings › Sessions keeps (at launch, after a close, on a change).
     func pruneClosed(now: Date = Date()) { forgetClosed(workspace.pastKeeping(workspace.settings.keepClosed, now: now)) }

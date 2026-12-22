@@ -1,0 +1,458 @@
+import AppKit
+import CorralCore
+
+/// One message: avatar, name and time, the text, and the thread below it.
+final class BotMessageRow: NSView {
+    let message: BotMessage
+    let replies: Int
+    let body = NSTextField(wrappingLabelWithString: "")
+    private let name = NSTextField(labelWithString: "")
+    private let time = NSTextField(labelWithString: "")
+    /// "3 replies", or "Reply in thread" while the pointer is over the row; nil where threads don't open.
+    private(set) var threadButton: NSButton?
+    private var tracking: NSTrackingArea?
+    var onThread: (() -> Void)?
+
+    init(_ message: BotMessage, bot: Bot?, replies: Int, threads: Bool) {
+        self.message = message
+        self.replies = replies
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        let notice = message.notice == true
+        let avatar = NSTextField(labelWithString: message.bot == nil ? (notice ? "" : "🧑") : bot?.emoji ?? "🤖")
+        avatar.font = .systemFont(ofSize: notice ? 13 : 20)
+        avatar.alignment = .center
+        avatar.setAccessibilityElement(false)
+        name.stringValue = message.bot == nil ? (notice ? "" : "You") : bot?.name ?? message.name ?? "Bot"
+        name.font = Fonts.rowTitleStrong
+        time.stringValue = Self.clock.string(from: message.date)
+        time.font = Fonts.rowTime
+        body.isSelectable = true
+        // Keeps the rendered attributes and makes links clickable.
+        body.allowsEditingTextAttributes = true
+        body.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        for v in [avatar, name, time, body] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+        }
+        let below: NSLayoutYAxisAnchor
+        if threads, !notice {
+            let b = NSButton(title: "", target: self, action: #selector(openThread))
+            b.isBordered = false
+            b.font = Fonts.captionMedium
+            b.translatesAutoresizingMaskIntoConstraints = false
+            b.alphaValue = replies > 0 ? 1 : 0
+            addSubview(b)
+            threadButton = b
+            NSLayoutConstraint.activate([
+                b.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+                b.topAnchor.constraint(equalTo: body.bottomAnchor, constant: 2),
+                b.heightAnchor.constraint(equalToConstant: 18),
+            ])
+            below = b.bottomAnchor
+        } else {
+            below = body.bottomAnchor
+        }
+        NSLayoutConstraint.activate([
+            avatar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            avatar.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            avatar.widthAnchor.constraint(equalToConstant: 28),
+            name.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 52),
+            name.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            time.leadingAnchor.constraint(equalTo: name.trailingAnchor, constant: name.stringValue.isEmpty ? 0 : 6),
+            time.firstBaselineAnchor.constraint(equalTo: name.firstBaselineAnchor),
+            time.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -14),
+            body.leadingAnchor.constraint(equalTo: name.leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
+            body.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 2),
+            below.constraint(equalTo: bottomAnchor, constant: -4),
+        ])
+        applyColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private static let clock: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .short
+        f.timeStyle = .short
+        f.doesRelativeDateFormatting = true
+        return f
+    }()
+
+    func applyColors() {
+        let r = Theme.ramp(.card)
+        name.textColor = r.primary
+        time.textColor = r.tertiary
+        body.attributedStringValue = message.notice == true
+            ? NSAttributedString(string: message.text, attributes: [.font: Fonts.compact, .foregroundColor: r.secondary])
+            : BotText.render(message.text, r)
+        threadButton?.attributedTitle = NSAttributedString(
+            string: replies == 0 ? "Reply in thread" : replies == 1 ? "1 reply" : "\(replies) replies",
+            attributes: [.font: Fonts.captionMedium, .foregroundColor: replies == 0 ? r.secondary : Theme.tokens.accent])
+    }
+
+    @objc private func openThread() { onThread?() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        tracking = trackHover(tracking)
+    }
+
+    override func mouseEntered(with event: NSEvent) { threadButton?.alphaValue = 1 }
+    override func mouseExited(with event: NSEvent) { if replies == 0 { threadButton?.alphaValue = 0 } }
+}
+
+/// The message field: Return sends, Shift-Return (or Option-Return) starts a line.
+final class BotComposer: NSTextView {
+    var onSend: (() -> Void)?
+    var placeholder = "" { didSet { needsDisplay = true } }
+
+    override func doCommand(by selector: Selector) {
+        // Return while an input method composes confirms its text and never gets here.
+        if selector == #selector(insertNewline(_:)) {
+            if NSApp.currentEvent?.modifierFlags.contains(.shift) == true { insertNewlineIgnoringFieldEditor(nil) } else { onSend?() }
+            return
+        }
+        super.doCommand(by: selector)
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard string.isEmpty else { return }
+        (placeholder as NSString).draw(at: NSPoint(x: textContainerInset.width + 5, y: textContainerInset.height), withAttributes: [
+            .font: BotText.font, .foregroundColor: Theme.ramp(.card).tertiary,
+        ])
+    }
+}
+
+/// The message field's outline.
+private final class BotFieldBox: NSView {
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        let r = Theme.ramp(.card)
+        layer?.cornerRadius = 8
+        layer?.borderWidth = 1
+        layer?.borderColor = r.hairlineStrong.cgColor
+        layer?.backgroundColor = r.sunken.cgColor
+    }
+}
+
+/// Stacks from the top.
+private final class TopStack: NSStackView { override var isFlipped: Bool { true } }
+
+/// One place's conversation on a card: header, messages, what the bots there are doing, the message field.
+/// The channel and the thread beside it are two of these.
+final class BotChatView: NSView, NSTextViewDelegate {
+    let bots: BotManager
+    private(set) var place: BotPlace?
+    let card = CardView()
+    let title = NSTextField(labelWithString: "")
+    let subtitle = NSTextField(labelWithString: "")
+    let buttons = NSStackView()
+    let scroll = NSScrollView()
+    private let list = TopStack()
+    /// What each bot at work is doing, with Stop, Allow and Deny.
+    let activity = NSStackView()
+    /// The channel's bots; a click puts the mention into the message.
+    let mentions = NSStackView()
+    let composer = BotComposer(frame: NSRect(x: 0, y: 0, width: 300, height: 34))
+    private let field = NSScrollView()
+    private let fieldBox = BotFieldBox()
+    private let send = GhostButton(symbol: "paperplane.fill", size: 14, frame: NSRect(x: 0, y: 0, width: 28, height: 28))
+    private var fieldHeight: NSLayoutConstraint!
+    private(set) var rows: [BotMessageRow] = []
+    private var drafts: [BotPlace: String] = [:]
+    private var activityKey: [String] = []
+    /// Newest messages shown; the rest stay in the room's file.
+    static let shown = 200
+    var onThread: ((UUID) -> Void)?
+    var onTerminal: ((UUID) -> Void)?
+
+    init(_ bots: BotManager) {
+        self.bots = bots
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        fieldBox.wantsLayer = true
+        title.font = .systemFont(ofSize: 14, weight: .semibold)
+        subtitle.font = Fonts.caption
+        for l in [title, subtitle] {
+            l.lineBreakMode = .byTruncatingTail
+            l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        buttons.spacing = 2
+        list.orientation = .vertical
+        list.alignment = .leading
+        list.spacing = 2
+        list.edgeInsets = NSEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
+        list.translatesAutoresizingMaskIntoConstraints = false
+        for s in [scroll, field] {
+            s.drawsBackground = false
+            s.hasVerticalScroller = true
+            s.autohidesScrollers = true
+            s.scrollerStyle = .overlay
+            s.automaticallyAdjustsContentInsets = false
+        }
+        scroll.documentView = list
+        activity.orientation = .vertical
+        activity.alignment = .leading
+        activity.spacing = 6
+        mentions.spacing = 6
+        mentions.setClippingResistancePriority(.defaultLow, for: .horizontal)
+        composer.isRichText = false
+        composer.font = BotText.font
+        composer.drawsBackground = false
+        composer.allowsUndo = true
+        composer.isAutomaticQuoteSubstitutionEnabled = false
+        composer.isAutomaticDashSubstitutionEnabled = false
+        composer.textContainerInset = NSSize(width: 4, height: 8)
+        composer.isVerticallyResizable = true
+        composer.autoresizingMask = [.width]
+        composer.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        composer.textContainer?.widthTracksTextView = true
+        composer.delegate = self
+        composer.setAccessibilityLabel("Message")
+        composer.onSend = { [weak self] in self?.sendMessage() }
+        field.documentView = composer
+        send.surface = .card
+        send.target = self
+        send.action = #selector(sendMessage)
+        send.toolTip = "Send"
+        send.setAccessibilityLabel("Send")
+        addSubview(card)
+        for v in [title, subtitle, buttons, scroll, activity, mentions, fieldBox, field, send] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            card.addSubview(v)
+        }
+        fieldHeight = field.heightAnchor.constraint(equalToConstant: 34)
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: topAnchor), card.bottomAnchor.constraint(equalTo: bottomAnchor),
+            card.leadingAnchor.constraint(equalTo: leadingAnchor), card.trailingAnchor.constraint(equalTo: trailingAnchor),
+            title.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+            title.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+            title.trailingAnchor.constraint(lessThanOrEqualTo: buttons.leadingAnchor, constant: -8),
+            subtitle.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 1),
+            subtitle.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            subtitle.trailingAnchor.constraint(lessThanOrEqualTo: buttons.leadingAnchor, constant: -8),
+            buttons.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            buttons.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            scroll.topAnchor.constraint(equalTo: subtitle.bottomAnchor, constant: 8),
+            scroll.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 1),
+            scroll.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -1),
+            list.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            list.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            list.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            activity.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 4),
+            activity.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+            activity.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+            mentions.topAnchor.constraint(equalTo: activity.bottomAnchor, constant: 6),
+            mentions.leadingAnchor.constraint(equalTo: activity.leadingAnchor),
+            mentions.trailingAnchor.constraint(lessThanOrEqualTo: activity.trailingAnchor),
+            field.topAnchor.constraint(equalTo: mentions.bottomAnchor, constant: 6),
+            field.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+            field.trailingAnchor.constraint(equalTo: send.leadingAnchor, constant: -6),
+            field.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -14),
+            fieldHeight,
+            fieldBox.topAnchor.constraint(equalTo: field.topAnchor), fieldBox.bottomAnchor.constraint(equalTo: field.bottomAnchor),
+            fieldBox.leadingAnchor.constraint(equalTo: field.leadingAnchor), fieldBox.trailingAnchor.constraint(equalTo: field.trailingAnchor),
+            send.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            send.bottomAnchor.constraint(equalTo: field.bottomAnchor, constant: -3),
+        ])
+        applyColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func applyColors() {
+        let r = Theme.ramp(.card)
+        title.textColor = r.primary
+        subtitle.textColor = r.secondary
+        composer.textColor = r.primary
+        composer.insertionPointColor = r.primary
+        fieldBox.needsDisplay = true
+        rows.forEach { $0.applyColors() }
+        activityKey = []
+        card.needsDisplay = true
+    }
+
+    func show(_ place: BotPlace?) {
+        guard place != self.place else { return refresh() }
+        if let old = self.place { drafts[old] = composer.string.isEmpty ? nil : composer.string }
+        self.place = place
+        rows.forEach { $0.removeFromSuperview() }
+        rows = []
+        composer.string = place.flatMap { drafts[$0] } ?? ""
+        composer.undoManager?.removeAllActions(withTarget: composer)
+        resize()
+        refresh()
+        scrollToEnd()
+    }
+
+    func refresh() {
+        guard let place else { return }
+        let atEnd = isAtEnd
+        let threads = place.thread == nil && bots.channel(place.room) != nil
+        var replies: [UUID: Int] = [:]
+        if threads { for m in bots.messages(BotPlace(room: place.room)).suffix(Self.shown) { replies[m.id] = 0 } }
+        if threads { for m in bots.store.messages(place.room) { if let t = m.thread, replies[t] != nil { replies[t]! += 1 } } }
+        let messages = Array(bots.messages(place).suffix(Self.shown))
+        // Rows are kept while their message and reply count stay the same.
+        var known: [UUID: BotMessageRow] = [:]
+        rows.forEach { known[$0.message.id] = $0 }
+        let next = messages.map { m -> BotMessageRow in
+            if let row = known[m.id], row.replies == replies[m.id] ?? 0 { return row }
+            let row = BotMessageRow(m, bot: bots.bot(m.bot), replies: replies[m.id] ?? 0, threads: threads)
+            row.onThread = { [weak self] in self?.onThread?(m.id) }
+            return row
+        }
+        if next.count != rows.count || !zip(next, rows).allSatisfy({ $0 === $1 }) {
+            let keep = Set(next.map(ObjectIdentifier.init))
+            for row in rows where !keep.contains(ObjectIdentifier(row)) { row.removeFromSuperview() }
+            for (i, row) in next.enumerated() where list.arrangedSubviews.count <= i || list.arrangedSubviews[i] !== row {
+                list.insertArrangedSubview(row, at: i)
+                row.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
+            }
+            rows = next
+        }
+        refreshActivity(place)
+        refreshMentions(place)
+        if atEnd { scrollToEnd() }
+    }
+
+    private func refreshActivity(_ place: BotPlace) {
+        let busy = bots.seats(place).compactMap { s in bots.work(s).map { (s, $0) } }
+        let key = busy.map { "\($0.0.bot)\($0.1)" }
+        guard key != activityKey || key.isEmpty != activity.arrangedSubviews.isEmpty else { return }
+        activityKey = key
+        activity.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for (seat, work) in busy {
+            let name = bots.bot(seat.bot)?.name ?? "Bot"
+            let label = NSTextField(labelWithString: "")
+            label.font = Fonts.compact
+            label.lineBreakMode = .byTruncatingTail
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            label.textColor = Theme.ramp(.card).secondary
+            let row = NSStackView(views: [label])
+            row.spacing = 8
+            func button(_ title: String, _ kind: QuietButton.Kind = .plain, _ run: @escaping () -> Void) {
+                row.addArrangedSubview(BotActionButton(title, kind, run))
+            }
+            switch work {
+            case .queued: label.stringValue = "\(name) is up next"
+            case .starting: label.stringValue = "\(name) is starting…"
+            case .working: label.stringValue = "\(name) is working…"
+            case .asking(let what):
+                label.stringValue = "\(name) needs an answer" + (what.isEmpty ? "" : ": \(what)")
+                spell(label, row)
+                button("Open Terminal") { [weak self] in self?.openTerminal(seat) }
+            case .waiting(let prompt):
+                label.stringValue = "\(name) needs permission" + (prompt.text.isEmpty ? "" : ": \(prompt.text)")
+                spell(label, row)
+                let answer = { [weak self] (allow: Bool) in
+                    guard let self else { return }
+                    // Another prompt by now, or none Corral can answer: the terminal shows it.
+                    if !self.bots.answer(seat, prompt, allow: allow) { self.openTerminal(seat) }
+                }
+                if prompt.canAllow { button("Allow", .prominent) { answer(true) } }
+                button("Deny") { answer(false) }
+                button("Open Terminal", prompt.canAllow ? .plain : .prominent) { [weak self] in self?.openTerminal(seat) }
+            }
+            activity.addArrangedSubview(row)
+        }
+        if !busy.isEmpty, let last = activity.arrangedSubviews.last as? NSStackView {
+            last.addArrangedSubview(BotActionButton("Stop", .destructive) { [weak self] in self?.bots.stop(place) })
+        }
+    }
+
+    /// All of it on lines of its own: the user decides on what it says.
+    private func spell(_ label: NSTextField, _ row: NSStackView) {
+        label.maximumNumberOfLines = 0
+        label.lineBreakMode = .byWordWrapping
+        label.cell?.wraps = true
+        label.isSelectable = true
+        row.removeArrangedSubview(label)
+        label.removeFromSuperview()
+        activity.addArrangedSubview(label)
+        label.widthAnchor.constraint(equalTo: activity.widthAnchor).isActive = true
+        label.textColor = Theme.tokens.isCardDark == Theme.tokens.isChromeDark ? Theme.tokens.status.needsInput.text : Theme.ramp(.card).primary
+    }
+
+    private func openTerminal(_ seat: BotSeat) { if let id = seat.session { onTerminal?(id) } }
+
+    private func refreshMentions(_ place: BotPlace) {
+        let names = bots.channel(place.room).map { bots.members($0).map(\.name) } ?? []
+        guard names != mentions.arrangedSubviews.compactMap({ ($0 as? BotActionButton).map { String($0.title.dropFirst()) } }) else { return }
+        mentions.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for name in names {
+            mentions.addArrangedSubview(BotActionButton("@\(name)", .plain) { [weak self] in
+                guard let self else { return }
+                let before = self.composer.string
+                self.composer.insertText((before.isEmpty || before.hasSuffix(" ") || before.hasSuffix("\n") ? "" : " ") + "@\(name) ",
+                                         replacementRange: self.composer.selectedRange())
+                self.window?.makeFirstResponder(self.composer)
+            })
+        }
+    }
+
+    // MARK: Message field
+
+    @objc func sendMessage() {
+        guard let place, !composer.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let text = composer.string
+        composer.string = ""
+        composer.didChangeText()
+        bots.post(text, in: place)
+        scrollToEnd()
+    }
+
+    func textDidChange(_ notification: Notification) { resize() }
+
+    private func resize() {
+        guard let container = composer.textContainer, let layout = composer.layoutManager else { return }
+        layout.ensureLayout(for: container)
+        fieldHeight.constant = min(160, max(34, ceil(layout.usedRect(for: container).height) + 16))
+    }
+
+    // MARK: Scrolling
+
+    private var isAtEnd: Bool {
+        list.frame.height - scroll.contentView.bounds.maxY < 40
+    }
+
+    func scrollToEnd() {
+        layoutSubtreeIfNeeded()
+        let end = max(0, list.frame.height - scroll.contentView.bounds.height)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: end))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+}
+
+/// A `QuietButton` that runs a closure.
+final class BotActionButton: NSView {
+    let button: QuietButton
+    var title: String { button.title }
+    private let run: () -> Void
+
+    init(_ title: String, _ kind: QuietButton.Kind, _ run: @escaping () -> Void) {
+        button = QuietButton(title: title, kind: kind)
+        self.run = run
+        super.init(frame: .zero)
+        button.target = self
+        button.action = #selector(press)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(button)
+        NSLayoutConstraint.activate([
+            button.topAnchor.constraint(equalTo: topAnchor), button.bottomAnchor.constraint(equalTo: bottomAnchor),
+            button.leadingAnchor.constraint(equalTo: leadingAnchor), button.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc func press() { run() }
+}

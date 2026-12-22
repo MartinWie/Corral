@@ -570,6 +570,36 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   spinner alone; `AppSettings.appIcons` hides them. The sidebar's grid button and the Session menu start them. A server's pane types nothing, so an app's shell there starts with its
   command (`AgentLaunch.shellCommand`).
 
+## Bots
+
+Long-lived agents you chat with (Window › Bots, ⇧⌘B), alone or several in a channel with threads. App only for now: bots
+run on this Mac, and need Corral running to pass messages on.
+
+- Core `Bots.swift`: `Bot`, `BotChannel`, `BotMessage`, `BotPlace` (a room or a thread in it), `BotSeat` (a bot's session
+  in one place, its running turn and queue), `BotTalk` (who answers, what is typed: pure, tested) and `BotStore`. Files in
+  `bots/` of the support folder: `bots.json`, `rooms/<id>.jsonl` (append only), `home/<name>/{SOUL,MEMORY}.md`. Deleting
+  moves things to `bots/removed`.
+- `BotManager` (Kit): each seat is an ordinary Corral session (`SessionRecord.bot`) in the folded "Bots" folder, so
+  terminals, approvals, restarts and the iPhone work as for any other; closed ones aren't listed in the sidebar. A message
+  goes on the command line of a new or resumed session, else is typed once the running one is idle. A seat's session
+  closes after `idleClose` and resumes with the next message, as does one whose setup changed since (access, model, job:
+  `setup`), `restartDelay` after a close so the old process's exit report can't reach it.
+- A turn starts when the agent's hooks report work, not at "working" alone: answering the trust question reads as working
+  before the agent is up, and its start then as idle. So bots need the status hooks and say so when they're missing. It
+  Stop closes a session that doesn't get idle (Claude sends no hook after an interrupt). A turn that leaves a background
+  command running ends with what it said; what the agent adds later is posted too (`BotSeat.open`). It ends with the Stop hook's message (Claude, Codex) or the transcript's last one (PI, OpenCode).
+- Who answers in a channel: the mentioned bots; in a thread else the last one that spoke; else the lead. One bot, or
+  several give the same answer. `@Name` in a bot's reply wakes that bot, `BotTalk.maxHandoffs` times in all per message
+  of the user's; `NO_REPLY` posts nothing. Names in code and quotes don't count. What bots said
+  reaches others quoted line by line (`BotTalk.quoted`), so it can't pose as the user.
+- Access (`AppSettings.botAccess`, Full by default, per bot `Bot.access`): `Bot.launch` maps it to each agent's arguments.
+  Full also skips Claude's one-time bypass warning, which would wait unseen. PI has no permission prompts. A bot that asks
+  first can't wake one with full access (a notice says so; the user can). Allow in the chat needs the whole call shown and
+  answers that prompt only (`BotPrompt`). Only the bot's
+  own folder is trusted unasked; a chosen folder's trust question shows in the chat. No `--add-dir`: it asks for trust too.
+- Live check: `CORRAL_LIVE_BOTS=1 CORRAL_LIVE_HOOK=$PWD/.build/debug/corral-hook scripts/test.sh --filter LiveBotTests`
+  (real Claude, the user's login, smallest model).
+
 ## Session server
 
 `corral-server` owns the PTYs so sessions outlive the app (quit, crash; an update ends them: Update or Later).
