@@ -161,22 +161,19 @@ public indirect enum PaneLayout: Codable, Equatable, Sendable {
     }
 }
 
-/// Grow Pane / Shrink Pane (⌃⌘→ / ⌃⌘←): one press moves the divider of the split nearest the focused
-/// terminal, as dragging it would.
+/// Move Divider Left / Right / Up / Down (⌃⌘ arrows): one press moves a split's divider, as dragging it would.
 public enum PaneResize {
     /// Share of the split's length one press moves the divider.
     public static let step = 0.05
-    /// Neither side of the divider gets smaller than this (points).
+    /// A press makes neither side smaller than this (points).
     public static let minimum = 80.0
 
-    /// The divider's new position, as the first side's length. `length`: the whole split, `divider`
-    /// included; `focusedFirst`: the focused terminal is on the first side (left or top). Sides that
-    /// can't both keep `minimum` don't move.
-    public static func position(first: Double, length: Double, divider: Double, focusedFirst: Bool,
-                                grow: Bool) -> Double {
-        let room = length - divider
-        guard room >= 2 * minimum else { return first }
-        let moved = first + (grow == focusedFirst ? 1 : -1) * step * length
-        return min(max(moved, minimum), room - minimum)
+    /// The divider's new position, as the first (left or top) side's length. `length`: the whole split,
+    /// `divider` included; `forward`: to the right or down. Never moves the other way: a side dragged
+    /// below `minimum` stays until a press gives it room.
+    public static func position(first: Double, length: Double, divider: Double, forward: Bool) -> Double {
+        let most = length - divider - minimum
+        guard most >= minimum else { return first }
+        return forward ? max(first, min(first + step * length, most)) : min(first, max(first - step * length, minimum))
     }
 }

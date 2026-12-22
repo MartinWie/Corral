@@ -3,7 +3,7 @@ import AppKit
 import Testing
 @testable import CorralKit
 
-/// Grow Pane / Shrink Pane (⌃⌘→ / ⌃⌘←) move the divider of the split nearest the focused terminal.
+/// Move Divider Left / Right / Up / Down (⌃⌘ arrows) from the focused terminal.
 @MainActor
 struct PaneResizeTests {
     func setup() -> (Fixture, MainWindowController, UUID) {
@@ -23,7 +23,7 @@ struct PaneResizeTests {
         return (s, { s.isVertical ? s.subviews[0].frame.width : s.subviews[0].frame.height })
     }
 
-    @Test func growAndShrinkMoveTheFocusedPanesDivider() throws {
+    @Test func theDividerGoesWhereTheArrowPointsFromEitherSide() throws {
         let (f, w, id) = setup()
         defer { f.cleanup() }
         let m = f.manager!
@@ -32,55 +32,74 @@ struct PaneResizeTests {
         #expect(m.focusedTerminal(id) === pane)
         let (s, first) = try split(of: pane)
         #expect(s.isVertical && s.bounds.width > 2 * PaneResize.minimum)
-        let start = first()
-
-        // The pane is on the right: growing it moves the divider left.
-        w.growPane(nil)
-        #expect(first() < start - 1)
-        w.shrinkPane(nil)
-        w.shrinkPane(nil)
-        #expect(first() > start + 1)
-
-        // Focus on the left side: growing moves the divider right.
-        w.nextPane(nil)
-        #expect(m.focusedTerminal(id) === m.live[id]!.terminal)
-        let before = first()
-        w.growPane(nil)
-        #expect(first() > before + 1)
+        for _ in 0..<2 {
+            let start = first()
+            w.moveDividerLeft(nil)
+            #expect(first() < start - 1)
+            w.moveDividerRight(nil)
+            #expect(abs(first() - start) < 1.5)
+            w.nextPane(nil)
+        }
+        // No stacked split here.
+        #expect(!w.container.moveDivider(.up))
+        #expect(!w.container.moveDivider(.down))
     }
 
-    @Test func theNearestSplitMovesAndTheMinimumHolds() throws {
+    @Test func aNestedPaneResizesInBothDirections() throws {
         let (f, w, id) = setup()
         defer { f.cleanup() }
-        let m = f.manager!
         w.splitRight(nil)
         w.splitDown(nil)
-        let lower = try #require(m.focusedTerminal(id))
-        let (s, first) = try split(of: lower)
-        #expect(!s.isVertical)  // the stack the down split made, not the side-by-side one
-        let outer = try #require(s.superview as? NSSplitView)
-        let outerFirst = outer.subviews[0].frame.width
-        let start = first()
-        w.growPane(nil)
-        #expect(first() < start - 1)
-        #expect(outer.subviews[0].frame.width == outerFirst)
+        let (inner, height) = try split(of: try #require(f.manager.focusedTerminal(id)))
+        #expect(!inner.isVertical)
+        let outer = try #require(inner.superview as? NSSplitView)
+        let width = { outer.subviews[0].frame.width }
+        let (h, x) = (height(), width())
+        w.moveDividerUp(nil)
+        #expect(height() < h - 1)
+        #expect(width() == x)
+        let up = height()
+        w.moveDividerLeft(nil)
+        #expect(width() < x - 1)
+        #expect(height() == up)
+        w.moveDividerDown(nil)
+        #expect(height() > up + 1)
 
-        for _ in 0..<40 { w.growPane(nil) }
-        #expect(abs(first() - PaneResize.minimum) < 1)
+        for _ in 0..<40 { w.moveDividerUp(nil) }
+        #expect(abs(height() - PaneResize.minimum) < 1)
+    }
+
+    @Test func aPaneDraggedBelowTheMinimumIsNotPushedBack() throws {
+        let (f, w, id) = setup()
+        defer { f.cleanup() }
+        w.splitRight(nil)
+        let (s, first) = try split(of: try #require(f.manager.focusedTerminal(id)))
+        s.setPosition(40, ofDividerAt: 0)
+        w.moveDividerLeft(nil)
+        #expect(first() == 40)
+        w.moveDividerRight(nil)
+        #expect(first() > 41)
     }
 
     @Test func aCardWithoutSplitsIgnoresTheKeys() throws {
         let (f, w, id) = setup()
         defer { f.cleanup() }
-        #expect(!w.container.resizeFocusedPane(grow: true))
+        #expect(!w.container.moveDivider(.right))
         #expect(!(f.manager.live[id]!.terminal.view.superview is PaneCell))
     }
 
-    @Test func resizeItemsAreListedInTheShortcutsSheet() {
+    @Test func theKeysAreListedAndCanBeChanged() {
         _ = NSApplication.shared
-        let rows = ShortcutList.sections(from: AppDelegate(makeTerminals: { FakeFactory() }).buildMenu()).flatMap(\.rows)
-        for (name, keys) in [("Grow Pane", "⌃⌘→"), ("Shrink Pane", "⌃⌘←")] {
-            #expect(rows.contains(.init(name: name, keys: keys)), "\(name)")
+        let menu = AppDelegate(makeTerminals: { FakeFactory() }).buildMenu()
+        let rows = ShortcutList.sections(from: menu).flatMap(\.rows)
+        let suite = "corral-pane-resize-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ShortcutStore(defaults: defaults)
+        store.register(menu)
+        for (name, keys) in [("Up", "⌃⌘↑"), ("Down", "⌃⌘↓"), ("Left", "⌃⌘←"), ("Right", "⌃⌘→")] {
+            #expect(rows.contains(.init(name: "Move Divider \(name)", keys: keys)), "\(name)")
+            #expect(store.actions.contains { $0.id == "moveDivider\(name):" }, "\(name)")
         }
     }
 }

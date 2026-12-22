@@ -163,9 +163,10 @@ loads after it. ⌘/ (or the keyboard icon next to the sidebar counts) shows eve
 **Split panes.** ⌘D splits the focused terminal to the right, ⇧⌘D down: a plain shell in the
 session's current directory, for a quick command next to an agent. ⌘] / ⌘[ move between panes, ⌘W
 or `exit` closes the focused pane, and a session's panes close with it. Panes are throwaway (not
-restored after a relaunch). ⌃⌘→ / ⌃⌘← (Grow Pane / Shrink Pane) move the divider of the split nearest
-the focused terminal by 5% of that split, keeping 80 pt on each side (`PaneResize`), on panes and
-sessions side by side alike; like a dragged divider, the size lasts until the card is rebuilt.
+restored after a relaunch). ⌃⌘ arrows (Move Divider Left / Right / Up / Down, as Ghostty's
+`resize_split`) move the nearest divider of the focused terminal that can go that way by 5% of its split,
+never making a side smaller than 80 pt (`PaneResize`), on panes and sessions side by side alike; like a
+dragged divider, the size lasts until the card is rebuilt.
 
 **Sessions side by side.** Several sessions can share the card: drag a session from the sidebar onto
 the terminal (the half it will take lights up; drop on any side), use *Show Side by Side* in its
