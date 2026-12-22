@@ -9,6 +9,8 @@ struct SessionView: View {
     @State private var error: String?
     /// Here, not in the input bar: it outlives a permission card or a reconnect.
     @State private var draft = ""
+    /// Why the last message, or its Return, may not have gone out.
+    @State private var notice: String?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
@@ -60,7 +62,13 @@ struct SessionView: View {
             } else if let error {
                 ContentUnavailableView("Can’t Open Session", systemImage: "exclamationmark.triangle", description: Text(error))
             } else if case .failed(let why) = remote.state {
-                ContentUnavailableView("Not Connected", systemImage: "wifi.slash", description: Text(why))
+                ContentUnavailableView {
+                    Label("Not Connected", systemImage: "wifi.slash")
+                } description: {
+                    Text(why)
+                } actions: {
+                    Button("Try Again") { Task { await remote.connect() } }
+                }
             } else {
                 ProgressView()
             }
@@ -75,13 +83,18 @@ struct SessionView: View {
             }
         }
         .overlay(alignment: .top) {
-            if screen != nil, !ready {
-                Label(reconnectText, systemImage: "wifi.exclamationmark")
-                    .font(.footnote.weight(.medium))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .glassEffect(.regular, in: .capsule)
-                    .padding(.top, 8)
+            if screen != nil || conversational, !ready {
+                HStack(spacing: 10) {
+                    Label(reconnectText, systemImage: "wifi.exclamationmark")
+                    if case .failed = remote.state {
+                        Button("Try Again") { Task { await remote.connect() } }.foregroundStyle(Theme.accent)
+                    }
+                }
+                .font(.footnote.weight(.medium))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .glassEffect(.regular, in: .capsule)
+                .padding(.top, 8)
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
         }
@@ -91,7 +104,7 @@ struct SessionView: View {
         .animation(.easeInOut(duration: 0.2), value: conversational)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if ready, let status {
-                BottomBar(remote: remote, status: status, screen: screen, draft: $draft, covered: showsMedia)
+                BottomBar(remote: remote, status: status, screen: screen, draft: $draft, notice: $notice, covered: showsMedia)
             }
         }
         .navigationTitle(status?.name ?? "Session")
@@ -99,7 +112,7 @@ struct SessionView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         // Again after every reconnect: the old screen stopped getting output.
-        .task(id: Attach(remote: ObjectIdentifier(remote), connection: remote.connection)) {
+        .task(id: Attach(remote: ObjectIdentifier(remote), connection: remote.connection, pid: status?.pid)) {
             guard ready else { return }
             let connection = remote.connection
             do {
@@ -107,6 +120,7 @@ struct SessionView: View {
                 // The appearance may have changed during the attach.
                 s.setScheme(dark: scheme == .dark)
                 s.showsCursor = remote.canType
+                s.visible = !conversational
                 screen = s
                 error = nil
             } catch is CancellationError {
@@ -115,6 +129,7 @@ struct SessionView: View {
                 if remote.connection == connection, remote.state == .ready { self.error = error.localizedDescription }
             }
         }
+        .onChange(of: conversational) { _, now in screen?.visible = !now }
         .onChange(of: scheme) { _, now in screen?.setScheme(dark: now == .dark) }
         .toolbar {
             if hasConversation && status?.terminalPrompt != true {
@@ -197,6 +212,7 @@ private struct BottomBar: View {
     let status: SessionStatus
     let screen: TerminalScreen?
     @Binding var draft: String
+    @Binding var notice: String?
     var covered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -218,7 +234,7 @@ private struct BottomBar: View {
                     .frame(maxWidth: .infinity)
                     .background(.bar)
             } else if let screen {
-                InputBar(remote: remote, session: status.id, screen: screen, text: $draft, covered: covered)
+                InputBar(remote: remote, session: status.id, screen: screen, text: $draft, notice: $notice, covered: covered)
                     .transition(.opacity)
             }
         }
@@ -264,12 +280,11 @@ private struct InputBar: View {
     let session: UUID
     let screen: TerminalScreen
     @Binding var text: String
+    @Binding var notice: String?
     /// A sheet is over it: dictation ends (the viewer plays video).
     var covered = false
     @State private var taps = 0
     @State private var failed = 0
-    /// Why the last message's Return didn't go out.
-    @State private var notice: String?
     @State private var dictation = Dictation()
     /// The keyboard is up: the key row offers to put it away.
     @State private var typing = false
@@ -352,7 +367,7 @@ private struct InputBar: View {
         .sensoryFeedback(.error, trigger: failed)
         .sensoryFeedback(.start, trigger: dictation.phase == .listening) { _, now in now }
         .animation(.easeInOut(duration: 0.2), value: notice)
-        .onChange(of: text) { if !text.isEmpty { notice = nil } }
+        .onChange(of: text) { old, now in if !old.isEmpty, !now.isEmpty { notice = nil } }
         .onDisappear { dictation.cancel() }
         // Not on inactive: the permission sheets make the scene inactive too.
         .onChange(of: scenePhase) { _, now in if now == .background { dictation.stop() } }
@@ -383,11 +398,11 @@ private struct InputBar: View {
         }
     }
 
-    /// Kept when it couldn't go out; Return while dictating only stops it (the text is checked first).
     static func hideKeyboard() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
+    /// Kept when it couldn't go out; Return while dictating only stops it (the text is checked first).
     private func submit() {
         guard dictation.phase == .idle else { return dictation.stop() }
         guard !text.isEmpty else { return }
@@ -399,6 +414,10 @@ private struct InputBar: View {
             failed += 1
         }, withheld: {
             notice = "Return not sent: the session changed. Check it, then tap return."
+            failed += 1
+        }, unsure: { [$text, $notice] in
+            if $text.wrappedValue.isEmpty { $text.wrappedValue = message }
+            $notice.wrappedValue = "The connection dropped. Your message may not have arrived."
             failed += 1
         }) {
             text = ""
@@ -424,7 +443,6 @@ private struct InputBar: View {
     }
 }
 
-/// The round button's symbol, one size for all three.
 /// Tap to start and tap again to stop, or hold while speaking and let go to stop. One view for both
 /// states, so a hold that starts dictation isn't cut off when the icon changes.
 private struct MicButton: View {
@@ -486,6 +504,7 @@ private struct MediaCheck: Hashable {
 private struct Attach: Hashable {
     let remote: ObjectIdentifier
     let connection: Int
+    let pid: Int?
 }
 
 /// A permission's command, the same in the list and on the session.

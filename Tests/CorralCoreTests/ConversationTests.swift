@@ -76,6 +76,43 @@ struct ConversationTests {
         #expect(first.messages[1].at == Int64(data.firstIndex(of: 0x0A)! + 1))
     }
 
+    /// A line longer than the window (an image in a tool result) doesn't end the history.
+    @Test func pagesStepOverLongLines() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("conv-\(UUID().uuidString)").resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let long: [String: Any] = ["type": "user", "toolUseResult": String(repeating: "x", count: 5000)]
+        let place = Conversation.Place(root: dir.path, parts: ["t.jsonl"])
+        for objects in [[["type": "user", "message": ["content": "first"]], long],
+                        [["type": "user", "message": ["content": "first"]], long, ["type": "user", "message": ["content": "last"]]]] as [[[String: Any]]] {
+            try lines(objects).write(to: dir.appendingPathComponent("t.jsonl"))
+            var texts: [String] = [], end: Int64?
+            for _ in 0..<10 {
+                let page = try #require(Conversation.read(agent: "claude", place, before: end, window: 1000))
+                texts = (page.messages ?? []).map(\.text) + texts
+                #expect(page.start < end ?? page.size)
+                end = page.start
+                if page.start == 0 { break }
+            }
+            #expect(texts == (objects.count == 2 ? ["first"] : ["first", "last"]) && end == 0)
+        }
+        // More of them than one request reads: it still gets further back.
+        try lines([["type": "user", "message": ["content": "first"]], ["type": "x", "v": String(repeating: "x", count: 40_000)]])
+            .write(to: dir.appendingPathComponent("t.jsonl"))
+        let stuck = try #require(Conversation.read(agent: "claude", place, window: 1000))
+        #expect(stuck.messages?.isEmpty == true && stuck.start > 0 && stuck.start < stuck.size - 10_000)
+        #expect(Conversation.read(agent: "claude", place, since: stuck.size)?.messages == nil)
+        #expect(Conversation.read(agent: "claude", place, since: stuck.size - 1)?.messages != nil)
+    }
+
+    /// One line can hold several messages: a page never starts in the middle of one.
+    @Test func pagesKeepLinesWhole() {
+        let double: [String: Any] = ["type": "assistant", "message": ["content": [["type": "text", "text": "a"], ["type": "text", "text": "b"]]]]
+        let data = lines([double] + (1..<Conversation.maxMessages).map { ["type": "user", "message": ["content": "\($0)"]] })
+        let page = Conversation.page(agent: "claude", data, start: 0)
+        #expect(page.messages.count == Conversation.maxMessages + 1 && page.messages.first?.text == "a" && page.start == 0)
+    }
+
     @Test func onlyTheAgentsOwnFiles() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("conv-\(UUID().uuidString)").resolvingSymlinksInPath()
         defer { try? FileManager.default.removeItem(at: dir) }

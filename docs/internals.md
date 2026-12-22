@@ -710,7 +710,8 @@ question counts only sessions that end with the app (`endsWithApp`).
   code; the phone asks `machines` after connecting and `Machines.sync` updates its list.
 - `conversation`: the server reads the transcript tail (`Conversation`: Claude and Codex by `transcript_path` or id, PI
   by its file, only beneath each agent's folder, links not followed; OpenCode through `opencode export`, one at a time
-  per session, reused for 3 s); `since` answers `unchanged`; `before` pages back (1000 at most).
+  per session, reused for 3 s, 10 s while it works, never past a state change); `since` answers `unchanged`; `before` pages back
+  (1000 at most), stepping over up to 16 windows without messages (a tool result can be longer than one).
 - Media (full connections only): `SessionMedia` lists images and videos changed in the session's folder (never `/`,
   home or above) since it started; regular files, one link, no hidden or skipped folders, 200 MB, opened component by
   component (`Beneath`). Walks stop after 1 s or 20k entries; parts are 256 KB in the bulk lane. Previews from

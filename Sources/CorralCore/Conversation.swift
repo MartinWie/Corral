@@ -141,12 +141,50 @@ public enum Conversation {
             let end = min(max(0, end ?? size), size)
             var start = max(0, end - Int64(window))
             guard var data = Beneath.read(fd, count: Int(end - start), at: start) else { return nil }
-            // A cut first line isn't JSON; drop it so it can't parse as something else.
-            if start > 0, let nl = data.firstIndex(of: 0x0A) {
+            // A cut first line isn't JSON; drop it so it can't parse as something else. A line longer than
+            // the window leaves nothing: the next one before starts from here, inside it.
+            if start > 0 {
+                guard let nl = data.firstIndex(of: 0x0A), nl + 1 < data.endIndex else { return (Data(), start, size) }
                 start += Int64(nl + 1 - data.startIndex)
                 data = data.subdata(in: (nl + 1)..<data.endIndex)
             }
             return (data, start, size)
+        }
+    }
+
+    /// Windows one request reads at most, looking for messages (long tool output holds none).
+    static let maxWindows = 16
+
+    public struct Page: Sendable {
+        /// nil: the file still has the size the phone knows.
+        public var messages: [Message]?
+        /// Where the page before ends (0: none earlier).
+        public var start: Int64
+        public var size: Int64
+    }
+
+    /// The last messages before `end`, stepping back over windows without any. `since`: the size the phone has.
+    public static func read(agent: String, _ place: Place, before end: Int64? = nil, since: Int64? = nil,
+                            window: Int = Conversation.window) -> Page? {
+        if end == nil, let since, size(place) == since { return Page(messages: nil, start: 0, size: since) }
+        func step(_ end: Int64?) -> Page? {
+            autoreleasepool {
+                guard let part = tail(place, before: end, window: window) else { return nil }
+                let found = page(agent: agent, part.data, start: part.start)
+                return Page(messages: found.messages, start: found.start, size: part.size)
+            }
+        }
+        guard var found = step(end) else { return nil }
+        for _ in 1..<maxWindows where found.messages?.isEmpty == true && found.start > 0 {
+            guard let earlier = step(found.start) else { break }
+            found = Page(messages: earlier.messages, start: earlier.start, size: found.size)
+        }
+        return found
+    }
+
+    private static func size(_ place: Place) -> Int64? {
+        Beneath.open(root: place.root, parts: place.parts) { _, _, _, st in
+            (st.st_mode & S_IFMT) == S_IFREG && st.st_nlink == 1 ? Int64(st.st_size) : nil
         }
     }
 
@@ -155,8 +193,10 @@ public enum Conversation {
     public static func page(agent: String, _ data: Data, start: Int64) -> (messages: [Message], start: Int64) {
         let all = parseLines(agent: agent, data, base: start)
         guard all.count > maxMessages else { return (all, start) }
-        let kept = Array(all.suffix(maxMessages))
-        return (kept, kept.first?.at ?? start)
+        // Whole lines: the page before ends where the first one starts.
+        let first = all[all.count - maxMessages].at
+        let kept = Array(all[(all.firstIndex { $0.at == first } ?? 0)...])
+        return (kept, first ?? start)
     }
 
     /// The messages in JSONL `data`, oldest first, the last `maxMessages`.

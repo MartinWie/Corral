@@ -238,6 +238,51 @@ struct ModelTests {
         #expect(machines.all.first { $0.info.id == "b" }?.info.hostKeys == ["SHA256:evil"])
     }
 
+    @Test func conversationPagesMerge() {
+        func page(_ range: Range<Int64>, size: Int64, file: String = "a") -> ConversationPage {
+            ConversationPage(messages: range.map { ChatMessage(id: "@\($0)", role: "user", text: "\($0)", date: nil, at: $0, asked: nil) },
+                             size: size, start: range.lowerBound, file: file)
+        }
+        func shown(_ log: ConversationLog) -> [Int64] { (log.messages ?? []).compactMap(\.at) }
+        var log = ConversationLog()
+        log.take(page(20..<30, size: 30))
+        #expect(shown(log) == Array(20..<30) && log.hasEarlier)
+        // Only long tool output there: still further back to go.
+        log.prepend(ConversationPage(messages: [], size: 30, start: 15, file: "a"), before: 20)
+        #expect(log.hasEarlier && log.earliest == 15)
+        log.prepend(page(10..<15, size: 30), before: 15)
+        #expect(shown(log) == Array(10..<15) + Array(20..<30))
+        // A late answer for a page already taken.
+        log.prepend(page(10..<15, size: 30), before: 15)
+        #expect(shown(log).count == 15)
+        // New messages keep the earlier pages; unchanged keeps all.
+        log.take(page(25..<35, size: 35))
+        #expect(shown(log) == Array(10..<15) + Array(20..<35))
+        log.take(ConversationPage(size: 35, file: "a"))
+        #expect(shown(log).count == 20 && log.size == 35)
+        // A gap, or another conversation, starts over.
+        var gap = log
+        gap.take(page(50..<60, size: 60))
+        #expect(shown(gap) == Array(50..<60) && !gap.paged)
+        log.take(page(0..<3, size: 3, file: "b"))
+        #expect(shown(log) == [0, 1, 2] && !log.hasEarlier)
+        // One that can't go further back ends it.
+        gap.prepend(ConversationPage(messages: [], size: 60, start: 50, file: "a"), before: 50)
+        #expect(!gap.hasEarlier)
+    }
+
+    @Test func hiddenTerminalsDrawWhenShown() async throws {
+        let screen = try #require(TerminalScreen(cols: 20, rows: 2))
+        screen.visible = false
+        screen.feed(Data("hello".utf8))
+        _ = await screen.bytes(for: .enter)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!String(screen.lines[0].characters).contains("hello"))
+        screen.visible = true
+        for _ in 0..<100 where !String(screen.lines[0].characters).contains("hello") { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(String(screen.lines[0].characters).contains("hello"))
+    }
+
     @Test func statusReadsTheServersEntries() throws {
         let id = UUID()
         let s = try #require(SessionStatus(["session": id.uuidString, "agent": "claude", "activity": "needsInput",
