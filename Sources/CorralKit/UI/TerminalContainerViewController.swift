@@ -396,6 +396,29 @@ final class TerminalContainerViewController: NSViewController {
         return out.isEmpty ? nil : out
     }
 
+    /// Moves the divider nearest the shown card's focused terminal that can go that way, as dragging it
+    /// would (the layout keeps no sizes). False when that terminal is on no such split.
+    @discardableResult
+    func moveDivider(_ direction: SplitDirection) -> Bool {
+        guard let owner = shownHost, let host = splitHosts[owner], !host.isHidden,
+              let focused = shownSession.flatMap({ manager.focusedTerminal($0)?.view }),
+              focused.isDescendant(of: host) else { return false }
+        let sideBySide = direction == .left || direction == .right
+        var view: NSView? = focused.superview
+        while let v = view, v !== host {
+            if let split = v as? PaneSplitView, split.isVertical == sideBySide, split.subviews.count == 2 {
+                let first = split.subviews[0].frame
+                split.setPosition(PaneResize.position(
+                    first: sideBySide ? first.width : first.height,
+                    length: sideBySide ? split.bounds.width : split.bounds.height,
+                    divider: split.dividerThickness, forward: direction == .right || direction == .down), ofDividerAt: 0)
+                return true
+            }
+            view = v.superview
+        }
+        return false
+    }
+
     /// Some terminal of `layout` exists.
     private static func present(_ layout: PaneLayout, _ manager: SessionManager) -> Bool {
         layout.leaves.contains { manager.panes[$0] != nil || manager.live[$0] != nil }
