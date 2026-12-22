@@ -233,6 +233,12 @@ final class BenchRunner {
             if connected() || Date() > deadline { return then() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { whenConnected(deadline, then) }
         }
+        func allFound() -> Bool { manager.workspace.closedSessions.filter { $0.host == host.id }.count == files.count }
+        // The pass ends before the index has answered which conversations are new.
+        func whenFound(_ deadline: Date, _ then: @escaping () -> Void) {
+            if allFound() || Date() > deadline { return then() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { whenFound(deadline, then) }
+        }
         whenConnected(Date() + 20) {
             guard connected() else { self.record("mirror_found_closed", "bool", [0]); return end() }
             probe()
@@ -241,28 +247,29 @@ final class BenchRunner {
                 self.record("mirror_first_pass", "ms", [first.seconds * 1000])
                 self.record("mirror_copy_rate", "MB/s", [Double(first.bytes) / 1e6 / max(first.seconds, 0.001)])
                 self.record("host_request_during_copy", "ms", during.isEmpty ? [-1] : during)
-                let found = self.manager.workspace.closedSessions.filter { $0.host == host.id }.count
-                self.record("mirror_found_closed", "bool", [found == files.count ? 1 : 0])
-                mirrors.sync(host.id)
-                waitPass(2, Date() + 30) {
-                    self.record("mirror_noop_pass", "ms", [passes.count > 1 ? passes[1].seconds * 1000 : -1])
-                    for url in files.prefix(5) {
-                        if let h = try? FileHandle(forWritingTo: url) {
-                            _ = try? h.seekToEnd()
-                            try? h.write(contentsOf: Data(Self.conversationLine(9999).utf8))
-                            try? h.close()
-                        }
-                    }
+                whenFound(Date() + 5) {
+                    self.record("mirror_found_closed", "bool", [allFound() ? 1 : 0])
                     mirrors.sync(host.id)
-                    waitPass(3, Date() + 30) {
-                        self.record("mirror_delta_pass", "ms", [passes.count > 2 ? passes[2].seconds * 1000 : -1])
-                        let t0 = Self.now()
-                        self.manager.index.search("zebrafish") { hits in
-                            self.record("mirror_search", "ms", [Self.ms(since: t0)])
-                            self.record("mirror_search_hits", "count", [Double(hits.count)])
-                            // Memory freed meanwhile reads as none: negative values mean a failed measurement.
-                            self.record("mirror_memory_delta", "MB", [max(0, Self.footprintMB() - memory0)])
-                            end()
+                    waitPass(2, Date() + 30) {
+                        self.record("mirror_noop_pass", "ms", [passes.count > 1 ? passes[1].seconds * 1000 : -1])
+                        for url in files.prefix(5) {
+                            if let h = try? FileHandle(forWritingTo: url) {
+                                _ = try? h.seekToEnd()
+                                try? h.write(contentsOf: Data(Self.conversationLine(9999).utf8))
+                                try? h.close()
+                            }
+                        }
+                        mirrors.sync(host.id)
+                        waitPass(3, Date() + 30) {
+                            self.record("mirror_delta_pass", "ms", [passes.count > 2 ? passes[2].seconds * 1000 : -1])
+                            let t0 = Self.now()
+                            self.manager.index.search("zebrafish") { hits in
+                                self.record("mirror_search", "ms", [Self.ms(since: t0)])
+                                self.record("mirror_search_hits", "count", [Double(hits.count)])
+                                // Memory freed meanwhile reads as none: negative values mean a failed measurement.
+                                self.record("mirror_memory_delta", "MB", [max(0, Self.footprintMB() - memory0)])
+                                end()
+                            }
                         }
                     }
                 }
@@ -514,13 +521,14 @@ final class BenchRunner {
     private func measureIdle(done: @escaping () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + settle) { [weak self] in
             guard let self else { return }
-            let cpu0 = Self.cpuSeconds(), events0 = self.manager.watcherEvents
+            let cpu0 = Self.cpuSeconds(), events0 = self.manager.watcherEvents, writes0 = self.manager.stateWrites
             let t0 = Self.now()
             DispatchQueue.main.asyncAfter(deadline: .now() + self.idleSeconds) { [weak self] in
                 guard let self else { return }
                 let wall = Double(Self.now() - t0) / 1e9
                 self.record("idle_cpu", "%", [100 * (Self.cpuSeconds() - cpu0) / max(wall, 0.001)])
                 self.record("idle_watch_events", "count", [Double(self.manager.watcherEvents - events0)])
+                self.record("idle_state_writes", "count", [Double(self.manager.stateWrites - writes0)])
                 self.record("hidden_frames_held", "count", [Double(self.hiddenFramesHeld())])
                 self.record("memory_settled", "MB", [Self.footprintMB()])
                 self.record("iosurface_settled", "MB", [Self.iosurfaceMB()])

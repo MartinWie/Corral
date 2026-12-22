@@ -248,6 +248,35 @@ struct PerformanceTests {
         budget("load state ms (500 sessions)", load, below: 30)
     }
 
+    /// After every index refresh, on the main thread, over every saved session.
+    @Test func syncingNamesOfManySavedSessions() {
+        let f = Fixture()
+        defer { f.cleanup() }
+        var titles: [String: SearchIndex.AgentTitle] = [:], ids: [String: [UUID]] = [:]
+        for i in 0..<600 {
+            let r = SessionRecord(cwd: "/repo/\(i)", agent: i % 2 == 0 ? .claude : .pi, title: "Session \(i)",
+                                  agentSessionId: i % 2 == 0 ? UUID().uuidString : "/pi/\(i).jsonl")
+            f.manager.workspace.addSession(r)
+            guard let key = r.searchKey else { continue }
+            ids[key] = [r.id]
+            titles[key] = .init(name: "Name \(i)", firstPrompt: String(repeating: "word \(i) ", count: 200))
+        }
+        f.manager.applyAgentTitles(titles, to: ids)
+        #expect(f.manager.workspace.sessions.values.filter { $0.agentName != nil }.count == 600)
+        var again: [Double] = []
+        for _ in 0..<20 { again.append(time { f.manager.applyAgentTitles(titles, to: ids) }) }
+        budget("name sync, nothing new p95 ms (600 saved)", p95(again), below: 2)
+        // One renamed in its agent: that one only.
+        let key = ids.keys.first!, id = ids[key]![0]
+        titles[key] = .init(name: "Renamed", firstPrompt: nil)
+        f.manager.applyAgentTitles(titles, to: ids)
+        #expect(f.manager.workspace.sessions[id]?.agentName == "Renamed")
+        // Its name was reset since: applied again.
+        f.manager.workspace.sessions[id]?.agentName = nil
+        f.manager.applyAgentTitles(titles, to: ids)
+        #expect(f.manager.workspace.sessions[id]?.agentName == "Renamed")
+    }
+
     @Test func searchPanelQueryLatency() async throws {
         let f = Fixture(start: true)
         defer { f.cleanup() }

@@ -56,8 +56,8 @@ struct HostInstallerTests {
                                environment: home.environment)
         c.start()
         defer { c.stop() }
-        let running: () -> HostInfo? = { if case .connected(let info) = c.state { return info } else { return nil } }
-        #expect(await eventually { running() != nil }, "\(c.state)")
+        let running: () -> HostInfo? = { if case .connected(let info) = c.shown { return info } else { return nil } }
+        #expect(await eventually { running() != nil }, "\(c.shown)")
         #expect(running()?.build == 7 && running()?.app == "9.7")
 
         // Updating while it runs: swapped in whole, nothing left over, the running server carries on.

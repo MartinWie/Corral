@@ -378,7 +378,7 @@ public final class SearchIndex {
         }
     }
 
-    public struct AgentTitle: Sendable {
+    public struct AgentTitle: Sendable, Equatable {
         public let name: String
         public let firstPrompt: String?
     }

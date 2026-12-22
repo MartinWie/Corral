@@ -25,8 +25,11 @@ extension TranscriptIndexer {
         }
     }
 
+    /// What a line worth parsing holds; most of a rollout's bytes (tool output, reasoning) has none of these.
+    private static let codexKinds = ["session_meta", "user_message", "agent_message", "item_completed"].map { Data("\"\($0)\"".utf8) }
+
     static func parseCodex(db: SQLiteDB, lines: [Data], key: String, state: inout ParseState) throws {
-        for line in lines {
+        for line in lines where codexKinds.contains(where: { line.range(of: $0) != nil }) {
             guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   let payload = obj["payload"] as? [String: Any] else { continue }
             if obj["type"] as? String == "session_meta" {

@@ -1426,7 +1426,7 @@ import Testing
         await waitUntil { !f.manager.skills.isChanging(key) }
         #expect(AgentSkill.isInstalled(.pi, home: home, piDir: piDir) && f.effects.alerts.isEmpty)
         w.disableSkill(try #require(w.disableSkillButtons[.pi]))
-        await waitUntil { !pi.isHidden }
+        await waitUntil { !pi.isHidden && pi.isEnabled }
         #expect(pi.isEnabled && w.skillLabels[.pi]?.isHidden == true)
         #expect(!AgentSkill.isInstalled(.pi, home: home, piDir: piDir))
         #expect(f.manager.workspace.settings.control && w.controlSwitch.state == .on)

@@ -384,10 +384,11 @@ close, memory — against throwaway state, invisible window, no focus change.
 and to 1.5x (+ slack) the last release's numbers (`dist/perf-baseline.json`, machine-local, promoted after each
 release); a failing run is benched once more, best value per metric. Still failing, it benches the appcast's last
 release zip right then and adds a "last now" column: the Mac's state moves every build's numbers.
+`--app` needs the display on and keeps it on: asleep, every redraw costs ~2 ms per open session (create 18 → 53 ms).
 `session_create_model` and `session_close_free` (no budgets) split create/close into session + terminal vs drawing,
 and terminal free vs rest. A warm-up `Corral help` runs first (macOS checks a freshly signed binary once, ~600 ms).
 Idle is measured after `settle`: idle CPU, `idle_watch_events` (must be 0: catches self-triggering watchers like
-0.2.8's OpenCode -shm loop, which the bench's WAL database reproduces), `hidden_frames_held`, `memory_settled`,
+0.2.8's OpenCode -shm loop, which the bench's WAL database reproduces), `idle_state_writes` (0), `hidden_frames_held`, `memory_settled`,
 `iosurface_settled`. Key-path checks: `tab_completion_key`, `tab_menu_lists_matches`, `find_counts_matches` and
 `server_find_counts_matches` (⌘F through the window must count text scrolled out of view, in the app and in a server
 session), `agent_launch_orphans` (must stay 0). A server-mode pass
@@ -395,7 +396,8 @@ session), `agent_launch_orphans` (must stay 0). A server-mode pass
 `server_memory`, `server_idle_cpu`, `server_hook_delivery`. Swift performance suites: `SessionServerPerformanceTests`
 (spawn, keystroke round trip, throughput vs a raw PTY, snapshot at 10k lines, attach, idle memory and CPU),
 `ServerWirePerformanceTests`, `CorePerformanceTests` (PI first index, search, no-op passes, transcript listing,
-Subprocess round trip, closed pruning at 10k).
+Subprocess round trip, closed pruning at 10k). `PerformanceTests` has a worn-in state too: names synced over 600
+saved sessions, which happens after every index refresh.
 
 Budgets (release, fake terminals, full UI live; measured p95 in brackets): create session < 5 ms
 [3.3 with 150 sessions], switch < 4 ms [0.7], status update < 1 ms [0.06], sidebar in-place

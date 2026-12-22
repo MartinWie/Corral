@@ -30,7 +30,7 @@ struct HostConnectionTests {
     }
 
     var connected: (HostConnection) -> HostInfo? = { c in
-        if case .connected(let info) = c.state { return info }
+        if case .connected(let info) = c.shown { return info }
         return nil
     }
 
@@ -40,7 +40,7 @@ struct HostConnectionTests {
         let c = connection(via: try bridge(socket))
         c.start()
         defer { c.stop() }
-        #expect(await eventually { connected(c) != nil }, "\(c.state)")
+        #expect(await eventually { connected(c) != nil }, "\(c.shown)")
         #expect(connected(c)?.os == SessionServer.os && connected(c)?.home == NSHomeDirectory())
         let list = await ask(c, ["t": "list"])
         #expect(list?["t"] as? String == "list" && (list?["sessions"] as? [Any])?.isEmpty == true)
@@ -53,7 +53,7 @@ struct HostConnectionTests {
         let c = connection(via: "echo 'Welcome to box'; printf '\\033[1mmotd\\n'; " + (try bridge(socket)))
         c.start()
         defer { c.stop() }
-        #expect(await eventually { connected(c) != nil }, "\(c.state)")
+        #expect(await eventually { connected(c) != nil }, "\(c.shown)")
     }
 
     @Test func hooksOfTheHostsSessionsArrive() async throws {
@@ -85,7 +85,7 @@ struct HostConnectionTests {
         let first = try #require(connected(c)?.instance)
         quit(socket)
         #expect(await eventually { states.contains(.offline("Connection lost")) })
-        #expect(await eventually { (connected(c)?.instance).map { $0 != first } == true }, "\(c.state)")
+        #expect(await eventually { (connected(c)?.instance).map { $0 != first } == true }, "\(c.shown)")
     }
 
     @Test func aLoginProblemWaitsForTheUser() async throws {
@@ -94,7 +94,7 @@ struct HostConnectionTests {
         c.onState = { states.append($0) }
         c.start()
         defer { c.stop() }
-        #expect(await eventually { c.state == .needsLogin("u@box: Permission denied (publickey).") })
+        #expect(await eventually { c.shown == .needsLogin("u@box: Permission denied (publickey).") })
         try? await Task.sleep(for: .milliseconds(300))
         #expect(states.filter { $0 == .connecting }.count == 1, "no retries: \(states)")
     }
@@ -103,7 +103,7 @@ struct HostConnectionTests {
         let c = connection(via: "echo 'sh: ~/.local/share/corral/bin/corral-server: No such file or directory' >&2; exit 127")
         c.start()
         defer { c.stop() }
-        #expect(await eventually { c.state == .needsInstall })
+        #expect(await eventually { c.shown == .needsInstall })
     }
 
     @Test func anUnreachableHostIsRetried() async throws {
@@ -113,7 +113,7 @@ struct HostConnectionTests {
         c.start()
         defer { c.stop() }
         #expect(await eventually { states.filter { $0 == .connecting }.count >= 3 }, "\(states)")
-        #expect(c.state == .offline("ssh: connect to host box port 22: Connection refused") || c.state == .connecting)
+        #expect(c.shown == .offline("ssh: connect to host box port 22: Connection refused") || c.shown == .connecting)
     }
 
     @Test func aServerOfAnotherVersionNeedsAnUpdate() async throws {
@@ -125,14 +125,14 @@ struct HostConnectionTests {
         let c = connection(via: "cat '\(reply.path)'; sleep 5")
         c.start()
         defer { c.stop() }
-        #expect(await eventually { c.state == .needsUpdate(99) }, "\(c.state)")
+        #expect(await eventually { c.shown == .needsUpdate(99) }, "\(c.shown)")
     }
 
     @Test func noHelloIsOffline() async throws {
         let c = connection(via: "sleep 5", delays: [10], helloTimeout: 0.2)
         c.start()
         defer { c.stop() }
-        #expect(await eventually { c.state == .offline("No answer from the host") }, "\(c.state)")
+        #expect(await eventually { c.shown == .offline("No answer from the host") }, "\(c.shown)")
     }
 
     /// A request on its way when the connection stops gets nil at once, not at its timeout.
@@ -162,7 +162,7 @@ struct HostConnectionTests {
         c.start()
         #expect(await eventually { connected(c) != nil })
         c.stop()
-        #expect(await eventually { c.state == .stopped })
+        #expect(await eventually { c.shown == .stopped })
         #expect(await ask(c, ["t": "list"]) == nil)
     }
 }
