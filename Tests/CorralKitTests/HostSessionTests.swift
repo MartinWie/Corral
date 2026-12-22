@@ -30,7 +30,8 @@ struct HostSessionTests {
         // Its home there: no directory of this Mac's.
         #expect(command.hasPrefix("/Apps/Corral.app/Contents/MacOS/corral-server attach --socket \(relay) --session \(id.uuidString) --wait --terminal --spawn -- "), "\(command)")
         #expect(command.contains("-lic") && command.contains("claude"))
-        #expect(f.terminal(id)?.launch.env.isEmpty == true)
+        // Claude keeps its fullscreen renderer there too; nothing else of this Mac's environment goes along.
+        #expect(f.terminal(id)?.launch.env == [ServerWire.spawnEnvVariable: #"{"CLAUDE_CODE_NO_FLICKER":"1"}"#])
 
         f.manager.newSession(agent: .shell, cwd: "/srv/app", host: host.id)
         let shell = try #require(f.selected)
@@ -46,6 +47,35 @@ struct HostSessionTests {
         f.manager.newSession(agent: .shell, folder: folder)
         #expect(f.terminal(f.selected)?.launch.command?.contains("attach") != true)
         #expect(f.manager.workspace.sessions[try #require(f.selected)]?.host == nil)
+    }
+
+    /// Closed while its server is out of reach, or before it was started again after a launch: ended there
+    /// once it connects, also after another launch.
+    @Test func closesWaitForTheirServerAcrossLaunches() throws {
+        let f = fixture()
+        defer { f.cleanup() }
+        f.manager.newSession(agent: .claude, host: host.id)
+        let a = try #require(f.selected)
+        f.manager.newSession(agent: .claude, host: host.id)
+        let b = try #require(f.selected)
+        f.manager.close(a)
+        #expect(f.manager.hosts.leaving(host.id) == [a])
+        f.manager.saveNow(wait: true)
+        f.manager.prepareForTermination()
+
+        f.env.restoreConcurrency = 0
+        f.makeManager()
+        f.manager.workspace.selected = nil
+        #expect(f.manager.hosts.leaving(host.id) == [a])
+        #expect(f.manager.live[b] == nil)
+        f.manager.close(b)
+        #expect(f.manager.hosts.leaving(host.id) == [a, b])
+        #expect(Set(f.manager.workspace.hostCloses[host.id.uuidString] ?? []) == [a, b])
+        // Wanted again: not ended.
+        f.manager.reopen(b)
+        #expect(f.manager.hosts.leaving(host.id) == [a])
+        f.manager.setHosts([])
+        #expect(f.manager.workspace.hostCloses.isEmpty)
     }
 
     /// A host's agent session keeps its last screen searchable after closing (its transcript is on the host),

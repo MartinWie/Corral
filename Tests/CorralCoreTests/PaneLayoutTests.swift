@@ -148,4 +148,23 @@ struct DirectionalFocusTests {
         #expect(l.neighbor(of: c, toward: .left, prefer: b) == b)
         #expect(l.neighbor(of: c, toward: .left, prefer: d) == a)
     }
+
+    @Test func aPressMovesTheDividerAStepAndKeepsAMinimum() {
+        // 1001 pt split, 1 pt divider: a step is 5% of the length.
+        func moved(_ first: Double, _ forward: Bool, length: Double = 1001) -> Double {
+            PaneResize.position(first: first, length: length, divider: 1, forward: forward)
+        }
+        let step = PaneResize.step * 1001
+        #expect(moved(500, true) == 500 + step)
+        #expect(moved(500, false) == 500 - step)
+        #expect(moved(900, true) == 1000 - PaneResize.minimum)
+        #expect(moved(100, false) == PaneResize.minimum)
+        // A side dragged below the minimum: never pushed the other way, and it can grow again.
+        #expect(moved(40, false) == 40)
+        #expect(moved(40, true) == 40 + step)
+        #expect(moved(960, true) == 960)
+        #expect(moved(960, false) == 960 - step)
+        // Too small for two minimums: nothing moves.
+        #expect(moved(70, true, length: 141) == 70)
+    }
 }

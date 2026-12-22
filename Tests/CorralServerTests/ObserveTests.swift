@@ -46,8 +46,10 @@ struct ObserveTests {
 
         // Esc in a working Claude session: its "Interrupted" notice ends the turn (no Stop hook comes).
         c.send(ServerWire.input(session: id, bytes: Data("printf 'Interrupted \\302\\267 What should Claude do instead?\\n'\r".utf8)))
+        // It read working before too: wait for the new turn, or Esc belongs to the last one.
+        let turn = s.sync { s.board.statuses[id]?.turn }
         #expect(EventClient.send(SessionServerTests.hookLine(id, "UserPromptSubmit"), to: hooks))
-        #expect(phone.until { _ in statuses(phone, id).last?["activity"] as? String == "working" })
+        #expect(phone.until { _ in s.sync { s.board.statuses[id]?.turn } != turn })
         c.send(ServerWire.input(session: id, bytes: Data([0x1b])))
         #expect(phone.until { _ in statuses(phone, id).last?["activity"] as? String == "idle" })
         #expect(EventClient.send(SessionServerTests.hookLine(id, "UserPromptSubmit"), to: hooks))
@@ -684,6 +686,12 @@ struct ObserveTests {
         #expect(app.waitReply(app.request(request))?["installed"] as? [String] == [phone.id.uuidString])
         let text = try String(contentsOfFile: home + "/.ssh/authorized_keys", encoding: .utf8)
         #expect(text.hasPrefix(#"restrict,command="/opt/corral/bin/corral-server stdio --phone \#(phone.id.uuidString.lowercased()) --approve-only""#))
+        #expect(text.contains("from="))
+        // A server the Mac reaches over the internet takes the phone from any address.
+        let anywhere: [String: Any] = ["t": "phones", "set": [phone.grant(on: .anywhere).wire]]
+        #expect(app.waitReply(app.request(anywhere))?["installed"] as? [String] == [phone.id.uuidString])
+        let open = try String(contentsOfFile: home + "/.ssh/authorized_keys", encoding: .utf8)
+        #expect(!open.contains("from=") && open.contains("--approve-only") && open.split(separator: "\n").count == 1)
         #expect(app.waitReply(app.request(["t": "phones", "set": [["id": phone.id.uuidString, "key": "ssh-rsa AAAA"]]]))?["t"] as? String == "error")
         #expect(app.waitReply(app.request(["t": "phones", "remove": [phone.id.uuidString]]))?["installed"] as? [String] == [])
     }

@@ -48,6 +48,13 @@ extension SessionManager {
         panes[focusedLeaf(session)]?.terminal ?? live[session]?.terminal
     }
 
+    /// ⌘F is off while an agent runs in the terminal: agents keep their history themselves, so a search
+    /// would only see the page on screen.
+    func canFind(in terminal: TerminalSurface) -> Bool {
+        guard let r = workspace.sessions[terminal.sessionId] else { return true }
+        return r.agent == .shell || !r.agentRunning
+    }
+
     /// Pane whose terminal view contains `view` (keyboard focus), if any.
     func pane(containing view: NSView) -> Pane? {
         panes.values.first { view === $0.terminal.view || view.isDescendant(of: $0.terminal.view) }
@@ -64,7 +71,8 @@ extension SessionManager {
         // A host session's directory is on the host: its split is a local shell at home.
         let local = workspace.sessions[target]?.host == nil
         let cwd = (local ? panes[target]?.cwd ?? live[target]?.status.cwd ?? workspace.sessions[target]?.cwd : nil) ?? NSHomeDirectory()
-        var vars = ["CORRAL_SOCKET": env.socketPath]
+        // An agent started here is a caller of its own (the pane keeps its id as a session).
+        var vars = ["CORRAL_SOCKET": env.socketPath, CorralCLI.sessionVariable: id.uuidString]
         if let hook = env.hookBinary { vars["CORRAL_HOOK"] = hook }
         let terminal = terminals.makeTerminal(sessionId: id, launch: LaunchSpec(cwd: cwd, env: vars))
         terminal.onFocus = { [weak self] in self?.paneFocused(id) }

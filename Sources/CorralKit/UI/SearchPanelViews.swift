@@ -105,11 +105,7 @@ final class ClearButton: NSButton {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let t = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                               owner: self, userInfo: nil)
-        addTrackingArea(t)
-        tracking = t
+        tracking = trackHover(tracking, .activeAlways)
     }
 
     override func mouseEntered(with event: NSEvent) { setHovered(true) }
@@ -281,11 +277,7 @@ final class ScopeChips: NSControl {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let t = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                               owner: self, userInfo: nil)
-        addTrackingArea(t)
-        tracking = t
+        tracking = trackHover(tracking, moves: true, .activeAlways)
     }
 
     override func mouseMoved(with event: NSEvent) { hoveredSegment = segment(at: convert(event.locationInWindow, from: nil)) }
@@ -359,11 +351,7 @@ final class SearchResultsTable: NSTableView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let t = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                               owner: self, userInfo: nil)
-        addTrackingArea(t)
-        tracking = t
+        tracking = trackHover(tracking, moves: true, .activeAlways)
     }
 
     override func mouseMoved(with event: NSEvent) {

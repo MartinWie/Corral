@@ -51,8 +51,6 @@ final class WireClient {
     }
     private var waiting: [Int: Waiter] = [:]
 
-    var connected: Bool { link != nil }
-
     /// Returns the server's hello.
     @discardableResult
     func connect(to machine: PairingInfo.Machine, key: NIOSSHPrivateKeyBox) async throws -> Message {

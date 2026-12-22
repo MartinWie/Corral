@@ -131,11 +131,14 @@ public final class SessionServer {
     #else
     private static let thumbnails: [String] = []
     #endif
-    /// An OpenCode export this recent answers again (each runs OpenCode).
-    static let exportReuse: TimeInterval = 3
-    /// What a restricted client (`restrict`) may ask.
+    /// A recent export answers again (each starts a whole OpenCode): longer while it works, never past a state change.
+    static func reusesExport(taken: Date, status: LiveStatus?, now: Date = Date()) -> Bool {
+        if let status, status.since > taken { return false }
+        return now.timeIntervalSince(taken) < (status?.activity == .working ? 10 : 3)
+    }
     /// Between keys `choose` types: Claude's menu reads a burst as one input.
     static let keyGap: TimeInterval = 0.12
+    /// What a restricted client (`restrict`) may ask.
     static let restrictedRequests: Set<String> = ["hello", "ping", "list", "observe", "attach", "detach", "text", "answer", "choose", "restrict", "machines", "app", "conversation"]
     /// Backlog of a client that shows only the screen (`viewport` attaches): past it a fresh, small snapshot
     /// beats replaying stale output.
@@ -180,16 +183,31 @@ public final class SessionServer {
         self.controlPath = controlPath
     }
 
+    static let agentFolders = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"]
+    private var shellFolders: [String: String] = [:]
+    /// The server's environment with the login shell's agent folders where it has none itself.
+    private var agentEnvironment: [String: String] { environment.merging(shellFolders) { own, _ in own } }
+
     /// Queue the probe before accepting skill requests so even the first install uses PI's login profile.
     public func learnShellPath(cache: URL) {
         let shell = loginShell, env = environment
         skillQueue.async { [weak self] in
             let login = ShellEnvironment.resolve(shell: shell, cache: cache, wait: 10, environment: env)
             guard let self else { return }
-            self.queue.async { [weak self] in self?.shellPath = login["PATH"] }
-            if let profile = ShellEnvironment.value("PI_CODING_AGENT_DIR", process: env, shell: login) {
-                self.skills.pi = TerminalEnvironment.resolve(profile, home: self.skills.home)
+            // A server started by launchd or sshd has none of the shell's folders for the agents.
+            var agents = env
+            for key in Self.agentFolders { agents[key] = ShellEnvironment.value(key, process: env, shell: login) }
+            let transcripts = TranscriptFiles.standard(agents)
+            self.queue.async { [weak self] in
+                guard let self else { return }
+                self.shellPath = login["PATH"]
+                self.shellFolders = login.filter { Self.agentFolders.contains($0.key) }
+                self.transcripts = transcripts
             }
+            let found = SkillFolders.standard(agents)
+            self.skills.claude = found.claude
+            self.skills.codex = found.codex
+            self.skills.pi = found.pi
         }
     }
 
@@ -672,7 +690,7 @@ public final class SessionServer {
             let conversationId = status?.agentSessionId ?? meta["conversation"], path = board.transcripts[session]
             // `before`: an earlier page, ending where the phone's first message starts.
             let since = (m["since"] as? NSNumber)?.int64Value, before = (m["before"] as? NSNumber)?.int64Value
-            var env = environment
+            var env = agentEnvironment
             env["PATH"] = searchPath
             let send: ([String: Any]) -> Void = { fields in
                 var o = fields
@@ -685,17 +703,16 @@ public final class SessionServer {
                 let known = board.places[session].flatMap { $0.key == key ? $0.place : nil }
                 return conversationQueue.async { [weak self] in
                     guard let place = known ?? Conversation.locate(agent: agent, path: path, id: conversationId, roots: .standard(env)),
-                          let (data, start, size) = Conversation.tail(place, before: before) else { return send(["messages": []]) }
+                          let page = Conversation.read(agent: agent, place, before: before, since: since) else { return send(["messages": []]) }
                     if known == nil { self?.queue.async { if self?.sessions[session] === s { self?.board.places[session] = (key, place) } } }
                     // `file`: a new conversation (Claude's /clear) starts the phone's list over.
                     let file = place.parts.last ?? ""
-                    if before == nil, since == size { return send(["unchanged": true, "size": size, "file": file]) }
-                    let page = Conversation.page(agent: agent, data, start: start)
-                    send(["messages": page.messages.map(\.wire), "size": size, "start": page.start, "file": file])
+                    guard let messages = page.messages else { return send(["unchanged": true, "size": page.size, "file": file]) }
+                    send(["messages": messages.map(\.wire), "size": page.size, "start": page.start, "file": file])
                 }
             }
             guard let conversationId else { return send(["messages": []]) }
-            if let last = board.exports[session], last.conversation == conversationId, Date().timeIntervalSince(last.at) < Self.exportReuse {
+            if let last = board.exports[session], last.conversation == conversationId, Self.reusesExport(taken: last.at, status: status) {
                 return send(["messages": last.messages.map(\.wire)])
             }
             // One export per session at a time; later asks wait for it.
@@ -703,13 +720,15 @@ public final class SessionServer {
             exportWaiters[session, default: []].append(send)
             guard !running else { return }
             let home = self.home
+            // As of its start: what changes meanwhile isn't in it.
+            let asked = Date()
             Task { [weak self] in
                 let messages = await Conversation.openCode(id: conversationId, home: home, environment: env)
                 self?.queue.async {
                     guard let self else { return }
                     let waiting = self.exportWaiters.removeValue(forKey: session) ?? []
                     guard self.sessions[session] === s else { return waiting.forEach { $0(["error": "This session has ended."]) } }
-                    if let messages { self.board.exports[session] = (conversationId, Date(), messages) }
+                    if let messages { self.board.exports[session] = (conversationId, asked, messages) }
                     let reply: [String: Any] = messages.map { ["messages": $0.map(\.wire)] }
                         ?? ["messages": [], "note": "OpenCode didn’t hand out this conversation."]
                     waiting.forEach { $0(reply) }
@@ -815,6 +834,10 @@ public final class SessionServer {
             home: home, darwin: Self.isDarwin, locale: locale)
         l.env[CorralCLI.sessionVariable] = session.uuidString
         l.env.merge(m["env"] as? [String: String] ?? [:]) { $1 }
+        // Corral starts Claude fullscreen; picking the classic renderer on this machine wins.
+        if let settings = Integrations.hostClaudeSettings(environment: environment), Integrations.claudePicksClassic(settings: settings) {
+            l.env[AgentLaunch.claudeFullscreen] = nil
+        }
         // Who the hooks are for: the server takes only its own sessions' (`hooked`).
         l.env["CORRAL_SURFACE_ID"] = session.uuidString
         l.env["CORRAL_SOCKET"] = hookPath
@@ -846,10 +869,11 @@ public final class SessionServer {
     /// (as the app's `checkInterrupt`). Bounded: three looks, only after those keys.
     private func checkInterrupt(_ id: UUID) {
         guard let st = board.statuses[id], st.agent == .claude, st.activity == .working else { return }
+        let turn = st.turn
         for delay in ClaudeInterrupt.checks {
             queue.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, let s = self.sessions[id], let st = self.board.statuses[id],
-                      st.agent == .claude, st.activity == .working, ClaudeInterrupt.shown(s.screen.text(viewport: true)) else { return }
+                      st.agent == .claude, st.activity == .working, st.turn == turn, ClaudeInterrupt.shown(s.screen.text(viewport: true)) else { return }
                 self.board.apply(.interrupted, to: id)
                 self.flushBoardSoon()
             }
@@ -929,6 +953,7 @@ public final class SessionServer {
         let subscribers = clients.values.filter(\.subscribed)
         for (line, surface, event) in hooks where sessions[surface] != nil {
             if let event {
+                if let s = board.statuses[surface], board.nested.covers(event, in: surface, running: s) { continue }
                 board.apply(.hook(event), to: surface)
                 if board.piReviewDue(surface) != nil { reviewPiSoon(surface) }
             }

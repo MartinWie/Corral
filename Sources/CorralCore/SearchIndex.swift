@@ -378,7 +378,7 @@ public final class SearchIndex {
         }
     }
 
-    public struct AgentTitle: Sendable {
+    public struct AgentTitle: Sendable, Equatable {
         public let name: String
         public let firstPrompt: String?
     }
@@ -610,11 +610,9 @@ public final class SearchIndex {
     // MARK: Preview
 
     /// One session's details and its matching messages with wide context; completion on main.
-    /// `newestFirst`: the latest matches, newest on top (find in a session).
-    public func detail(key: String, query: String, limit: Int = 40, newestFirst: Bool = false,
-                       completion: @escaping (SearchDetail) -> Void) {
+    public func detail(key: String, query: String, limit: Int = 40, completion: @escaping (SearchDetail) -> Void) {
         readQueue.async { [weak self] in
-            let d = (try? self?.detailSync(key: key, query: query, limit: limit, newestFirst: newestFirst)) ?? nil
+            let d = (try? self?.detailSync(key: key, query: query, limit: limit)) ?? nil
             DispatchQueue.main.async { completion(d ?? SearchDetail()) }
         }
     }
@@ -637,7 +635,7 @@ public final class SearchIndex {
         return found[0]
     }
 
-    public func detailSync(key: String, query: String, limit: Int = 40, newestFirst: Bool = false) throws -> SearchDetail {
+    public func detailSync(key: String, query: String, limit: Int = 40) throws -> SearchDetail {
         guard let db = readDB else { return SearchDetail() }
         var d = SearchDetail()
         try db.prepare("SELECT created, updated FROM sessions WHERE key = ?").bind(key).rows { row in
@@ -666,8 +664,7 @@ public final class SearchIndex {
             // `limit`. Title/name docs are left out (the preview shows the title), as in the list's count.
             try db.prepare("""
             SELECT docs.rowid, m.role, m.ts FROM docs JOIN doc_map m ON m.id = docs.rowid
-            WHERE docs MATCH ? AND m.session_key = ? AND m.role NOT IN ('title', 'name', 'metadata')
-            ORDER BY m.ts \(newestFirst ? "DESC" : ""), m.id \(newestFirst ? "DESC" : "")
+            WHERE docs MATCH ? AND m.session_key = ? AND m.role NOT IN ('title', 'name', 'metadata') ORDER BY m.ts, m.id
             """).bind(match, key).rows { picks.append(($0.int(0), $0.string(1) ?? "", $0.double(2))) }
             d.total = picks.count
             picks = Array(picks.prefix(limit))

@@ -25,7 +25,6 @@ struct SearchResult: Identifiable {
     let session: UUID?
     let updated: Date?
     let snippet: String?
-    let cwd: String?
     var id: String { pairing.uuidString + key }
 
     init?(_ e: [String: Any], pairing: UUID) {
@@ -40,7 +39,6 @@ struct SearchResult: Identifiable {
         session = (e["session"] as? String).flatMap(UUID.init(uuidString:))
         updated = (e["updated"] as? Double).map(Date.init(timeIntervalSince1970:))
         snippet = e["snippet"] as? String
-        cwd = e["cwd"] as? String
     }
 
     var agentName: String { agent.isEmpty || agent == "shell" ? "Shell" : Agents.name(agent) }
@@ -89,8 +87,7 @@ final class SearchModel {
         guard (try? await Task.sleep(for: .milliseconds(220))) != nil else { return }
         let relays = model.relays
         guard !relays.isEmpty else {
-            failure = model.remotes.contains { $0.state == .ready }
-                ? "Search needs the latest Corral on your Mac." : "Not connected to your Mac."
+            failure = "Not connected to your Mac."
             return
         }
         let scope = scope.rawValue

@@ -32,7 +32,7 @@ public enum Integrations {
 
     /// Hook events Corral listens to.
     public static let claudeEvents = [
-        "SessionStart", "SessionEnd", "UserPromptSubmit", "PostToolUse", "PermissionRequest",
+        "SessionStart", "SessionEnd", "UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "PermissionRequest",
         "Notification", "Stop", "StopFailure", "PreCompact",
     ]
     /// Runs only inside Corral, where CORRAL_HOOK points at the bundled corral-hook binary.
@@ -107,6 +107,13 @@ public enum Integrations {
         status.codex = codexInstalled(paths.codexHooks)
         status.piHook = piHook(extensionDir: paths.piExtensionDir)
         return status
+    }
+
+    /// The user picked Claude's classic renderer (`"tui": "default"`, what `/tui classic` saves).
+    public static func claudePicksClassic(settings: URL) -> Bool {
+        guard let data = try? Data(contentsOf: settings),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return obj["tui"] as? String == "default"
     }
 
     private static func hooksJSON(_ settings: String, event: String) -> Bool {
@@ -301,7 +308,7 @@ public enum Integrations {
             }
             if present { continue }
             var group: [String: Any] = ["hooks": [["type": "command", "command": claudeCommand(event), "timeout": 5]]]
-            if event == "PostToolUse" { group["matcher"] = "*" }
+            if event.hasPrefix("PostToolUse") { group["matcher"] = "*" }
             groups.append(group)
             hooks[event] = groups
             changed = true
@@ -415,6 +422,17 @@ public enum Integrations {
         return (try? installPi(extensionDir: extensionDir, upgrade: true)) != nil
     }
 
+    /// SHA-256 of every OpenCode plugin Corral shipped before `opencodePlugin` (as `olderPiHashes`).
+    static let olderOpenCodeHashes: Set<String> = ["6f4ba066227351377074b9f1188e723a05613df9b1a9a08caeaaa1b248740d7f"]
+
+    /// Corral's own older plugin, unchanged since it was installed, is replaced; anything else stays.
+    @discardableResult
+    public static func upgradeOlderOpenCode(pluginDir: URL) -> Bool {
+        let url = pluginDir.appendingPathComponent("corral.js")
+        guard let bytes = try? Data(contentsOf: url), olderOpenCodeHashes.contains(SHA256Digest.hex(Array(bytes))) else { return false }
+        return (try? installOpenCode(pluginDir: pluginDir)) != nil
+    }
+
     public static func uninstallOpenCode(pluginDir: URL) throws {
         try removeOwnFile(pluginDir.appendingPathComponent("corral.js"))
     }
@@ -490,8 +508,10 @@ public enum Integrations {
             case "session.status":
               if (await isRoot(sid)) send(event.type, { session_id: sid, status: p.status?.type })
               break
-            case "session.idle":
             case "session.error":
+              // The user stopped it: the idle that follows says so.
+              if (p.error?.name === "MessageAbortedError") break
+            case "session.idle":
               if (await isRoot(sid)) send(event.type, { session_id: sid, message: p.error?.data?.message ?? p.error?.name })
               break
             // Sub-agents ask too: keep the needs-input signal, but only a root id may become the resume id.

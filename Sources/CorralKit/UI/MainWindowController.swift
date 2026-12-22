@@ -619,6 +619,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     @objc func nextPane(_ sender: Any?) { if let sel = shownSelection { manager.focusPane(in: sel, offset: 1) } }
     @objc func previousPane(_ sender: Any?) { if let sel = shownSelection { manager.focusPane(in: sel, offset: -1) } }
 
+    @objc func moveDividerUp(_ sender: Any?) { container.moveDivider(.up) }
+    @objc func moveDividerDown(_ sender: Any?) { container.moveDivider(.down) }
+    @objc func moveDividerLeft(_ sender: Any?) { container.moveDivider(.left) }
+    @objc func moveDividerRight(_ sender: Any?) { container.moveDivider(.right) }
+
     @objc func focusUp(_ sender: Any?) { moveFocus(.toward(.up)) }
     @objc func focusDown(_ sender: Any?) { moveFocus(.toward(.down)) }
     @objc func focusLeft(_ sender: Any?) { moveFocus(.toward(.left)) }
@@ -714,8 +719,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
         if let sel = shownSelection { manager.focusedTerminal(sel)?.perform(binding: "clear_screen") }
     }
 
+    private var findTerminal: TerminalSurface? { shownSelection.flatMap { manager.focusedTerminal($0) } }
+
     @objc func findInTerminal(_ sender: Any?) {
-        if let sel = shownSelection { manager.focusedTerminal(sel)?.perform(binding: "start_search") }
+        guard let t = findTerminal, manager.canFind(in: t) else { return }
+        t.perform(binding: "start_search")
     }
 }
 
@@ -862,19 +870,10 @@ final class ToolbarDelegate: NSObject, NSToolbarDelegate {
         attention.toolTip = hint("Next needing input", #selector(MainWindowController.nextAttention(_:)))
         for item in newMenu.items {
             guard let action = item.action else { continue }
-            let source = Self.menuItem(for: action, in: NSApp?.mainMenu)
+            let source = KeyHint.item(for: action)
             item.keyEquivalent = source?.keyEquivalent ?? ""
             item.keyEquivalentModifierMask = source?.keyEquivalentModifierMask ?? []
         }
-    }
-
-    static func menuItem(for action: Selector, in menu: NSMenu?) -> NSMenuItem? {
-        guard let menu else { return nil }
-        for item in menu.items {
-            if item.action == action { return item }
-            if let hit = menuItem(for: action, in: item.submenu) { return hit }
-        }
-        return nil
     }
 }
 
@@ -899,6 +898,7 @@ extension MainWindowController: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(toggleSidebarSide(_:)) { item.state = sidebarOnRight ? .on : .off }
         if item.action == ShortcutStore.appAction { return manager.shownApplications.contains { $0.tag == item.tag } }
+        if item.action == #selector(findInTerminal(_:)) { return findTerminal.map { manager.canFind(in: $0) } ?? false }
         guard let agent = AgentKind.startedBy(item.action) else { return true }
         return manager.offeredAgents.contains(agent)
     }

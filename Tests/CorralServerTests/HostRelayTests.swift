@@ -45,7 +45,7 @@ struct HostRelayTests {
         c.onPush = { pushes.append($0) }
         c.start()
         defer { c.stop() }
-        #expect(await eventually { isConnected(c.state) })
+        #expect(await eventually { isConnected(c.shown) })
         let session = try await shell(c)
 
         var a: Pane? = try Pane(binary: binary, socket: relay, session: session, cols: 80, rows: 24)
@@ -117,7 +117,7 @@ struct HostRelayTests {
         let written = try String(contentsOfFile: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         kill(try #require(pid_t(written)), SIGKILL)
         #expect(pane.until { $0.contains("box: u@box: Permission denied (publickey). Log in from Settings") })
-        #expect(await eventually { c.state == .needsLogin("u@box: Permission denied (publickey).") })
+        #expect(await eventually { c.shown == .needsLogin("u@box: Permission denied (publickey).") })
         #expect(pane.exitStatus(within: 0.3) == nil, "the pane waits")
 
         unlink(refuse)
@@ -133,7 +133,7 @@ struct HostRelayTests {
         defer { _ = ServerClient.request(["t": "quit"], path: socket); unlink(pidFile) }
         let c = HostConnection(host: try host(socket, pidFile: pidFile), relay: relay, delays: [0.1])
         c.start()
-        #expect(await eventually { isConnected(c.state) })
+        #expect(await eventually { isConnected(c.shown) })
         let pane = try Pane(binary: binary, socket: relay, session: try await shell(c), cols: 80, rows: 24)
         #expect(pane.until { $0.contains("$ ") })
         c.stop()

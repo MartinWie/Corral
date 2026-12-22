@@ -160,3 +160,20 @@ public indirect enum PaneLayout: Codable, Equatable, Sendable {
         return all[((i + offset) % n + n) % n]
     }
 }
+
+/// Move Divider Left / Right / Up / Down (⌃⌘ arrows): one press moves a split's divider, as dragging it would.
+public enum PaneResize {
+    /// Share of the split's length one press moves the divider.
+    public static let step = 0.05
+    /// A press makes neither side smaller than this (points).
+    public static let minimum = 80.0
+
+    /// The divider's new position, as the first (left or top) side's length. `length`: the whole split,
+    /// `divider` included; `forward`: to the right or down. Never moves the other way: a side dragged
+    /// below `minimum` stays until a press gives it room.
+    public static func position(first: Double, length: Double, divider: Double, forward: Bool) -> Double {
+        let most = length - divider - minimum
+        guard most >= minimum else { return first }
+        return forward ? max(first, min(first + step * length, most)) : min(first, max(first - step * length, minimum))
+    }
+}

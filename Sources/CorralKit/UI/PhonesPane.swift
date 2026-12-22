@@ -126,7 +126,9 @@ final class PhonesPane: NSObject {
         } else {
             parts.append("Key doesn't expire")
         }
-        if p.lan { parts.append("Tailscale and local network") }
+        if p.lan { parts.append("This Mac over Tailscale and local network") }
+        let open = manager.workspace.settings.hosts.filter { p.installed.contains($0.id.uuidString) && $0.phoneReach == .anywhere }
+        if !open.isEmpty { parts.append("Any network for " + open.map(\.name).joined(separator: ", ")) }
         if let seen = p.lastSeen {
             let f = RelativeDateTimeFormatter()
             f.unitsStyle = .full
@@ -295,7 +297,7 @@ final class PhonesPane: NSObject {
         }
         let grid = Self.wordGrid(key.words)
         // What Edit offers, asked now. Without Tailscale here, Tailscale only would leave it nothing to reach.
-        let choices = Self.choiceGrid(access: .approve, expiryDays: 90,
+        let choices = Self.choiceGrid(access: .full, expiryDays: 90,
                                       lan: manager.env.localAddresses().tailnet.isEmpty, width: grid.frame.width)
         let words = NSView(frame: NSRect(x: 0, y: 0, width: grid.frame.width, height: grid.frame.height + 20 + choices.grid.frame.height))
         grid.frame.origin.y = words.frame.height - grid.frame.height
@@ -399,6 +401,9 @@ final class PhonesPane: NSObject {
         if info.hostKeys.isEmpty {
             return "\(host.name) isn't in it: its SSH host keys can't be read there, so the iPhone couldn't check it."
         }
+        if host.phoneReach == .tailnet, info.tailnet.isEmpty {
+            return "\(host.name) isn't in it: iPhones may only reach it over Tailscale, and it has no Tailscale address. Choose another network for iPhones in Settings › Servers › Edit, or install Tailscale there."
+        }
         if !phone.installed.contains(host.id.uuidString) {
             return "\(host.name) isn't in it yet: \(phone.name)'s key isn't on it. Show the code again in a moment."
         }
@@ -450,7 +455,7 @@ final class PhonesPane: NSObject {
         let n = popup(networkTitles, lan ? 1 : 0)
         let grid = NSGridView(views: [[NSTextField(labelWithString: "Access"), a],
                                       [NSTextField(labelWithString: "Key works for"), e],
-                                      [NSTextField(labelWithString: "Reach from"), n]])
+                                      [NSTextField(labelWithString: "This Mac from"), n]])
         grid.rowSpacing = 8
         grid.frame = NSRect(x: 0, y: 0, width: width, height: 90)
         return (grid, a, e, n)

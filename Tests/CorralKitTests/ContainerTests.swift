@@ -769,68 +769,6 @@ struct ContainerTests {
         #expect(t2.bindings.last == "search:y")
     }
 
-    /// An agent session searches its conversation (history on the alternate screen isn't in the terminal):
-    /// matches newest first, ↩ steps back through them; none there leaves the screen's own count.
-    @Test func findInAnAgentSearchesItsConversation() async {
-        let f = Fixture(start: true)
-        defer { f.cleanup() }
-        let c = TerminalContainerViewController(manager: f.manager)
-        _ = c.view
-        c.findDelay = 0
-        let convo = UUID()
-        let filler = String(repeating: "lorem ", count: 900)
-        f.manager.index.addScrollback(session: convo, title: "t", cwd: "/r",
-                                      text: (1...3).map { "zebra \($0) \(filler)" }.joined(separator: "\n"),
-                                      created: Date(), closed: Date())
-        f.manager.index.queue.sync {}
-        c.findKey = { _ in "corral:\(convo.uuidString)" }
-        f.manager.newSession(agent: .shell, cwd: f.dir.path)
-        let t = f.terminal(f.selected)!
-        c.showSelected(focus: false)
-        c.findAction(.startSearch(nil), terminal: t)
-        c.findAction(.searchTotal(1), terminal: t)
-        c.findBar.field.stringValue = "zebra"
-        c.findBar.fieldChanged()
-        #expect(t.bindings.last == "search:zebra", "the screen's matches still highlight")
-        await waitUntil { !c.findResults.rows.isEmpty }
-        let n = c.findResults.rows.count
-        #expect(n >= 2 && c.findBar.total == n && c.findBar.selected == 0 && !c.findResults.isHidden)
-        c.findAction(.searchTotal(9), terminal: t)
-        #expect(c.findBar.total == n, "Ghostty's count doesn't replace the conversation's")
-        c.findBar.nextTapped()
-        #expect(c.findResults.selected == 1 && c.findBar.count.stringValue == "2/\(n)")
-        c.findBar.prevTapped()
-        c.findBar.prevTapped()
-        #expect(c.findResults.selected == n - 1, "wraps")
-        #expect(t.bindings.last == "search:zebra", "no screen navigation while listing")
-        c.findResults.onSelect?(0)
-        #expect(c.findBar.selected == 0)
-        // The bar moving to another pane (a shell) takes the list down.
-        let pane = FakeTerminal(sessionId: UUID(), launch: t.launch)
-        c.findKey = { $0 == pane.sessionId ? nil : "corral:\(convo.uuidString)" }
-        c.findAction(.startSearch(nil), terminal: pane)
-        #expect(c.findResults.isHidden && c.findTargetSession == pane.sessionId)
-        c.findAction(.startSearch(nil), terminal: t)
-        await waitUntil { !c.findResults.rows.isEmpty }
-        #expect(!c.findResults.isHidden)
-        // Nothing in the conversation: the screen's count and navigation.
-        c.findAction(.searchTotal(9), terminal: t)
-        c.findBar.field.stringValue = "nowhere"
-        c.findBar.fieldChanged()
-        await waitUntil { c.findResults.rows.isEmpty }
-        #expect(c.findResults.isHidden && c.findBar.total == 9)
-        c.findBar.nextTapped()
-        #expect(t.bindings.last == "navigate_search:next")
-        c.endFind()
-        #expect(c.findResults.isHidden && c.findBar.isHidden)
-        // A shell searches the screen only.
-        c.findKey = { _ in nil }
-        c.findAction(.startSearch("zebra"), terminal: t)
-        c.findAction(.searchTotal(2), terminal: t)
-        #expect(c.findBar.total == 2 && c.findResults.isHidden)
-        c.endFind()
-    }
-
     @Test func findBarCountTurnsRedOnZeroMatches() {
         let bar = FindBar()
         bar.layoutSubtreeIfNeeded()
@@ -1008,23 +946,6 @@ struct ContainerTests {
                 c.findAction(.searchTotal(0), terminal: t)
                 c.findAction(.searchSelected(-1), terminal: t)
                 shot("find-none")
-                // An agent session: the conversation's matches below the bar.
-                c.endFind()
-                c.findKey = { _ in "x" }
-                c.findAction(.startSearch(nil), terminal: t)
-                c.findBar.field.stringValue = "kafka"
-                let now = Date()
-                c.findResults.show([
-                    SearchSnippet(role: "assistant", text: "The \u{1}kafka\u{2} consumer lag grows because the rebalance pauses every partition while the new member joins; cooperative sticky assignment avoids that.", date: now.addingTimeInterval(-600)),
-                    SearchSnippet(role: "user", text: "why does the \u{1}kafka\u{2} consumer lag grow after the rebalance", date: now.addingTimeInterval(-900)),
-                    SearchSnippet(role: "command", text: "kcat -b localhost:9092 -L | grep \u{1}kafka\u{2}", date: now.addingTimeInterval(-3600)),
-                ], total: 140)
-                c.findResults.select(0)
-                c.findBar.total = 140
-                c.findBar.selected = 0
-                shot("find-conversation")
-                c.endFind()
-                c.findKey = { _ in nil }
 
                 // Narrow card (half-screen window, wide sidebar): tiles shrink, keycaps and the
                 // second hint drop out, nothing overflows the card.

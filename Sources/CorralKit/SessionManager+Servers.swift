@@ -11,6 +11,8 @@ extension SessionManager {
               workspace.settings.keepSessionsRunning || workspace.sessions.values.contains(where: { $0.serverHosted == true })
                 || FileManager.default.fileExists(atPath: socket),
               let list = serverSessions(socket) else { return [] }
+        // Without the saved sessions every one there looks like an orphan: left running.
+        guard stateProblem == nil else { return [] }
         guard list.version == ServerWire.version else {
             // Off now, but a server answered: its sessions are another version's, or lost closes.
             if !list.alive.isEmpty { askServer(["t": "close", "sessions": list.alive.map(\.uuidString)]) }
@@ -65,6 +67,33 @@ extension SessionManager {
     func agentPid(_ id: UUID, _ ls: LiveSession, _ done: @escaping (pid_t) -> Void) {
         guard workspace.sessions[id]?.serverHosted == true else { return done(ls.terminal.foregroundPid) }
         askServer(["t": "foreground", "session": id.uuidString]) { done(pid_t($0?["pid"] as? Int ?? 0)) }
+    }
+
+    /// The background commands Claude left running in `id`, where the session runs. On a server: watched
+    /// there too (nothing when it can't watch them all; the end then applies at once). nil: no answer.
+    func backgroundCommands(_ id: UUID, _ ls: LiveSession, _ done: @escaping ([pid_t]?) -> Void) {
+        guard let host = workspace.sessions[id]?.host else {
+            return agentPid(id, ls) { [env] in done(env.backgroundShells($0)) }
+        }
+        hosts.request(host, ["t": "foreground", "session": id.uuidString, "background": true]) { [weak self] reply in
+            guard let self, let reply else { return done(nil) }
+            let pids = (reply["background"] as? [Int] ?? []).compactMap(pid_t.init(exactly:))
+            guard !pids.isEmpty else { return done([]) }
+            self.hosts.request(host, ["t": "watch", "pids": pids.map(Int.init)]) { reply in
+                guard let reply else { return done(nil) }
+                done(reply["t"] as? String == "watching" && reply["refused"] == nil ? pids : [])
+            }
+        }
+    }
+
+    /// A command `host` watches for us ended.
+    func hostGone(_ pid: pid_t, on host: UUID) {
+        for (id, hold) in backgroundHolds where hold.hostPids.contains(pid) && workspace.sessions[id]?.host == host { backgroundExited(id) }
+    }
+
+    /// Watches end with the connection: asked again on the next one.
+    func recheckHolds(on host: UUID) {
+        for (id, hold) in backgroundHolds where !hold.hostPids.isEmpty && workspace.sessions[id]?.host == host { backgroundExited(id) }
     }
 
     /// When a server session's pane ends, the session may still run there: its client was dropped, or
@@ -167,7 +196,6 @@ extension SessionManager {
         return info.instance != seen
     }
 
-    /// Which of the host's server its open sessions run in, for `lostWithServer`.
     /// What runs on `host` comes into the sidebar: each session there that Corral doesn't list (another
     /// Mac started it, or it's from before) is listed and attached, one closed here but still running
     /// there is reopened. Records which server the open ones run in (`lostWithServer`).
@@ -464,7 +492,8 @@ extension SessionManager {
             if let command = spec.command { pane += " --spawn -- " + shellQuote(command) }
         }
         // `--env` values reach the host's server in the spawn (the attach client reads them), not in argv.
-        if !attachOnly, let vars = record.env, !vars.isEmpty,
+        let vars = launchVariables(record, classic: false)
+        if !attachOnly, !vars.isEmpty,
            let data = try? JSONSerialization.data(withJSONObject: vars) {
             spec.env[ServerWire.spawnEnvVariable] = String(decoding: data, as: UTF8.self)
         }
@@ -584,38 +613,53 @@ extension SessionManager {
         guard !ids.isEmpty else { completion?(); return }
         index.agentTitles(keys: Set(ids.keys)) { [weak self] names in
             guard let self, let names else { completion?(); return }
-            var changed = false
-            // A new name another conversation has too was inherited (a Claude background job's), not a rename.
-            var named: [String: Set<String>] = [:]
-            for r in self.workspace.sessions.values {
-                if let name = r.agentName, !name.isEmpty, let key = r.searchKey { named[name, default: []].insert(key) }
-            }
-            for (key, title) in names where !title.name.isEmpty {
-                for id in ids[key] ?? [] {
-                    guard let r = self.workspace.sessions[id], r.searchKey == key, r.agentName != nil, r.agentName != title.name else { continue }
-                    named[title.name, default: []].insert(key)
-                }
-            }
-            for (key, title) in names {
-                // A record may have moved to another conversation meanwhile.
-                for id in ids[key] ?? [] {
-                    guard let r = self.workspace.sessions[id], r.searchKey == key else { continue }
-                    let shared = named[title.name, default: []].subtracting([key]).count > 0
-                    if self.workspace.setAgentName(title.name, for: id, keepsCustomName: shared) { changed = true }
-                    guard r.agent == .pi, r.host == nil else { continue }
-                    let line = title.firstPrompt?.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
-                    let fallback = line.isEmpty ? nil : (line.count > 64 ? String(line.prefix(63)) + "…" : line)
-                    if r.promptTitle != fallback {
-                        self.workspace.sessions[id]?.promptTitle = fallback
-                        changed = true
-                    }
-                }
-            }
-            if changed {
-                self.emit(.structure)
-                self.scheduleSave()
-            }
+            self.applyAgentTitles(names, to: ids)
             completion?()
+        }
+    }
+
+    /// Only what changed since the last look: this runs after every index refresh, over every saved session.
+    func applyAgentTitles(_ all: [String: SearchIndex.AgentTitle], to ids: [String: [UUID]]) {
+        let names = all.filter { key, title in
+            (ids[key] ?? []).contains { id in
+                guard let last = appliedTitles[id], last.key == key, last.title == title else { return true }
+                // Reset since (another conversation and back), or not the one applied.
+                return workspace.sessions[id].map { $0.agentName != title.name } ?? false
+            }
+        }
+        for (key, title) in names { for id in ids[key] ?? [] { appliedTitles[id] = (key, title) } }
+        if appliedTitles.count > workspace.sessions.count { appliedTitles = appliedTitles.filter { workspace.sessions[$0.key] != nil } }
+        guard !names.isEmpty else { return }
+        var changed = false
+        // A new name another conversation has too was inherited (a Claude background job's), not a rename.
+        var named: [String: Set<String>] = [:]
+        for r in workspace.sessions.values {
+            if let name = r.agentName, !name.isEmpty, let key = r.searchKey { named[name, default: []].insert(key) }
+        }
+        for (key, title) in names where !title.name.isEmpty {
+            for id in ids[key] ?? [] {
+                guard let r = workspace.sessions[id], r.searchKey == key, r.agentName != nil, r.agentName != title.name else { continue }
+                named[title.name, default: []].insert(key)
+            }
+        }
+        for (key, title) in names {
+            // A record may have moved to another conversation meanwhile.
+            for id in ids[key] ?? [] {
+                guard let r = workspace.sessions[id], r.searchKey == key else { continue }
+                let shared = named[title.name, default: []].subtracting([key]).count > 0
+                if workspace.setAgentName(title.name, for: id, keepsCustomName: shared) { changed = true }
+                guard r.agent == .pi, r.host == nil else { continue }
+                let line = title.firstPrompt?.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
+                let fallback = line.isEmpty ? nil : (line.count > 64 ? String(line.prefix(63)) + "…" : line)
+                if r.promptTitle != fallback {
+                    workspace.sessions[id]?.promptTitle = fallback
+                    changed = true
+                }
+            }
+        }
+        if changed {
+            emit(.structure)
+            scheduleSave()
         }
     }
 
@@ -830,6 +874,11 @@ extension SessionManager {
         serverInstanceOf[id] = nil
         restartedAgents.remove(id)
         hooksWaiting[id] = nil
+        forgetNested(id)
+        // Also one still waiting to be restored: its host runs it.
+        if endingOnHost, let host = workspace.sessions[id]?.host, workspace.settings.hosts.contains(where: { $0.id == host }) {
+            hosts.close(id, on: host)
+        }
         if let ls = live[id] {
             syncRecord(id, from: ls.status)
             // Plain shells vanish on close (below); agent sessions keep their final screen searchable (a host's
@@ -845,7 +894,6 @@ extension SessionManager {
                 // Its process runs in the server: end it there (the pane alone would only detach).
                 askServer(["t": "close", "session": id.uuidString])
             }
-            if endingOnHost, let host = workspace.sessions[id]?.host { hosts.close(id, on: host) }
             ls.terminal.destroy()
             ls.terminal.view.removeFromSuperview()
             live[id] = nil
@@ -1087,7 +1135,7 @@ extension SessionManager {
             }
             for (hit, at) in rows where (hit.updated ?? .distantPast) > quiet && !known.contains(hit.matchingTranscriptKey) { waiting.append(at) }
             // Up to the first one still waiting: it's looked at again once quiet.
-            let before = (self.workspace.foundUntil[key], self.workspace.foundHeld[key])
+            let before = self.workspace.foundHeld[key]
             if let mark = waiting.min().map({ $0 - 0.001 }) ?? rows.map(\.indexed).max() {
                 self.workspace.foundUntil[key] = Date(timeIntervalSince1970: max(mark, seen))
             }
@@ -1105,7 +1153,9 @@ extension SessionManager {
                 self.syncAgentNames(for: found.map(\.id))
                 self.emit(.structure)
             }
-            if !found.isEmpty || before != (self.workspace.foundUntil[key], self.workspace.foundHeld[key]) { self.scheduleSave() }
+            // `foundUntil` alone moves with every line an agent writes: it goes out with the next save
+            // (lost in a crash, those rows are looked at again).
+            if !found.isEmpty || before != self.workspace.foundHeld[key] { self.scheduleSave() }
         }
     }
 

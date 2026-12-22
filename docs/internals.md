@@ -53,6 +53,7 @@ Where status comes from:
    whenever Corral reads its hooks (launch, Settings, Install Hooks), unless the user removed PI's
    hooks; an edited one stays and Settings › Agents explains. Hosts update it with the server.
    Running PI sessions load it on reload.
+   An unchanged older OpenCode plugin (`Integrations.olderOpenCodeHashes`, same rule) is replaced the same way.
    Test the generated hook offline with `node --test scripts/pi-hook.test.mjs` (Node 22.13+).
 2. **Terminal signals** (fallback without hooks): OSC 9/777 notifications, bell, OSC 9;4 progress,
    shell-integration command-finished, the terminal's foreground process (detects `claude`,
@@ -99,11 +100,10 @@ directory), ⇧⌘N (new folder), ⇧⌘R (rename), ⇧⌘E (focus sidebar), ⌃
 ⌘, (Corral settings), ⌥⌘, (open Ghostty config). Ghostty bindings that also have a Corral menu
 item go through the menu (as in Ghostty.app), so ⌘W gets Corral's busy-agent confirmation.
 
-⌘F in an agent session also searches its conversation (`TerminalContainerViewController.searchConversation`,
-`SearchIndex.detail(newestFirst:)`): Claude and PI run on the alternate screen and scroll their own history, so
-nothing above the visible page is in the terminal, Ghostty's search included. The matching messages list below the bar
-(`FindResultsView`, the newest 100), the count and ↩/⇧↩ follow that list, and Ghostty still highlights the matches on
-screen. A query with no match in the conversation (not indexed yet, a shell) falls back to Ghostty's screen search.
+⌘F (Ghostty's search) is off while an agent runs in the terminal (`SessionManager.canFind`: menu item disabled,
+Ghostty's `start_search` ignored): Claude and PI run on the alternate screen and scroll their own history, so nothing
+above the visible page is in the terminal. Shells, split panes and a session whose agent exited keep it; ⌘K searches
+conversations.
 ⌥⌘←↑↓→ (Go › Focus …) move to the terminal on that side of the focused one (a pane or a session side
 by side, by position, not reading order); off the card's top or bottom, or with nothing split,
 ⌥⌘↑ / ⌥⌘↓ go on to the previous / next session in the sidebar (rows as shown, the card's own sessions
@@ -163,7 +163,10 @@ loads after it. ⌘/ (or the keyboard icon next to the sidebar counts) shows eve
 **Split panes.** ⌘D splits the focused terminal to the right, ⇧⌘D down: a plain shell in the
 session's current directory, for a quick command next to an agent. ⌘] / ⌘[ move between panes, ⌘W
 or `exit` closes the focused pane, and a session's panes close with it. Panes are throwaway (not
-restored after a relaunch).
+restored after a relaunch). ⌃⌘ arrows (Move Divider Left / Right / Up / Down, as Ghostty's
+`resize_split`) move the nearest divider of the focused terminal that can go that way by 5% of its split,
+never making a side smaller than 80 pt (`PaneResize`), on panes and sessions side by side alike; like a
+dragged divider, the size lasts until the card is rebuilt.
 
 **Sessions side by side.** Several sessions can share the card: drag a session from the sidebar onto
 the terminal (the half it will take lights up; drop on any side), use *Show Side by Side* in its
@@ -381,10 +384,11 @@ close, memory — against throwaway state, invisible window, no focus change.
 and to 1.5x (+ slack) the last release's numbers (`dist/perf-baseline.json`, machine-local, promoted after each
 release); a failing run is benched once more, best value per metric. Still failing, it benches the appcast's last
 release zip right then and adds a "last now" column: the Mac's state moves every build's numbers.
+`--app` needs the display on and keeps it on: asleep, every redraw costs ~2 ms per open session (create 18 → 53 ms).
 `session_create_model` and `session_close_free` (no budgets) split create/close into session + terminal vs drawing,
 and terminal free vs rest. A warm-up `Corral help` runs first (macOS checks a freshly signed binary once, ~600 ms).
 Idle is measured after `settle`: idle CPU, `idle_watch_events` (must be 0: catches self-triggering watchers like
-0.2.8's OpenCode -shm loop, which the bench's WAL database reproduces), `hidden_frames_held`, `memory_settled`,
+0.2.8's OpenCode -shm loop, which the bench's WAL database reproduces), `idle_state_writes` (0), `hidden_frames_held`, `memory_settled`,
 `iosurface_settled`. Key-path checks: `tab_completion_key`, `tab_menu_lists_matches`, `find_counts_matches` and
 `server_find_counts_matches` (⌘F through the window must count text scrolled out of view, in the app and in a server
 session), `agent_launch_orphans` (must stay 0). A server-mode pass
@@ -392,7 +396,8 @@ session), `agent_launch_orphans` (must stay 0). A server-mode pass
 `server_memory`, `server_idle_cpu`, `server_hook_delivery`. Swift performance suites: `SessionServerPerformanceTests`
 (spawn, keystroke round trip, throughput vs a raw PTY, snapshot at 10k lines, attach, idle memory and CPU),
 `ServerWirePerformanceTests`, `CorePerformanceTests` (PI first index, search, no-op passes, transcript listing,
-Subprocess round trip, closed pruning at 10k).
+Subprocess round trip, closed pruning at 10k). `PerformanceTests` has a worn-in state too: names synced over 600
+saved sessions, which happens after every index refresh.
 
 Budgets (release, fake terminals, full UI live; measured p95 in brackets): create session < 5 ms
 [3.3 with 150 sessions], switch < 4 ms [0.7], status update < 1 ms [0.06], sidebar in-place
@@ -473,7 +478,8 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   ("Background command"), nothing is announced, exits are watched with kqueue (`ExitWatch`). Any other hook ends
   the hold; when the commands are gone and Claude stays quiet for `backgroundGrace` the held end applies. A session
   attached to a Claude background job (`bgJobId`) runs its scripts in Claude's daemon: after a turn's end its job
-  file's `inFlight` gives "Background command" (`applyBackground`), and the job's later state ends it.
+  file's `inFlight` gives "Background command" (`applyBackground`), and the job's later state ends it. On a server the
+  same goes through its `foreground` (`background`), `watch` and `gone`, asked again after a reconnect.
 - Interrupts: Claude ends a turn stopped with Esc / Ctrl-C without a Stop hook. Those keys in a working Claude
   session look at the screen's bottom lines for "Interrupted · What should Claude do instead?" at `interruptChecks`
   (0.3, 1, 2 s, `checkInterrupt`), then `.interrupted` → idle.
@@ -487,6 +493,12 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
 - Claude session ids: restoring or reopening one whose conversation was never written starts fresh under the same
   id (`relaunch`). At start the index opens before restoring, and id-less Claude records take the id of the only
   conversation with their title (`recoverSessionIds`).
+- Hooks of another agent that the session's agent started (`codex exec` from Claude) don't count: `NestedAgents` looks
+  up the process's ancestors once per pid. An open permission prompt ends when its own tool call finishes
+  (`LiveStatus.promptCall`; PostToolUseFailure when it fails), not when a parallel one does; `LiveStatus.turn` tells an interrupt check that a new turn began.
+- A state.json that can't be read isn't a new install (`WorkspaceStore.read`): unreadable, nothing is saved over it;
+  damaged, it is kept as a backup. Either way no running server session is ended as an orphan, and an alert says so.
+- Closing a host session while its host is away is kept in `Workspace.hostCloses` until the host answered.
 - `StatusReducer.accepts` follows a new Claude/Codex conversation id from the session's own agent process
   (`LiveStatus.agentPid`; Claude continuing from a summary switches ids with no SessionStart, and every hook after it
   was dropped until 2026-12-14), and refuses other processes' ids (a nested `claude -p`) unless a SessionStart
@@ -677,7 +689,13 @@ question counts only sessions that end with the app (`endsWithApp`).
   in as a QR (`PhoneQR`, camera via `PhoneScanner`, paste fallback); both sides show six EFF words from its SHA-256,
   Touch ID confirms (also edits that widen access), then `AuthorizedKeys` writes `restrict,command="<corral-server>
   stdio --phone <id>[ --approve-only]",from=<tailnet[+private]>,expiry-time=<local>` here (`env.phoneHome`, rewritten
-  at launch) and on servers (`phones` request; removals wait in `phoneRemovals` for offline ones). The phone then
+  at launch) and on servers (`phones` request; removals wait in `phoneRemovals` for offline ones). Where iPhones may
+  log in from is chosen per server (`RemoteHost.phones`: Tailscale only by default, local networks too, or any
+  address, which drops `from=`); widening it takes Touch ID, and the pairing code lists a server's own address only
+  when its setting isn't Tailscale only. The phone's own network choice is for this Mac (settings saved before
+  `phonesPerServer` give servers where such a phone is set up "local networks too", the access they had). A changed
+  setting drops the server from the phones' `installed` until it confirms the new line. Pairing offers full access
+  first. The phone then
   scans `PairingInfo` (addresses, user, port, host-key fingerprints from hello's `hostKeys`/`tailnet`, pinned only
   where this Mac's known_hosts, user and global, agrees and ssh checks them; others are left out and the Mac says so).
 - With a phone paired the app sends `meta` (title, name, folder, agent, conversation, order, hidden for Undo Close
@@ -713,7 +731,8 @@ question counts only sessions that end with the app (`endsWithApp`).
   code; the phone asks `machines` after connecting and `Machines.sync` updates its list.
 - `conversation`: the server reads the transcript tail (`Conversation`: Claude and Codex by `transcript_path` or id, PI
   by its file, only beneath each agent's folder, links not followed; OpenCode through `opencode export`, one at a time
-  per session, reused for 3 s); `since` answers `unchanged`; `before` pages back (1000 at most).
+  per session, reused for 3 s, 10 s while it works, never past a state change); `since` answers `unchanged`; `before` pages back
+  (1000 at most), stepping over up to 16 windows without messages (a tool result can be longer than one).
 - Media (full connections only): `SessionMedia` lists images and videos changed in the session's folder (never `/`,
   home or above) since it started; regular files, one link, no hidden or skipped folders, 200 MB, opened component by
   component (`Beneath`). Walks stop after 1 s or 20k entries; parts are 256 KB in the bulk lane. Previews from

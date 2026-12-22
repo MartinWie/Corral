@@ -62,6 +62,9 @@ public enum AgentLaunch {
     /// so the command is never parsed with another shell's quoting, nor typed (control characters act
     /// as keys there).
     public static let inputVariable = "CORRAL_INPUT"
+    /// Claude's fullscreen renderer, even after Claude turned it off on its own: two starts that never
+    /// finished (a session closed or restarted while starting) switch every later one to the classic renderer.
+    public static let claudeFullscreen = "CLAUDE_CODE_NO_FLICKER"
     /// Claude takes `CLAUDE_CODE_SESSION_NAME` as a name the user gave; a background job passes its own on.
     public static let inheritedClaudeVariables = ["CLAUDE_CODE_SESSION_NAME", "CLAUDE_JOB_DIR"]
 

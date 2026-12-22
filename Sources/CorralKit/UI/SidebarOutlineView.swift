@@ -226,11 +226,7 @@ final class SidebarOutlineView: NSOutlineView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let t = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-                               owner: self, userInfo: nil)
-        addTrackingArea(t)
-        tracking = t
+        tracking = trackHover(tracking, moves: true)
     }
 
     override func mouseMoved(with event: NSEvent) {

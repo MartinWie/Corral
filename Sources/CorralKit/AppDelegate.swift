@@ -436,6 +436,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
             item("Split Down", #selector(MainWindowController.splitDown(_:)), "d", [.command, .shift]),
             item("Next Pane", #selector(MainWindowController.nextPane(_:)), "]"),
             item("Previous Pane", #selector(MainWindowController.previousPane(_:)), "["),
+            // Ghostty's resize_split keys; its binding is consumed, so the terminal hands them to the menu.
+            item("Move Divider Up", #selector(MainWindowController.moveDividerUp(_:)), arrow(NSUpArrowFunctionKey), [.command, .control]),
+            item("Move Divider Down", #selector(MainWindowController.moveDividerDown(_:)), arrow(NSDownArrowFunctionKey), [.command, .control]),
+            item("Move Divider Left", #selector(MainWindowController.moveDividerLeft(_:)), arrow(NSLeftArrowFunctionKey), [.command, .control]),
+            item("Move Divider Right", #selector(MainWindowController.moveDividerRight(_:)), arrow(NSRightArrowFunctionKey), [.command, .control]),
             .separator(),
             item("Toggle Sidebar", #selector(MainWindowController.toggleSidebarAction(_:)), "s", [.command, .control]),
             item("Sidebar on Right", #selector(MainWindowController.toggleSidebarSide(_:))),

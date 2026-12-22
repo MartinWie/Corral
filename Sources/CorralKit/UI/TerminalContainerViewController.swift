@@ -13,21 +13,6 @@ final class TerminalContainerViewController: NSViewController {
     /// Over the selected terminal while its agent launches (one shared view, configured per session).
     let launchCover = LaunchCoverView()
     let findBar = FindBar()
-    /// An agent session's matching messages, below the bar.
-    let findResults = FindResultsView()
-    /// The index key of the conversation find searches in a session (agents only; nil: the screen only).
-    lazy var findKey: (UUID) -> String? = { [weak manager] id in
-        guard let r = manager?.workspace.sessions[id], r.agent != .shell else { return nil }
-        return r.searchKey
-    }
-    /// The conversation searched while the bar is up; answers to older queries are dropped by `findQuery`.
-    private var findConversation: String?
-    /// Ghostty's own count for the screen: shown while the conversation has no matches.
-    private var screenMatches = (total: -1, selected: -1)
-    private var findQuery = 0
-    private var findPending: DispatchWorkItem?
-    /// Wait after a keystroke before asking the index.
-    var findDelay: TimeInterval = 0.12
     /// Where a session dragged in from the sidebar would go.
     let dropPreview = SplitDropPreview()
     private weak var findTarget: TerminalSurface?
@@ -70,7 +55,6 @@ final class TerminalContainerViewController: NSViewController {
         card.addSubview(placeholder)
         card.addSubview(dropPreview)
         card.addSubview(findBar)
-        card.addSubview(findResults)
         card.dropTarget = self
         card.registerForDraggedTypes([SidebarViewController.dragType])
         let inset = Self.terminalInset
@@ -94,35 +78,16 @@ final class TerminalContainerViewController: NSViewController {
             placeholder.bottomAnchor.constraint(equalTo: card.bottomAnchor),
             findBar.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
             findBar.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
-            findResults.topAnchor.constraint(equalTo: findBar.bottomAnchor, constant: 6),
-            findResults.trailingAnchor.constraint(equalTo: findBar.trailingAnchor),
-            findResults.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -8),
         ])
-        let resultsWidth = findResults.widthAnchor.constraint(equalToConstant: FindResultsView.width)
-        resultsWidth.priority = FindBar.flexiblePriority
-        let resultsLeading = findResults.leadingAnchor.constraint(greaterThanOrEqualTo: card.leadingAnchor, constant: 8)
-        resultsLeading.priority = PlaceholderView.marginPriority
-        NSLayoutConstraint.activate([resultsWidth, resultsLeading])
         // Below the window-drag priority: the bar never sets a minimum card (or window) width.
         let barLeading = findBar.leadingAnchor.constraint(greaterThanOrEqualTo: card.leadingAnchor, constant: 8)
         barLeading.priority = PlaceholderView.marginPriority
         barLeading.isActive = true
         updateMargins()
         findBar.isHidden = true
-        // The screen's matches stay highlighted; in an agent session the count and ↩ follow the conversation.
-        findBar.onChange = { [weak self] text in
-            self?.findTarget?.perform(binding: "search:\(text)")
-            self?.searchConversation(text)
-        }
-        findBar.onNext = { [weak self] in
-            guard let self else { return }
-            if self.listsMatches { self.stepMatch(1) } else { self.findTarget?.perform(binding: "navigate_search:next") }
-        }
-        findBar.onPrevious = { [weak self] in
-            guard let self else { return }
-            if self.listsMatches { self.stepMatch(-1) } else { self.findTarget?.perform(binding: "navigate_search:previous") }
-        }
-        findResults.onSelect = { [weak self] i in self?.selectMatch(i) }
+        findBar.onChange = { [weak self] text in self?.findTarget?.perform(binding: "search:\(text)") }
+        findBar.onNext = { [weak self] in self?.findTarget?.perform(binding: "navigate_search:next") }
+        findBar.onPrevious = { [weak self] in self?.findTarget?.perform(binding: "navigate_search:previous") }
         findBar.onClose = { [weak self] in self?.endFind() }
         launchCover.onClick = { [weak self] in self?.revealLaunch() }
         view = root
@@ -457,6 +422,29 @@ final class TerminalContainerViewController: NSViewController {
         return out.isEmpty ? nil : out
     }
 
+    /// Moves the divider nearest the shown card's focused terminal that can go that way, as dragging it
+    /// would (the layout keeps no sizes). False when that terminal is on no such split.
+    @discardableResult
+    func moveDivider(_ direction: SplitDirection) -> Bool {
+        guard let owner = shownHost, let host = splitHosts[owner], !host.isHidden,
+              let focused = shownSession.flatMap({ manager.focusedTerminal($0)?.view }),
+              focused.isDescendant(of: host) else { return false }
+        let sideBySide = direction == .left || direction == .right
+        var view: NSView? = focused.superview
+        while let v = view, v !== host {
+            if let split = v as? PaneSplitView, split.isVertical == sideBySide, split.subviews.count == 2 {
+                let first = split.subviews[0].frame
+                split.setPosition(PaneResize.position(
+                    first: sideBySide ? first.width : first.height,
+                    length: sideBySide ? split.bounds.width : split.bounds.height,
+                    divider: split.dividerThickness, forward: direction == .right || direction == .down), ofDividerAt: 0)
+                return true
+            }
+            view = v.superview
+        }
+        return false
+    }
+
     /// Some terminal of `layout` exists.
     private static func present(_ layout: PaneLayout, _ manager: SessionManager) -> Bool {
         layout.leaves.contains { manager.panes[$0] != nil || manager.live[$0] != nil }
@@ -533,24 +521,14 @@ final class TerminalContainerViewController: NSViewController {
         let current = findTarget == nil || findTarget === terminal
         switch action {
         case .startSearch(let needle):
-            if findTarget !== terminal {
-                // Another pane of the card: its own conversation, or the screen only.
-                findConversation = findKey(terminal.sessionId)
-                findQuery += 1
-                findPending?.cancel()
-                findResults.hide()
-                screenMatches = (-1, -1)
-            }
             findTarget = terminal
             findBar.show(needle: needle)
         case .endSearch where current:
             hideFind()
         case .searchTotal(let n) where current:
-            screenMatches.total = n
-            if !listsMatches { findBar.total = n }
+            findBar.total = n
         case .searchSelected(let n) where current:
-            screenMatches.selected = n
-            if !listsMatches { findBar.selected = n }
+            findBar.selected = n
         default:
             break
         }
@@ -561,55 +539,8 @@ final class TerminalContainerViewController: NSViewController {
     /// Ghostty already ended the search (`.endSearch`): just hide the bar.
     private func hideFind() {
         findBar.dismiss()
-        findConversation = nil
-        findQuery += 1
-        findPending?.cancel()
-        findResults.hide()
-        screenMatches = (-1, -1)
         if let t = findTarget, !t.view.isHiddenOrHasHiddenAncestor { view.window?.makeFirstResponder(t.view) }
         findTarget = nil
-    }
-
-    /// The conversation's messages matching `text`, newest first (debounced; empty: none).
-    private func searchConversation(_ text: String) {
-        guard let key = findConversation else { return }
-        findQuery += 1
-        let query = findQuery
-        findPending?.cancel()
-        let q = text.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return showScreenMatches() }
-        let work = DispatchWorkItem { [weak self] in
-            self?.manager.index.detail(key: key, query: q, limit: 100, newestFirst: true) { [weak self] d in
-                guard let self, query == self.findQuery else { return }
-                guard !d.matches.isEmpty else { return self.showScreenMatches() }
-                self.findResults.show(d.matches, total: d.total)
-                self.findBar.total = d.total
-                self.selectMatch(0)
-            }
-        }
-        findPending = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + findDelay, execute: work)
-    }
-
-    /// The conversation's matches are listed (else the bar works on the screen alone).
-    private var listsMatches: Bool { findConversation != nil && !findResults.rows.isEmpty }
-
-    private func showScreenMatches() {
-        findResults.hide()
-        findBar.total = screenMatches.total
-        findBar.selected = screenMatches.selected
-    }
-
-    /// ↩ goes back in time (down the list), ⇧↩ forward; both wrap.
-    private func stepMatch(_ step: Int) {
-        let n = findResults.rows.count
-        guard n > 0 else { return }
-        selectMatch(((findResults.selected + step) % n + n) % n)
-    }
-
-    private func selectMatch(_ i: Int) {
-        findResults.select(i)
-        findBar.selected = findResults.selected
     }
 
     /// Ends the search on the target surface too, so its match highlights never outlive the bar

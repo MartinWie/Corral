@@ -180,7 +180,7 @@ public struct ManagerEnvironment {
     public var notifier: Notifier = .system
     public var integrationPaths: Integrations.Paths
     /// Corral's own older PI extension is replaced by the current one (off for the bench: the user's file).
-    public var upgradesPiHook = true
+    public var upgradesPlugins = true
     public var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
     /// Selects the item in a Finder window (a folder like an .app bundle isn't opened).
     public var reveal: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
@@ -268,12 +268,7 @@ public struct ManagerEnvironment {
 
     /// corral-hook next to the app binary (bundle) or in the SwiftPM build dir (dev). The executable's
     /// real location, not argv[0] (a bare name when started from PATH).
-    static func hookBinaryNextToExecutable() -> String? {
-        let exe = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]))
-            .resolvingSymlinksInPath().deletingLastPathComponent()
-        let candidate = exe.appendingPathComponent("corral-hook").path
-        return FileManager.default.isExecutableFile(atPath: candidate) ? candidate : nil
-    }
+    static func hookBinaryNextToExecutable() -> String? { binaryNextToExecutable("corral-hook") }
 }
 
 /// Owns open sessions (terminal + live status), the persisted workspace, the hook socket,
@@ -321,9 +316,20 @@ final class SessionManager: TerminalActionHandler {
                 self.syncHostSessions(host)
                 self.mirrors.sync(host)
                 self.phonesHostConnected(host)
+                self.recheckHolds(on: host)
                 // A session there on screen (resumed at launch, or the link came back).
                 if let sel = self.workspace.selected, self.workspace.sessions[sel]?.host == host { self.offerServerUpdate(host) }
             }
+        }
+        h.restoreClosing(Dictionary(uniqueKeysWithValues: workspace.hostCloses.compactMap { key, ids in UUID(uuidString: key).map { ($0, Set(ids)) } }))
+        h.onWaitingCloses = { [weak self] waiting in
+            // Quitting empties the list without the hosts having answered.
+            guard let self, !self.terminating else { return }
+            let now = Dictionary(uniqueKeysWithValues: waiting.filter { !$0.value.isEmpty }
+                .map { ($0.key.uuidString, $0.value.sorted { $0.uuidString < $1.uuidString }) })
+            guard now != self.workspace.hostCloses else { return }
+            self.workspace.hostCloses = now
+            self.scheduleSave()
         }
         h.onPush = { [weak self] host, message in self?.hostControl(host, message) }
         h.onHook = { [weak self] host, message, held in
@@ -370,7 +376,7 @@ final class SessionManager: TerminalActionHandler {
         self.terminals = terminals
         self.env = env
         index = SearchIndex(path: env.indexPath)
-        workspace = env.store.load()
+        (workspace, stateProblem) = env.store.read()
         workspace.keepDevicesApart()
         integrations = Self.readIntegrations(env, removed: workspace.settings.hooksRemoved)
         installedAgents = Self.detectInstalled(env)
@@ -470,6 +476,7 @@ final class SessionManager: TerminalActionHandler {
 
     func setHosts(_ list: [RemoteHost]) {
         guard workspace.settings.hosts != list else { return }
+        let before = Dictionary(workspace.settings.hosts.map { ($0.id, $0.phoneReach) }, uniquingKeysWith: { a, _ in a })
         let kept = Set(list.map(\.id))
         phonesHostsRemoved(Set(workspace.settings.hosts.map(\.id)).subtracting(kept))
         defer { schedulePhoneMachines() }
@@ -501,6 +508,14 @@ final class SessionManager: TerminalActionHandler {
         workspace.settings.collapsedDevices.removeAll { !shown.contains($0) }
         hosts.sync(list)
         mirrors.keep(kept)
+        // A changed setting: its phones count as not set up there until the server confirms the new line.
+        let rewritten = Set(list.filter { host in before[host.id].map { $0 != host.phoneReach } == true }.map(\.id.uuidString))
+        if !rewritten.isEmpty {
+            var phones = workspace.settings.phones
+            for i in phones.indices { phones[i].installed.removeAll(where: rewritten.contains) }
+            setPhones(phones, removals: workspace.settings.phoneRemovals)
+            for id in rewritten.compactMap(UUID.init(uuidString:)) { syncPhoneKeys(host: id) }
+        }
         scheduleSave()
         emit(.hosts)
         emit(.structure)
@@ -744,6 +759,8 @@ final class SessionManager: TerminalActionHandler {
             self?.markSelectedViewed()
             self?.ensureWatchers()
             self?.ensureSockets()
+            // Its one retry after a drop may have met a busy server.
+            if self?.serverSessionsLive.isEmpty == false { self?.ensureSubscribed() }
             // Another Mac may have started something on a host meanwhile.
             for h in self?.workspace.settings.hosts ?? [] {
                 self?.syncHostSessions(h.id)
@@ -752,6 +769,25 @@ final class SessionManager: TerminalActionHandler {
         }
         emit(.structure)
         emit(.selection)
+        if let problem = stateProblem {
+            // Once the window is up.
+            DispatchQueue.main.async { [env] in env.alert("Corral couldn’t load your sessions", Self.explain(problem, env.store.url)) }
+        }
+    }
+
+    /// Why this run started without the saved sessions.
+    private(set) var stateProblem: WorkspaceStore.Problem?
+
+    static func explain(_ problem: WorkspaceStore.Problem, _ url: URL) -> String {
+        let place = RelativeTime.abbreviatePath(url.path)
+        switch problem {
+        case .unreadable:
+            return "\(place) can’t be read. Nothing you change now is saved. Check the file’s permissions, then start Corral again."
+        case .damaged(let backup):
+            return "The saved list is damaged. It was kept as \(backup.lastPathComponent) in the same folder. "
+                + "Sessions still running in the background end when Corral starts the next time. "
+                + "Your agents’ conversations are safe and can be found with search."
+        }
     }
 
     /// FSEvents needs existing paths; agents installed after launch get picked up on next activation.
@@ -855,6 +891,14 @@ final class SessionManager: TerminalActionHandler {
 
     // MARK: Session lifecycle
 
+    /// What the agent starts with: Claude fullscreen unless the user picked classic, then `--env` values.
+    /// A host's server checks its own Claude settings instead (`classic` false here).
+    func launchVariables(_ record: SessionRecord, classic: Bool) -> [String: String] {
+        var vars = record.agent == .claude && !classic ? [AgentLaunch.claudeFullscreen: "1"] : [:]
+        vars.merge(record.env ?? [:]) { $1 }
+        return vars
+    }
+
     @discardableResult
     func spawn(_ record: SessionRecord, input: String?, resuming: Bool, attachOnly: Bool = false) -> LiveSession {
         if let old = live[record.id] {
@@ -867,7 +911,7 @@ final class SessionManager: TerminalActionHandler {
         if record.host != nil || !FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir) || !isDir.boolValue {
             cwd = NSHomeDirectory()
         }
-        var vars = record.env ?? [:]
+        var vars = launchVariables(record, classic: Integrations.claudePicksClassic(settings: env.integrationPaths.claudeSettings))
         vars["CORRAL_SOCKET"] = env.socketPath
         vars[CorralCLI.sessionVariable] = record.id.uuidString
         if let hook = env.hookBinary { vars["CORRAL_HOOK"] = hook }
@@ -1016,12 +1060,17 @@ final class SessionManager: TerminalActionHandler {
         var end: HookEvent
         /// Exit watches of the commands still running; released with the hold.
         var watches: [AnyObject]
+        /// Those on a server, which says when they end (`gone`).
+        var hostPids: Set<pid_t> = []
         /// Set once they all ended: the pending "finished" after `backgroundGrace`.
         var token: UUID?
         /// A re-check answered late applies only to the hold it was asked for.
         let generation = UUID()
     }
     var backgroundHolds: [UUID: BackgroundHold] = [:]
+
+    /// The index's title last applied to each session (`applyAgentTitles`).
+    var appliedTitles: [UUID: (key: String, title: SearchIndex.AgentTitle)] = [:]
 
     func isPendingRestore(_ id: UUID) -> Bool { pendingRestore.contains(id) }
 
@@ -1193,11 +1242,13 @@ final class SessionManager: TerminalActionHandler {
 
     func moveSelected(by delta: Int) {
         guard let sel = workspace.selected, let parent = workspace.parent(of: sel) else { return }
-        let siblings = workspace.children(of: parent)
-        guard let i = siblings.firstIndex(where: { $0.id == sel }) else { return }
+        // The sidebar shows its device's items together: others in between don't count as steps.
+        let all = workspace.children(of: parent), host = workspace.sessions[sel]?.host
+        let siblings = all.indices.filter { (workspace.sessions[all[$0].id]?.host ?? workspace.folders[all[$0].id]?.host) == host }
+        guard let i = siblings.firstIndex(where: { all[$0].id == sel }) else { return }
         let target = max(0, min(siblings.count - 1, i + delta))
         guard target != i else { return }
-        move(sel, to: parent, at: target > i ? target + 1 : target)
+        move(sel, to: parent, at: target > i ? siblings[target] + 1 : siblings[target])
     }
 
     // MARK: Selection
@@ -1231,7 +1282,6 @@ final class SessionManager: TerminalActionHandler {
         if changed { scheduleSave() }
     }
 
-    /// Cmd+N: the Nth visible session (collapsed folders skipped); Int.max = last.
     /// What the sidebar (and the menu bar) call a session.
     func title(of r: SessionRecord, _ s: LiveStatus) -> String {
         if let n = r.givenName ?? r.promptTitle { return n }
@@ -1247,6 +1297,7 @@ final class SessionManager: TerminalActionHandler {
         return nil
     }
 
+    /// Cmd+N: the Nth visible session (collapsed folders skipped); Int.max = last.
     func selectIndex(_ n: Int) {
         let order = workspace.visibleSessionsInOrder
         guard !order.isEmpty else { return }
@@ -1389,6 +1440,8 @@ final class SessionManager: TerminalActionHandler {
 
     /// Observes every hook event (benchmarks check the launch script's exit report).
     var onHook: ((HookWire.Message) -> Void)?
+    private var nestedAgents = NestedAgents()
+    func forgetNested(_ id: UUID) { nestedAgents.forget(id) }
 
     /// A turn's end waiting for the server to name the agent (`holdForBackground`), and the session's
     /// hooks that came meanwhile: handled in order once it answers. `request` ties the answer to this
@@ -1408,6 +1461,7 @@ final class SessionManager: TerminalActionHandler {
         let id = msg.surface
         if msg.event.event == ProgramResume.event { return noteResume(msg.event.resume, session: id) }
         if hooksWaiting[id] != nil { return hooksWaiting[id]!.later.append((msg, held)) }
+        if workspace.sessions[id]?.host == nil, let s = live[id]?.status, nestedAgents.covers(msg.event, in: id, running: s) { return }
         onHook?(msg)
         controlNote(msg)
         // An agent started in a split pane becomes a session of its own.
@@ -1481,8 +1535,13 @@ final class SessionManager: TerminalActionHandler {
 
     private func scheduleInterruptChecks(_ id: UUID) {
         guard let ls = live[id], ls.status.agent == .claude, ls.status.hooksSeen, ls.status.activity == .working else { return }
+        let turn = ls.status.turn
         for delay in Self.interruptChecks {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.checkInterrupt(id) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                // A new prompt meanwhile: the notice on screen is the last turn's.
+                guard let self, self.live[id]?.status.turn == turn else { return }
+                self.checkInterrupt(id)
+            }
         }
     }
 
@@ -1508,18 +1567,20 @@ final class SessionManager: TerminalActionHandler {
     /// thread; an app session's at once.
     func holdForBackground(_ id: UUID, end: HookEvent, renewing: UUID? = nil, _ done: @escaping (_ held: Bool?) -> Void) {
         guard let ls = live[id] else { return done(false) }
-        agentPid(id, ls) { [weak self, weak ls] pid in
+        backgroundCommands(id, ls) { [weak self, weak ls] shells in
             guard let self, let ls, self.live[id] === ls else { return done(false) }
             // The hold this re-check was for ended (a hook) or changed meanwhile: nothing to do.
             if let renewing, self.backgroundHolds[id]?.generation != renewing { return done(nil) }
-            let shells = self.env.backgroundShells(pid)
+            // The link dropped: a hold stays, the next connection asks again.
+            guard let shells else { return done(renewing == nil ? false : nil) }
             // Nothing runs: the caller ends or replaces the hold.
             guard !shells.isEmpty else { return done(false) }
             // Keep the first end: an idle notice later must not replace the Stop.
             let end = self.backgroundHolds[id]?.end ?? end
-            self.backgroundHolds[id] = BackgroundHold(end: end, watches: shells.map { pid in
+            let host = self.workspace.sessions[id]?.host
+            self.backgroundHolds[id] = BackgroundHold(end: end, watches: host != nil ? [] : shells.map { pid in
                 self.env.watchExit(pid) { [weak self] in self?.backgroundExited(id) }
-            })
+            }, hostPids: host != nil ? Set(shells) : [])
             self.apply(.backgroundCommands, to: id)
             done(true)
         }
@@ -1527,7 +1588,7 @@ final class SessionManager: TerminalActionHandler {
 
     /// One of the held session's background commands ended. When none is left and Claude stays quiet
     /// for `backgroundGrace`, the turn's end applies after all.
-    private func backgroundExited(_ id: UUID) {
+    func backgroundExited(_ id: UUID) {
         guard let hold = backgroundHolds[id], hold.token == nil else { return }
         holdForBackground(id, end: hold.end, renewing: hold.generation) { [weak self] held in
             guard let self, held == false else { return }
@@ -1604,7 +1665,8 @@ final class SessionManager: TerminalActionHandler {
         BackgroundAgents.load(binary: env.claudeBinary, jobsDir: env.jobsDir) { [weak self] agents in
             guard let self else { return }
             self.backgroundLoading = false
-            self.applyBackground(agents)
+            // Failed (a CLI that timed out): the jobs known so far stay.
+            if let agents { self.applyBackground(agents) }
             waiting.forEach { $0() }
             if self.backgroundDirty {
                 self.backgroundDirty = false
@@ -1653,10 +1715,11 @@ final class SessionManager: TerminalActionHandler {
 
     // MARK: Integrations
 
-    /// The hooks' state, after updating Corral's own older PI extension: it is code copied once, so unlike
+    /// The hooks' state, after updating Corral's own older PI and OpenCode code: copied once, so unlike
     /// Claude's hooks (which run the app's corral-hook) it wouldn't follow an app update by itself.
     static func readIntegrations(_ env: ManagerEnvironment, removed: Set<AgentKind>) -> Integrations.Status {
-        if env.upgradesPiHook, !removed.contains(.pi) { Integrations.upgradeOlderPi(extensionDir: env.integrationPaths.piExtensionDir) }
+        if env.upgradesPlugins, !removed.contains(.pi) { Integrations.upgradeOlderPi(extensionDir: env.integrationPaths.piExtensionDir) }
+        if env.upgradesPlugins, !removed.contains(.opencode) { Integrations.upgradeOlderOpenCode(pluginDir: env.integrationPaths.opencodePluginDir) }
         return Integrations.status(paths: env.integrationPaths)
     }
 
@@ -1815,16 +1878,22 @@ final class SessionManager: TerminalActionHandler {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
 
+    /// Times the state was written (benchmarks: none while idle).
+    private(set) var stateWrites = 0
+
     private let saveQueue = DispatchQueue(label: "corral.save", qos: .utility)
 
     /// Encodes and writes off the main thread (Workspace is a value: the snapshot is cheap).
     func saveNow(wait: Bool = false) {
         saveWork?.cancel()
+        // The file is there but couldn't be read: never replaced by what this run started with.
+        if case .unreadable? = stateProblem { return }
         let snapshot = workspace
         let store = env.store
         let write = {
             do { try store.save(snapshot) } catch { Diag.log("Corral: save failed: \(error)") }
         }
+        stateWrites += 1
         if wait { saveQueue.sync(execute: write) } else { saveQueue.async(execute: write) }
     }
 
@@ -1902,6 +1971,7 @@ final class SessionManager: TerminalActionHandler {
             reloadTerminalConfig()
         case .startSearch, .endSearch, .searchTotal, .searchSelected:
             guard let terminal else { return false }
+            if case .startSearch = action, !canFind(in: terminal) { return true }
             ui?.findAction(action, terminal: terminal)
         case .undoClose:
             return reopenLastClosed(within: max(600, TimeInterval(workspace.settings.undoCloseMinutes * 60)))

@@ -134,6 +134,31 @@ struct AttachClientTests {
         #expect(pane.until { $0.contains("run-42") }, "\(pane.text)")
     }
 
+    /// Claude's fullscreen variable from the Mac gives way to this machine's own pick of the classic renderer.
+    @Test func aHostsClassicRendererWins() throws {
+        let binary = try #require(ServerBinary.path, "build corral-server first (scripts/test.sh does)")
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("cs-home-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let settings = home.appendingPathComponent(".claude/settings.json")
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let path = NSTemporaryDirectory() + "cs-\(UInt32.random(in: 0...UInt32.max)).sock"
+        let server = SessionServer(path: path)
+        server.environment["HOME"] = home.path
+        server.environment["CLAUDE_CONFIG_DIR"] = nil
+        try server.start()
+        defer { server.stop() }
+        let spawn = ServerWire.spawnEnvVariable + #"={"CLAUDE_CODE_NO_FLICKER":"1"}"#
+        let command = "/bin/sh -c 'echo flicker-${CLAUDE_CODE_NO_FLICKER:-none}; sleep 3'"
+        try Data(#"{"tui": "fullscreen"}"#.utf8).write(to: settings)
+        let kept = try Pane(binary: binary, socket: path, session: UUID(), cols: 80, rows: 24,
+                            more: ["--terminal", "--spawn", "--", command], env: [spawn])
+        #expect(kept.until { $0.contains("flicker-1") }, "\(kept.text)")
+        try Data(#"{"tui": "default"}"#.utf8).write(to: settings)
+        let classic = try Pane(binary: binary, socket: path, session: UUID(), cols: 80, rows: 24,
+                               more: ["--terminal", "--spawn", "--", command], env: [spawn])
+        #expect(classic.until { $0.contains("flicker-none") }, "\(classic.text)")
+    }
+
     @Test func noServerOrNoSessionEndsThePaneAtOnce() throws {
         let binary = try #require(ServerBinary.path)
         let missing = try Pane(binary: binary, socket: NSTemporaryDirectory() + "none-\(UUID().uuidString).sock", session: UUID(), cols: 80, rows: 24)
