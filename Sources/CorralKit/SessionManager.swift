@@ -855,6 +855,14 @@ final class SessionManager: TerminalActionHandler {
 
     // MARK: Session lifecycle
 
+    /// What the agent starts with: Claude fullscreen unless the user picked classic, then `--env` values.
+    /// A host's server checks its own Claude settings instead (`classic` false here).
+    func launchVariables(_ record: SessionRecord, classic: Bool) -> [String: String] {
+        var vars = record.agent == .claude && !classic ? [AgentLaunch.claudeFullscreen: "1"] : [:]
+        vars.merge(record.env ?? [:]) { $1 }
+        return vars
+    }
+
     @discardableResult
     func spawn(_ record: SessionRecord, input: String?, resuming: Bool, attachOnly: Bool = false) -> LiveSession {
         if let old = live[record.id] {
@@ -867,7 +875,7 @@ final class SessionManager: TerminalActionHandler {
         if record.host != nil || !FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir) || !isDir.boolValue {
             cwd = NSHomeDirectory()
         }
-        var vars = record.env ?? [:]
+        var vars = launchVariables(record, classic: Integrations.claudePicksClassic(settings: env.integrationPaths.claudeSettings))
         vars["CORRAL_SOCKET"] = env.socketPath
         vars[CorralCLI.sessionVariable] = record.id.uuidString
         if let hook = env.hookBinary { vars["CORRAL_HOOK"] = hook }

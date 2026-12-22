@@ -106,6 +106,9 @@ the repo.
   machine's rc files never run. The app and server drop agent session variables at start (`leaveAgentSession`,
   `agentSessionVariables`): an inherited `CLAUDE_CODE_CHILD_SESSION` left Claude sessions without transcripts, an
   inherited `CLAUDE_CODE_SESSION_NAME` renamed every resumed session.
+- Claude sessions start with `CLAUDE_CODE_NO_FLICKER=1` (`launchVariables`) unless Claude's settings pick
+  `"tui": "default"` (a host's server checks its own, `terminalLaunch`): after two starts that never finished (a session closed while starting) Claude switches to its
+  classic renderer for good, which leaves empty rows at the bottom and no arrow-key agent selection.
 - Shortcuts: the main menu is the single source. Never hardcode a key in a hint; read it with `KeyHint` and refresh
   on `.corralShortcutsChanged`. Standard macOS ones go in `ShortcutStore.fixed`. The menu is built before the
   terminals so the first Ghostty config carries the custom shortcuts' unbinds (`GhosttyDefaults.unbinds`).

@@ -815,6 +815,10 @@ public final class SessionServer {
             home: home, darwin: Self.isDarwin, locale: locale)
         l.env[CorralCLI.sessionVariable] = session.uuidString
         l.env.merge(m["env"] as? [String: String] ?? [:]) { $1 }
+        // Corral starts Claude fullscreen; picking the classic renderer on this machine wins.
+        if let settings = Integrations.hostClaudeSettings(environment: environment), Integrations.claudePicksClassic(settings: settings) {
+            l.env[AgentLaunch.claudeFullscreen] = nil
+        }
         // Who the hooks are for: the server takes only its own sessions' (`hooked`).
         l.env["CORRAL_SURFACE_ID"] = session.uuidString
         l.env["CORRAL_SOCKET"] = hookPath

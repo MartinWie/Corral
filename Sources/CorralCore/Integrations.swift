@@ -109,6 +109,13 @@ public enum Integrations {
         return status
     }
 
+    /// The user picked Claude's classic renderer (`"tui": "default"`, what `/tui classic` saves).
+    public static func claudePicksClassic(settings: URL) -> Bool {
+        guard let data = try? Data(contentsOf: settings),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return obj["tui"] as? String == "default"
+    }
+
     private static func hooksJSON(_ settings: String, event: String) -> Bool {
         guard let data = settings.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

@@ -464,7 +464,8 @@ extension SessionManager {
             if let command = spec.command { pane += " --spawn -- " + shellQuote(command) }
         }
         // `--env` values reach the host's server in the spawn (the attach client reads them), not in argv.
-        if !attachOnly, let vars = record.env, !vars.isEmpty,
+        let vars = launchVariables(record, classic: false)
+        if !attachOnly, !vars.isEmpty,
            let data = try? JSONSerialization.data(withJSONObject: vars) {
             spec.env[ServerWire.spawnEnvVariable] = String(decoding: data, as: UTF8.self)
         }
