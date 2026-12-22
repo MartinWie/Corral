@@ -848,19 +848,10 @@ final class ToolbarDelegate: NSObject, NSToolbarDelegate {
         attention.toolTip = hint("Next needing input", #selector(MainWindowController.nextAttention(_:)))
         for item in newMenu.items {
             guard let action = item.action else { continue }
-            let source = Self.menuItem(for: action, in: NSApp?.mainMenu)
+            let source = KeyHint.item(for: action)
             item.keyEquivalent = source?.keyEquivalent ?? ""
             item.keyEquivalentModifierMask = source?.keyEquivalentModifierMask ?? []
         }
-    }
-
-    static func menuItem(for action: Selector, in menu: NSMenu?) -> NSMenuItem? {
-        guard let menu else { return nil }
-        for item in menu.items {
-            if item.action == action { return item }
-            if let hit = menuItem(for: action, in: item.submenu) { return hit }
-        }
-        return nil
     }
 }
 

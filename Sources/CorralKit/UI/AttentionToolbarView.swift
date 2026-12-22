@@ -280,11 +280,7 @@ final class AttentionToolbarView: NSButton {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let t = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-                               owner: self, userInfo: nil)
-        addTrackingArea(t)
-        tracking = t
+        tracking = trackHover(tracking)
     }
 
     override func mouseEntered(with event: NSEvent) { setHovered(true) }

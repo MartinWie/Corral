@@ -167,7 +167,6 @@ extension SessionManager {
         return info.instance != seen
     }
 
-    /// Which of the host's server its open sessions run in, for `lostWithServer`.
     /// What runs on `host` comes into the sidebar: each session there that Corral doesn't list (another
     /// Mac started it, or it's from before) is listed and attached, one closed here but still running
     /// there is reopened. Records which server the open ones run in (`lostWithServer`).

@@ -1221,7 +1221,6 @@ final class SessionManager: TerminalActionHandler {
         if changed { scheduleSave() }
     }
 
-    /// Cmd+N: the Nth visible session (collapsed folders skipped); Int.max = last.
     /// What the sidebar (and the menu bar) call a session.
     func title(of r: SessionRecord, _ s: LiveStatus) -> String {
         if let n = r.givenName ?? r.promptTitle { return n }
@@ -1237,6 +1236,7 @@ final class SessionManager: TerminalActionHandler {
         return nil
     }
 
+    /// Cmd+N: the Nth visible session (collapsed folders skipped); Int.max = last.
     func selectIndex(_ n: Int) {
         let order = workspace.visibleSessionsInOrder
         guard !order.isEmpty else { return }
