@@ -234,8 +234,8 @@ struct HostRestartTests {
         f.cleanup()
     }
 
-    /// Showing a session on a host with an older server asks once per run; Skip This Version stops it for
-    /// that build, a newer one asks again.
+    /// A host with an older server asks when it connects, once per run and without a session there; Skip This
+    /// Version stops it for that build, a newer one asks again.
     @Test func olderServerAsksUntilSkipped() async throws {
         let binary = try #require(Self.server)
         let socket = NSTemporaryDirectory() + "chr-\(UInt32.random(in: 0...UInt32.max)).sock"
@@ -254,18 +254,21 @@ struct HostRestartTests {
             #expect(!f.manager.hosts.behind(host.id) && Set(RemoteHost.serverFeatures).isSubset(of: info.features))
             f.manager.hosts.bundledBuild = 99
         }
-        f.ui.chooseAnswer = 2
-        f.manager.newSession(agent: .shell, host: host.id)
-        f.manager.newSession(agent: .shell, host: host.id)
+        #expect(f.ui.choices == ["Update Corral's server on box?"])
+        f.manager.offerServerUpdate(host.id)
         #expect(f.ui.choices.count == 1)
-        #expect(f.manager.workspace.settings.skippedServerBuilds[host.id.uuidString] == 99)
 
         f.manager.hosts.askedToUpdate = []
-        f.manager.newSession(agent: .shell, host: host.id)
-        #expect(f.ui.choices.count == 1)
-        f.manager.hosts.bundledBuild = 100
-        f.manager.newSession(agent: .shell, host: host.id)
+        f.ui.chooseAnswer = 2
+        f.manager.offerServerUpdate(host.id)
         #expect(f.ui.choices.count == 2)
+        #expect(f.manager.workspace.settings.skippedServerBuilds[host.id.uuidString] == 99)
+        f.manager.hosts.askedToUpdate = []
+        f.manager.offerServerUpdate(host.id)
+        #expect(f.ui.choices.count == 2)
+        f.manager.hosts.bundledBuild = 100
+        f.manager.offerServerUpdate(host.id)
+        #expect(f.ui.choices.count == 3)
 
         _ = await ask(f, host.id, ["t": "quit"])
         f.manager.hosts.stopAll()

@@ -159,6 +159,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         statusBar = makeStatusBar()
         main.showWindow(nil)
         NSApp.activate()
+        manager.offerHookUpdate()
     }
 
     private func makeStatusBar() -> StatusBar {
@@ -307,7 +308,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
     // MARK: Integrations
 
     @objc func installIntegrations(_ sender: Any?) {
-        let paths = manager.env.integrationPaths
         manager.refreshIntegrations()
         let upgrade = manager.integrations.piHook == .older
         let plan = manager.missingIntegrations + (upgrade ? [.pi] : [])
@@ -320,13 +320,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
                             Self.integrationText(plan) + (upgrade ? " The older Corral PI extension will be updated." : ""),
                             buttons: [upgrade ? "Update" : "Install", "Cancel"])
         guard runAlert(alert) == .alertFirstButtonReturn else { return }
-        var errors: [String] = []
-        do { if plan.contains(.claude) { _ = try Integrations.installClaude(settingsURL: paths.claudeSettings) } } catch { errors.append("Claude: \(error.localizedDescription)") }
-        do { if plan.contains(.opencode) { try Integrations.installOpenCode(pluginDir: paths.opencodePluginDir) } } catch { errors.append("OpenCode: \(error.localizedDescription)") }
-        do { if plan.contains(.codex) { try Integrations.updateCodex(hooksURL: paths.codexHooks) } } catch { errors.append("Codex: \(error.localizedDescription)") }
-        do { if plan.contains(.pi) { try Integrations.installPi(extensionDir: paths.piExtensionDir, upgrade: upgrade) } } catch { errors.append("PI: \(error.localizedDescription)") }
-        for agent in plan { manager.setHooksRemoved(agent, false) }
-        manager.refreshIntegrations()
+        let errors = manager.installHooks(plan, upgradePi: upgrade)
         if !errors.isEmpty {
             let e = NSAlert("Some integrations failed", errors.joined(separator: "\n"))
             _ = runAlert(e)
