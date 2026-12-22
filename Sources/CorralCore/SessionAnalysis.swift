@@ -46,16 +46,22 @@ public enum SessionAnalysis {
         guard let handle = FileHandle(forReadingAtPath: path) else { return false }
         defer { try? handle.close() }
         var rest = Data()
+        /// Bytes of `rest` known to hold no line end (a line longer than a chunk isn't searched again).
+        var searched = 0
         var more = true
         while more {
             autoreleasepool {
                 guard let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty else { more = false; return }
                 rest.append(chunk)
-                while let end = rest.firstIndex(of: 0x0A) {
-                    let line = rest[rest.startIndex..<end]
+                var start = rest.startIndex
+                while let end = rest[(start + searched)...].firstIndex(of: 0x0A) {
+                    let line = rest[start..<end]
                     if kinds.contains(where: { line.range(of: $0) != nil }) { take(Data(line)) }
-                    rest = Data(rest[rest.index(after: end)...])
+                    start = end + 1
+                    searched = 0
                 }
+                rest = Data(rest[start...])
+                searched = rest.count
             }
         }
         if !rest.isEmpty { take(rest) }

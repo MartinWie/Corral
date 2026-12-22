@@ -64,8 +64,8 @@ struct LiveHostTests {
         let c = HostConnection(host: host, relay: relay, environment: env)
         c.start()
         defer { c.stop() }
-        #expect(await eventually(30, every: .milliseconds(50)) { if case .connected = c.state { return true } else { return false } }, "\(c.state)")
-        guard case .connected(let info) = c.state else { return }
+        #expect(await eventually(30, every: .milliseconds(50)) { if case .connected = c.shown { return true } else { return false } }, "\(c.shown)")
+        guard case .connected(let info) = c.shown else { return }
         // Nothing goes to a server outside the sandbox: its socket must be the sandbox's.
         let isolated = await onHost("test -S \"$HOME/\(Self.sandbox)/.local/state/corral/server.sock\" && echo isolated")
         guard isolated.contains("isolated") else {
@@ -92,7 +92,7 @@ struct LiveHostTests {
         #expect(pane.until(timeout: 10) { $0.contains("set-kept-42") })
         await withCheckedContinuation { done in c.stop { done.resume() } }
         c.start()
-        #expect(await eventually(30, every: .milliseconds(50)) { if case .connected = c.state { return true } else { return false } }, "\(c.state)")
+        #expect(await eventually(30, every: .milliseconds(50)) { if case .connected = c.shown { return true } else { return false } }, "\(c.shown)")
         let list = await ask(c, ["t": "list"])
         #expect((list?["sessions"] as? [[String: Any]])?.contains { $0["session"] as? String == session.uuidString && $0["alive"] as? Bool == true } == true,
                 "\(list ?? [:])")

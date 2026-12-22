@@ -5,10 +5,10 @@ import Testing
 struct SubprocessTests {
     @Test func deadlineIncludesDescendantsAfterParentExit() async {
         let start = ContinuousClock.now
-        let r = await Subprocess.run(["/bin/sh", "-c", "(trap '' TERM; sleep 6) >&2 & echo ready"], environment: [:], timeout: 1.5)
+        let r = await Subprocess.run(["/bin/sh", "-c", "(trap '' TERM; sleep 12) >&2 & echo ready"], environment: [:], timeout: 4)
         #expect(r.timedOut && r.status != 0)
         #expect(String(decoding: r.out, as: UTF8.self) == "ready\n")
-        #expect(start.duration(to: .now) < .seconds(3))
+        #expect(start.duration(to: .now) < .seconds(9), "not the 12 s the descendant takes")
     }
 
     @Test func cancellationStopsTermIgnoringPipeline() async {

@@ -514,13 +514,14 @@ final class BenchRunner {
     private func measureIdle(done: @escaping () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + settle) { [weak self] in
             guard let self else { return }
-            let cpu0 = Self.cpuSeconds(), events0 = self.manager.watcherEvents
+            let cpu0 = Self.cpuSeconds(), events0 = self.manager.watcherEvents, writes0 = self.manager.stateWrites
             let t0 = Self.now()
             DispatchQueue.main.asyncAfter(deadline: .now() + self.idleSeconds) { [weak self] in
                 guard let self else { return }
                 let wall = Double(Self.now() - t0) / 1e9
                 self.record("idle_cpu", "%", [100 * (Self.cpuSeconds() - cpu0) / max(wall, 0.001)])
                 self.record("idle_watch_events", "count", [Double(self.manager.watcherEvents - events0)])
+                self.record("idle_state_writes", "count", [Double(self.manager.stateWrites - writes0)])
                 self.record("hidden_frames_held", "count", [Double(self.hiddenFramesHeld())])
                 self.record("memory_settled", "MB", [Self.footprintMB()])
                 self.record("iosurface_settled", "MB", [Self.iosurfaceMB()])

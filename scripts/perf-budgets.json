@@ -10,6 +10,7 @@
   "status_update":             {"stat": "p95", "max": 0.6, "_measured": 0.11},
   "idle_cpu":                  {"stat": "p50", "max": 2.0, "_measured": "0.06-0.5"},
   "idle_watch_events":         {"stat": "p50", "equals": 0},
+  "idle_state_writes":         {"stat": "p50", "equals": 0, "_why": "nothing changes, nothing is saved"},
   "hidden_frames_held":        {"stat": "p50", "equals": 0},
   "memory_settled":            {"stat": "p50", "max": 330},
   "iosurface_settled":         {"stat": "p50", "max": 80, "_measured": 53},

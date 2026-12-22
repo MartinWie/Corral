@@ -46,7 +46,7 @@ final class LiveHostBenchTests {
     }
 
 
-    func connected(_ c: HostConnection) -> Bool { if case .connected = c.state { return true } else { return false } }
+    func connected(_ c: HostConnection) -> Bool { if case .connected = c.shown { return true } else { return false } }
 
     func ask(_ c: HostConnection, _ m: [String: Any], timeout: TimeInterval = 20) async -> [String: Any]? {
         await withCheckedContinuation { done in c.request(m, timeout: timeout) { done.resume(returning: $0) } }
@@ -67,7 +67,7 @@ final class LiveHostBenchTests {
     func started(_ c: HostConnection) async throws -> pid_t {
         let before = sshChildren()
         c.start()
-        #expect(await eventually(30, every: .milliseconds(5)) { self.connected(c) }, "\(c.state)")
+        #expect(await eventually(30, every: .milliseconds(5)) { self.connected(c) }, "\(c.shown)")
         let new = sshChildren().subtracting(before)
         return try #require(new.count == 1 ? new.first : nil, "ssh children: \(new)")
     }
@@ -173,7 +173,7 @@ final class LiveHostBenchTests {
             let (c, _) = connection()
             let t = Date()
             c.start()
-            #expect(await eventually(30, every: .milliseconds(5)) { self.connected(c) }, "\(c.state)")
+            #expect(await eventually(30, every: .milliseconds(5)) { self.connected(c) }, "\(c.shown)")
             connects.append(Date().timeIntervalSince(t))
             await withCheckedContinuation { done in c.stop { done.resume() } }
         }
@@ -314,7 +314,7 @@ final class LiveHostBenchTests {
         let t = Date()
         kill(ssh, SIGKILL)
         #expect(await eventually(5, every: .milliseconds(5)) { !self.connected(c) })
-        #expect(await eventually(30, every: .milliseconds(5)) { self.connected(c) }, "\(c.state)")
+        #expect(await eventually(30, every: .milliseconds(5)) { self.connected(c) }, "\(c.shown)")
         results["reconnect_after_kill_s"] = (Date().timeIntervalSince(t) * 100).rounded() / 100
         // The pane stayed open, gets the screen again and output resumes; typing works.
         let mark = p.total
@@ -338,10 +338,10 @@ final class LiveHostBenchTests {
         #expect(stuck == nil && Date().timeIntervalSince(t) < 4)
         let v = Date()
         c.verify(timeout: 3)
-        #expect(await eventually(10, every: .milliseconds(5)) { !self.connected(c) }, "\(c.state)")
+        #expect(await eventually(10, every: .milliseconds(5)) { !self.connected(c) }, "\(c.shown)")
         results["stall_detected_s"] = (Date().timeIntervalSince(v) * 100).rounded() / 100
         kill(ssh, SIGKILL)
-        #expect(await eventually(30, every: .milliseconds(5)) { self.connected(c) }, "\(c.state)")
+        #expect(await eventually(30, every: .milliseconds(5)) { self.connected(c) }, "\(c.shown)")
         let list = await ask(c, ["t": "list"])
         #expect((list?["sessions"] as? [[String: Any]])?.contains { $0["session"] as? String == session.uuidString } == true)
         await finish(c, [session])
@@ -360,8 +360,8 @@ final class LiveHostBenchTests {
         // Only the bench's server: its socket is its own.
         _ = onHost("pkill -KILL -f '[c]orral-server --socket .*/corral-bench/server.sock'")
         #expect(await eventually(40, every: .milliseconds(5)) {
-            if case .connected(let info) = c.state { return info.instance != before } else { return false }
-        }, "\(c.state)")
+            if case .connected(let info) = c.shown { return info.instance != before } else { return false }
+        }, "\(c.shown)")
         let list = await ask(c, ["t": "list"])
         #expect((list?["sessions"] as? [[String: Any]])?.isEmpty == true)
         await finish(c, [])
@@ -398,7 +398,7 @@ final class LiveHostBenchTests {
         let before = (await ask(c, ["t": "hello"]))?["instance"] as? String
         _ = onHost("pkill -KILL -f '[c]orral-server --socket .*/corral-bench/server.sock'")
         #expect(await eventually(40, every: .milliseconds(5)) {
-            if case .connected(let info) = c.state { return info.instance != before } else { return false }
+            if case .connected(let info) = c.shown { return info.instance != before } else { return false }
         })
 
         let seen = hooks.count

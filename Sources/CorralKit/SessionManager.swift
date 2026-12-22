@@ -1014,6 +1014,9 @@ final class SessionManager: TerminalActionHandler {
     }
     var backgroundHolds: [UUID: BackgroundHold] = [:]
 
+    /// The index's title last applied to each session (`applyAgentTitles`).
+    var appliedTitles: [UUID: (key: String, title: SearchIndex.AgentTitle)] = [:]
+
     func isPendingRestore(_ id: UUID) -> Bool { pendingRestore.contains(id) }
 
     // MARK: Session server (state; the rest in SessionManager+Servers.swift)
@@ -1805,6 +1808,9 @@ final class SessionManager: TerminalActionHandler {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
 
+    /// Times the state was written (benchmarks: none while idle).
+    private(set) var stateWrites = 0
+
     private let saveQueue = DispatchQueue(label: "corral.save", qos: .utility)
 
     /// Encodes and writes off the main thread (Workspace is a value: the snapshot is cheap).
@@ -1815,6 +1821,7 @@ final class SessionManager: TerminalActionHandler {
         let write = {
             do { try store.save(snapshot) } catch { Diag.log("Corral: save failed: \(error)") }
         }
+        stateWrites += 1
         if wait { saveQueue.sync(execute: write) } else { saveQueue.async(execute: write) }
     }
 

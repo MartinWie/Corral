@@ -584,38 +584,53 @@ extension SessionManager {
         guard !ids.isEmpty else { completion?(); return }
         index.agentTitles(keys: Set(ids.keys)) { [weak self] names in
             guard let self, let names else { completion?(); return }
-            var changed = false
-            // A new name another conversation has too was inherited (a Claude background job's), not a rename.
-            var named: [String: Set<String>] = [:]
-            for r in self.workspace.sessions.values {
-                if let name = r.agentName, !name.isEmpty, let key = r.searchKey { named[name, default: []].insert(key) }
-            }
-            for (key, title) in names where !title.name.isEmpty {
-                for id in ids[key] ?? [] {
-                    guard let r = self.workspace.sessions[id], r.searchKey == key, r.agentName != nil, r.agentName != title.name else { continue }
-                    named[title.name, default: []].insert(key)
-                }
-            }
-            for (key, title) in names {
-                // A record may have moved to another conversation meanwhile.
-                for id in ids[key] ?? [] {
-                    guard let r = self.workspace.sessions[id], r.searchKey == key else { continue }
-                    let shared = named[title.name, default: []].subtracting([key]).count > 0
-                    if self.workspace.setAgentName(title.name, for: id, keepsCustomName: shared) { changed = true }
-                    guard r.agent == .pi, r.host == nil else { continue }
-                    let line = title.firstPrompt?.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
-                    let fallback = line.isEmpty ? nil : (line.count > 64 ? String(line.prefix(63)) + "…" : line)
-                    if r.promptTitle != fallback {
-                        self.workspace.sessions[id]?.promptTitle = fallback
-                        changed = true
-                    }
-                }
-            }
-            if changed {
-                self.emit(.structure)
-                self.scheduleSave()
-            }
+            self.applyAgentTitles(names, to: ids)
             completion?()
+        }
+    }
+
+    /// Only what changed since the last look: this runs after every index refresh, over every saved session.
+    func applyAgentTitles(_ all: [String: SearchIndex.AgentTitle], to ids: [String: [UUID]]) {
+        let names = all.filter { key, title in
+            (ids[key] ?? []).contains { id in
+                guard let last = appliedTitles[id], last.key == key, last.title == title else { return true }
+                // Reset since (another conversation and back), or not the one applied.
+                return workspace.sessions[id].map { $0.agentName != title.name } ?? false
+            }
+        }
+        for (key, title) in names { for id in ids[key] ?? [] { appliedTitles[id] = (key, title) } }
+        if appliedTitles.count > workspace.sessions.count { appliedTitles = appliedTitles.filter { workspace.sessions[$0.key] != nil } }
+        guard !names.isEmpty else { return }
+        var changed = false
+        // A new name another conversation has too was inherited (a Claude background job's), not a rename.
+        var named: [String: Set<String>] = [:]
+        for r in workspace.sessions.values {
+            if let name = r.agentName, !name.isEmpty, let key = r.searchKey { named[name, default: []].insert(key) }
+        }
+        for (key, title) in names where !title.name.isEmpty {
+            for id in ids[key] ?? [] {
+                guard let r = workspace.sessions[id], r.searchKey == key, r.agentName != nil, r.agentName != title.name else { continue }
+                named[title.name, default: []].insert(key)
+            }
+        }
+        for (key, title) in names {
+            // A record may have moved to another conversation meanwhile.
+            for id in ids[key] ?? [] {
+                guard let r = workspace.sessions[id], r.searchKey == key else { continue }
+                let shared = named[title.name, default: []].subtracting([key]).count > 0
+                if workspace.setAgentName(title.name, for: id, keepsCustomName: shared) { changed = true }
+                guard r.agent == .pi, r.host == nil else { continue }
+                let line = title.firstPrompt?.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
+                let fallback = line.isEmpty ? nil : (line.count > 64 ? String(line.prefix(63)) + "…" : line)
+                if r.promptTitle != fallback {
+                    workspace.sessions[id]?.promptTitle = fallback
+                    changed = true
+                }
+            }
+        }
+        if changed {
+            emit(.structure)
+            scheduleSave()
         }
     }
 
