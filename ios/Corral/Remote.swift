@@ -30,6 +30,8 @@ struct SessionStatus: Identifiable, Equatable {
     /// Claude's question up now (AskUserQuestion), answered with `choose` by `questionId`.
     var questions: [AskedQuestion]?
     var questionId: String?
+    /// The program's process: another one after a restart under the same id.
+    var pid: Int?
     var meta: [String: String]
 
     init?(_ e: [String: Any]) {
@@ -50,6 +52,7 @@ struct SessionStatus: Identifiable, Equatable {
         input = e["input"] as? String
         questionId = e["questionId"] as? String
         questions = (e["question"] as? String).flatMap(AskedQuestion.parse)
+        pid = e["pid"] as? Int
         meta = e["meta"] as? [String: String] ?? [:]
     }
 
@@ -142,6 +145,9 @@ final class Remote: Identifiable {
     @ObservationIgnored private var client: WireClient?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var screens: [UUID: TerminalScreen] = [:]
+    /// The latest attach asked for, per session: an older one ending late must not detach it.
+    @ObservationIgnored private var attaches: [UUID: Int] = [:]
+    @ObservationIgnored private var attachCount = 0
     /// Per session, the newest image or video the user saw (the "new" dot).
     var mediaSeen: [UUID: Double] = [:]
     /// The Mac's current pairing code for this phone and the machine ids it may keep (`machines`).
@@ -223,7 +229,8 @@ final class Remote: Identifiable {
 
     /// The network came back: try at once, the backoff starts over.
     func networkReturned() {
-        guard case .failed = state else { return }
+        // Not with Face ID out of the blue: past the unlock window the user taps Try Again.
+        guard case .failed = state, PhoneIdentity.isUnlocked else { return }
         retries = 0
         Task { await connect() }
     }
@@ -243,7 +250,6 @@ final class Remote: Identifiable {
         let wait = Duration.seconds(min(60, 1 << min(retries, 6)))
         Task { [weak self] in
             try? await Task.sleep(for: wait)
-            // Not with Face ID (or the passcode) asking out of the blue: past the unlock window the user taps Try Again.
             guard let self, self.generation == gen, case .failed = self.state, PhoneIdentity.isUnlocked else { return }
             await self.connect()
         }
@@ -323,9 +329,11 @@ final class Remote: Identifiable {
     /// A message, then Return after `TypedMessage.submitDelay` (at once, the agent reads both as one paste).
     /// `failed` runs when the text couldn't go out after all (the link dropped meanwhile), `withheld` when
     /// it went out but Return didn't: the text waits in the agent's input, so it isn't offered again.
+    /// `unsure`: the link died before the server confirmed the text (a dead one takes writes for a while).
     func send(message: String, to session: UUID, screen: TerminalScreen,
               failed: @escaping @MainActor @Sendable () -> Void = {},
-              withheld: @escaping @MainActor @Sendable () -> Void = {}) -> Bool {
+              withheld: @escaping @MainActor @Sendable () -> Void = {},
+              unsure: @escaping @MainActor @Sendable () -> Void = {}) -> Bool {
         guard canType, state == .ready, screens[session] === screen,
               let original = sessions.first(where: { $0.id == session }), !original.asksPermission else { return false }
         // Encoding and the paste delay both yield. Never submit to a new prompt or a reattached terminal.
@@ -336,8 +344,10 @@ final class Remote: Identifiable {
             return self.type(session, bytes)
         }
         screen.encode(text: message) { text in
-            guard sendIfCurrent(text, false) else { return failed() }
+            guard sendIfCurrent(text, false), let client = self.client else { return failed() }
             Task {
+                // Answered in order: the text arrived. No answer closes the link.
+                do { _ = try await client.request("ping") } catch { return unsure() }
                 try? await Task.sleep(for: .seconds(TypedMessage.submitDelay))
                 screen.encode(.enter) { if !sendIfCurrent($0, true) { withheld() } }
             }
@@ -349,6 +359,9 @@ final class Remote: Identifiable {
     func attach(_ session: UUID, dark: Bool) async throws -> TerminalScreen {
         guard let client else { throw WireClient.Closed() }
         var made: TerminalScreen?
+        attachCount += 1
+        let mine = attachCount
+        attaches[session] = mine
         // The screen only (no scrollback, smaller backlog): this view doesn't scroll back.
         _ = try await client.request("attach", ["session": session.uuidString, "viewport": true]) { [weak self] reply in
             guard let self else { return }
@@ -358,7 +371,9 @@ final class Remote: Identifiable {
         }
         // Left (the view's task was cancelled) or dropped while waiting.
         guard !Task.isCancelled, self.client === client else {
-            detach(session)
+            if attaches[session] == mine { detach(session) }
+            // Detached meanwhile: its late reply still made a screen.
+            else if attaches[session] == nil { screens[session] = nil }
             throw CancellationError()
         }
         guard let made else {
@@ -414,6 +429,7 @@ final class Remote: Identifiable {
     /// Sent at once, so a quick reopen's attach comes after it.
     func detach(_ session: UUID) {
         screens[session] = nil
+        attaches[session] = nil
         client?.send("detach", ["session": session.uuidString])
     }
 
@@ -450,6 +466,7 @@ final class Remote: Identifiable {
     private func ended(_ id: UUID) {
         sessions.removeAll { $0.id == id }
         screens[id] = nil
+        attaches[id] = nil
         mediaSeen[id] = nil
     }
 

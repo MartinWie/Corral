@@ -31,6 +31,11 @@ final class TerminalScreen {
         didSet { if showsCursor != oldValue { engine.showCursor(showsCursor) } }
     }
 
+    /// Off while the conversation covers it: output is still parsed, nothing is drawn.
+    var visible = true {
+        didSet { if visible != oldValue { engine.setVisible(visible) } }
+    }
+
     @ObservationIgnored private let engine: VTEngine
 
     /// `dark` picks the default colors before any output (no flash of the other scheme).
@@ -137,6 +142,7 @@ nonisolated private final class VTEngine: @unchecked Sendable {
     private var rows: UInt16
     private var texts: [AttributedString]
     private var showsCursor = false
+    private var visible = true
     private var drawQueued = false
     private var inFlight = 0
     private var lastDraw = ContinuousClock.now - .seconds(1)
@@ -175,6 +181,13 @@ nonisolated private final class VTEngine: @unchecked Sendable {
         queue.async { [self] in
             showsCursor = on
             redrawAll()
+        }
+    }
+
+    func setVisible(_ on: Bool) {
+        queue.async { [self] in
+            visible = on
+            if on { redrawAll() }
         }
     }
 
@@ -274,7 +287,7 @@ nonisolated private final class VTEngine: @unchecked Sendable {
     /// The first output after a pause draws on the queue's next turn (typing echoes at once); a flood
     /// at most once per frame, and not while the main actor still has one to take.
     private func queueDraw() {
-        guard !drawQueued else { return }
+        guard visible, !drawQueued else { return }
         drawQueued = true
         guard inFlight == 0 else { return }
         let wait = Self.frameInterval - (ContinuousClock.now - lastDraw)
@@ -288,6 +301,7 @@ nonisolated private final class VTEngine: @unchecked Sendable {
 
     private func draw() {
         drawQueued = false
+        guard visible else { return }
         lastDraw = .now
         guard ghostty_render_state_update(vt.state, vt.terminal) == GHOSTTY_SUCCESS else { return }
         var dirty = GHOSTTY_RENDER_STATE_DIRTY_FALSE

@@ -509,10 +509,9 @@ extension SessionStatus {
 
     /// Folder and agent, as the Mac's sidebar groups them.
     var subtitle: String {
-        let agentName = agent.isEmpty ? "Shell" : agent.prefix(1).uppercased() + agent.dropFirst()
         var parts = [String]()
         if let f = meta["folder"], !f.isEmpty { parts.append(f) }
-        parts.append(agentName)
+        parts.append(Agents.name(agent))
         return parts.joined(separator: " · ")
     }
 

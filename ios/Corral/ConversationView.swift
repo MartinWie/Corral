@@ -31,6 +31,47 @@ struct ConversationPage {
     var note: String?
 }
 
+/// What a conversation screen shows, put together from the server's pages.
+struct ConversationLog: Equatable {
+    private(set) var messages: [ChatMessage]?
+    private(set) var size: Int64?
+    private(set) var file: String?
+    /// Where the first message shown starts: earlier pages end there (0 or nil: none).
+    private(set) var earliest: Int64?
+    /// Earlier pages are shown: a refresh keeps them.
+    private(set) var paged = false
+
+    /// What one screen keeps at most (earlier pages stop loading there).
+    static let maxMessages = 1000
+
+    var hasEarlier: Bool { (earliest ?? 0) > 0 && (messages?.count ?? 0) < Self.maxMessages }
+
+    /// The latest page. With earlier pages shown, what it doesn't cover stays (unless a gap opened since
+    /// the last look, or it's another conversation: then it starts over).
+    mutating func take(_ r: ConversationPage) {
+        guard let latest = r.messages else { return }
+        let start = r.start ?? 0
+        defer { size = r.size }
+        if paged, r.file == file, let messages, let size, start <= size, latest.allSatisfy({ $0.at != nil }) {
+            self.messages = messages.filter { ($0.at ?? .max) < start } + latest
+            return
+        }
+        file = r.file
+        paged = false
+        earliest = r.start
+        messages = latest
+    }
+
+    /// The page before `end`. One without messages (long tool output) still moves `earliest` back.
+    mutating func prepend(_ r: ConversationPage, before end: Int64) {
+        guard let older = r.messages, let current = messages, r.file == file, earliest == end else { return }
+        paged = true
+        let start = r.start ?? 0
+        earliest = start < end ? start : 0
+        messages = Array((older.filter { ($0.at ?? 0) < end } + current).suffix(Self.maxMessages))
+    }
+}
+
 extension Remote {
     func conversation(_ session: UUID, since: Int64? = nil, before: Int64? = nil) async throws -> ConversationPage {
         var fields: [String: Any] = ["session": session.uuidString]
@@ -62,21 +103,12 @@ extension Remote {
 struct ConversationView: View {
     let remote: Remote
     let session: UUID
-    @State private var messages: [ChatMessage]?
-    @State private var size: Int64?
-    @State private var file: String?
-    /// Where the first message shown starts: earlier pages end there (0 or nil: none).
-    @State private var earliest: Int64?
-    /// Earlier pages are shown: a refresh keeps them.
-    @State private var paged = false
-    @State private var loadingEarlier = false
+    @State private var log = ConversationLog()
     @State private var note: String?
     @State private var failure: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// What one screen keeps at most (earlier pages stop loading there).
-    static let maxMessages = 1000
-
+    private var messages: [ChatMessage]? { log.messages }
     private var status: SessionStatus? { remote.sessions.first { $0.id == session } }
     private var activity: String? { status?.activity }
 
@@ -84,17 +116,17 @@ struct ConversationView: View {
         Group {
             if messages == nil, let failure {
                 ContentUnavailableView("Can’t Load the Conversation", systemImage: "exclamationmark.bubble", description: Text(failure))
-            } else if let messages, messages.isEmpty {
+            } else if let messages, messages.isEmpty, !log.hasEarlier {
                 ContentUnavailableView("No Messages Yet", systemImage: "text.bubble",
                                        description: Text(note ?? "The conversation shows here once the agent writes it."))
             } else if let messages {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
-                        if let earliest, earliest > 0, messages.count < Self.maxMessages {
+                        if log.hasEarlier {
                             ProgressView()
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 6)
-                                .onAppear { Task { await loadEarlier() } }
+                                .task(id: Earlier(end: log.earliest, file: log.file, connection: remote.connection)) { await loadEarlier() }
                         }
                         ForEach(messages) { m in
                             MessageRow(message: m, waiting: m.id == messages.last?.id && status?.asksQuestion == true)
@@ -123,9 +155,18 @@ struct ConversationView: View {
         .task(id: Refresh(connection: remote.connection, activity: activity)) {
             repeat {
                 await load()
-                guard activity == "working", (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+                // Nothing shown yet and it failed: tried again, less often.
+                let failed = failure != nil && messages == nil
+                guard activity == "working" || failed,
+                      (try? await Task.sleep(for: .seconds(failed ? 5 : 2))) != nil else { return }
             } while !Task.isCancelled
         }
+    }
+
+    private struct Earlier: Equatable {
+        let end: Int64?
+        let file: String?
+        let connection: Int
     }
 
     private struct Refresh: Equatable {
@@ -133,43 +174,28 @@ struct ConversationView: View {
         let activity: String?
     }
 
-    /// The latest page. With earlier pages shown, what it doesn't cover stays (unless a gap opened
-    /// since the last look: then it starts over).
     private func load() async {
         guard remote.state == .ready else { return }
-        let r: ConversationPage
         do {
-            r = try await remote.conversation(session, since: file == nil ? nil : size)
+            let r = try await remote.conversation(session, since: log.file == nil ? nil : log.size)
+            failure = nil
+            note = r.note
+            var next = log
+            next.take(r)
+            if next != log { log = next }
         } catch {
             if !(error is CancellationError) { failure = error.localizedDescription }
-            return
         }
-        failure = nil
-        note = r.note
-        guard let latest = r.messages else { return }
-        let lastSize = size
-        size = r.size
-        let start = r.start ?? 0
-        if paged, r.file == file, let messages, let lastSize, start <= lastSize, latest.allSatisfy({ $0.at != nil }) {
-            let kept = messages.filter { ($0.at ?? .max) < start } + latest
-            if kept != messages { self.messages = kept }
-            return
-        }
-        file = r.file
-        paged = false
-        earliest = r.start
-        if latest != messages { messages = latest }
     }
 
+    /// The page before; its new start runs this again while the spinner shows (also after one without messages).
     private func loadEarlier() async {
-        guard !loadingEarlier, remote.state == .ready, let earliest, earliest > 0, let current = messages else { return }
-        loadingEarlier = true
-        defer { loadingEarlier = false }
-        guard let r = try? await remote.conversation(session, before: earliest), let older = r.messages,
-              r.file == file, messages == current else { return }
-        paged = true
-        self.earliest = older.isEmpty ? 0 : r.start
-        messages = Array((older.filter { ($0.at ?? 0) < earliest } + current).suffix(Self.maxMessages))
+        while !Task.isCancelled, let end = log.earliest {
+            if remote.state == .ready, let r = try? await remote.conversation(session, before: end) {
+                return log.prepend(r, before: end)
+            }
+            try? await Task.sleep(for: .seconds(3))
+        }
     }
 }
 
