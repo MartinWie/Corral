@@ -233,6 +233,12 @@ final class BenchRunner {
             if connected() || Date() > deadline { return then() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { whenConnected(deadline, then) }
         }
+        func allFound() -> Bool { manager.workspace.closedSessions.filter { $0.host == host.id }.count == files.count }
+        // The pass ends before the index has answered which conversations are new.
+        func whenFound(_ deadline: Date, _ then: @escaping () -> Void) {
+            if allFound() || Date() > deadline { return then() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { whenFound(deadline, then) }
+        }
         whenConnected(Date() + 20) {
             guard connected() else { self.record("mirror_found_closed", "bool", [0]); return end() }
             probe()
@@ -241,28 +247,29 @@ final class BenchRunner {
                 self.record("mirror_first_pass", "ms", [first.seconds * 1000])
                 self.record("mirror_copy_rate", "MB/s", [Double(first.bytes) / 1e6 / max(first.seconds, 0.001)])
                 self.record("host_request_during_copy", "ms", during.isEmpty ? [-1] : during)
-                let found = self.manager.workspace.closedSessions.filter { $0.host == host.id }.count
-                self.record("mirror_found_closed", "bool", [found == files.count ? 1 : 0])
-                mirrors.sync(host.id)
-                waitPass(2, Date() + 30) {
-                    self.record("mirror_noop_pass", "ms", [passes.count > 1 ? passes[1].seconds * 1000 : -1])
-                    for url in files.prefix(5) {
-                        if let h = try? FileHandle(forWritingTo: url) {
-                            _ = try? h.seekToEnd()
-                            try? h.write(contentsOf: Data(Self.conversationLine(9999).utf8))
-                            try? h.close()
-                        }
-                    }
+                whenFound(Date() + 5) {
+                    self.record("mirror_found_closed", "bool", [allFound() ? 1 : 0])
                     mirrors.sync(host.id)
-                    waitPass(3, Date() + 30) {
-                        self.record("mirror_delta_pass", "ms", [passes.count > 2 ? passes[2].seconds * 1000 : -1])
-                        let t0 = Self.now()
-                        self.manager.index.search("zebrafish") { hits in
-                            self.record("mirror_search", "ms", [Self.ms(since: t0)])
-                            self.record("mirror_search_hits", "count", [Double(hits.count)])
-                            // Memory freed meanwhile reads as none: negative values mean a failed measurement.
-                            self.record("mirror_memory_delta", "MB", [max(0, Self.footprintMB() - memory0)])
-                            end()
+                    waitPass(2, Date() + 30) {
+                        self.record("mirror_noop_pass", "ms", [passes.count > 1 ? passes[1].seconds * 1000 : -1])
+                        for url in files.prefix(5) {
+                            if let h = try? FileHandle(forWritingTo: url) {
+                                _ = try? h.seekToEnd()
+                                try? h.write(contentsOf: Data(Self.conversationLine(9999).utf8))
+                                try? h.close()
+                            }
+                        }
+                        mirrors.sync(host.id)
+                        waitPass(3, Date() + 30) {
+                            self.record("mirror_delta_pass", "ms", [passes.count > 2 ? passes[2].seconds * 1000 : -1])
+                            let t0 = Self.now()
+                            self.manager.index.search("zebrafish") { hits in
+                                self.record("mirror_search", "ms", [Self.ms(since: t0)])
+                                self.record("mirror_search_hits", "count", [Double(hits.count)])
+                                // Memory freed meanwhile reads as none: negative values mean a failed measurement.
+                                self.record("mirror_memory_delta", "MB", [max(0, Self.footprintMB() - memory0)])
+                                end()
+                            }
                         }
                     }
                 }
