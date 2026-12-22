@@ -116,8 +116,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
                 self.container.showSelected(focus: self.manager.selectionWantsFocus)
                 self.updateTitle()
             case .structure:
-                self.container.showSelected(focus: self.manager.isTerminal(self.window?.firstResponder))
-                self.updateTitle()
+                self.uncovering { self.container.sessionsChanged(focus: self.manager.isTerminal(self.window?.firstResponder)) }
                 self.refreshAttention()
             case .status(let id):
                 if id == self.manager.workspace.selected {
@@ -126,7 +125,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
                 }
                 self.refreshAttention()
             case .background:
-                self.container.refreshBackground(self.manager.background)
+                self.uncovering { self.container.refreshBackground(self.manager.background) }
                 self.refreshAttention()
             case .appearance:
                 self.terminalAppearanceChanged()
@@ -142,7 +141,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
             case .reveal:
                 break
             case .panes(let id):
-                self.container.panesChanged(id)
+                self.uncovering { self.container.panesChanged(id) }
             case .focus:
                 self.container.updatePaneDimming()
             }
@@ -159,10 +158,23 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
         NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
+    /// Runs `update`, which may take a closed or background page off the session behind it.
+    private func uncovering(_ update: () -> Void) {
+        let covered = container.coveringPage != nil
+        update()
+        updateTitle()
+        if covered, showsSessions { manager.markSelectedViewed() }
+    }
+
+    /// The selected session while its card is what the window shows (no page covers it): commands act
+    /// on nothing the user can't see.
+    private var shownSelection: UUID? { showsSessions ? manager.workspace.selected : nil }
+    var showsSessions: Bool { container.coveringPage == nil }
+
     /// Native title and subtitle; written only when they change (status events are frequent and each
     /// write can relayout the titlebar).
     private func updateTitle() {
-        guard let window else { return }
+        guard let window, showsSessions else { return }
         let title: String, subtitle: String
         if let sel = manager.workspace.selected, let r = manager.workspace.sessions[sel] {
             let s = manager.status(sel) ?? LiveStatus()
@@ -588,8 +600,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     /// ⌘W closes the focused split pane, else the session.
     @objc func closeSession(_ sender: Any?) {
         if FrontWindow.close(key: keyWindow(), main: window) { return }
-        // A closed session's preview: ⌘W takes it off the Closed list, never the open session behind.
-        if case .closed(_)? = container.placeholder.page, !container.placeholder.isHidden, sidebar.forgetSelectedClosed() { return }
+        // Never the open session behind a page: a closed one leaves the Closed list, else the page goes.
+        if let page = container.coveringPage {
+            if case .closed = page, sidebar.forgetSelectedClosed() { return }
+            return manager.select(manager.workspace.selected)
+        }
         if let responder = window?.firstResponder as? NSView, let pane = manager.pane(containing: responder) {
             manager.requestClosePane(pane.id)
             return
@@ -601,8 +616,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
 
     @objc func splitRight(_ sender: Any?) { splitSelected(.right) }
     @objc func splitDown(_ sender: Any?) { splitSelected(.down) }
-    @objc func nextPane(_ sender: Any?) { if let sel = manager.workspace.selected { manager.focusPane(in: sel, offset: 1) } }
-    @objc func previousPane(_ sender: Any?) { if let sel = manager.workspace.selected { manager.focusPane(in: sel, offset: -1) } }
+    @objc func nextPane(_ sender: Any?) { if let sel = shownSelection { manager.focusPane(in: sel, offset: 1) } }
+    @objc func previousPane(_ sender: Any?) { if let sel = shownSelection { manager.focusPane(in: sel, offset: -1) } }
 
     @objc func moveDividerUp(_ sender: Any?) { container.moveDivider(.up) }
     @objc func moveDividerDown(_ sender: Any?) { container.moveDivider(.down) }
@@ -617,7 +632,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     /// ⌥⌘ arrows from wherever the keyboard is: a pane, a session's terminal, or the sidebar (which
     /// then keeps the keyboard while the selection moves).
     private func moveFocus(_ target: SplitFocus) {
-        guard let sel = manager.workspace.selected else { return }
+        guard let sel = shownSelection else { return }
         let responder = window?.firstResponder as? NSView
         let from = responder.flatMap { manager.pane(containing: $0)?.id }
         let inSidebar = responder.map { $0.isDescendant(of: sidebar.view) } ?? false
@@ -625,8 +640,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     }
 
     private func splitSelected(_ direction: SplitDirection) {
-        // Only the terminal on screen splits (not behind a Closed / background preview).
-        guard let sel = manager.workspace.selected, manager.live[sel] != nil, container.shownSession == sel else { return }
+        guard let sel = shownSelection, manager.live[sel] != nil else { return }
         let from = (window?.firstResponder as? NSView).flatMap { manager.pane(containing: $0)?.id }
         manager.split(sel, from: from, direction: direction)
     }
@@ -634,7 +648,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     @objc func reopenClosed(_ sender: Any?) { manager.reopenLastClosed() }
 
     @objc func renameSession(_ sender: Any?) {
-        if let sel = manager.workspace.selected { sidebar.promptRename(sel) }
+        if let sel = shownSelection { sidebar.promptRename(sel) }
     }
 
     @objc func searchSessions(_ sender: Any?) { showSessionSearch() }
@@ -702,10 +716,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
 
     /// Ghostty's Cmd+K moves here: Cmd+K is session search in Corral.
     @objc func clearTerminal(_ sender: Any?) {
-        if let sel = manager.workspace.selected { manager.focusedTerminal(sel)?.perform(binding: "clear_screen") }
+        if let sel = shownSelection { manager.focusedTerminal(sel)?.perform(binding: "clear_screen") }
     }
 
-    private var findTerminal: TerminalSurface? { manager.workspace.selected.flatMap { manager.focusedTerminal($0) } }
+    private var findTerminal: TerminalSurface? { shownSelection.flatMap { manager.focusedTerminal($0) } }
 
     @objc func findInTerminal(_ sender: Any?) {
         guard let t = findTerminal, manager.canFind(in: t) else { return }

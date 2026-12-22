@@ -75,6 +75,7 @@ final class FakeFactory: TerminalFactory {
 final class FakeUI: SessionUI {
     var window: NSWindow?
     var isWindowKey = true
+    var showsSessions = true
     var confirmAnswer = true
     var confirms: [String] = []
     var searches = 0

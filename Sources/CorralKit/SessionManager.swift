@@ -103,6 +103,8 @@ protocol SessionUI: AnyObject {
     var window: NSWindow? { get }
     /// The main window is key (a session shown there is "being looked at").
     var isWindowKey: Bool { get }
+    /// The selected session's card is what the window shows, not a closed or background page over it.
+    var showsSessions: Bool { get }
     func confirm(title: String, message: String, button: String, completion: @escaping (Bool) -> Void)
     /// Several answers: the index of the one picked, nil for Cancel / esc.
     func choose(title: String, message: String, buttons: [String], completion: @escaping (Int?) -> Void)
@@ -116,6 +118,7 @@ protocol SessionUI: AnyObject {
 }
 
 extension SessionUI {
+    var showsSessions: Bool { true }
     func choose(title: String, message: String, buttons: [String], completion: @escaping (Int?) -> Void) {
         confirm(title: title, message: message, button: buttons.first ?? "OK") { completion($0 ? 0 : nil) }
     }
@@ -641,13 +644,18 @@ final class SessionManager: TerminalActionHandler {
         }
     }
 
-    /// The shell and the agents installed on this Mac. New-session menus, the empty window and folder
-    /// menus offer only these; Settings greys out the others.
+    /// The shell and the agents installed on this Mac. The empty window offers only these; Settings
+    /// greys out the others.
     private(set) var installedAgents: Set<AgentKind> = [.shell]
 
     /// What the new-session items offer: the agents installed here or on a saved server (`HostManager.mayRun`).
     var offeredAgents: Set<AgentKind> {
         installedAgents.union(AgentKind.allCases.filter { a in workspace.settings.hosts.contains { hosts.mayRun(a, on: $0.id) } })
+    }
+
+    /// What can start on a device: this Mac (nil) or a server.
+    func agents(on host: UUID?) -> Set<AgentKind> {
+        host.map { id in Set(AgentKind.allCases.filter { $0 == .shell || hosts.mayRun($0, on: id) }) } ?? installedAgents
     }
 
     static func detectInstalled(_ env: ManagerEnvironment) -> Set<AgentKind> {
@@ -844,8 +852,9 @@ final class SessionManager: TerminalActionHandler {
         paths.contains { ["opencode.db", "opencode.db-wal"].contains(($0 as NSString).lastPathComponent) }
     }
 
-    func refreshIndex(_ sources: Set<SearchIndex.Source>, claudeChanged: [String]? = nil) {
-        index.refresh(sources, roots: env.roots, claudeChanged: claudeChanged)
+    func refreshIndex(_ sources: Set<SearchIndex.Source>, claudeChanged: [String]? = nil,
+                      completion: (@Sendable () -> Void)? = nil) {
+        index.refresh(sources, roots: env.roots, claudeChanged: claudeChanged, completion: completion)
     }
 
     func prepareForTermination() {
@@ -1135,7 +1144,8 @@ final class SessionManager: TerminalActionHandler {
     func newFolder(name: String = "New Folder", in parent: UUID? = nil, at index: Int? = nil, directory: String? = nil,
                    auto: Bool = false, owner: UUID? = nil, named: Bool = false, host: UUID? = nil) -> UUID {
         var folder = Folder(name: name, directory: directory)
-        folder.host = host
+        // A folder inside another is on its device.
+        folder.host = host ?? parent.flatMap { workspace.folders[$0]?.host }
         if auto { folder.auto = true }
         folder.owner = owner
         if named { folder.named = true }
@@ -1349,7 +1359,7 @@ final class SessionManager: TerminalActionHandler {
 
     /// On screen in the key window of the active app: the selected session, or one sharing its card.
     func isFocused(_ id: UUID) -> Bool {
-        guard let sel = workspace.selected, env.appIsActive(), ui?.isWindowKey ?? false else { return false }
+        guard let sel = workspace.selected, env.appIsActive(), let ui, ui.isWindowKey, ui.showsSessions else { return false }
         return sel == id || (layoutOwnerOf[id] != nil && layoutOwnerOf[id] == layoutOwnerOf[sel])
     }
 

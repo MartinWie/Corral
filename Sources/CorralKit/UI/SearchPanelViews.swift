@@ -335,6 +335,20 @@ final class SearchResultsTable: NSTableView {
     private(set) var hoveredRow = -1
     private var tracking: NSTrackingArea?
 
+    private weak var observedClip: NSClipView?
+
+    /// Its scroll view is set up: a scroll moves another row under a resting pointer.
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        // Never removed by name: AppKit's own table observers would go too.
+        guard let clip = superview as? NSClipView, clip !== observedClip else { return }
+        observedClip = clip
+        clip.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: clip)
+    }
+
+    @objc private func scrolled() { refreshHover() }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         tracking = trackHover(tracking, moves: true, .activeAlways)
@@ -589,7 +603,7 @@ final class SearchHitCell: NSTableCellView {
             parts.append("Started \(dayOrTime(c, now: now))")
         }
         if hit.matchCount > 0 { parts.append(hit.matchCount == 1 ? "1 match" : "\(hit.matchCount) matches") }
-        let path = hit.server.map { "\($0) · " + (hit.cwd.isEmpty ? "~" : hit.cwd) } ?? compactPath(hit.cwd)
+        let path = hit.server.map { "\($0) · " + (hit.cwd.isEmpty ? "~" : hit.cwd) } ?? RelativeTime.compactPath(hit.cwd, components: 2)
         if !path.isEmpty { parts.append(path) }
         return parts.joined(separator: " · ")
     }
@@ -613,27 +627,12 @@ final class SearchHitCell: NSTableCellView {
         return f
     }()
 
-    static func compactPath(_ path: String) -> String {
-        guard !path.isEmpty else { return "" }
-        let temp = ["/private/tmp/", "/tmp/", "/var/folders/", "/private/var/folders/"]
-        if temp.contains(where: { path.hasPrefix($0) }) { return path.pathLeaf }
-        let short = abbreviateHome(path)
-        let parts = short.split(separator: "/")
-        return parts.count > 2 ? parts.suffix(2).joined(separator: "/") : short
-    }
-
-    static func abbreviateHome(_ path: String) -> String {
-        let home = NSHomeDirectory()
-        if path == home { return "~" }
-        return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
-    }
-
     static func when(_ date: Date, now: Date = Date()) -> String {
         now.timeIntervalSince(date) > 7 * 86_400 ? monthDay.string(from: date) : RelativeTime.short(since: date, now: now)
     }
 
     static func tooltip(_ hit: SearchHit) -> String {
-        [hit.server.map { "\($0): " + (hit.cwd.isEmpty ? "~" : hit.cwd) } ?? abbreviateHome(hit.cwd), hit.updated.map { fullDate.string(from: $0) } ?? ""].filter { !$0.isEmpty }
+        [hit.server.map { "\($0): " + (hit.cwd.isEmpty ? "~" : hit.cwd) } ?? RelativeTime.abbreviatePath(hit.cwd), hit.updated.map { fullDate.string(from: $0) } ?? ""].filter { !$0.isEmpty }
             .joined(separator: "\n")
     }
 

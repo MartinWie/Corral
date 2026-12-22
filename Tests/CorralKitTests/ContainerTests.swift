@@ -406,15 +406,15 @@ struct ContainerTests {
         #expect(p.gridRows.last?.1 == PlaceholderView.dateTime.string(from: blocked.updatedAt!))
         #expect(p.shownBackground == blocked)
 
-        // Another page or a hidden placeholder is left alone; a vanished job keeps the last view.
+        // Another page or a hidden placeholder is left alone; a vanished job takes its page along.
         c.refreshBackground([])
-        #expect(p.chip.stringValue == "Blocked")
+        #expect(c.coveringPage == nil && p.page == .empty)
         f.manager.newSession(agent: .shell, cwd: f.dir.path)
         c.showSelected(focus: false)
         var done = blocked
         done.state = "done"
         c.refreshBackground([done])
-        #expect(p.shownBackground == blocked)
+        #expect(p.isHidden && p.shownBackground != done)
     }
 
     @Test func backgroundPreviewHighlightsWhatItNeeds() {

@@ -24,6 +24,7 @@ struct ViewTests {
         #expect(RelativeTime.short(since: now.addingTimeInterval(-172_800), now: now) == "2d")
         #expect(RelativeTime.abbreviatePath(NSHomeDirectory() + "/x") == "~/x")
         #expect(RelativeTime.abbreviatePath("/tmp") == "/tmp")
+        #expect(RelativeTime.abbreviatePath(NSHomeDirectory() + "b/x") == NSHomeDirectory() + "b/x")
     }
 
     @Test func compactPaths() {

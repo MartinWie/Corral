@@ -253,8 +253,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             guard let self else { return }
             switch change {
             case .structure:
+                // Closed: `present` refreshes (reads the agents' folders, too much for every session change).
+                guard self.window?.isVisible == true else { return }
                 self.refresh()
-                if self.window?.isVisible == true { self.servers.refresh() }
+                self.servers.refresh()
             case .integrations:
                 self.refreshIntegrations()
                 self.applications.refresh()
@@ -869,7 +871,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if pane == .servers { servers.refresh() }
     }
 
-    /// Runs on every `.structure` emit, also while the window is closed: menus are rebuilt only when the folder
+    /// In the Dock it isn't visible and misses the changes, as when closed.
+    func windowDidDeminiaturize(_ notification: Notification) {
+        refresh()
+        servers.refresh()
+    }
+
+    /// Runs on every `.structure` emit while the window shows: menus are rebuilt only when the folder
     /// list changed, so session-only changes (create, close, move) build no menus.
     func refresh() {
         let ws = manager.workspace
@@ -1214,10 +1222,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     @objc func checkForUpdatesNow(_ sender: Any?) { updater?.checkForUpdates() }
 
     @objc func rebuildIndex(_ sender: Any?) {
-        manager.refreshIndex([.claude, .opencode, .pi, .codex])
         rebuildButton.title = "Rebuilding…"
         rebuildButton.isEnabled = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+        manager.refreshIndex([.claude, .opencode, .pi, .codex]) { [weak self] in
             self?.rebuildButton.title = "Rebuild Now"
             self?.rebuildButton.isEnabled = true
         }

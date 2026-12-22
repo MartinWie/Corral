@@ -127,7 +127,7 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
                               exists: (String) -> Bool = { (try? FileManager.default.attributesOfItem(atPath: $0)) != nil }) -> [Option] {
         func option(_ path: String) -> Option {
             let name = path == home ? "Home" : (path as NSString).lastPathComponent
-            return Option(kind: .folder(path), title: name, detail: SearchHitCell.abbreviateHome(path), symbol: "folder")
+            return Option(kind: .folder(path), title: name, detail: RelativeTime.abbreviatePath(path), symbol: "folder")
         }
         let q = query
         var out: [Option] = []
@@ -139,7 +139,7 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
             out += recent.filter { $0 != path && $0.lowercased().hasPrefix(path.lowercased()) }.map(option)
             if !isDir, isDirectory((path as NSString).deletingLastPathComponent), !exists(path) {
                 out.append(Option(kind: .create(path), title: "New Folder “\((path as NSString).lastPathComponent)”",
-                                  detail: SearchHitCell.abbreviateHome(path), symbol: "folder.badge.plus"))
+                                  detail: RelativeTime.abbreviatePath(path), symbol: "folder.badge.plus"))
             }
         } else {
             out = ranked(recent.map(option), query: q)

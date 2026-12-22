@@ -505,6 +505,9 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   resume/clear says a new agent took over.
 - Removing hooks (Settings › Agents › Remove): `Integrations.uninstall*`; `AppSettings.hooksRemoved` keeps the sidebar
   banner from offering them again; installing clears it.
+- Pages (a closed session's, a background job's) cover the selected session (`coveringPage`): it counts as unfocused,
+  so it notifies, and clear, find, rename, split and pane commands don't reach it (`SessionUI.showsSessions`). A page
+  stays while sessions come and go and leaves with what it shows or a new selection; ⌘W on it only leaves the page.
 - Keep awake (`updateKeepAwake`) is re-evaluated on every status/background/structure emit and holds one IOKit
   idle-sleep assertion while an agent session is `.working` or a background job is; "Keep the display on too" makes
   it a display-sleep assertion (a type can't be changed, so toggling it while held takes a new one). Tests swap
