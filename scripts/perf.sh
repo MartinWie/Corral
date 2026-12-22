@@ -6,6 +6,17 @@
 #                                   last release (dist/perf-baseline.json); release.sh runs this
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ "${1:-}" == "--app" ]]; then
+    # With the display asleep each redraw costs ~2 ms per open session, whatever the build: create and
+    # close then read several times too high.
+    if ! python3 -c 'import ctypes, sys
+cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+sys.exit(1 if cg.CGDisplayIsAsleep(cg.CGMainDisplayID()) else 0)'; then
+        echo "the display is asleep: wake it and run again (its timings would be wrong)" >&2
+        exit 1
+    fi
+    caffeinate -d -w $$ &
+fi
 LOG=$(mktemp -t corral-perf)
 swift build -c release --product corral-hook >/dev/null
 if ! CORRAL_PERF=1 swift test -c release --no-parallel --filter 'PerformanceTests|SidebarDiffTests/planCostStaysFlat|RemoteIOCopyTests/largeCopyThroughput|RemoteIOForwardTests|RemoteIOServiceTests' \

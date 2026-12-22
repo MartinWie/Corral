@@ -381,6 +381,7 @@ close, memory — against throwaway state, invisible window, no focus change.
 and to 1.5x (+ slack) the last release's numbers (`dist/perf-baseline.json`, machine-local, promoted after each
 release); a failing run is benched once more, best value per metric. Still failing, it benches the appcast's last
 release zip right then and adds a "last now" column: the Mac's state moves every build's numbers.
+`--app` needs the display on and keeps it on: asleep, every redraw costs ~2 ms per open session (create 18 → 53 ms).
 `session_create_model` and `session_close_free` (no budgets) split create/close into session + terminal vs drawing,
 and terminal free vs rest. A warm-up `Corral help` runs first (macOS checks a freshly signed binary once, ~600 ms).
 Idle is measured after `settle`: idle CPU, `idle_watch_events` (must be 0: catches self-triggering watchers like
