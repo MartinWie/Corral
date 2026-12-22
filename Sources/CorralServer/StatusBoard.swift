@@ -38,8 +38,11 @@ final class StatusBoard {
         changed.insert(id)
     }
 
+    var nested = NestedAgents()
+
     /// Ended or closed: no status, no meta.
     func remove(_ id: UUID) {
+        nested.forget(id)
         statuses[id] = nil
         metas[id] = nil
         promptGenerations[id] = nil

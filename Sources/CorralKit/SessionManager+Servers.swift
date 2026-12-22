@@ -11,6 +11,8 @@ extension SessionManager {
               workspace.settings.keepSessionsRunning || workspace.sessions.values.contains(where: { $0.serverHosted == true })
                 || FileManager.default.fileExists(atPath: socket),
               let list = serverSessions(socket) else { return [] }
+        // Without the saved sessions every one there looks like an orphan: left running.
+        guard stateProblem == nil else { return [] }
         guard list.version == ServerWire.version else {
             // Off now, but a server answered: its sessions are another version's, or lost closes.
             if !list.alive.isEmpty { askServer(["t": "close", "sessions": list.alive.map(\.uuidString)]) }
@@ -65,6 +67,33 @@ extension SessionManager {
     func agentPid(_ id: UUID, _ ls: LiveSession, _ done: @escaping (pid_t) -> Void) {
         guard workspace.sessions[id]?.serverHosted == true else { return done(ls.terminal.foregroundPid) }
         askServer(["t": "foreground", "session": id.uuidString]) { done(pid_t($0?["pid"] as? Int ?? 0)) }
+    }
+
+    /// The background commands Claude left running in `id`, where the session runs. On a server: watched
+    /// there too (nothing when it can't watch them all; the end then applies at once). nil: no answer.
+    func backgroundCommands(_ id: UUID, _ ls: LiveSession, _ done: @escaping ([pid_t]?) -> Void) {
+        guard let host = workspace.sessions[id]?.host else {
+            return agentPid(id, ls) { [env] in done(env.backgroundShells($0)) }
+        }
+        hosts.request(host, ["t": "foreground", "session": id.uuidString, "background": true]) { [weak self] reply in
+            guard let self, let reply else { return done(nil) }
+            let pids = (reply["background"] as? [Int] ?? []).compactMap(pid_t.init(exactly:))
+            guard !pids.isEmpty else { return done([]) }
+            self.hosts.request(host, ["t": "watch", "pids": pids.map(Int.init)]) { reply in
+                guard let reply else { return done(nil) }
+                done(reply["t"] as? String == "watching" && reply["refused"] == nil ? pids : [])
+            }
+        }
+    }
+
+    /// A command `host` watches for us ended.
+    func hostGone(_ pid: pid_t, on host: UUID) {
+        for (id, hold) in backgroundHolds where hold.hostPids.contains(pid) && workspace.sessions[id]?.host == host { backgroundExited(id) }
+    }
+
+    /// Watches end with the connection: asked again on the next one.
+    func recheckHolds(on host: UUID) {
+        for (id, hold) in backgroundHolds where !hold.hostPids.isEmpty && workspace.sessions[id]?.host == host { backgroundExited(id) }
     }
 
     /// When a server session's pane ends, the session may still run there: its client was dropped, or
@@ -830,6 +859,11 @@ extension SessionManager {
         serverInstanceOf[id] = nil
         restartedAgents.remove(id)
         hooksWaiting[id] = nil
+        forgetNested(id)
+        // Also one still waiting to be restored: its host runs it.
+        if endingOnHost, let host = workspace.sessions[id]?.host, workspace.settings.hosts.contains(where: { $0.id == host }) {
+            hosts.close(id, on: host)
+        }
         if let ls = live[id] {
             syncRecord(id, from: ls.status)
             // Plain shells vanish on close (below); agent sessions keep their final screen searchable (a host's
@@ -845,7 +879,6 @@ extension SessionManager {
                 // Its process runs in the server: end it there (the pane alone would only detach).
                 askServer(["t": "close", "session": id.uuidString])
             }
-            if endingOnHost, let host = workspace.sessions[id]?.host { hosts.close(id, on: host) }
             ls.terminal.destroy()
             ls.terminal.view.removeFromSuperview()
             live[id] = nil
@@ -1087,7 +1120,7 @@ extension SessionManager {
             }
             for (hit, at) in rows where (hit.updated ?? .distantPast) > quiet && !known.contains(hit.matchingTranscriptKey) { waiting.append(at) }
             // Up to the first one still waiting: it's looked at again once quiet.
-            let before = (self.workspace.foundUntil[key], self.workspace.foundHeld[key])
+            let before = self.workspace.foundHeld[key]
             if let mark = waiting.min().map({ $0 - 0.001 }) ?? rows.map(\.indexed).max() {
                 self.workspace.foundUntil[key] = Date(timeIntervalSince1970: max(mark, seen))
             }
@@ -1105,7 +1138,9 @@ extension SessionManager {
                 self.syncAgentNames(for: found.map(\.id))
                 self.emit(.structure)
             }
-            if !found.isEmpty || before != (self.workspace.foundUntil[key], self.workspace.foundHeld[key]) { self.scheduleSave() }
+            // `foundUntil` alone moves with every line an agent writes: it goes out with the next save
+            // (lost in a crash, those rows are looked at again).
+            if !found.isEmpty || before != self.workspace.foundHeld[key] { self.scheduleSave() }
         }
     }
 

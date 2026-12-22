@@ -53,6 +53,7 @@ Where status comes from:
    whenever Corral reads its hooks (launch, Settings, Install Hooks), unless the user removed PI's
    hooks; an edited one stays and Settings › Agents explains. Hosts update it with the server.
    Running PI sessions load it on reload.
+   An unchanged older OpenCode plugin (`Integrations.olderOpenCodeHashes`, same rule) is replaced the same way.
    Test the generated hook offline with `node --test scripts/pi-hook.test.mjs` (Node 22.13+).
 2. **Terminal signals** (fallback without hooks): OSC 9/777 notifications, bell, OSC 9;4 progress,
    shell-integration command-finished, the terminal's foreground process (detects `claude`,
@@ -473,7 +474,8 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   ("Background command"), nothing is announced, exits are watched with kqueue (`ExitWatch`). Any other hook ends
   the hold; when the commands are gone and Claude stays quiet for `backgroundGrace` the held end applies. A session
   attached to a Claude background job (`bgJobId`) runs its scripts in Claude's daemon: after a turn's end its job
-  file's `inFlight` gives "Background command" (`applyBackground`), and the job's later state ends it.
+  file's `inFlight` gives "Background command" (`applyBackground`), and the job's later state ends it. On a server the
+  same goes through its `foreground` (`background`), `watch` and `gone`, asked again after a reconnect.
 - Interrupts: Claude ends a turn stopped with Esc / Ctrl-C without a Stop hook. Those keys in a working Claude
   session look at the screen's bottom lines for "Interrupted · What should Claude do instead?" at `interruptChecks`
   (0.3, 1, 2 s, `checkInterrupt`), then `.interrupted` → idle.
@@ -487,6 +489,12 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
 - Claude session ids: restoring or reopening one whose conversation was never written starts fresh under the same
   id (`relaunch`). At start the index opens before restoring, and id-less Claude records take the id of the only
   conversation with their title (`recoverSessionIds`).
+- Hooks of another agent that the session's agent started (`codex exec` from Claude) don't count: `NestedAgents` looks
+  up the process's ancestors once per pid. An open permission prompt ends when its own tool call finishes
+  (`LiveStatus.promptCall`; PostToolUseFailure when it fails), not when a parallel one does; `LiveStatus.turn` tells an interrupt check that a new turn began.
+- A state.json that can't be read isn't a new install (`WorkspaceStore.read`): unreadable, nothing is saved over it;
+  damaged, it is kept as a backup. Either way no running server session is ended as an orphan, and an alert says so.
+- Closing a host session while its host is away is kept in `Workspace.hostCloses` until the host answered.
 - `StatusReducer.accepts` follows a new Claude/Codex conversation id from the session's own agent process
   (`LiveStatus.agentPid`; Claude continuing from a summary switches ids with no SessionStart, and every hook after it
   was dropped until 2026-12-14), and refuses other processes' ids (a nested `claude -p`) unless a SessionStart

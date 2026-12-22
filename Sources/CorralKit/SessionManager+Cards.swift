@@ -64,7 +64,8 @@ extension SessionManager {
         // A host session's directory is on the host: its split is a local shell at home.
         let local = workspace.sessions[target]?.host == nil
         let cwd = (local ? panes[target]?.cwd ?? live[target]?.status.cwd ?? workspace.sessions[target]?.cwd : nil) ?? NSHomeDirectory()
-        var vars = ["CORRAL_SOCKET": env.socketPath]
+        // An agent started here is a caller of its own (the pane keeps its id as a session).
+        var vars = ["CORRAL_SOCKET": env.socketPath, CorralCLI.sessionVariable: id.uuidString]
         if let hook = env.hookBinary { vars["CORRAL_HOOK"] = hook }
         let terminal = terminals.makeTerminal(sessionId: id, launch: LaunchSpec(cwd: cwd, env: vars))
         terminal.onFocus = { [weak self] in self?.paneFocused(id) }

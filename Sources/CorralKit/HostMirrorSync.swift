@@ -56,12 +56,14 @@ final class HostMirrorSync {
             guard reply?["t"] as? String == "transcripts" else { return self.finish(host, started, 0) }
             // Removed meanwhile: no copy made again.
             guard self.manager?.workspace.settings.hosts.contains(where: { $0.id == host }) == true else { return self.finish(host, started, 0) }
-            let entries = (reply?["files"] as? [[String: Any]] ?? []).compactMap(TranscriptFiles.Entry.init(wire:))
+            nonisolated(unsafe) let files = reply?["files"] as? [[String: Any]] ?? []
             let claude = reply?["claude"] as? String, pi = reply?["pi"] as? String
             let complete = reply?["truncated"] as? Bool == false
             let dir = self.dir(host)
             let limit = self.manager?.workspace.settings.mirrorLimitGB.map { Int64($0) << 30 }
             self.io.async {
+                // Thousands on a busy server: not on the main thread.
+                let entries = files.compactMap(TranscriptFiles.Entry.init(wire:))
                 let mirror = self.mirrors[host] ?? HostMirror(dir: dir)
                 self.mirrors[host] = mirror
                 let needs = mirror.plan(claude: claude, pi: pi, files: entries, complete: complete, limit: limit)

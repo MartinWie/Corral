@@ -66,7 +66,7 @@ struct BackgroundCommandTests {
         #expect(f.manager.backgroundHolds[id] != nil)
         // The command finished and Claude picked up: normal status from here on.
         fake.shells = []
-        hook(f, id, "PreToolUse")
+        hook(f, id, "PostToolUse")
         #expect(f.manager.backgroundHolds[id] == nil && f.manager.live[id]?.status.detail != "Background command")
         hook(f, id, "Stop")
         #expect(f.manager.live[id]?.status.activity == .done)

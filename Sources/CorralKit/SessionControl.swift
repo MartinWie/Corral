@@ -314,11 +314,11 @@ extension SessionManager {
     }
 
     /// Closes the session (it stays in Closed, with its conversation; `close` removes folders the
-    /// command made that are empty now). Not the one the user is looking at: that one gets another round.
+    /// command made that are empty now). Not one on the card the user is looking at: that one gets another round.
     private func tidy(_ id: UUID) {
         control.tidy[id] = nil
         guard live[id] != nil, ["done", "exited"].contains(controlState(id)) else { return }
-        guard workspace.selected != id else { return scheduleTidy(id) }
+        guard !(workspace.selected.map(sideBySide) ?? []).contains(id) else { return scheduleTidy(id) }
         close(id)
     }
 
@@ -740,6 +740,9 @@ extension SessionManager {
             return phoneRequest(message["request"] as? [String: Any] ?? [:], from: host, restricted: restricted) { [weak self] reply in
                 self?.hosts.post(host, ["t": "phoneReply", "phone": n, "reply": reply])
             }
+        }
+        if message["t"] as? String == "gone", let pid = (message["pid"] as? Int).flatMap(pid_t.init(exactly:)) {
+            return hostGone(pid, on: host)
         }
         guard let n = message["control"] as? Int else { return }
         switch message["t"] as? String {

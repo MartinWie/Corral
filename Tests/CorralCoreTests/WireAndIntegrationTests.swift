@@ -195,7 +195,7 @@ struct IntegrationTests {
         [{"id":"0af64f1b","cwd":"/repo","kind":"background","sessionId":"0af64f1b-cbae","name":"Library issues","state":"working"},
          {"id":"aaaa","cwd":"/x","kind":"interactive","sessionId":"aaaa-1","name":"tab","state":"working"}]
         """#
-        let agents = BackgroundAgents.parse(Data(json.utf8), jobsDir: dir)
+        let agents = try #require(BackgroundAgents.parse(Data(json.utf8), jobsDir: dir))
         #expect(agents.count == 1)
         #expect(agents[0].activity == .needsInput)
         #expect(agents[0].needs == "trigger reindex job")

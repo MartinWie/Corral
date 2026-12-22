@@ -46,8 +46,10 @@ struct ObserveTests {
 
         // Esc in a working Claude session: its "Interrupted" notice ends the turn (no Stop hook comes).
         c.send(ServerWire.input(session: id, bytes: Data("printf 'Interrupted \\302\\267 What should Claude do instead?\\n'\r".utf8)))
+        // It read working before too: wait for the new turn, or Esc belongs to the last one.
+        let turn = s.sync { s.board.statuses[id]?.turn }
         #expect(EventClient.send(SessionServerTests.hookLine(id, "UserPromptSubmit"), to: hooks))
-        #expect(phone.until { _ in statuses(phone, id).last?["activity"] as? String == "working" })
+        #expect(phone.until { _ in s.sync { s.board.statuses[id]?.turn } != turn })
         c.send(ServerWire.input(session: id, bytes: Data([0x1b])))
         #expect(phone.until { _ in statuses(phone, id).last?["activity"] as? String == "idle" })
         #expect(EventClient.send(SessionServerTests.hookLine(id, "UserPromptSubmit"), to: hooks))

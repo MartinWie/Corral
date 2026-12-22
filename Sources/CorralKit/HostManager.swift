@@ -21,9 +21,15 @@ final class HostManager {
     /// Woke, or the network changed (this Mac's addresses may have too).
     var onNetwork: () -> Void = {}
     /// Sessions closed while their host was out of reach: ended there once it connects.
-    private(set) var closing: [UUID: Set<UUID>] = [:]
+    private(set) var closing: [UUID: Set<UUID>] = [:] { didSet { if closing != oldValue { noteWaiting() } } }
     /// Closes sent and not answered yet: a `list` answered before them still has these sessions.
-    private var ending: [UUID: Set<UUID>] = [:]
+    private var ending: [UUID: Set<UUID>] = [:] { didSet { if ending != oldValue { noteWaiting() } } }
+    /// Closes no host has confirmed yet, for the next launch.
+    var onWaitingCloses: ([UUID: Set<UUID>]) -> Void = { _ in }
+    private func noteWaiting() { onWaitingCloses(closing.merging(ending) { $0.union($1) }) }
+
+    /// Closes the last run couldn't deliver.
+    func restoreClosing(_ waiting: [UUID: Set<UUID>]) { closing.merge(waiting) { $0.union($1) } }
 
     /// Sessions on `host` that are on their way out (waiting or sent).
     func leaving(_ host: UUID) -> Set<UUID> { (closing[host] ?? []).union(ending[host] ?? []) }

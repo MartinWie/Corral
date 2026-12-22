@@ -129,6 +129,10 @@ struct ReducerEdgeTests {
         StatusReducer.reduce(&o, .hook(HookEvent(agent: .opencode, event: "session.status", status: "weird")), focused: false)
         StatusReducer.reduce(&o, .hook(HookEvent(agent: .opencode, event: "session.error", message: "boom")), focused: false)
         #expect(o.activity == .error)
+        // OpenCode reports idle after the error: the failure stays until the next prompt.
+        StatusReducer.reduce(&o, .hook(HookEvent(agent: .opencode, event: "session.status", status: "idle")), focused: false)
+        StatusReducer.reduce(&o, .hook(HookEvent(agent: .opencode, event: "session.idle")), focused: false)
+        #expect(o.activity == .error && o.detail == "boom")
         StatusReducer.reduce(&o, .hook(HookEvent(agent: .opencode, event: "exit")), focused: false)
         #expect(o.agent == .shell)
 
@@ -216,49 +220,52 @@ struct BackgroundLoaderTests {
         try "#!/bin/sh\necho '[{\"id\":\"a\",\"kind\":\"background\",\"state\":\"failed\"}]'\n".write(to: bin, atomically: true, encoding: .utf8)
         chmod(bin.path, 0o755)
         let agents = await withCheckedContinuation { c in BackgroundAgents.load(binary: bin.path, jobsDir: dir) { c.resume(returning: $0) } }
-        #expect(agents.first?.activity == .error)
-        #expect(agents.first?.name == "a")
+        #expect(agents?.first?.activity == .error)
+        #expect(agents?.first?.name == "a")
         let none = await withCheckedContinuation { c in BackgroundAgents.load(binary: nil, jobsDir: dir) { c.resume(returning: $0) } }
-        #expect(none.isEmpty)
+        #expect(none?.isEmpty == true)
         let broken = await withCheckedContinuation { c in BackgroundAgents.load(binary: dir.appendingPathComponent("nope").path, jobsDir: dir) { c.resume(returning: $0) } }
-        #expect(broken.isEmpty)
-        #expect(BackgroundAgents.parse(Data("garbage".utf8), jobsDir: dir).isEmpty)
+        #expect(broken == nil && BackgroundAgents.parse(Data("garbage".utf8), jobsDir: dir) == nil, "a failure isn't an empty list")
+        try "#!/bin/sh\necho '[]'; exit 1\n".write(to: bin, atomically: true, encoding: .utf8)
+        let failed = await withCheckedContinuation { c in BackgroundAgents.load(binary: bin.path, jobsDir: dir) { c.resume(returning: $0) } }
+        #expect(failed == nil)
         for (state, activity) in [("working", Activity.working), ("done", .done), ("stopped", .exited), ("?", .idle)] {
             #expect(BackgroundAgent(id: "x", sessionId: "x", name: "x", cwd: "/", state: state).activity == activity)
         }
         // Last change: the job's state.json `updatedAt`, else `startedAt` from `claude agents`.
         let list = Data(#"[{"id":"j1","kind":"background","startedAt":1789377856488},{"id":"j2","kind":"background"}]"#.utf8)
         try FileManager.default.createDirectory(at: dir.appendingPathComponent("j1"), withIntermediateDirectories: true)
-        let started = BackgroundAgents.parse(list, jobsDir: dir)
+        func parse(_ d: Data) -> [BackgroundAgent] { BackgroundAgents.parse(d, jobsDir: dir) ?? [] }
+        let started = parse(list)
         #expect(started[0].updatedAt == Date(timeIntervalSince1970: 1_789_377_856.488))
         #expect(started[1].updatedAt == nil)
         for (stamp, expected) in [("2026-11-06T16:31:48.969Z", 1_793_982_708.969), ("2026-11-06T16:31:48Z", 1_793_982_708)] {
             try Data(#"{"state":"done","updatedAt":"\#(stamp)"}"#.utf8).write(to: dir.appendingPathComponent("j1/state.json"))
-            let t = try #require(BackgroundAgents.parse(list, jobsDir: dir)[0].updatedAt)
+            let t = try #require(parse(list)[0].updatedAt)
             #expect(abs(t.timeIntervalSince1970 - expected) < 0.001, "\(stamp)")
         }
         try Data(#"{"state":"done","updatedAt":"yesterday"}"#.utf8).write(to: dir.appendingPathComponent("j1/state.json"))
-        #expect(BackgroundAgents.parse(list, jobsDir: dir)[0].updatedAt == Date(timeIntervalSince1970: 1_789_377_856.488))
+        #expect(parse(list)[0].updatedAt == Date(timeIntervalSince1970: 1_789_377_856.488))
         // The live tempo wins over the job's standing: a "blocked" job running a new turn is working.
         try Data(#"{"state":"blocked","tempo":"active","needs":null}"#.utf8).write(to: dir.appendingPathComponent("j1/state.json"))
-        #expect(BackgroundAgents.parse(list, jobsDir: dir)[0].activity == .working)
+        #expect(parse(list)[0].activity == .working)
         try Data(#"{"state":"blocked","tempo":"blocked","needs":"run the jobs"}"#.utf8).write(to: dir.appendingPathComponent("j1/state.json"))
-        #expect(BackgroundAgents.parse(list, jobsDir: dir)[0].activity == .needsInput)
+        #expect(parse(list)[0].activity == .needsInput)
         try Data(#"{"state":"done","tempo":"idle"}"#.utf8).write(to: dir.appendingPathComponent("j1/state.json"))
-        #expect(BackgroundAgents.parse(list, jobsDir: dir)[0].activity == .done)
+        #expect(parse(list)[0].activity == .done)
         // A weekend-long job ("working" overall) between turns: done unless its scripts still run.
         try Data(#"{"state":"working","tempo":"idle","inFlight":{"tasks":0,"queued":0}}"#.utf8).write(to: dir.appendingPathComponent("j1/state.json"))
-        #expect(BackgroundAgents.parse(list, jobsDir: dir)[0].activity == .done)
+        #expect(parse(list)[0].activity == .done)
         try Data(#"{"state":"working","tempo":"idle","inFlight":{"tasks":3,"queued":0}}"#.utf8).write(to: dir.appendingPathComponent("j1/state.json"))
-        #expect(BackgroundAgents.parse(list, jobsDir: dir)[0].activity == .working)
+        #expect(parse(list)[0].activity == .working)
         try Data(#"{"state":"blocked","tempo":"idle","needs":"apply the jobs"}"#.utf8).write(to: dir.appendingPathComponent("j1/state.json"))
-        #expect(BackgroundAgents.parse(list, jobsDir: dir)[0].activity == .needsInput)
+        #expect(parse(list)[0].activity == .needsInput)
         try Data(#"{"state":"failed","tempo":"idle"}"#.utf8).write(to: dir.appendingPathComponent("j1/state.json"))
-        #expect(BackgroundAgents.parse(list, jobsDir: dir)[0].activity == .error)
+        #expect(parse(list)[0].activity == .error)
         let idle = Data(#"[{"id":"j4","kind":"background","state":"working","status":"idle"}]"#.utf8)
-        #expect(BackgroundAgents.parse(idle, jobsDir: dir)[0].activity == .done)
+        #expect(parse(idle)[0].activity == .done)
         let busy = Data(#"[{"id":"j3","kind":"background","state":"blocked","status":"busy"}]"#.utf8)
-        #expect(BackgroundAgents.parse(busy, jobsDir: dir)[0].activity == .working)
+        #expect(parse(busy)[0].activity == .working)
         _ = BackgroundAgents.claudeBinary()
         _ = BackgroundAgents.jobsDir
         _ = Integrations.Paths.standard

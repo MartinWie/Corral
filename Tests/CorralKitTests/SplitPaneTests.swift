@@ -25,6 +25,7 @@ struct SplitPaneTests {
         #expect(a.owner == id)
         let pa = try #require(a.terminal as? FakeTerminal)
         #expect(pa.launch.cwd == f.dir.path)
+        #expect(pa.launch.env["CORRAL_SESSION"] == a.id.uuidString, "its own caller, not the session it was split from")
         #expect(pa.launch.env["CORRAL_HOOK"] != nil && pa.launch.command == nil && pa.launch.initialInput == nil)
         #expect(m.paneLayouts[id] == .split(sideBySide: true, first: .leaf(id), second: .leaf(a.id)))
         #expect(m.focusedTerminal(id) === a.terminal)

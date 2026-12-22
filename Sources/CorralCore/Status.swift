@@ -28,6 +28,11 @@ public struct LiveStatus: Equatable, Sendable {
     /// A Claude PermissionRequest prompt up now (new for every one): what a notification's Allow /
     /// Deny may answer. Nil for prompts known only from heuristics or Claude's generic notice.
     public var promptId: UUID?
+    /// Which call that prompt is about (`HookEvent.call`): another tool or subagent finishing meanwhile
+    /// doesn't answer it.
+    public var promptCall: String?
+    /// Counts the user's prompts: a look at the screen scheduled in an earlier turn is void.
+    public var turn = 0
     /// Activity before a compaction that started between turns (Claude's idle compaction, `/compact`):
     /// the compaction's SessionStart returns to it, as no Stop follows.
     public var compactFrom: Activity?
@@ -83,7 +88,8 @@ public struct HookEvent: Codable, Equatable, Sendable {
     public var source: String?
     /// Claude PreCompact trigger: manual (`/compact`), auto, idle.
     public var trigger: String?
-    /// Claude PermissionRequest tool (AskUserQuestion and ExitPlanMode ask, they don't need permission).
+    /// Claude PermissionRequest and PostToolUse tool (AskUserQuestion and ExitPlanMode ask, they don't
+    /// need permission).
     public var tool: String?
     /// Claude PermissionRequest: the tool's input as JSON, for whoever answers through `corral`.
     public var toolInput: String?
@@ -98,6 +104,11 @@ public struct HookEvent: Codable, Equatable, Sendable {
     public var exitCode: Int?
     /// `ProgramResume.event`: the command a program reported (nil: it cleared it).
     public var resume: ProgramResume.Command?
+
+    /// Tells one tool call from another; a question's input changes with its answer, so it goes by the tool.
+    var call: String? {
+        tool.map { StatusReducer.askingTools.contains($0) ? $0 : "\($0) \(toolInput ?? "")" }
+    }
 
     public init(agent: AgentKind, event: String, sessionId: String? = nil, cwd: String? = nil,
                 title: String? = nil, message: String? = nil, notificationType: String? = nil,
@@ -318,8 +329,17 @@ public enum StatusReducer {
                 // user, and no Stop follows. Mid-turn compaction is part of the work.
                 s.compactFrom = compactFrom ?? s.activity
             }
-        case (.claude, "UserPromptSubmit"), (.claude, "PreToolUse"), (.claude, "PostToolUse"),
-             (.claude, "SubagentStart"), (.codex, "UserPromptSubmit"), (.codex, "PostToolUse"):
+        // A call without its tool (a payload too big to pass on) may be the one asked about.
+        case (.claude, "PostToolUse") where s.activity == .needsInput && s.promptCall != nil && e.call != nil && s.promptCall != e.call:
+            break
+        case (.claude, "PostToolUseFailure"):
+            // Allowed, then failed: Claude goes on. Any other failure says nothing new.
+            guard s.activity == .needsInput, s.promptCall == nil || e.call == nil || s.promptCall == e.call else { break }
+            s.activity = .working
+            s.detail = nil
+            s.unread = false
+        case (.claude, "UserPromptSubmit"), (.claude, "PostToolUse"), (.codex, "UserPromptSubmit"), (.codex, "PostToolUse"):
+            if e.event == "UserPromptSubmit" { s.turn &+= 1 }
             s.activity = .working
             s.detail = nil
             s.unread = false
@@ -332,6 +352,7 @@ public enum StatusReducer {
             let asks = askingTools.contains(e.tool ?? "")
             block(&s, e.message ?? "Permission needed", need: asks ? .input : .permission, focused: focused)
             if !asks, e.tool != nil { s.promptId = UUID() }
+            s.promptCall = e.call
         case (.claude, "Notification"):
             switch e.notificationType ?? "" {
             case "idle_prompt":
@@ -365,7 +386,8 @@ public enum StatusReducer {
             default: break
             }
         case (.opencode, "session.idle"):
-            if s.activity != .needsInput { finish(&s, focused: focused) }
+            // Follows a failed turn's error too: that stays.
+            if s.activity != .needsInput, s.activity != .error { finish(&s, focused: focused) }
         case (.opencode, "permission.asked"), (.opencode, "permission.updated"):
             block(&s, e.message ?? "Permission needed", need: .permission, focused: focused)
         case (.opencode, "question.asked"):
@@ -373,6 +395,9 @@ public enum StatusReducer {
         case (.opencode, "permission.replied"), (.opencode, "question.replied"):
             s.activity = .working
             s.detail = nil
+        // The user stopped it (plugins before this app's still send that); the idle that follows ends the turn.
+        case (.opencode, "session.error") where openCodeAborts.contains(e.message ?? ""):
+            break
         case (.opencode, "session.error"):
             s.activity = .error
             s.detail = e.message
@@ -446,6 +471,7 @@ public enum StatusReducer {
         }
     }
 
+    static let openCodeAborts: Set<String> = ["MessageAbortedError", "Aborted", "The operation was aborted.", "This operation was aborted"]
     /// PermissionRequest tools that put a question to the user rather than ask to act.
     static let askingTools: Set<String> = ["AskUserQuestion", "ExitPlanMode"]
 
@@ -454,6 +480,7 @@ public enum StatusReducer {
         s.detail = detail
         s.need = need
         s.promptId = nil
+        s.promptCall = nil
         // Needs-input always counts as unread until the user looks at it.
         s.unread = !focused
     }
