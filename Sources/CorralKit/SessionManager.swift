@@ -1901,6 +1901,7 @@ final class SessionManager: TerminalActionHandler {
             reloadTerminalConfig()
         case .startSearch, .endSearch, .searchTotal, .searchSelected:
             guard let terminal else { return false }
+            if case .startSearch = action, !canFind(in: terminal) { return true }
             ui?.findAction(action, terminal: terminal)
         case .undoClose:
             return reopenLastClosed(within: max(600, TimeInterval(workspace.settings.undoCloseMinutes * 60)))

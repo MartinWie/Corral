@@ -656,7 +656,6 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
     @objc func paste(_ sender: Any?) { perform(binding: "paste_from_clipboard") }
     @objc override func selectAll(_ sender: Any?) { perform(binding: "select_all") }
     @objc func clearScreen(_ sender: Any?) { perform(binding: "clear_screen") }
-    @objc func findInTerminal(_ sender: Any?) { perform(binding: "start_search") }
 
     // MARK: Keyboard
 

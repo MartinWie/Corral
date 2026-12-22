@@ -48,6 +48,13 @@ extension SessionManager {
         panes[focusedLeaf(session)]?.terminal ?? live[session]?.terminal
     }
 
+    /// ⌘F is off while an agent runs in the terminal: agents keep their history themselves, so a search
+    /// would only see the page on screen.
+    func canFind(in terminal: TerminalSurface) -> Bool {
+        guard let r = workspace.sessions[terminal.sessionId] else { return true }
+        return r.agent == .shell || !r.agentRunning
+    }
+
     /// Pane whose terminal view contains `view` (keyboard focus), if any.
     func pane(containing view: NSView) -> Pane? {
         panes.values.first { view === $0.terminal.view || view.isDescendant(of: $0.terminal.view) }

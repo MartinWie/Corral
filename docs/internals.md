@@ -99,11 +99,10 @@ directory), ⇧⌘N (new folder), ⇧⌘R (rename), ⇧⌘E (focus sidebar), ⌃
 ⌘, (Corral settings), ⌥⌘, (open Ghostty config). Ghostty bindings that also have a Corral menu
 item go through the menu (as in Ghostty.app), so ⌘W gets Corral's busy-agent confirmation.
 
-⌘F in an agent session also searches its conversation (`TerminalContainerViewController.searchConversation`,
-`SearchIndex.detail(newestFirst:)`): Claude and PI run on the alternate screen and scroll their own history, so
-nothing above the visible page is in the terminal, Ghostty's search included. The matching messages list below the bar
-(`FindResultsView`, the newest 100), the count and ↩/⇧↩ follow that list, and Ghostty still highlights the matches on
-screen. A query with no match in the conversation (not indexed yet, a shell) falls back to Ghostty's screen search.
+⌘F (Ghostty's search) is off while an agent runs in the terminal (`SessionManager.canFind`: menu item disabled,
+Ghostty's `start_search` ignored): Claude and PI run on the alternate screen and scroll their own history, so nothing
+above the visible page is in the terminal. Shells, split panes and a session whose agent exited keep it; ⌘K searches
+conversations.
 ⌥⌘←↑↓→ (Go › Focus …) move to the terminal on that side of the focused one (a pane or a session side
 by side, by position, not reading order); off the card's top or bottom, or with nothing split,
 ⌥⌘↑ / ⌥⌘↓ go on to the previous / next session in the sidebar (rows as shown, the card's own sessions

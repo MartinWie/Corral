@@ -700,8 +700,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
         if let sel = manager.workspace.selected { manager.focusedTerminal(sel)?.perform(binding: "clear_screen") }
     }
 
+    private var findTerminal: TerminalSurface? { manager.workspace.selected.flatMap { manager.focusedTerminal($0) } }
+
     @objc func findInTerminal(_ sender: Any?) {
-        if let sel = manager.workspace.selected { manager.focusedTerminal(sel)?.perform(binding: "start_search") }
+        guard let t = findTerminal, manager.canFind(in: t) else { return }
+        t.perform(binding: "start_search")
     }
 }
 
@@ -885,6 +888,7 @@ extension MainWindowController: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(toggleSidebarSide(_:)) { item.state = sidebarOnRight ? .on : .off }
         if item.action == ShortcutStore.appAction { return manager.shownApplications.contains { $0.tag == item.tag } }
+        if item.action == #selector(findInTerminal(_:)) { return findTerminal.map { manager.canFind(in: $0) } ?? false }
         guard let agent = AgentKind.startedBy(item.action) else { return true }
         return manager.offeredAgents.contains(agent)
     }
