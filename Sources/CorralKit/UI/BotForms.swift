@@ -94,7 +94,7 @@ final class BotFolderField: NSView {
     }
 }
 
-final class BotEditor: BotForm {
+final class BotEditor: BotForm, NSTextFieldDelegate {
     let bots: BotManager
     private(set) var bot: Bot
     let name = NSTextField(string: ""), emoji = NSTextField(string: ""), model = NSTextField(string: "")
@@ -102,6 +102,7 @@ final class BotEditor: BotForm {
     let agent = NSPopUpButton(), access = NSPopUpButton()
     let accessNote = NSTextField(wrappingLabelWithString: "")
     let folder: BotFolderField
+    let picture: BotPicturePicker
     private let agents: [AgentKind]
     static let accessNames: [BotAccess: String] = [.full: "Full access", .ask: "Ask first"]
     static let fullNote = "Runs commands and edits files without asking, and skips the agent's own warning about that."
@@ -114,10 +115,15 @@ final class BotEditor: BotForm {
         self.bot = bot ?? Bot(name: "", agent: offered.contains(.claude) ? .claude : offered.first ?? .claude)
         agents = offered.contains(self.bot.agent) ? offered : offered + [self.bot.agent]
         folder = BotFolderField(self.bot.directory, empty: "Its own folder")
+        // A new bot starts with a creature no other has.
+        let taken = Set(bots.bots.compactMap(\.picture))
+        picture = BotPicturePicker(bots.store, picture: bot == nil ? BotPictures.shipped.first { !taken.contains($0) } : self.bot.picture, emoji: self.bot.emoji)
         super.init()
         name.stringValue = self.bot.name
         name.placeholderString = "Scout"
         emoji.stringValue = self.bot.emoji
+        emoji.delegate = self
+        picture.onEmoji = { [weak self] in self.map { _ = $0.window?.makeFirstResponder($0.emoji) } }
         model.stringValue = self.bot.model
         model.placeholderString = "Agent's default"
         agent.addItems(withTitles: agents.map(\.displayName))
@@ -138,6 +144,7 @@ final class BotEditor: BotForm {
         box.borderType = .bezelBorder
         box.heightAnchor.constraint(equalToConstant: 110).isActive = true
         row("Name", name)
+        row("Picture", picture)
         row("Emoji", emoji)
         row("Job", box)
         row("Agent", agent)
@@ -150,6 +157,15 @@ final class BotEditor: BotForm {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    private var chosenEmoji: String { emoji.stringValue.trimmingCharacters(in: .whitespaces).first.map(String.init) ?? "🤖" }
+
+    /// Typing an emoji picks it.
+    func controlTextDidChange(_ note: Notification) {
+        guard note.object as? NSTextField === emoji else { return }
+        picture.choose(nil)
+        picture.emoji = chosenEmoji
+    }
 
     private var chosenAgent: AgentKind { agents.indices.contains(agent.indexOfSelectedItem) ? agents[agent.indexOfSelectedItem] : bot.agent }
     private var chosenAccess: BotAccess? { [nil, .full, .ask][max(0, access.indexOfSelectedItem)] }
@@ -178,13 +194,16 @@ final class BotEditor: BotForm {
         guard !clean.isEmpty else { return "Give the bot a name." }
         guard !bots.nameTaken(clean, except: bot.id) else { return "“\(clean)” is taken. Mentions need different names." }
         bot.name = clean
-        bot.emoji = emoji.stringValue.trimmingCharacters(in: .whitespaces).first.map(String.init) ?? "🤖"
+        bot.emoji = chosenEmoji
         bot.agent = chosenAgent
         bot.model = model.stringValue.trimmingCharacters(in: .whitespaces)
         bot.access = chosenAccess
         bot.directory = folder.path
         let text = soul.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        do { try bots.save(bot, soul: text.isEmpty ? "You are \(clean). Help with whatever you are asked." : text) } catch {
+        do {
+            bot.picture = try picture.save()
+            try bots.save(bot, soul: text.isEmpty ? "You are \(clean). Help with whatever you are asked." : text)
+        } catch {
             return "Couldn't save: \(error.localizedDescription)"
         }
         return nil
@@ -208,11 +227,13 @@ final class BotChannelEditor: BotForm {
         name.placeholderString = "releases"
         row("Name", name)
         checks = bots.bots.map { b in
-            let c = NSButton(checkboxWithTitle: "\(b.emoji) \(b.name)", target: self, action: #selector(refreshLead))
+            let c = NSButton(checkboxWithTitle: b.name, target: self, action: #selector(refreshLead))
             c.state = self.channel.members.contains(b.id) ? .on : .off
             return c
         }
-        let members = NSStackView(views: checks)
+        let members = NSStackView(views: zip(bots.bots, checks).map { b, check in
+            NSStackView(views: [check, NSImageView(image: BotPictures.image(b, bots.store, size: 18))])
+        })
         members.orientation = .vertical
         members.alignment = .leading
         members.spacing = 4

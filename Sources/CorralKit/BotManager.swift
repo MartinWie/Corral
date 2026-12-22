@@ -114,9 +114,11 @@ final class BotManager {
         bot.name = Bot.cleanName(bot.name)
         if bot.folder.isEmpty { bot.folder = store.freeFolder(for: bot.name) }
         try store.writeSoul(soul, of: bot)
+        let before = self.bot(bot.id)?.picture
         store.change { s in
             if let i = s.bots.firstIndex(where: { $0.id == bot.id }) { s.bots[i] = bot } else { s.bots.append(bot) }
         }
+        if before != bot.picture { store.retire(picture: before) }
         changed()
     }
 
@@ -148,6 +150,7 @@ final class BotManager {
             }
         }
         store.retire(folder: bot, room: id)
+        store.retire(picture: bot.picture)
         changed()
     }
 

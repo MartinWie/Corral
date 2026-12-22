@@ -1,20 +1,21 @@
 import AppKit
 import CorralCore
 
-/// A bot or channel in the list: emoji or #, name, unread count.
+/// A bot or channel in the list: picture or #, name, unread count.
 final class BotRailRow: NSView {
     let room: UUID
     let label = NSTextField(labelWithString: "")
-    private let glyph: NSTextField
+    private let glyph: NSView
     private let badge = NSTextField(labelWithString: "")
     private var hovered = false { didSet { needsDisplay = true } }
     private var tracking: NSTrackingArea?
     var selected = false { didSet { needsDisplay = true; setAccessibilitySelected(selected) } }
     var onClick: (() -> Void)?
 
-    init(room: UUID, glyph text: String, name: String, unread: Int, busy: Bool) {
+    init(room: UUID, picture: NSImage?, name: String, unread: Int, busy: Bool) {
         self.room = room
-        glyph = NSTextField(labelWithString: text)
+        let hash = NSTextField(labelWithString: "#")
+        glyph = picture.map { NSImageView(image: $0) } ?? hash
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
@@ -25,8 +26,8 @@ final class BotRailRow: NSView {
         label.textColor = r.primary
         label.lineBreakMode = .byTruncatingTail
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        glyph.textColor = r.secondary
-        glyph.alignment = .center
+        hash.textColor = r.secondary
+        hash.alignment = .center
         badge.stringValue = unread > 0 ? "\(unread)" : busy ? "…" : ""
         badge.font = Fonts.badge
         badge.textColor = unread > 0 ? Theme.tokens.status.done.text : r.secondary
@@ -225,30 +226,32 @@ final class BotsWindowController: NSWindowController, NSWindowDelegate {
             rail.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: rail.widthAnchor).isActive = true
         }
-        func item(_ id: UUID, _ glyph: String, _ name: String) {
+        func item(_ id: UUID, _ picture: NSImage?, _ name: String) {
             let busy = bots.store.state.seats.contains { $0.place.room == id && $0.running != nil }
-            let row = BotRailRow(room: id, glyph: glyph, name: name, unread: bots.unread(id), busy: busy)
+            let row = BotRailRow(room: id, picture: picture, name: name, unread: bots.unread(id), busy: busy)
             row.selected = id == room
             row.onClick = { [weak self] in self?.open(BotPlace(room: id)) }
             rail.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: rail.widthAnchor).isActive = true
         }
         header("Bots", "New bot", #selector(newBot(_:)))
-        for b in bots.bots { item(b.id, b.emoji, b.name) }
+        for b in bots.bots { item(b.id, BotPictures.image(b, bots.store, size: 22), b.name) }
         if let last = rail.arrangedSubviews.last { rail.setCustomSpacing(14, after: last) }
         header("Channels", "New channel", #selector(newChannel(_:)))
-        for c in bots.channels { item(c.id, "#", c.name) }
+        for c in bots.channels { item(c.id, nil, c.name) }
 
         chat.isHidden = room == nil
         empty.isHidden = room != nil
         (empty.views.first as? NSTextField)?.textColor = Theme.ramp(.chrome).secondary
         guard let room else { return }
         if let bot = bots.bot(room) {
-            chat.title.stringValue = "\(bot.emoji) \(bot.name)"
+            chat.title.stringValue = bot.name
+            chat.setPicture(BotPictures.image(bot, bots.store, size: BotChatView.pictureSize))
             chat.subtitle.stringValue = "\(bot.agent.displayName) · \(BotEditor.accessNames[bots.access(bot)]!)"
             chat.composer.placeholder = "Message \(bot.name)"
         } else if let channel = bots.channel(room) {
             chat.title.stringValue = "# \(channel.name)"
+            chat.setPicture(nil)
             chat.subtitle.stringValue = bots.members(channel).map { $0.id == channel.lead ? "\($0.name) (lead)" : $0.name }.joined(separator: ", ")
             chat.composer.placeholder = "Message #\(channel.name)"
         }

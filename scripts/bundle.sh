@@ -83,6 +83,8 @@ ditto "$BIN/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
 # Its XPC services are only for sandboxed apps (SUEnableInstallerLauncherService / SUEnableDownloaderService).
 rm -rf "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices" "$APP/Contents/Frameworks/Sparkle.framework/XPCServices"
 cp Resources/app/AppIcon.icns "$APP/Contents/Resources/"
+# Bots' profile pictures (scripts/make-avatars.swift).
+cp -R Resources/app/avatars "$APP/Contents/Resources/avatars"
 # Ghostty looks for Contents/Resources/{ghostty,terminfo} next to the binary.
 cp -R vendor/ghostty-out/share/ghostty "$APP/Contents/Resources/ghostty"
 SI="$APP/Contents/Resources/ghostty/shell-integration"

@@ -8,7 +8,10 @@ import Testing
     /// Two bots, a channel with a thread, one bot at work.
     static func populate(_ f: Fixture) throws -> BotChannel {
         let bots = f.manager.bots
-        let a = Bot(name: "Scout", emoji: "🔎"), b = Bot(name: "Max", emoji: "🛠️", access: .ask)
+        Self.useShippedPictures()
+        var a = Bot(name: "Scout", emoji: "🔎"), b = Bot(name: "Max", emoji: "🛠️", access: .ask)
+        a.picture = "art:octopus"
+        b.picture = "art:shark-pixel"
         try bots.save(a, soul: "You look into bugs.")
         try bots.save(b, soul: "You fix them.")
         let c = BotChannel(name: "releases", members: [a.id, b.id], lead: a.id)
@@ -40,6 +43,58 @@ import Testing
             f.manager.handleHook(HookWire.Message(surface: id, event: e))
         }
         return c
+    }
+
+    /// The test runner's bundle has none: the repo's.
+    static func useShippedPictures() {
+        BotPictures.folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../Resources/app/avatars").standardizedFileURL
+    }
+
+    @Test func everyShippedPictureIsThere() {
+        Self.useShippedPictures()
+        #expect(BotPictures.shipped.count == 24)
+        for p in BotPictures.shipped {
+            let file = BotPictures.folder!.appendingPathComponent("\(p.dropFirst(4)).png")
+            #expect(NSImage(contentsOf: file) != nil, "\(p)")
+        }
+        #expect(BotPictures.name("art:crab-pixel") == "Crab, pixel art")
+    }
+
+    @Test(.ownsGlobals) func aPickedPictureIsKeptSquareAndRetired() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        Self.useShippedPictures()
+        let bots = f.manager.bots, form = BotEditor(bots, bot: nil)
+        // A new bot has a creature; the next one another.
+        #expect(form.picture.picture == "art:octopus")
+        form.name.stringValue = "Ada"
+        #expect(form.save() == nil)
+        #expect(BotEditor(bots, bot: nil).picture.picture == "art:shark")
+
+        let wide = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 900, pixelsHigh: 300, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                    isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        let file = f.dir.appendingPathComponent("wide.png")
+        try wide.representation(using: .png, properties: [:])!.write(to: file)
+        let old = Presenter.openPanel
+        defer { Presenter.openPanel = old }
+        Presenter.openPanel = { _, _, done in done(file) }
+        let edit = BotEditor(bots, bot: bots.bots[0])
+        edit.picture.pick()
+        #expect(edit.save() == nil)
+        let picture = try #require(bots.bots[0].picture), kept = try #require(bots.store.pictureFile(picture))
+        let image = try #require(NSBitmapImageRep(data: Data(contentsOf: kept)))
+        #expect(image.pixelsWide == 256 && image.pixelsHigh == 256)
+
+        // Typing an emoji picks it; the image leaves with it, not for good.
+        let again = BotEditor(bots, bot: bots.bots[0])
+        again.emoji.stringValue = "🐙"
+        again.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: again.emoji))
+        #expect(again.save() == nil)
+        #expect(bots.bots[0].picture == nil && bots.bots[0].emoji == "🐙")
+        #expect(!FileManager.default.fileExists(atPath: kept.path))
+        #expect(FileManager.default.fileExists(atPath: bots.store.root.appendingPathComponent("removed/\(kept.lastPathComponent)").path))
+        #expect(bots.store.pictureFile("file:../x") == nil && BotPictures.square(f.dir.appendingPathComponent("none.png")) == nil)
     }
 
     @Test func showsRoomsMessagesAndThreads() throws {

@@ -5,23 +5,25 @@ import CorralCore
 final class BotMessageRow: NSView {
     let message: BotMessage
     let replies: Int
+    let picture: NSImage?
     let body = NSTextField(wrappingLabelWithString: "")
     private let name = NSTextField(labelWithString: "")
     private let time = NSTextField(labelWithString: "")
     /// "3 replies", or "Reply in thread" while the pointer is over the row; nil where threads don't open.
     private(set) var threadButton: NSButton?
+    static let pictureSize: CGFloat = 30
     private var tracking: NSTrackingArea?
     var onThread: (() -> Void)?
 
-    init(_ message: BotMessage, bot: Bot?, replies: Int, threads: Bool) {
+    init(_ message: BotMessage, bot: Bot?, picture: NSImage?, replies: Int, threads: Bool) {
         self.message = message
         self.replies = replies
+        self.picture = picture
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         let notice = message.notice == true
-        let avatar = NSTextField(labelWithString: message.bot == nil ? (notice ? "" : "🧑") : bot?.emoji ?? "🤖")
-        avatar.font = .systemFont(ofSize: notice ? 13 : 20)
-        avatar.alignment = .center
+        let avatar = NSImageView()
+        avatar.image = picture
         avatar.setAccessibilityElement(false)
         name.stringValue = message.bot == nil ? (notice ? "" : "You") : bot?.name ?? message.name ?? "Bot"
         name.font = Fonts.rowTitleStrong
@@ -56,7 +58,10 @@ final class BotMessageRow: NSView {
         NSLayoutConstraint.activate([
             avatar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
             avatar.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            avatar.widthAnchor.constraint(equalToConstant: 28),
+            avatar.widthAnchor.constraint(equalToConstant: BotMessageRow.pictureSize),
+            avatar.heightAnchor.constraint(equalToConstant: BotMessageRow.pictureSize),
+            // A one-line message still leaves its picture whole.
+            bottomAnchor.constraint(greaterThanOrEqualTo: avatar.bottomAnchor, constant: notice ? -100 : 4),
             name.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 52),
             name.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             time.leadingAnchor.constraint(equalTo: name.trailingAnchor, constant: name.stringValue.isEmpty ? 0 : 6),
@@ -173,6 +178,10 @@ final class BotChatView: NSView, NSTextViewDelegate {
     static let shown = 200
     var onThread: ((UUID) -> Void)?
     var onTerminal: ((UUID) -> Void)?
+    /// The bot's in a direct chat.
+    let picture = NSImageView()
+    private var titleLeading: NSLayoutConstraint!
+    static let pictureSize: CGFloat = 32
 
     init(_ bots: BotManager) {
         self.bots = bots
@@ -225,16 +234,20 @@ final class BotChatView: NSView, NSTextViewDelegate {
         send.toolTip = "Send"
         send.setAccessibilityLabel("Send")
         addSubview(card)
-        for v in [title, subtitle, buttons, scroll, activity, mentions, fieldBox, field, send] as [NSView] {
+        for v in [picture, title, subtitle, buttons, scroll, activity, mentions, fieldBox, field, send] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             card.addSubview(v)
         }
+        titleLeading = title.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16)
         fieldHeight = field.heightAnchor.constraint(equalToConstant: 34)
         NSLayoutConstraint.activate([
             card.topAnchor.constraint(equalTo: topAnchor), card.bottomAnchor.constraint(equalTo: bottomAnchor),
             card.leadingAnchor.constraint(equalTo: leadingAnchor), card.trailingAnchor.constraint(equalTo: trailingAnchor),
             title.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
-            title.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+            titleLeading,
+            picture.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+            picture.topAnchor.constraint(equalTo: card.topAnchor, constant: 11),
+            picture.widthAnchor.constraint(equalToConstant: Self.pictureSize), picture.heightAnchor.constraint(equalToConstant: Self.pictureSize),
             title.trailingAnchor.constraint(lessThanOrEqualTo: buttons.leadingAnchor, constant: -8),
             subtitle.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 1),
             subtitle.leadingAnchor.constraint(equalTo: title.leadingAnchor),
@@ -280,6 +293,11 @@ final class BotChatView: NSView, NSTextViewDelegate {
         card.needsDisplay = true
     }
 
+    func setPicture(_ image: NSImage?) {
+        picture.image = image
+        titleLeading.constant = image == nil ? 16 : 14 + Self.pictureSize + 10
+    }
+
     func show(_ place: BotPlace?) {
         guard place != self.place else { return refresh() }
         if let old = self.place { drafts[old] = composer.string.isEmpty ? nil : composer.string }
@@ -305,8 +323,11 @@ final class BotChatView: NSView, NSTextViewDelegate {
         var known: [UUID: BotMessageRow] = [:]
         rows.forEach { known[$0.message.id] = $0 }
         let next = messages.map { m -> BotMessageRow in
-            if let row = known[m.id], row.replies == replies[m.id] ?? 0 { return row }
-            let row = BotMessageRow(m, bot: bots.bot(m.bot), replies: replies[m.id] ?? 0, threads: threads)
+            // Cached images: the same one until the bot's picture changes.
+            let picture = m.notice == true ? nil : m.bot == nil ? BotPictures.image(nil, emoji: "🧑", bots.store, size: BotMessageRow.pictureSize)
+                : BotPictures.image(bots.bot(m.bot), bots.store, size: BotMessageRow.pictureSize)
+            if let row = known[m.id], row.replies == replies[m.id] ?? 0, row.picture === picture { return row }
+            let row = BotMessageRow(m, bot: bots.bot(m.bot), picture: picture, replies: replies[m.id] ?? 0, threads: threads)
             row.onThread = { [weak self] in self?.onThread?(m.id) }
             return row
         }

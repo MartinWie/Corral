@@ -15,6 +15,8 @@ public struct Bot: Codable, Identifiable, Equatable, Sendable {
     public var id: UUID
     public var name: String
     public var emoji: String
+    /// "art:<name>" (ships with Corral) or "file:<name>" in `bots/pictures`; nil: the emoji.
+    public var picture: String?
     public var agent: AgentKind
     /// "" = the agent's standard model.
     public var model: String
@@ -409,6 +411,30 @@ public final class BotStore {
         try Data(text.utf8).write(to: dir.appendingPathComponent("SOUL.md"), options: .atomic)
         let memory = dir.appendingPathComponent("MEMORY.md")
         if !FileManager.default.fileExists(atPath: memory.path) { try Data().write(to: memory) }
+    }
+
+    // MARK: Pictures
+
+    public func pictureFile(_ picture: String) -> URL? {
+        guard picture.hasPrefix("file:"), !picture.contains("/") else { return nil }
+        return root.appendingPathComponent("pictures/\(picture.dropFirst(5))")
+    }
+
+    /// Keeps `png` and returns the `Bot.picture` that shows it.
+    public func addPicture(_ png: Data) throws -> String {
+        let picture = "file:\(UUID().uuidString).png", file = pictureFile(picture)!
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try png.write(to: file, options: .atomic)
+        return picture
+    }
+
+    /// A picture no bot shows any more goes to `bots/removed`.
+    public func retire(picture: String?) {
+        guard let picture, !state.bots.contains(where: { $0.picture == picture }), let file = pictureFile(picture) else { return }
+        let removed = root.appendingPathComponent("removed", isDirectory: true)
+        try? FileManager.default.createDirectory(at: removed, withIntermediateDirectories: true)
+        try? FileManager.default.moveItem(at: file, to: removed.appendingPathComponent(file.lastPathComponent))
     }
 
     /// Moves a deleted bot's folder or a room's messages to `bots/removed`; nothing is erased.
