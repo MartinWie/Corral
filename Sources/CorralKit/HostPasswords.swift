@@ -127,15 +127,9 @@ final class AskpassServer {
         var peer: pid_t = 0
         var len = socklen_t(MemoryLayout<pid_t>.size)
         guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peer, &len) == 0, peer > 0,
-              let ssh = Self.parent(of: peer), ssh > 1, let host = AskpassPids.host(of: ssh),
-              Self.parent(of: ssh) == getpid(), ProcessInspector.executablePath(pid: ssh) == "/usr/bin/ssh" else { return nil }
+              let ssh = ProcessInspector.parent(of: peer), ssh > 1, let host = AskpassPids.host(of: ssh),
+              ProcessInspector.parent(of: ssh) == getpid(), ProcessInspector.executablePath(pid: ssh) == "/usr/bin/ssh" else { return nil }
         return host
-    }
-
-    static func parent(of pid: pid_t) -> pid_t? {
-        var info = proc_bsdinfo()
-        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-        return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size ? pid_t(info.pbi_ppid) : nil
     }
 
     private static func readLine(_ fd: Int32) -> String? {

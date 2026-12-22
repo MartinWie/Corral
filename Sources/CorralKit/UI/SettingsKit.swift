@@ -474,10 +474,7 @@ final class SettingsNavView: NSView {
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
-            if let tracking { removeTrackingArea(tracking) }
-            let t = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
-            addTrackingArea(t)
-            tracking = t
+            tracking = trackHover(tracking)
         }
 
         override func mouseEntered(with event: NSEvent) { hovered = true; refresh() }

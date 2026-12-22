@@ -768,7 +768,7 @@ struct MainWindowTests {
             let claude = d.newMenu.items.first { $0.action == #selector(MainWindowController.newClaude(_:)) }
             #expect(claude?.keyEquivalent == "c")
             #expect(claude?.keyEquivalentModifierMask == [.command, .control])
-            #expect(ToolbarDelegate.menuItem(for: #selector(MainWindowController.nextAttention(_:)), in: NSApp.mainMenu)?.keyEquivalent == "i")
+            #expect(KeyHint.item(for: #selector(MainWindowController.nextAttention(_:)))?.keyEquivalent == "i")
         }
         // No menu (tests, early launch): plain labels, no shortcuts.
         let saved = NSApplication.shared.mainMenu
@@ -777,7 +777,7 @@ struct MainWindowTests {
         d.refreshHints()
         #expect(d.searchButton.toolTip == "Search all sessions")
         #expect(d.newMenu.items.allSatisfy { $0.keyEquivalent.isEmpty })
-        #expect(ToolbarDelegate.menuItem(for: #selector(MainWindowController.newShell(_:)), in: nil) == nil)
+        #expect(KeyHint.item(for: #selector(MainWindowController.newShell(_:)), in: nil) == nil)
     }
 
     /// Opt-in visual check (CORRAL_SNAPSHOTS=<dir>): toolbar controls in every attention state, dark and light.

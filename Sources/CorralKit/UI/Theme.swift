@@ -416,8 +416,8 @@ enum KeyHint {
         return format(item.keyEquivalent, item.keyEquivalentModifierMask)
     }
 
-    static func item(for action: Selector, tag: Int? = nil) -> NSMenuItem? {
-        NSApp?.mainMenu.flatMap { find(action, tag: tag, in: $0) }
+    static func item(for action: Selector, tag: Int? = nil, in menu: NSMenu? = NSApp?.mainMenu) -> NSMenuItem? {
+        menu.flatMap { find(action, tag: tag, in: $0) }
     }
 
     static func format(_ key: String, _ mods: NSEvent.ModifierFlags) -> String {
@@ -463,5 +463,17 @@ enum KeyHint {
             if let sub = item.submenu, let hit = find(action, tag: tag, in: sub) { return hit }
         }
         return nil
+    }
+}
+
+extension NSView {
+    /// A hover area over the whole visible view, in place of `old` (call from `updateTrackingAreas`).
+    func trackHover(_ old: NSTrackingArea?, moves: Bool = false, _ active: NSTrackingArea.Options = .activeInKeyWindow) -> NSTrackingArea {
+        if let old { removeTrackingArea(old) }
+        var options: NSTrackingArea.Options = [.mouseEnteredAndExited, .inVisibleRect, active]
+        if moves { options.insert(.mouseMoved) }
+        let area = NSTrackingArea(rect: .zero, options: options, owner: self, userInfo: nil)
+        addTrackingArea(area)
+        return area
     }
 }
