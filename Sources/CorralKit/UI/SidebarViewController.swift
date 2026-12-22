@@ -36,6 +36,11 @@ extension SidebarNode.Kind {
         }
     }
 
+    var isFolder: Bool {
+        if case .folder = self { return true }
+        return false
+    }
+
     /// Folders and section headers: nodes with a child list.
     var isContainer: Bool {
         switch self {
@@ -214,10 +219,10 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             case .reveal(let id): self.reveal(id)
             case .panes: self.refreshCompanions()
             case .hosts:
-                // Their rows say whether the host is reachable.
-                for (id, r) in self.manager.workspace.sessions where r.host != nil && r.closedAt == nil { self.reloadStatus(id) }
-                // Closed ones name their server.
+                // Rows say whether their host is reachable; closed ones name it.
+                self.rebuildWaiting()
                 self.reconfigureVisibleRows(animated: false)
+                self.refreshChrome(animated: true)
             case .settings:
                 // An application's icon (or the agent it stands for) may have changed.
                 self.refreshAppIcons()
@@ -387,9 +392,9 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         loaded = true
         if old != shown { scheduleSettleCheck() }
 
-        // Keep a closed-session / background-agent preview selected across list refreshes;
+        // A closed or background page's row and a selected folder stay selected across list refreshes;
         // explicit selection changes arrive as .selection and resync.
-        if let previous, previous.kind.isPreview, case let row = outline.row(forItem: previous), row >= 0 {
+        if let previous, previous.kind.isPreview || previous.kind.isFolder, case let row = outline.row(forItem: previous), row >= 0 {
             if outline.selectedRow != row {
                 syncingSelection = true
                 outline.selectRowIndexes([row], byExtendingSelection: false)
@@ -1338,8 +1343,12 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             let key = Workspace.deviceKey(d)
             var list = Self.closedCollapsed.filter { $0 != key }
             if !expanded { list.append(key) }
-            // Only devices still listed: removed servers' keys don't pile up.
-            let known = Set((manager.workspace.devices ?? []).map(Workspace.deviceKey))
+            // Only devices still listed (a removed server's while it has closed sessions): keys don't pile up.
+            let listed = node(.closedHeader).children.compactMap { (n: SidebarNode) -> String? in
+                if case .closedDevice(let d) = n.kind { return Workspace.deviceKey(d) }
+                return nil
+            }
+            let known = Set((manager.workspace.devices ?? []).map(Workspace.deviceKey) + listed)
             Self.closedCollapsed = list.filter(known.contains)
         default: break
         }
@@ -1554,7 +1563,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             }
         case .folder(let id):
             menu.addItem(item("New Shell Here", #selector(newShellInFolder(_:)), represented: id))
-            if manager.installedAgents.contains(.claude) {
+            if manager.agents(on: manager.workspace.folders[id]?.host).contains(.claude) {
                 menu.addItem(item("New Claude Session Here", #selector(newClaudeInFolder(_:)), represented: id))
             }
             menu.addItem(item("New Subfolder", #selector(newSubfolder(_:)), represented: id))
@@ -1629,7 +1638,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         let mi = NSMenuItem(title: "Default Folder for New", action: nil, keyEquivalent: "")
         let sub = NSMenu()
         for agent in AgentKind.allCases
-        where manager.installedAgents.contains(agent) || manager.workspace.defaults(for: agent).folder == id {
+        where manager.agents(on: manager.workspace.folders[id]?.host).contains(agent) || manager.workspace.defaults(for: agent).folder == id {
             let entry = item(agent == .shell ? "Shells" : "\(agent.displayName) Sessions", #selector(toggleDefaultFolder(_:)),
                              represented: [id, agent.rawValue] as [Any])
             entry.state = manager.workspace.defaults(for: agent).folder == id ? .on : .off
@@ -1810,14 +1819,12 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     @objc func refreshBackground() { manager.reloadBackground() }
 
     @objc func newFolderAtRoot() {
-        prompt(title: "New Folder", value: "New Folder") { [weak self] name in self?.manager.newFolder(name: name) }
+        promptNewFolder(in: nil)
     }
 
     @objc func newSubfolder(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID else { return }
-        prompt(title: "New Folder", value: "New Folder") { [weak self] name in
-            self?.manager.newFolder(name: name, in: id, host: self?.manager.workspace.folders[id]?.host)
-        }
+        promptNewFolder(in: id)
     }
 
     @objc func newShellOnDevice(_ sender: NSMenuItem) {

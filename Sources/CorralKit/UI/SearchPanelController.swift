@@ -91,8 +91,6 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
         buildUI()
         applyTheme()
         NotificationCenter.default.addObserver(self, selector: #selector(themeChanged), name: .corralThemeDidChange, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification,
-                                               object: scroll.contentView)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -165,7 +163,6 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
         scroll.scrollerStyle = .overlay
         scroll.automaticallyAdjustsContentInsets = false
         scroll.contentInsets = NSEdgeInsets(top: 4, left: 0, bottom: 8, right: 0)
-        scroll.contentView.postsBoundsChangedNotifications = true
 
         emptyGlyph.symbol = "text.magnifyingglass"
         emptyGlyph.size = 28
@@ -797,8 +794,6 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
         table.selectRowIndexes([next], byExtendingSelection: false)
         table.scrollRowToVisible(next)
     }
-
-    @objc private func scrolled() { MainActor.assumeIsolated { table.refreshHover() } }
 
     // MARK: Table
 

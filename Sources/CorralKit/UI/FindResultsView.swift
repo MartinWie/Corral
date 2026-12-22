@@ -159,10 +159,17 @@ final class FindResultsView: NSView {
                 text.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
                 text.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
             ])
+            setAccessibilityElement(true)
+            setAccessibilityRole(.button)
             applyTheme()
         }
 
         required init?(coder: NSCoder) { fatalError() }
+
+        override func accessibilityPerformPress() -> Bool {
+            onClick?()
+            return onClick != nil
+        }
 
         static func who(_ role: String) -> String {
             switch role {

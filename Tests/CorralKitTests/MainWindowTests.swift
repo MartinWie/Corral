@@ -880,3 +880,113 @@ struct MainWindowTests {
         }
     }
 }
+
+/// A closed session's or background job's page over the selected session: what the card shows, what the
+/// sidebar marks and what commands act on must agree.
+@MainActor @Suite struct CoveredSessionTests {
+    /// A window with a live session behind; `closed` has a page to show.
+    private func make() throws -> (f: Fixture, w: MainWindowController, open: UUID, closed: UUID) {
+        let f = Fixture()
+        let w = MainWindowController(manager: f.manager)
+        w.newShell(nil)
+        let open = try #require(f.selected)
+        w.newClaude(nil)
+        let closed = try #require(f.selected)
+        f.manager.close(closed)
+        f.manager.select(open)
+        w.sidebar.outline.expandItem(w.sidebar.node(.closedHeader))
+        return (f, w, open, closed)
+    }
+
+    private func row(_ w: MainWindowController, _ kind: SidebarNode.Kind) {
+        w.sidebar.outline.selectRowIndexes([w.sidebar.outline.row(forItem: w.sidebar.node(kind))], byExtendingSelection: false)
+    }
+
+    private func marked(_ w: MainWindowController) -> SidebarNode.Kind? {
+        (w.sidebar.outline.item(atRow: w.sidebar.outline.selectedRow) as? SidebarNode)?.kind
+    }
+
+    @Test func pageStaysWhileSessionsChange() throws {
+        let (f, w, open, closed) = try make()
+        defer { f.cleanup() }
+        row(w, .closed(closed))
+        let title = w.window?.title
+        f.manager.newFolder(name: "Elsewhere")
+        f.manager.rename(open, to: "Behind")
+        #expect(w.container.coveringPage == .closed(closed) && marked(w) == .closed(closed))
+        #expect(w.container.shownSession == nil && f.terminal(open)!.view.isHidden)
+        #expect(w.window?.title == title)
+        // Picking the session behind leaves the page.
+        row(w, .session(open))
+        #expect(w.container.coveringPage == nil && w.container.shownSession == open)
+        #expect(w.window?.title == "Behind")
+        // Gone from the list: its page goes too.
+        row(w, .closed(closed))
+        f.manager.forget(closed)
+        #expect(w.container.coveringPage == nil && marked(w) == .session(open))
+    }
+
+    @Test func pageOfAnEndedJobGoes() throws {
+        let (f, w, open, _) = try make()
+        defer { f.cleanup() }
+        f.manager.applyBackground([BackgroundAgent(id: "j", sessionId: "s", name: "Job", cwd: "/", state: "working")])
+        row(w, .background("j"))
+        #expect(w.container.coveringPage == .background("j"))
+        f.manager.applyBackground([])
+        #expect(w.container.coveringPage == nil && w.container.shownSession == open && marked(w) == .session(open))
+    }
+
+    @Test func commandsLeaveTheCoveredSessionAlone() throws {
+        let (f, w, open, _) = try make()
+        defer { f.cleanup() }
+        f.manager.applyBackground([BackgroundAgent(id: "j", sessionId: "s", name: "Job", cwd: "/", state: "working")])
+        row(w, .background("j"))
+        let done = f.terminal(open)!.bindings.count
+        w.clearTerminal(nil)
+        w.findInTerminal(nil)
+        w.splitRight(nil)
+        w.container.focusTerminal()
+        #expect(f.terminal(open)!.bindings.count == done && f.manager.panes.isEmpty)
+        #expect(w.window?.firstResponder !== f.terminal(open)!.view)
+        // ⌘W leaves the page; the next one closes the session now in view.
+        w.keyWindow = { w.window }
+        w.closeSession(nil)
+        #expect(f.manager.live[open] != nil && w.container.coveringPage == nil && marked(w) == .session(open))
+        w.closeSession(nil)
+        #expect(f.manager.live[open] == nil)
+    }
+
+    @Test func coveredSessionIsNotBeingLookedAt() throws {
+        let (f, w, open, closed) = try make()
+        defer { f.cleanup() }
+        let ui = FakeUI()
+        f.manager.ui = ui
+        #expect(f.manager.isFocused(open))
+        ui.showsSessions = false
+        #expect(!f.manager.isFocused(open))
+        #expect(w.showsSessions)
+        row(w, .closed(closed))
+        #expect(!w.showsSessions)
+    }
+
+    @Test func selectedFolderStaysSelected() throws {
+        let (f, w, open, _) = try make()
+        defer { f.cleanup() }
+        let folder = f.manager.newFolder(name: "F")
+        row(w, .folder(folder))
+        f.manager.applyBackground([BackgroundAgent(id: "j", sessionId: "s", name: "Job", cwd: "/", state: "working")])
+        f.manager.newFolder(name: "G")
+        #expect(marked(w) == .folder(folder))
+        f.manager.select(open)
+        #expect(marked(w) == .session(open))
+    }
+
+    @Test func folderInsideAServersFolderIsOnThatServer() {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let host = UUID()
+        let outer = f.manager.newFolder(name: "Outer", host: host)
+        let inner = f.manager.newFolder(name: "Inner", in: outer)
+        #expect(f.manager.workspace.folders[inner]?.host == host)
+    }
+}

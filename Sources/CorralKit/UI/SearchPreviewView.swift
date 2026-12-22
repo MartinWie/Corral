@@ -221,7 +221,7 @@ final class SearchPreviewView: NSView {
         if let server = hit.server {
             rows.append(("Server", server))
             rows.append(("Directory", hit.cwd.isEmpty ? "~" : hit.cwd))
-        } else if !hit.cwd.isEmpty { rows.append(("Directory", SearchHitCell.abbreviateHome(hit.cwd))) }
+        } else if !hit.cwd.isEmpty { rows.append(("Directory", RelativeTime.abbreviatePath(hit.cwd))) }
         if !hit.sessionId.isEmpty { rows.append(("Session", hit.sessionId)) }
         return rows
     }
@@ -265,7 +265,7 @@ final class SearchPreviewView: NSView {
                                   symbol: "terminal", key: nil))
             }
         } else if !hit.cwd.isEmpty, FileManager.default.fileExists(atPath: hit.cwd, isDirectory: &isDir), isDir.boolValue {
-            let dir = SearchHitCell.abbreviateHome(hit.cwd)
+            let dir = RelativeTime.abbreviatePath(hit.cwd)
             items.append(Item(action: .newTerminal, title: "New terminal here", detail: dir, symbol: "terminal", key: nil))
             items.append(Item(action: .reveal, title: "Show in Finder", detail: dir, symbol: "folder", key: nil))
         }
@@ -382,6 +382,11 @@ final class SearchPreviewView: NSView {
         }
 
         required init?(coder: NSCoder) { fatalError() }
+
+        override func accessibilityPerformPress() -> Bool {
+            onClick?()
+            return onClick != nil
+        }
 
         /// Shows `text` in place of the detail; nil brings the detail back.
         func note(_ text: String?) {

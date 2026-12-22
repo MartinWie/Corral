@@ -202,6 +202,38 @@ final class TerminalContainerViewController: NSViewController {
 
     // MARK: Terminals
 
+    /// The closed-session or background-job page covering the selected session's terminal.
+    var coveringPage: PlaceholderView.Page? {
+        placeholder.isHidden || placeholder.page == .empty ? nil : placeholder.page
+    }
+    /// The selection when that page came up: a page never outlives a change of it.
+    private var coveredSelection: UUID?
+
+    private var keepsPage: Bool {
+        guard coveredSelection == manager.workspace.selected else { return false }
+        switch coveringPage {
+        case .closed(let id)?: return manager.workspace.sessions[id]?.closedAt != nil
+        case .background(let id)?: return manager.background.contains { $0.id == id }
+        default: return false
+        }
+    }
+
+    /// Sessions came, went or moved: a page being read stays while what it shows exists.
+    func sessionsChanged(focus: Bool) {
+        guard keepsPage else { return showSelected(focus: focus) }
+        for id in manager.live.keys where hostId(id) == id { hostView(id).map { adopt($0, of: id) } }
+    }
+
+    /// Puts a session's terminals into the stack, hidden, on first use.
+    private func adopt(_ v: NSView, of id: UUID) {
+        guard v.superview !== stack else { return }
+        v.autoresizingMask = []
+        v.frame = stack.bounds
+        v.isHidden = true
+        stack.addSubview(v)
+        terminals(of: id).forEach { $0.setVisible(false) }
+    }
+
     /// Shows the selected session's terminal; adds terminals of new sessions on first use.
     /// Hidden terminals don't autoresize; the visible one gets its frame refreshed when shown.
     func showSelected(focus: Bool) {
@@ -220,13 +252,7 @@ final class TerminalContainerViewController: NSViewController {
         for (id, ls) in manager.live {
             // A session on another's card lives inside that card's host.
             guard hostId(id) == id, let v = hostView(id) else { continue }
-            if v.superview !== stack {
-                v.autoresizingMask = []
-                v.frame = stack.bounds
-                v.isHidden = true
-                stack.addSubview(v)
-                terminals(of: id).forEach { $0.setVisible(false) }
-            }
+            adopt(v, of: id)
             let visible = id == host
             if visible {
                 if v.frame != stack.bounds { v.frame = stack.bounds }
@@ -327,7 +353,7 @@ final class TerminalContainerViewController: NSViewController {
     }
 
     func focusTerminal() {
-        guard let sel = manager.workspace.selected, let t = manager.focusedTerminal(sel) else { return }
+        guard coveringPage == nil, let sel = manager.workspace.selected, let t = manager.focusedTerminal(sel) else { return }
         view.window?.makeFirstResponder(t.view)
     }
 
@@ -372,7 +398,7 @@ final class TerminalContainerViewController: NSViewController {
             terminals(of: owner).forEach { $0.setVisible(false) }
         }
         old?.removeFromSuperview()
-        showSelected(focus: false)
+        sessionsChanged(focus: false)
         if focusOnCard, let sel = shownSession, hostId(sel) == owner || sel == owner, let t = manager.focusedTerminal(sel) {
             view.window?.makeFirstResponder(t.view)
         }
@@ -451,10 +477,12 @@ final class TerminalContainerViewController: NSViewController {
     }
 
     /// Background jobs changed: refill the open background page in place when its job did (state,
-    /// needs, last change). No entrance animation, and unchanged text keeps any selection.
+    /// needs, last change). No entrance animation, and unchanged text keeps any selection. A job that
+    /// is gone takes its page with it.
     func refreshBackground(_ agents: [BackgroundAgent]) {
-        guard !placeholder.isHidden, case .background(let id)? = placeholder.page,
-              let agent = agents.first(where: { $0.id == id }), agent != placeholder.shownBackground else { return }
+        guard case .background(let id)? = coveringPage else { return }
+        guard let agent = agents.first(where: { $0.id == id }) else { return showSelected(focus: false) }
+        guard agent != placeholder.shownBackground else { return }
         presentPlaceholder(.background(id)) {
             placeholder.showBackground(agent) { [weak self] in self?.manager.attach(agent) }
         }
@@ -492,6 +520,7 @@ final class TerminalContainerViewController: NSViewController {
         if findBar.isPresented || findTarget != nil { endFind() }
         shownSession = nil
         shownHost = nil
+        coveredSelection = manager.workspace.selected
         launchCover.dismiss(animated: false)
     }
 

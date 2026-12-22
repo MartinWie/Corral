@@ -111,18 +111,21 @@ struct SettingsTests {
         #expect(w.pathLabels[.claude]?.font == Fonts.pageMono)
         #expect(w.pathLabels[.pi]?.textColor == r.tertiary)
         #expect(w.pathLabels[.pi]?.font == NSFont.systemFont(ofSize: 12, weight: .regular))
-        // The clear button acts for its own row (tag = AgentKind index) and the row updates via .structure.
+        // The clear button acts for its own row (tag = AgentKind index) and the row updates with the page
+        // (`refresh`: a window out of sight ignores session changes until shown).
         let clear = w.clearButtons[.claude]!
         #expect(clear.target === w)
         #expect(clear.action == #selector(SettingsWindowController.clearDirectory(_:)))
         w.clearDirectory(clear)
         #expect(f.manager.workspace.defaults(for: .claude).directory == nil)
+        w.refresh()
         #expect(w.clearButtons[.claude]?.isHidden == true)
         #expect(w.pathLabels[.claude]?.stringValue == "Not set")
         #expect(w.pathLabels[.claude]?.textColor == Theme.ramp(.card).tertiary)
         #expect(w.pathLabels[.claude]?.font != Fonts.pageMono)
         #expect(w.pathLabels[.claude]?.toolTip == nil)
         f.manager.setAgentDefaults(AgentDefaults(directory: f.dir.path), for: .pi)
+        w.refresh()
         #expect(w.clearButtons[.pi]?.isHidden == false)
         #expect(w.pathLabels[.pi]?.stringValue == RelativeTime.abbreviatePath(f.dir.path))
     }
@@ -224,15 +227,18 @@ struct SettingsTests {
         f.manager.newSession(agent: .shell, cwd: f.dir.path)
         f.manager.close(try #require(f.selected))
         f.manager.setAgentDefaults(AgentDefaults(directory: f.dir.path, folder: a), for: .claude)
+        w.refresh()
         #expect(popup.menu === menu)
         #expect(popup.indexOfSelectedItem == 1)
         #expect(w.pathLabels[.claude]?.stringValue == RelativeTime.abbreviatePath(f.dir.path))
         // Renaming, adding or nesting a folder rebuilds them, keeping the selection on the same folder.
         f.manager.rename(a, to: "Renamed")
+        w.refresh()
         #expect(popup.menu !== menu)
         #expect(popup.itemTitles == ["Next to selection", "Renamed"])
         let renamed = popup.menu
         _ = f.manager.newFolder(name: "First", in: nil)
+        w.refresh()
         #expect(popup.menu !== renamed)
         #expect(popup.titleOfSelectedItem == "Renamed")
         #expect(w.folderPopups[.pi]?.numberOfItems == 3)
