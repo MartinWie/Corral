@@ -775,7 +775,7 @@ struct TerminalActionTests {
         f.manager.refreshIntegrations()
         #expect(f.manager.integrations.piHook == .current)
         // The bench reads the user's hooks but never updates them.
-        let bench = Fixture { putOld($0); $0.upgradesPiHook = false }
+        let bench = Fixture { putOld($0); $0.upgradesPlugins = false }
         defer { bench.cleanup() }
         #expect(bench.manager.integrations.piHook == .older)
     }

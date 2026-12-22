@@ -115,7 +115,7 @@ final class BenchRunner {
         env.controlPath = nil
         env.skillHome = nil
         // It reads the user's hooks (agents count as set up), but never updates one.
-        env.upgradesPiHook = false
+        env.upgradesPlugins = false
         env.serverSocket = dir.appendingPathComponent("server.sock").path
         env.roots = SearchIndex.Roots(claudeProjects: claude.appendingPathComponent("projects"), opencodeDB: ocDB, piSessions: pi)
         env.jobsDir = claude.appendingPathComponent("jobs")

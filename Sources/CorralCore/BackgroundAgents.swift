@@ -77,13 +77,15 @@ public enum BackgroundAgents {
     /// Runs `claude agents --json` off the main thread; completion on main. With the login shell's
     /// PATH: an npm-installed `claude` is a `#!/usr/bin/env node` script.
     public static func load(binary: String? = claudeBinary(), jobsDir: URL = jobsDir,
-                            completion: @escaping ([BackgroundAgent]) -> Void) {
+                            completion: @escaping ([BackgroundAgent]?) -> Void) {
         guard let bin = binary else { DispatchQueue.main.async { completion([]) }; return }
         let environment = ShellEnvironment.childEnvironment(first: (bin as NSString).deletingLastPathComponent)
         DispatchQueue.global(qos: .utility).async {
-            var agents: [BackgroundAgent] = []
+            var agents: [BackgroundAgent]?
             do {
-                agents = parse(try run(bin, ["agents", "--json"], environment).output, jobsDir: jobsDir)
+                let r = try run(bin, ["agents", "--json"], environment)
+                agents = r.status == 0 ? parse(r.output, jobsDir: jobsDir) : nil
+                if agents == nil { Diag.log("Corral: claude agents failed (exit \(r.status))") }
             } catch {
                 Diag.log("Corral: claude agents failed: \(error)")
             }
@@ -120,8 +122,8 @@ public enum BackgroundAgents {
         return (r.status, r.out)
     }
 
-    public static func parse(_ data: Data, jobsDir: URL) -> [BackgroundAgent] {
-        guard let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+    public static func parse(_ data: Data, jobsDir: URL) -> [BackgroundAgent]? {
+        guard let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
         return list.compactMap { a in
             guard a["kind"] as? String == "background", let id = a["id"] as? String else { return nil }
             let agent = BackgroundAgent(

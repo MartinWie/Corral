@@ -1187,6 +1187,14 @@ import Testing
         #expect(m.live[busy] != nil && m.live[watched] != nil && m.live[failed] != nil && m.control.tidy[watched] != nil)
         m.setTidyMinutes(0)
         #expect(m.control.tidy.isEmpty)
+        // Shown beside the selected one: the user is looking at it too.
+        m.setLayout(.split(sideBySide: true, first: .leaf(boss), second: .leaf(watched)), for: boss)
+        m.select(boss)
+        m.setTidyMinutes(5)
+        send(f, watched, "Stop")
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(m.live[watched] != nil)
+        m.setTidyMinutes(0)
     }
 
     @Test func quietStartedSessionsNotifyOnlyOnFailureOrALongWait() async throws {

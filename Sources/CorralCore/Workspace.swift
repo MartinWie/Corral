@@ -24,17 +24,19 @@ public struct Workspace: Codable, Equatable, Sendable {
     /// Per device: index keys past `foundUntil` held back because an open session without an id may own
     /// them; looked at again on every look.
     public var foundHeld: [String: [String]] = [:]
+    /// Per server: sessions closed here that it hasn't confirmed (it was out of reach).
+    public var hostCloses: [String: [UUID]] = [:]
 
     public init() {}
 
     // Every field optional on decode so older state files keep loading after new fields appear.
-    enum CodingKeys: String, CodingKey { case version, sessions, folders, tree, selected, agentDefaults, settings, splits, foundUntil, foundHeld }
+    enum CodingKeys: String, CodingKey { case version, sessions, folders, tree, selected, agentDefaults, settings, splits, foundUntil, foundHeld, hostCloses }
 
     public static func == (a: Workspace, b: Workspace) -> Bool {
         a.version == b.version && a.sessions == b.sessions && a.folders == b.folders && a.tree == b.tree
             && a.selected == b.selected && a.agentDefaults == b.agentDefaults && a.settings == b.settings
             && a.splits == b.splits && a.foundUntil == b.foundUntil
-            && a.foundHeld == b.foundHeld
+            && a.foundHeld == b.foundHeld && a.hostCloses == b.hostCloses
     }
 
     public init(from decoder: Decoder) throws {
@@ -52,6 +54,7 @@ public struct Workspace: Codable, Equatable, Sendable {
         splits = (try? c.decodeIfPresent([UUID: PaneLayout].self, forKey: .splits)) ?? [:]
         foundUntil = (try? c.decodeIfPresent([String: Date].self, forKey: .foundUntil)) ?? [:]
         foundHeld = (try? c.decodeIfPresent([String: [String]].self, forKey: .foundHeld)) ?? [:]
+        hostCloses = (try? c.decodeIfPresent([String: [UUID]].self, forKey: .hostCloses)) ?? [:]
         rebuildClosedOrder()
     }
 
@@ -417,17 +420,31 @@ public struct WorkspaceStore: Sendable {
         self.url = url
     }
 
-    public func load() -> Workspace {
-        guard let data = try? Data(contentsOf: url) else { return Workspace() }
+    /// Why saved state didn't load. Without a file at all (a new install) there is no problem.
+    public enum Problem: Equatable, Sendable {
+        /// The file is there but can't be read; it stays as it is.
+        case unreadable
+        /// Not state this version understands; moved to `backup`.
+        case damaged(backup: URL)
+    }
+
+    public func load() -> Workspace { read().0 }
+
+    public func read() -> (Workspace, Problem?) {
+        let data: Data
+        do { data = try Data(contentsOf: url) } catch {
+            let missing = (error as? CocoaError)?.code == .fileReadNoSuchFile
+            return (Workspace(), missing ? nil : .unreadable)
+        }
         do {
             var ws = try Self.decoder.decode(Workspace.self, from: data)
             ws.repair()
-            return ws
+            return (ws, nil)
         } catch {
-            // Keep the unreadable file for inspection instead of silently losing sessions.
+            Diag.log("Corral: saved state is damaged: \(error)")
             let backup = url.deletingPathExtension().appendingPathExtension("corrupt-\(Int(Date().timeIntervalSince1970)).json")
-            try? FileManager.default.moveItem(at: url, to: backup)
-            return Workspace()
+            do { try FileManager.default.moveItem(at: url, to: backup) } catch { return (Workspace(), .unreadable) }
+            return (Workspace(), .damaged(backup: backup))
         }
     }
 
@@ -450,6 +467,12 @@ public struct WorkspaceStore: Sendable {
         d.dateDecodingStrategy = .iso8601
         return d
     }()
+}
+
+/// A list's element, nil when it can't be decoded: one bad entry doesn't take the rest along.
+private struct Kept<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) { value = try? T(from: decoder) }
 }
 
 /// Which closed sessions stay listed: at most `count`, closed within `days` (nil: no limit). Both apply.
@@ -600,11 +623,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
         appIcons = (try? c.decodeIfPresent(Bool.self, forKey: .appIcons)) ?? true
         sidebarOnRight = (try? c.decodeIfPresent(Bool.self, forKey: .sidebarOnRight)) ?? false
         askOnQuit = (try? c.decodeIfPresent(Bool.self, forKey: .askOnQuit)) ?? true
-        hosts = (try? c.decodeIfPresent([RemoteHost].self, forKey: .hosts)) ?? []
+        hosts = (try? c.decodeIfPresent([Kept<RemoteHost>].self, forKey: .hosts))?.compactMap(\.value) ?? []
         skippedServerBuilds = (try? c.decodeIfPresent([String: Int].self, forKey: .skippedServerBuilds)) ?? [:]
         formerHosts = (try? c.decodeIfPresent([String: String].self, forKey: .formerHosts)) ?? [:]
-        skillSources = (try? c.decodeIfPresent([SkillSource].self, forKey: .skillSources)) ?? []
-        applications = (try? c.decodeIfPresent([TerminalApp].self, forKey: .applications)) ?? TerminalApp.defaults
+        skillSources = (try? c.decodeIfPresent([Kept<SkillSource>].self, forKey: .skillSources))?.compactMap(\.value) ?? []
+        applications = (try? c.decodeIfPresent([Kept<TerminalApp>].self, forKey: .applications))?.compactMap(\.value) ?? TerminalApp.defaults
         applicationDefaultsVersion = (try? c.decode(Int.self, forKey: .applicationDefaultsVersion)) ?? 1
         if applicationDefaultsVersion < 2 {
             applications = TerminalApp.migratingCodex(in: applications)
@@ -614,7 +637,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         mirrorLimitGB = (try? c.decodeIfPresent(Int.self, forKey: .mirrorLimitGB)) ?? nil
         collapsedDevices = (try? c.decodeIfPresent([String].self, forKey: .collapsedDevices)) ?? []
         keepClosed = (try? c.decodeIfPresent(KeepClosed.self, forKey: .keepClosed)) ?? .all
-        phones = (try? c.decodeIfPresent([PairedPhone].self, forKey: .phones)) ?? []
+        phones = (try? c.decodeIfPresent([Kept<PairedPhone>].self, forKey: .phones))?.compactMap(\.value) ?? []
         phoneRemovals = (try? c.decodeIfPresent([String: [UUID]].self, forKey: .phoneRemovals)) ?? [:]
         // Before servers had their own setting, a phone allowed on the local network got it on servers too:
         // they keep that, nothing more.

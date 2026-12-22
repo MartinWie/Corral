@@ -227,10 +227,36 @@ struct WorkspaceTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("state.json")
         try Data("{nope".utf8).write(to: url)
-        let ws = WorkspaceStore(url: url).load()
+        let (ws, problem) = WorkspaceStore(url: url).read()
         #expect(ws.tree.isEmpty)
+        guard case .damaged(let backup)? = problem else { Issue.record("not reported"); return }
+        #expect(try Data(contentsOf: backup) == Data("{nope".utf8))
         let files = try FileManager.default.contentsOfDirectory(atPath: dir.path)
         #expect(files.contains { $0.hasPrefix("state.corrupt-") })
+    }
+
+    /// Only a missing file is a new install; one that can't be read stays where it is.
+    @Test func unreadableStateIsNoNewInstall() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("state.json")
+        #expect(WorkspaceStore(url: url).read().1 == nil)
+        // A folder in its place fails to read for root too.
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        #expect(WorkspaceStore(url: url).read().1 == .unreadable)
+        #expect(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @Test func oneBadServerKeepsTheOthers() throws {
+        var settings = AppSettings()
+        settings.hosts = [RemoteHost(name: "a", target: "a"), RemoteHost(name: "b", target: "b")]
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(settings)) as? [String: Any])
+        var hosts = try #require(json["hosts"] as? [[String: Any]])
+        hosts[0]["id"] = "not an id"
+        json["hosts"] = hosts
+        let back = try JSONDecoder().decode(AppSettings.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(back.hosts.map(\.name) == ["b"])
     }
 
     @Test func resumeCommands() {

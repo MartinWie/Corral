@@ -37,9 +37,10 @@ public enum HookWire {
         e.status = str(payload["status"])
         e.source = str(payload["source"])
         e.trigger = str(payload["trigger"])
-        if agent == .claude || agent == .codex, name == "PermissionRequest", let tool = str(payload["tool_name"]) {
+        if (agent == .claude || agent == .codex) && name == "PermissionRequest" || agent == .claude && name.hasPrefix("PostToolUse"),
+           let tool = str(payload["tool_name"]) {
             e.tool = tool
-            if e.message == nil { e.message = permissionDetail(tool: tool, input: payload["tool_input"] as? [String: Any]) }
+            if e.message == nil, name == "PermissionRequest" { e.message = permissionDetail(tool: tool, input: payload["tool_input"] as? [String: Any]) }
             if let input = payload["tool_input"], JSONSerialization.isValidJSONObject(input),
                let data = try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys, .withoutEscapingSlashes]) {
                 e.toolInput = String(String(decoding: data, as: UTF8.self).prefix(maxToolInput))

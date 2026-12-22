@@ -49,6 +49,35 @@ struct HostSessionTests {
         #expect(f.manager.workspace.sessions[try #require(f.selected)]?.host == nil)
     }
 
+    /// Closed while its server is out of reach, or before it was started again after a launch: ended there
+    /// once it connects, also after another launch.
+    @Test func closesWaitForTheirServerAcrossLaunches() throws {
+        let f = fixture()
+        defer { f.cleanup() }
+        f.manager.newSession(agent: .claude, host: host.id)
+        let a = try #require(f.selected)
+        f.manager.newSession(agent: .claude, host: host.id)
+        let b = try #require(f.selected)
+        f.manager.close(a)
+        #expect(f.manager.hosts.leaving(host.id) == [a])
+        f.manager.saveNow(wait: true)
+        f.manager.prepareForTermination()
+
+        f.env.restoreConcurrency = 0
+        f.makeManager()
+        f.manager.workspace.selected = nil
+        #expect(f.manager.hosts.leaving(host.id) == [a])
+        #expect(f.manager.live[b] == nil)
+        f.manager.close(b)
+        #expect(f.manager.hosts.leaving(host.id) == [a, b])
+        #expect(Set(f.manager.workspace.hostCloses[host.id.uuidString] ?? []) == [a, b])
+        // Wanted again: not ended.
+        f.manager.reopen(b)
+        #expect(f.manager.hosts.leaving(host.id) == [a])
+        f.manager.setHosts([])
+        #expect(f.manager.workspace.hostCloses.isEmpty)
+    }
+
     /// A host's agent session keeps its last screen searchable after closing (its transcript is on the host),
     /// and its Closed row names the server.
     @Test func aClosedHostSessionIsSearchable() async throws {

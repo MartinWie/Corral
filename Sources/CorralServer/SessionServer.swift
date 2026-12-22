@@ -850,10 +850,11 @@ public final class SessionServer {
     /// (as the app's `checkInterrupt`). Bounded: three looks, only after those keys.
     private func checkInterrupt(_ id: UUID) {
         guard let st = board.statuses[id], st.agent == .claude, st.activity == .working else { return }
+        let turn = st.turn
         for delay in ClaudeInterrupt.checks {
             queue.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, let s = self.sessions[id], let st = self.board.statuses[id],
-                      st.agent == .claude, st.activity == .working, ClaudeInterrupt.shown(s.screen.text(viewport: true)) else { return }
+                      st.agent == .claude, st.activity == .working, st.turn == turn, ClaudeInterrupt.shown(s.screen.text(viewport: true)) else { return }
                 self.board.apply(.interrupted, to: id)
                 self.flushBoardSoon()
             }
@@ -933,6 +934,7 @@ public final class SessionServer {
         let subscribers = clients.values.filter(\.subscribed)
         for (line, surface, event) in hooks where sessions[surface] != nil {
             if let event {
+                if let s = board.statuses[surface], board.nested.covers(event, in: surface, running: s) { continue }
                 board.apply(.hook(event), to: surface)
                 if board.piReviewDue(surface) != nil { reviewPiSoon(surface) }
             }

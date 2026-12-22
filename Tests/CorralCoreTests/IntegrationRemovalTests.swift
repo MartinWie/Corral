@@ -135,6 +135,39 @@ struct IntegrationRemovalTests {
         #expect(SHA256Digest.hex(Array(Self.oldPi.utf8)) == Self.shippedPi.first)
     }
 
+    /// As `shippedPi`, for the OpenCode plugin.
+    static let shippedOpenCode = [
+        "6f4ba066227351377074b9f1188e723a05613df9b1a9a08caeaaa1b248740d7f",
+        "6eee8e690cab7665401079aa8ae04bddf24e6121046ba7f1a2597abffe316396",
+    ]
+
+    @Test func corralsOwnOlderOpenCodePluginIsUpdated() throws {
+        #expect(SHA256Digest.hex(Array(Integrations.opencodePlugin.utf8)) == Self.shippedOpenCode.last)
+        #expect(Integrations.olderOpenCodeHashes == Set(Self.shippedOpenCode.dropLast()))
+        let d = try dir()
+        defer { try? FileManager.default.removeItem(at: d) }
+        let file = d.appendingPathComponent("corral.js")
+        #expect(!Integrations.upgradeOlderOpenCode(pluginDir: d) && !FileManager.default.fileExists(atPath: file.path))
+        // As first shipped: an abort was an error.
+        let old = Integrations.opencodePlugin.replacingOccurrences(of: """
+                case "session.error":
+                  // The user stopped it: the idle that follows says so.
+                  if (p.error?.name === "MessageAbortedError") break
+                case "session.idle":
+
+        """, with: """
+                case "session.idle":
+                case "session.error":
+
+        """)
+        try Data(old.utf8).write(to: file)
+        #expect(Integrations.upgradeOlderOpenCode(pluginDir: d))
+        #expect(try String(contentsOf: file, encoding: .utf8) == Integrations.opencodePlugin)
+        // An edited one is the user's.
+        try Data((old + "// mine").utf8).write(to: file)
+        #expect(!Integrations.upgradeOlderOpenCode(pluginDir: d))
+    }
+
     @Test func pluginsAreRemovedOnlyWhenTheyAreCorrals() throws {
         let d = try dir()
         defer { try? FileManager.default.removeItem(at: d) }
