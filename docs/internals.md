@@ -53,6 +53,8 @@ Where status comes from:
    whenever Corral reads its hooks (launch, Settings, Install Hooks), unless the user removed PI's
    hooks; an edited one stays and Settings › Agents explains. Hosts update it with the server.
    Running PI sessions load it on reload.
+   Claude and Codex hooks from a version that had fewer (`Integrations.Status.older`) are asked about at launch
+   (`offerHookUpdate`); hooks never installed or removed in Settings aren't.
    An unchanged older OpenCode plugin (`Integrations.olderOpenCodeHashes`, same rule) is replaced the same way.
    Test the generated hook offline with `node --test scripts/pi-hook.test.mjs` (Node 22.13+).
 2. **Terminal signals** (fallback without hooks): OSC 9/777 notifications, bell, OSC 9;4 progress,
@@ -634,7 +636,7 @@ question counts only sessions that end with the app (`endsWithApp`).
   without owners, flags, ACLs or Mac metadata piped into a one-line `sh -c` script (csh and fish logins) that unpacks
   beside the install and swaps it in; hello reports the `build` (`InstallManifest`). A server older than the bundled
   one (`HostManager.behind`, also when it lacks a `serverFeatures` entry) gets Update in Settings › Servers and one
-  question per run when a session opens there (Skip This Version: `skippedServerBuilds`); Update installs, then
+  question per run when it connects (Skip This Version: `skippedServerBuilds`); Update installs, then
   restarts the server (`restartHostServer`; agents running then resume, `restartedAgents`). Restart Server shows
   when an install landed without the restart (`awaitsRestart`). `HostInstaller.Probe.platform` picks the build.
 - What runs on a host shows in the sidebar by itself (`syncHostSessions`: on connect, activation and a hook from an

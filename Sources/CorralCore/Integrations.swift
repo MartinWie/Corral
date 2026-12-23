@@ -9,6 +9,8 @@ public enum Integrations {
         public var claude: Bool
         public var opencode: Bool
         public var codex = false
+        /// Agents with some of Corral's hooks but not all: an earlier version's.
+        public var older: Set<AgentKind> = []
         public var piHook: PiHook
         public var pi: Bool { piHook == .current || piHook == .older }
         public var allInstalled: Bool { claude && opencode && pi && codex }
@@ -105,6 +107,8 @@ public enum Integrations {
             opencode: fm.fileExists(atPath: paths.opencodePluginDir.appendingPathComponent("corral.js").path),
             pi: false)
         status.codex = codexInstalled(paths.codexHooks)
+        if !status.claude, claudeEvents.contains(where: { hooksJSON(settings, event: $0) }) { status.older.insert(.claude) }
+        if !status.codex, codexPartly(paths.codexHooks) { status.older.insert(.codex) }
         status.piHook = piHook(extensionDir: paths.piExtensionDir)
         return status
     }

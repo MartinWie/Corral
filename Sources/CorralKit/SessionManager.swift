@@ -317,8 +317,7 @@ final class SessionManager: TerminalActionHandler {
                 self.mirrors.sync(host)
                 self.phonesHostConnected(host)
                 self.recheckHolds(on: host)
-                // A session there on screen (resumed at launch, or the link came back).
-                if let sel = self.workspace.selected, self.workspace.sessions[sel]?.host == host { self.offerServerUpdate(host) }
+                self.offerServerUpdate(host)
             }
         }
         h.restoreClosing(Dictionary(uniqueKeysWithValues: workspace.hostCloses.compactMap { key, ids in UUID(uuidString: key).map { ($0, Set(ids)) } }))
@@ -642,6 +641,46 @@ final class SessionManager: TerminalActionHandler {
             $0 != .shell && env.agentPresent($0, env.integrationPaths) && !integrations.installed($0) && !workspace.settings.hooksRemoved.contains($0)
                 && !($0 == .pi && integrations.piHook == .custom)
         }
+    }
+
+    /// Hooks an earlier Corral installed and this one adds to: asked at launch. Never installed ones only get
+    /// the sidebar's card.
+    func offerHookUpdate() {
+        let agents = missingIntegrations.filter(integrations.older.contains)
+        guard !agents.isEmpty else { return }
+        let names = agents.map(\.displayName).joined(separator: " and ")
+        ui?.choose(title: "Update status hooks for \(names)?",
+                   message: "This version of Corral needs more of them to show the right status."
+                       + (agents.contains(.claude) ? " Your Claude Code settings are backed up first." : "")
+                       + (agents.contains(.codex) ? " Review the Corral hooks in Codex with /hooks." : "")
+                       + "\n\nRunning agents pick them up on their next start.",
+                   buttons: ["Update", "Not Now"]) { [weak self] answer in
+            guard let self, answer == 0 else { return }
+            let errors = self.installHooks(agents)
+            if !errors.isEmpty {
+                self.ui?.confirm(title: "Couldn't update the hooks", message: errors.joined(separator: "\n"), button: "OK") { _ in }
+            }
+        }
+    }
+
+    /// Installs the status hooks of `agents`; what went wrong, by agent.
+    func installHooks(_ agents: [AgentKind], upgradePi: Bool = false) -> [String] {
+        let paths = env.integrationPaths
+        var errors: [String] = []
+        for agent in agents {
+            do {
+                switch agent {
+                case .claude: _ = try Integrations.installClaude(settingsURL: paths.claudeSettings)
+                case .opencode: try Integrations.installOpenCode(pluginDir: paths.opencodePluginDir)
+                case .codex: try Integrations.updateCodex(hooksURL: paths.codexHooks)
+                case .pi: try Integrations.installPi(extensionDir: paths.piExtensionDir, upgrade: upgradePi)
+                case .shell: break
+                }
+            } catch { errors.append("\(agent == .claude ? "Claude" : agent.displayName): \(error.localizedDescription)") }
+            setHooksRemoved(agent, false)
+        }
+        refreshIntegrations()
+        return errors
     }
 
     /// The shell and the agents installed on this Mac. The empty window offers only these; Settings
@@ -1270,8 +1309,6 @@ final class SessionManager: TerminalActionHandler {
             if shownBefore.count > Self.shownBeforeLimit { shownBefore.removeFirst() }
         }
         workspace.selected = id
-        // Shown (opened, reopened, picked): its server may want an update.
-        if changed, let id, let host = workspace.sessions[id]?.host { offerServerUpdate(host) }
         if let id, workspace.sessions[id] != nil {
             workspace.sessions[id]?.lastActiveAt = Date()
         }
