@@ -597,6 +597,8 @@ run on this Mac, and need Corral running to pass messages on.
   first can't wake one with full access (a notice says so; the user can). Allow in the chat needs the whole call shown and
   answers that prompt only (`BotPrompt`). Only the bot's
   own folder is trusted unasked; a chosen folder's trust question shows in the chat. No `--add-dir`: it asks for trust too.
+- The model lists (the form's, Settings › Agents: `ModelField`) are `AgentModelList`: `opencode models`, `pi --list-models`, Codex's `models_cache.json`, Claude's short
+  names (it has no list). Any other name can be typed.
 - Pictures (`Bot.picture`, `BotPictures`): `art:<name>` from `Resources/app/avatars` (sea creatures, drawn and as pixel art;
   made with `scripts/make-avatars.swift`, which drops the generator's metadata), `file:<name>` in `bots/pictures` (the user's
   image as a 256 px square), else the emoji.

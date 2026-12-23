@@ -83,6 +83,16 @@ import Testing
         #expect(!Bot.launch(.codex, access: .ask, home: "/b").extra.contains { $0.contains("bypass") })
     }
 
+    @Test func modelListsAreRead() async {
+        #expect(AgentModelList.parse("openai/gpt-x\nSome notice here\nollama/qwen3:8b\nopenai/gpt-x\n", .opencode) == ["openai/gpt-x", "ollama/qwen3:8b"])
+        #expect(AgentModelList.parse("provider  model  context\nopenai    gpt-x  400K  128K\n", .pi) == ["openai/gpt-x"])
+        #expect(AgentModelList.parseCodex(Data(#"{"models":[{"slug":"a","visibility":"list"},{"slug":"b","visibility":"hide"},{"slug":"c"}]}"#.utf8)) == ["a", "c"])
+        #expect(AgentModelList.parseCodex(Data("x".utf8)).isEmpty)
+        let none = URL(fileURLWithPath: "/nonexistent")
+        #expect(await AgentModelList.load(.claude, environment: [:], home: "/nonexistent", codex: none).contains("opus"))
+        #expect(await AgentModelList.load(.codex, environment: [:], home: "/nonexistent", codex: none).isEmpty)
+    }
+
     @Test func resumeTakesAPrompt() {
         #expect(AgentKind.claude.resumeCommand(sessionId: "s", extra: ["--x"], prompt: "- a") == "claude --resume 's' '--x' ' - a'"
             || AgentKind.claude.resumeCommand(sessionId: "s", extra: ["--x"], prompt: "- a")?.contains(" - a") == true)

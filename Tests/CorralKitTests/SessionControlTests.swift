@@ -1342,18 +1342,27 @@ import Testing
         #expect(w.controlAllSwitch.state == .off)
     }
 
-    @Test func agentsPageSetsModelsPerAgent() throws {
-        let f = Fixture()
+    @Test func agentsPageSetsModelsPerAgent() async throws {
+        let f = Fixture { $0.agentModels = { ["\($0.rawValue)/a", "\($0.rawValue)/b"] } }
         defer { f.cleanup() }
         let w = SettingsWindowController(manager: f.manager)
         #expect(w.modelFields[.shell] == nil && w.standardModelPopups[.shell] == nil)
         let fields = try #require(w.modelFields[.claude])
-        #expect(fields.map(\.stringValue) == ["haiku", "sonnet", "opus"] && fields.map(\.placeholderString) == ["Easy", "Medium", "High"])
+        #expect(fields.map(\.stringValue) == ["haiku", "sonnet", "opus"])
+        // Listed when the page shows.
+        w.show(.agents, animated: false)
+        await waitUntil { fields[0].numberOfItems == 3 }
+        #expect(fields[0].objectValues as? [String] == [ModelField.standard, "claude/a", "claude/b"] && fields[0].stringValue == "haiku")
         #expect(w.modelFields[.pi]?.map(\.stringValue) == ["", "", ""])
         fields[2].stringValue = "  claude-big-1 "
         w.modelChanged(fields[2])
         #expect(f.manager.workspace.settings.model(for: .claude, named: "high") == "claude-big-1")
         #expect(f.manager.workspace.settings.model(for: .claude, named: "easy") == "haiku")
+        fields[1].stringValue = ModelField.standard
+        w.modelChanged(fields[1])
+        #expect(f.manager.workspace.settings.models(for: .claude).medium.isEmpty)
+        fields[1].stringValue = "sonnet"
+        w.modelChanged(fields[1])
         let popup = try #require(w.standardModelPopups[.claude])
         #expect(popup.itemTitles == ["Agent's default", "Easy", "Medium", "High"] && popup.indexOfSelectedItem == 0)
         popup.selectItem(at: 3)

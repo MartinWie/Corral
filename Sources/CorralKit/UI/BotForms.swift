@@ -97,7 +97,8 @@ final class BotFolderField: NSView {
 final class BotEditor: BotForm, NSTextFieldDelegate {
     let bots: BotManager
     private(set) var bot: Bot
-    let name = NSTextField(string: ""), emoji = NSTextField(string: ""), model = NSTextField(string: "")
+    let name = NSTextField(string: ""), emoji = NSTextField(string: "")
+    let model = ModelField()
     let soul = NSTextView(frame: NSRect(x: 0, y: 0, width: 316, height: 110))
     let agent = NSPopUpButton(), access = NSPopUpButton()
     let accessNote = NSTextField(wrappingLabelWithString: "")
@@ -124,12 +125,11 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         emoji.stringValue = self.bot.emoji
         emoji.delegate = self
         picture.onEmoji = { [weak self] in self.map { _ = $0.window?.makeFirstResponder($0.emoji) } }
-        model.stringValue = self.bot.model
-        model.placeholderString = "Agent's default"
+        model.model = self.bot.model
         agent.addItems(withTitles: agents.map(\.displayName))
         agent.selectItem(at: agents.firstIndex(of: self.bot.agent) ?? 0)
         agent.target = self
-        agent.action = #selector(refreshAccess)
+        agent.action = #selector(agentChanged)
         access.target = self
         access.action = #selector(refreshNote)
         soul.isRichText = false
@@ -153,6 +153,7 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         caption(accessNote)
         row("Works in", folder)
         fillAccess(self.bot.access)
+        fillModels()
         fit()
     }
 
@@ -178,6 +179,21 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         refreshAccess()
     }
 
+    /// Another agent has other models: its default, or the bot's own again when it comes back.
+    @objc func agentChanged() {
+        model.model = chosenAgent == bot.agent ? bot.model : ""
+        fillModels()
+        refreshAccess()
+    }
+
+    private func fillModels() {
+        let agent = chosenAgent
+        model.offer([])
+        bots.manager.loadModels(agent) { [weak self] list in
+            if let self, self.chosenAgent == agent { self.model.offer(list) }
+        }
+    }
+
     @objc func refreshAccess() {
         access.isEnabled = Bot.asks(chosenAgent)
         refreshNote()
@@ -196,7 +212,7 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         bot.name = clean
         bot.emoji = chosenEmoji
         bot.agent = chosenAgent
-        bot.model = model.stringValue.trimmingCharacters(in: .whitespaces)
+        bot.model = model.model
         bot.access = chosenAccess
         bot.directory = folder.path
         let text = soul.string.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -340,7 +340,8 @@ final class SettingsKeyboard {
               let field = editor.delegate as? NSTextField, field.isDescendant(of: page),
               // Esc is the field's own while text is being composed, to clear a search field, or to close a
               // combo box's list.
-              !editor.hasMarkedText(), !(field is NSSearchField && !field.stringValue.isEmpty), !(field is NSComboBox)
+              !editor.hasMarkedText(), !(field is NSSearchField && !field.stringValue.isEmpty),
+              !((field as? ModelField)?.isOpen ?? (field is NSComboBox))
         else { return false }
         area = .page
         visible = true

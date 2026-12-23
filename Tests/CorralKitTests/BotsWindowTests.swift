@@ -180,6 +180,35 @@ import Testing
         #expect(f.manager.bots.bots.isEmpty)
     }
 
+    @Test func theModelListFollowsTheAgent() async throws {
+        let f = Fixture.withHooks { $0.agentModels = { $0 == .claude ? ["opus", "haiku"] : ["openai/x"] } }
+        defer { f.cleanup() }
+        let bots = f.manager.bots
+        var b = Bot(name: "Ada", agent: .claude, model: "my-model")
+        try bots.save(b, soul: "x")
+        b = bots.bots[0]
+        let form = BotEditor(bots, bot: b)
+        await waitUntil { form.model.numberOfItems == 3 }
+        #expect(form.model.objectValues as? [String] == [ModelField.standard, "opus", "haiku"])
+        #expect(form.model.stringValue == "my-model")
+        // Claude's model means nothing to another agent; back again it is there.
+        let other = try #require(form.agent.itemTitles.first { $0 != AgentKind.claude.displayName })
+        form.agent.selectItem(withTitle: other)
+        form.agentChanged()
+        #expect(form.model.stringValue.isEmpty)
+        await waitUntil { form.model.numberOfItems == 2 }
+        #expect(form.model.objectValues.last as? String == "openai/x")
+        form.agent.selectItem(withTitle: AgentKind.claude.displayName)
+        form.agentChanged()
+        #expect(form.model.stringValue == "my-model" && form.model.numberOfItems == 3)
+        NotificationCenter.default.post(name: NSComboBox.willPopUpNotification, object: form.model)
+        #expect(form.model.isOpen)
+        NotificationCenter.default.post(name: NSComboBox.willDismissNotification, object: form.model)
+        #expect(!form.model.isOpen)
+        form.model.stringValue = ModelField.standard
+        #expect(form.save() == nil && bots.bots[0].model.isEmpty)
+    }
+
     @Test func markdownKeepsWebLinksOnly() {
         let r = Theme.ramp(.card)
         let s = BotText.render("[a](https://x.example) [b](file:///etc/passwd) **c**\n- d", r)

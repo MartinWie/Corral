@@ -180,6 +180,16 @@ struct LiveBotTests {
         #expect(bots.messages(p).last?.text.uppercased().contains("CHERRY") == true)
     }
 
+    /// The real commands of the agents installed here.
+    @Test func agentsListTheirModels() async {
+        for agent in AgentKind.allCases where agent != .shell && agent != .codex && ManagerEnvironment.standard.commandInstalled(agent.rawValue) {
+            let list = await ManagerEnvironment.standard.agentModels(agent)
+            print("LIVE models", agent.rawValue, list.count, list.prefix(3))
+            #expect(!list.isEmpty)
+        }
+        f.cleanup()
+    }
+
     @Test func stopFreesTheBot() async throws {
         defer { end() }
         let b = try bot("Ivy", .full, "You are terse."), p = BotPlace(room: b.id)

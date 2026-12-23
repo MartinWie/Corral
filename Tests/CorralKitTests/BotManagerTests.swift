@@ -5,8 +5,8 @@ import Testing
 
 extension Fixture {
     /// Started, with Claude's status hooks in its settings.
-    static func withHooks() -> Fixture {
-        let f = Fixture(start: true)
+    static func withHooks(_ configure: ((inout ManagerEnvironment) -> Void)? = nil) -> Fixture {
+        let f = Fixture(start: true, configure: configure)
         _ = try? Integrations.installClaude(settingsURL: f.env.integrationPaths.claudeSettings)
         f.manager.refreshIntegrations()
         // Fake terminals leave no process behind.

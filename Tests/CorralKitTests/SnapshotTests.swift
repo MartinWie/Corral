@@ -98,6 +98,26 @@ struct SnapshotTests {
         }
     }
 
+    /// Settings › Agents at its smallest and a tall window.
+    @Test(.enabled(if: dir != nil)) func agentSettings() throws {
+        let out = URL(fileURLWithPath: Self.dir!)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let f = Fixture()
+        defer { f.cleanup() }
+        let c = SettingsWindowController(manager: f.manager), window = try #require(c.window)
+        f.manager.setModels(AgentModels(easy: "openai-codex/gpt-5.2-codex-fast", medium: "openai/gpt-5.2"), for: .pi)
+        c.refresh()
+        c.show(.agents, animated: false)
+        for (name, size) in [("small", SettingsWindowController.minSize), ("tall", NSSize(width: 820, height: 1500))] {
+            window.setContentSize(size)
+            let v = try #require(window.contentView)
+            v.layoutSubtreeIfNeeded()
+            let rep = try #require(v.bitmapImageRepForCachingDisplay(in: v.bounds))
+            v.cacheDisplay(in: v.bounds, to: rep)
+            try rep.representation(using: .png, properties: [:])?.write(to: out.appendingPathComponent("agents-\(name).png"))
+        }
+    }
+
     /// A session per shipped application, each with its icon in the sidebar.
     @Test(.ownsGlobals, .enabled(if: dir != nil)) func applicationIcons() throws {
         let out = URL(fileURLWithPath: Self.dir!)

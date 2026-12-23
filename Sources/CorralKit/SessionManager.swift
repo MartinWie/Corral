@@ -221,6 +221,8 @@ public struct ManagerEnvironment {
     public var agentInstalled: (AgentKind, Integrations.Paths) -> Bool = { Integrations.installed($0, paths: $1) }
     /// New agent sessions with nowhere to start ask for a folder (`asksForDirectory`); off in test fixtures.
     public var asksForDirectory = true
+    /// The models an agent offers (`AgentModelList`; it runs the agent, so only the app sets it).
+    public var agentModels: (AgentKind) async -> [String] = { _ in [] }
     /// Whether a command is on the login shell's PATH (or a usual install folder).
     public var commandInstalled: (String) -> Bool = {
         BackgroundAgents.command($0, path: ShellEnvironment.value("PATH"), fallbacks: BackgroundAgents.defaultFallbacks) != nil
@@ -252,6 +254,12 @@ public struct ManagerEnvironment {
             notifications: Bundle.main.bundleIdentifier != nil && Bundle.main.bundleURL.pathExtension == "app",
             integrationPaths: .standard)
         env.controlPath = CorralPaths.control.path
+        let codex = env.integrationPaths.codexHooks.deletingLastPathComponent()
+        env.agentModels = { agent in
+            var vars = ProcessInfo.processInfo.environment
+            if let path = ShellEnvironment.value("PATH") { vars["PATH"] = path }
+            return await AgentModelList.load(agent, environment: vars, home: vars["HOME"] ?? NSHomeDirectory(), codex: codex)
+        }
         env.skillHome = FileManager.default.homeDirectoryForCurrentUser
         env.serverBinary = binaryNextToExecutable("corral-server")
         env.serverSocket = CorralPaths.server.path
@@ -604,6 +612,20 @@ final class SessionManager: TerminalActionHandler {
 
     public var diagnostics: Bool { workspace.settings.diagnostics }
 
+    /// `done` gets the models last listed at once, and again when asking the agent anew finds others.
+    func loadModels(_ agent: AgentKind, _ done: @escaping ([String]) -> Void) {
+        if let known = offeredModels[agent] { done(known) }
+        modelLoads[agent, default: []].append(done)
+        guard modelLoads[agent]?.count == 1 else { return }
+        Task { @MainActor [weak self] in
+            guard let list = await self?.env.agentModels(agent), let self else { return }
+            let waiting = self.modelLoads.removeValue(forKey: agent) ?? []
+            guard !list.isEmpty else { return }
+            self.offeredModels[agent] = list
+            waiting.forEach { $0(list) }
+        }
+    }
+
     func setModels(_ models: AgentModels, for agent: AgentKind) {
         guard workspace.settings.models(for: agent) != models else { return }
         workspace.settings.models[agent.rawValue] = models
@@ -666,6 +688,8 @@ final class SessionManager: TerminalActionHandler {
         Set(AgentKind.allCases.filter { $0 == .shell || env.agentInstalled($0, env.integrationPaths) })
     }
 
+    private var offeredModels: [AgentKind: [String]] = [:]
+    private var modelLoads: [AgentKind: [([String]) -> Void]] = [:]
     /// The shipped applications' commands found on this Mac (agents excluded: `installedAgents`).
     private(set) var installedCommands: Set<String> = []
 
