@@ -20,14 +20,21 @@ extension Integrations {
     }
 
     static func codexInstalled(_ url: URL) -> Bool {
+        codexEvents.allSatisfy(hooked(url) { event, command in command == codexCommand(event) }.contains)
+    }
+
+    /// Some of Corral's hooks, of this or an earlier version.
+    static func codexPartly(_ url: URL) -> Bool { !hooked(url) { $1.contains(marker) }.isEmpty }
+
+    /// The events with a command that `matches`.
+    private static func hooked(_ url: URL, _ matches: (_ event: String, _ command: String) -> Bool) -> Set<String> {
         guard let data = try? Data(contentsOf: url),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let hooks = root["hooks"] as? [String: Any] else { return false }
-        return codexEvents.allSatisfy { event in
-            (hooks[event] as? [[String: Any]])?.contains { group in
-                (group["hooks"] as? [[String: Any]])?.contains { $0["command"] as? String == codexCommand(event) } == true
-            } == true
-        }
+              let hooks = root["hooks"] as? [String: Any] else { return [] }
+        return Set(hooks.compactMap { event, groups in
+            let commands = (groups as? [[String: Any]] ?? []).flatMap { $0["hooks"] as? [[String: Any]] ?? [] }.compactMap { $0["command"] as? String }
+            return commands.contains { matches(event, $0) } ? event : nil
+        })
     }
 
     public static func updateCodex(hooksURL: URL, remove: Bool = false) throws {
