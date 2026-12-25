@@ -1,4 +1,5 @@
-"""Package Linux host installs beside the app. Only their SHA-256 pins go inside."""
+"""Package Linux host installs beside the app. Only their SHA-256 pins go inside; a developer build, which no
+GitHub release has the archives of, carries them too. `fresh <arch>` tells whether dist/linux-<arch> is current."""
 import argparse
 import gzip
 import hashlib
@@ -7,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -33,12 +35,17 @@ def elf(header, arch):
 def fresh_inputs(arch):
     files = [Path(p) for p in ('Package.swift', 'Package.resolved', 'scripts/build-linux.sh',
                                'patches/ghostty-corral.patch', f'vendor/ghostty-out-linux-{arch}/lib/libghostty-vt.a')]
-    roots = [Path('Sources') / t for t in (*PROGRAMS, 'CorralServer', 'CorralCore', 'CorralSys', 'CorralNative')]
+    roots = [Path('Sources') / t for t in (*PROGRAMS, 'CorralServer', 'CorralCore', 'CorralWire', 'CorralSys', 'CorralNative')]
     roots.append(Path('vendor/ghostty/include/ghostty'))
     for root in roots:
         files.append(root)
         files.extend(root.rglob('*'))
     return max(p.stat().st_mtime_ns for p in files)
+
+
+def fresh(arch):
+    newest = fresh_inputs(arch)
+    return all((Path(f'dist/linux-{arch}') / p).stat().st_mtime_ns >= newest for p in PROGRAMS)
 
 
 def payload(resources, arch, manifest):
@@ -108,6 +115,9 @@ def run(mode, app):
                 'Corral.app exceeds 64 MiB (embedded host payload?)')
         require({p.name for p in resources.glob('linux-*')} == {f'linux-{a}.sha256' for a in MACHINES},
                 'app must contain Linux pins only')
+    inside = resources / 'linux-servers'
+    if mode != 'check':
+        shutil.rmtree(inside, ignore_errors=True)
     for arch in MACHINES:
         dest = app.parent / f'Corral-linux-{arch}.tar.gz'
         pin = resources / f'linux-{arch}.sha256'
@@ -129,6 +139,9 @@ def run(mode, app):
                 digest = hashlib.sha256(tmp.read_bytes()).hexdigest()
                 tmp.replace(dest)
                 pin.write_text(digest + '\n')
+            if mode == 'developer':
+                inside.mkdir(exist_ok=True)
+                shutil.copyfile(dest, inside / dest.name)
         except (ValueError, OSError, tarfile.TarError) as exc:
             if mode != 'developer':
                 raise
@@ -137,9 +150,14 @@ def run(mode, app):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('check', 'developer', 'release'))
-    parser.add_argument('app', type=Path)
+    parser.add_argument('mode', choices=('check', 'developer', 'release', 'fresh'))
+    parser.add_argument('app', type=Path, help='the app; for fresh the architecture')
     args = parser.parse_args()
+    if args.mode == 'fresh':
+        try:
+            sys.exit(0 if fresh(str(args.app)) else 1)
+        except OSError:
+            sys.exit(1)
     try:
         run(args.mode, args.app)
     except (ValueError, OSError, tarfile.TarError) as error:

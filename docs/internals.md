@@ -685,8 +685,9 @@ question counts only sessions that end with the app (`endsWithApp`).
   container (image pinned per platform by digest, `--pull=never`) into `dist/linux-<arch>` and runs
   CorralServerTests there. `bundle.sh` packages them with `bin/VERSION`, shell integration and Linux-compatible
   terminfo in `$CORRAL_DIST/Corral-linux-<arch>.tar.gz`; only the hex digest `Contents/Resources/linux-<arch>.sha256`
-  is in the signed app. Installs use the asset from tag `v<VERSION>` or a matching archive beside the app, verified
-  against that pin (a stale one beside it is skipped). Missing, wrong-arch or stale inputs omit the developer pin with
+  is in a release's signed app. A local build also carries the archives (`Resources/linux-servers`), as no release has them:
+  `bundle.sh` builds the stale ones of `CORRAL_LINUX` (default aarch64) first when Docker runs. Installs use that copy, a
+  matching archive beside the app or the asset from tag `v<VERSION>`, verified against the pin (a stale one is skipped). Missing, wrong-arch or stale inputs omit the developer pin with
   a warning; releases require both. `python3 scripts/linux-assets.py check <app>` checks both assets.
   Linux has no process sources, so `ExitWatch` uses a pidfd (raw syscall in `CorralSys`), polling 4×/s only on
   kernels before 5.3.

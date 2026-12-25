@@ -312,7 +312,9 @@ final class SessionManager: TerminalActionHandler {
     /// Connections to the saved remote hosts (`AppSettings.hosts`).
     private(set) lazy var hosts: HostManager = {
         let h = HostManager(relayDir: URL(fileURLWithPath: env.socketPath).deletingLastPathComponent().appendingPathComponent("hosts"))
-        h.bundledBuild = env.serverBinary.flatMap { InstallManifest.near(binary: URL(fileURLWithPath: $0))?.build }
+        let bundled = env.serverBinary.flatMap { InstallManifest.near(binary: URL(fileURLWithPath: $0)) }
+        h.bundledBuild = bundled?.build
+        h.bundledVersion = bundled?.version
         h.onNetwork = { [weak self] in self?.schedulePhoneMachines() }
         h.onState = { [weak self] host, state in
             guard let self else { return }

@@ -94,6 +94,7 @@ final class HostManager {
 
     /// The server build this app installs (its bundled one); nil without one (tests, a bare build).
     var bundledBuild: Int?
+    var bundledVersion: String?
     /// Hosts whose files were updated while their old server kept running: a restart switches over.
     private(set) var updated: Set<UUID> = []
     /// Hosts asked about an update this run (opening a session there asks once).
@@ -102,7 +103,17 @@ final class HostManager {
     /// Connected to a server older than the bundled one (a build-less server counts as older).
     func behind(_ id: UUID) -> Bool {
         guard let bundledBuild, case .connected(let info) = state(id) else { return false }
-        return (info.build ?? 0) < bundledBuild || !Set(RemoteHost.serverFeatures).isSubset(of: info.features)
+        let older = Self.isOlder(info.build, info.app, than: bundledBuild, bundledVersion)
+        return older || !Set(RemoteHost.serverFeatures).isSubset(of: info.features)
+    }
+
+    /// By version, then build: a test build's number (commits on its branch) can be past the next release's.
+    static func isOlder(_ build: Int?, _ version: String?, than bundled: Int, _ bundledVersion: String?) -> Bool {
+        if let version, let bundledVersion {
+            let order = version.compare(bundledVersion, options: .numeric)
+            if order != .orderedSame { return order == .orderedAscending }
+        }
+        return (build ?? 0) < bundled
     }
 
     /// Whether `id`'s new files wait for its server to restart.

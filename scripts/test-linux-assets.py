@@ -7,6 +7,7 @@ import plistlib
 import runpy
 import tempfile
 import unittest
+import unittest.mock
 
 assets = runpy.run_path(str(Path(__file__).with_name('linux-assets.py')))
 run = assets['run']
@@ -25,7 +26,7 @@ class Packaging(unittest.TestCase):
         (self.res.parent / 'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleVersion='7', CFBundleShortVersionString='1.2')))
         for p in ('Package.swift', 'Package.resolved', 'scripts/build-linux.sh', 'patches/ghostty-corral.patch',
                   'vendor/ghostty/include/ghostty/vt.h', *(f'Sources/{t}/src' for t in
-                  ('corral-hook', 'corral-server', 'CorralCore', 'CorralSys', 'CorralNative', 'CorralServer'))):
+                  ('corral-hook', 'corral-server', 'CorralCore', 'CorralWire', 'CorralSys', 'CorralNative', 'CorralServer'))):
             self.file(p)
         for name in ('zsh/.zshenv', 'zsh/ghostty-integration', 'bash/ghostty.bash',
                      'fish/vendor_conf.d/ghostty-shell-integration.fish'):
@@ -44,8 +45,26 @@ class Packaging(unittest.TestCase):
         p.write_bytes(data)
         return p
 
-    def test_pins_manifest_arch_and_size(self):
+    def test_developer_builds_carry_their_servers(self):
         run('developer', self.app)
+        for arch in assets['MACHINES']:
+            name = f'Corral-linux-{arch}.tar.gz'
+            self.assertEqual((self.res / 'linux-servers' / name).read_bytes(), (self.app.parent / name).read_bytes())
+            self.assertTrue(assets['fresh'](arch))
+        with self.assertRaisesRegex(ValueError, 'pins only'):
+            run('check', self.app)
+        self.release()
+        self.assertFalse((self.res / 'linux-servers').exists())
+        os.utime('dist/linux-aarch64/corral-hook', (1, 1))
+        self.assertFalse(assets['fresh']('aarch64'))
+
+    def release(self):
+        # The leak scan is another script's.
+        with unittest.mock.patch('subprocess.run'):
+            run('release', self.app)
+
+    def test_pins_manifest_arch_and_size(self):
+        self.release()
         run('check', self.app)
         archive = self.app.parent / 'Corral-linux-x86_64.tar.gz'
         with self.assertRaisesRegex(ValueError, 'wrong bin/VERSION'):

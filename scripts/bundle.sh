@@ -6,6 +6,8 @@
 #   scripts/bundle.sh --release  for GitHub releases (scripts/release.sh notarizes it): committed source
 #                                only, Developer ID + secure timestamp required, notices checked, debug
 #                                symbols stripped, leak scan before signing
+#   CORRAL_LINUX="aarch64 x86_64" ...  Linux servers a local build carries, so it can update servers too
+#                                (default aarch64; none skips them; needs Docker, minutes the first time)
 #   CORRAL_DIST=dir ...          output folder instead of dist/ (leaves a dist/Corral.app that runs alone)
 # Every build carries the update feed (GitHub Releases) and Sparkle's EdDSA public key; updates always
 # ask before installing.
@@ -56,6 +58,20 @@ ED_KEY=$(cat Resources/app/sparkle-public-key)
 if [[ ! -f vendor/ghostty-out/lib/libghostty.a ]]; then
     echo "libghostty missing: run scripts/build-ghostty.sh first" >&2
     exit 1
+fi
+
+# Release builds get theirs from release.sh. Beside the Mac build: its own build folder and container.
+LINUX_PID=""
+if [[ $RELEASE == 0 && "${CORRAL_LINUX:-aarch64}" != none ]]; then
+    (
+        for arch in ${CORRAL_LINUX:-aarch64}; do
+            python3 -I scripts/linux-assets.py fresh "$arch" && continue
+            log=$(mktemp -t corral-linux)
+            docker info >/dev/null 2>&1 || { echo "note: Docker isn't running, no Linux server in this build" >&2; exit 0; }
+            ARCH=$arch scripts/build-linux.sh >"$log" 2>&1 || { echo "warning: the Linux $arch server failed to build: $log" >&2; tail -5 "$log" >&2; }
+        done
+    ) &
+    LINUX_PID=$!
 fi
 
 # The manifest only includes the app when libghostty.a exists; SwiftPM caches manifest
@@ -152,6 +168,7 @@ PLIST
 if [[ $RELEASE == 1 ]]; then
     python3 -I scripts/linux-assets.py release "$APP"
 else
+    [[ -z "$LINUX_PID" ]] || wait "$LINUX_PID" || true
     python3 -I scripts/linux-assets.py developer "$APP"
 fi
 
