@@ -470,14 +470,25 @@ import Testing
         await waitUntil { terminal.bindings.count == 4 }
         #expect(terminal.bindings == ["text:one", "text:\\r", "text:two", "text:\\r"])
         await waitUntil { f.manager.live[id]?.typing.isEmpty == true }
-        var last: Bool?
-        f.manager.typeText("three", into: id, submit: true)
+        var first: TypedText.Outcome?, last: TypedText.Outcome?
+        f.manager.typeText("three", into: id, submit: true) { first = $0 }
         f.manager.typeText("four", into: id, submit: true) { last = $0 }
         f.manager.apply(.hook(hook("PermissionRequest", message: "Bash: ls", tool: "Bash")), to: id)
         await waitUntil { last != nil }
         // Nor does the Return of the one typed just before.
-        #expect(last == false && terminal.bindings.last == "text:three")
+        #expect(first == .withheld && last == .refused && terminal.bindings.last == "text:three")
         #expect(state(f, id) == "needs_permission" && f.manager.live[id]?.typing.isEmpty == true)
+
+        // Nor another prompt that came up since (a plan to accept); one it was sent to is answered.
+        f.manager.apply(.hook(hook("Stop")), to: id)
+        first = nil
+        f.manager.typeText("five", into: id, submit: true) { first = $0 }
+        f.manager.apply(.hook(hook("PermissionRequest", message: "Plan", tool: "ExitPlanMode")), to: id)
+        await waitUntil { first != nil }
+        #expect(first == .withheld && terminal.bindings.last == "text:five")
+        f.manager.typeText("six", into: id, submit: true) { last = $0 }
+        await waitUntil { last == .sent }
+        #expect(terminal.bindings.suffix(2) == ["text:six", "text:\\r"])
     }
 
     @Test func sendTypesAPromptAndSubmitsIt() async throws {
@@ -487,10 +498,11 @@ import Testing
         let id = try spawn(f, from: boss)
         let terminal = try #require(f.terminal(id))
         f.manager.apply(.hook(hook("Stop")), to: id)
-        #expect(ask(f, ["cmd": "send", "id": id.uuidString, "text": "now run: make test"])["ok"] as? Bool == true)
+        var sent: [String: Any] = [:]
+        f.manager.handleControl(["cmd": "send", "id": id.uuidString, "text": "now run: make test"]) { sent = $0 }
         #expect(terminal.bindings == ["text:now run\\x3a make test"])
         await waitUntil { terminal.bindings.count == 2 }
-        #expect(terminal.bindings.last == "text:\\r")
+        #expect(terminal.bindings.last == "text:\\r" && sent["ok"] as? Bool == true)
         // Several lines are pasted as one block.
         _ = ask(f, ["cmd": "send", "id": id.uuidString, "text": "a\nb"])
         #expect(terminal.bindings.last == "text:\\x1b\\x5b200\\x7ea\\x0ab\\x1b\\x5b201\\x7e")

@@ -279,6 +279,7 @@ final class BotManager {
             let record = manager.workspace.sessions[id]
             if record?.agent != bot.agent || (record?.agentCwd ?? record?.cwd) != directory(bot, place) {
                 manager.forget(id)
+                forget(id)
                 session = nil
                 edit(botId, place) { $0.session = nil; $0.seen = nil }
             }
@@ -293,9 +294,7 @@ final class BotManager {
                 guard ls.launch == nil, takesMessage(ls.status) else { return }
                 let text = self.text(all, at: at, seat: seat, bot: bot, fresh: false)
                 begin(botId, place, id, setup)
-                manager.typeText(text, into: id, submit: true) { [weak self] typed in
-                    if !typed { self?.fail(botId, place, "Its terminal didn't take the message.") }
-                }
+                manager.typeText(text, into: id, submit: true) { [weak self] in self?.typed($0, botId, place, turn, id) }
                 return
             }
         }
@@ -357,12 +356,32 @@ final class BotManager {
             $0.phase = .starting($0.queue.removeFirst(), turns: turns)
         }
         changed()
-        guard let phase = index(bot, place).map({ store.state.seats[$0].phase }) else { return }
+        watchStart(bot, place, session)
+    }
+
+    /// A message that doesn't start a turn mustn't hold up the ones behind it.
+    private func watchStart(_ bot: UUID, _ place: BotPlace, _ session: UUID) {
+        guard let turn = index(bot, place).flatMap({ store.state.seats[$0].running }) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + startNotice) { [weak self] in
-            guard let self, let i = self.index(bot, place), self.store.state.seats[i].phase == phase,
-                  self.manager.live[session]?.status.activity != .needsInput else { return }
+            guard let self, let seat = self.seat(session: session), seat.running == turn, !seat.hasStarted else { return }
+            let s = self.manager.live[session]?.status
+            guard s?.activity != .needsInput else { return }
+            if let s, s.hooksSeen, self.takesMessage(s) {
+                return self.fail(bot, place, "No new turn began for the last message. Send it again if it went unanswered.")
+            }
             self.notice("Hasn't started yet. Its terminal may be waiting for you, for a login for example.", in: place, bot: bot)
             self.changed()
+        }
+    }
+
+    private func typed(_ outcome: TypedText.Outcome, _ bot: UUID, _ place: BotPlace, _ turn: BotSeat.Turn, _ session: UUID) {
+        // Stopped or closed meanwhile.
+        guard seat(session: session)?.running == turn else { return }
+        switch outcome {
+        // Turns before its Return were someone else's.
+        case .sent: edit(bot, place) { $0.phase = .starting(turn, turns: manager.live[session]?.status.turn ?? 0) }
+        case .refused: fail(bot, place, "Its terminal didn't take the message.")
+        case .withheld: fail(bot, place, "A prompt came up in its terminal as the message went in: it is in the input there, not sent.")
         }
     }
 
@@ -433,7 +452,11 @@ final class BotManager {
         switch (seat.phase, s.phase) {
         case (_, .exited): fail(seat.bot, seat.place, "Its session ended before answering.")
         case (.starting(let turn, let turns), .working) where s.hooksSeen && s.turn != turns:
+            memos[id]?.reply = nil
             edit(seat.bot, seat.place) { $0.phase = .working(turn) }
+        // What it did before ended (a background command it left): said, but not the answer.
+        case (.starting(let turn, _), .done), (.starting(let turn, _), .working(.background)):
+            if let text = takeReply(id) { say(text, seat, turn) }
         // It said its piece and left a command running (a server, a worker): that is the answer.
         case (.working(let turn), .working(.background)):
             if let text = takeReply(id) { deliver(id, seat, turn, text, then: .open(turn)) }
@@ -598,6 +621,7 @@ final class BotManager {
             for id in self.store.state.seats.compactMap(\.session) where self.manager.live[id] != nil {
                 self.statusChanged(id)
                 self.scheduleIdle(id)
+                if let seat = self.seat(session: id), seat.running != nil, !seat.hasStarted { self.watchStart(seat.bot, seat.place, id) }
             }
         }
     }

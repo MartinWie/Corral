@@ -664,8 +664,12 @@ extension SessionManager {
                 return fail("Text starting with ! would run as a shell command in Claude. Use --raw if that is meant.")
             }
             // No state with it: the session only moves on once it has read what was typed.
-            typeText(text, into: target, submit: !raw) { typed in
-                reply(typed ? ["ok": true, "note": raw ? "Typed." : "Sent."] : ["ok": false, "error": "The terminal didn't take the text."])
+            typeText(text, into: target, submit: !raw) { outcome in
+                switch outcome {
+                case .sent: reply(["ok": true, "note": raw ? "Typed." : "Sent."])
+                case .refused: reply(["ok": false, "error": "The terminal didn't take the text."])
+                case .withheld: reply(["ok": false, "error": "A prompt came up as it was typed: the text is in the agent's input, not sent."])
+                }
             }
         case "debug":
             guard workspace.settings.diagnostics else { return fail(Self.diagnosticsOff) }
@@ -1199,9 +1203,9 @@ extension SessionManager {
     /// Types into the session's terminal as the user would; with `submit`, Return follows. One at a time
     /// per session: what comes meanwhile waits. False only when it is known not to go in.
     @discardableResult
-    func typeText(_ text: String, into id: UUID, submit: Bool, done: @escaping (Bool) -> Void = { _ in }) -> Bool {
-        guard let ls = live[id] else { done(false); return false }
-        ls.typing.append(TypedText(text: text, submit: submit, done: done))
+    func typeText(_ text: String, into id: UUID, submit: Bool, done: @escaping (TypedText.Outcome) -> Void = { _ in }) -> Bool {
+        guard let ls = live[id] else { done(.refused); return false }
+        ls.typing.append(TypedText(text: text, submit: submit, asked: ls.status.prompt, done: done))
         return ls.typing.count > 1 || typeNext(id, ls)
     }
 
@@ -1209,30 +1213,35 @@ extension SessionManager {
     @discardableResult
     private func typeNext(_ id: UUID, _ ls: LiveSession, waited: Bool = false) -> Bool {
         guard let next = ls.typing.first else { return true }
-        // A message's Return answers a permission prompt that came up since: not typed, or left without it.
-        func answers() -> Bool { next.submit && ls.status.need == .permission }
+        // Its Return would answer a prompt that came up since (allow a command, trust a folder, accept a plan):
+        // not typed, or left without it.
+        func answers() -> Bool {
+            guard next.submit, let prompt = ls.status.prompt else { return false }
+            return prompt.kind == .permission || prompt != next.asked
+        }
         func dropAll() {
             let waiting = ls.typing.dropFirst()
             ls.typing.removeAll()
-            waiting.forEach { $0.done(false) }
+            next.done(.withheld)
+            waiting.forEach { $0.done(.refused) }
         }
         // Several lines go in as one paste, or each newline would submit.
         let payload = next.submit ? TypedMessage.payload(Self.messageText(next.text), bracketedPaste: true) : next.text
         let typed = live[id] === ls && !(waited && answers()) && ls.terminal.perform(binding: Self.textBinding(payload))
-        next.done(typed)
         guard typed, next.submit else {
             ls.typing.removeFirst()
             typeNext(id, ls, waited: true)
+            next.done(typed ? .sent : .refused)
             return typed
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.submitDelay) { [weak self] in
-            guard let self, self.live[id] === ls, !answers() else { return dropAll() }
-            ls.terminal.perform(binding: "text:\\r")
+            guard let self, self.live[id] === ls, !answers(), ls.terminal.perform(binding: "text:\\r") else { return dropAll() }
+            next.done(.sent)
             self.apply(.userSubmitted, to: id)
             guard ls.typing.count > 1 else { return ls.typing.removeAll() }
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.submitDelay) { [weak self] in
-                guard let self else { return dropAll() }
                 ls.typing.removeFirst()
+                guard let self else { return ls.typing.forEach { $0.done(.refused) } }
                 self.typeNext(id, ls, waited: true)
             }
         }

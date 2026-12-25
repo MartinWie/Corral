@@ -319,6 +319,7 @@ public enum StatusReducer {
                 // The next command: its own end (if long) is news again.
                 s.phase = .idle
             } else if s.agent != .shell, s.activity == .done || s.activity == .idle, !s.hooksSeen {
+                s.turn &+= 1
                 s.phase = .busy
             }
         case .userCancelled:

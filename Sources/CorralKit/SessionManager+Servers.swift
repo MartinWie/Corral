@@ -751,7 +751,9 @@ extension SessionManager {
     /// Restarts `host`'s server onto its installed build; its sessions end there and come back, agents
     /// resumed.
     func restartHostServer(_ host: UUID) {
-        for (id, r) in workspace.sessions where r.host == host && r.agentRunning && r.agent != .shell && live[id] != nil {
+        // Panes of a host that isn't linked wait: none of them ends with that server.
+        let linked = hosts.state(host).isConnected || hosts.state(host) == .connecting
+        for (id, r) in workspace.sessions where linked && r.host == host && r.agentRunning && r.agent != .shell {
             live[id]?.run.resumesAgent = true
         }
         hosts.restartServer(host)

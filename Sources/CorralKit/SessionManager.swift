@@ -56,11 +56,17 @@ enum Parked: Equatable {
     case gaveUp
 }
 
-/// Text for a session's terminal. `done`: whether it went in.
+/// Text for a session's terminal.
 struct TypedText {
+    /// `withheld`: the text is in the agent's input, its Return isn't (it would have answered a prompt).
+    enum Outcome { case sent, withheld, refused }
+
     let text: String
     let submit: Bool
-    let done: (Bool) -> Void
+    /// The prompt up when it was sent: the only one its Return may answer.
+    let asked: Prompt?
+    /// Once, when nothing more of it goes in.
+    let done: (Outcome) -> Void
 }
 
 enum ManagerChange {

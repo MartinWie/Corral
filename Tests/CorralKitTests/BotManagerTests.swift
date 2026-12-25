@@ -40,12 +40,15 @@ extension Fixture {
     func answer(_ b: Bot, _ place: BotPlace, _ text: String) async throws {
         let id = try #require(bots.seats(place).first { $0.bot == b.id }?.session)
         m.launchReady(id)
+        await sent(id)
         hook(id, "UserPromptSubmit")
         #expect(bots.seat(session: id)?.hasStarted == true)
         hook(id, "Stop", text: text)
         await settle()
     }
 
+    /// Its Return went in.
+    func sent(_ id: UUID) async { await waitUntil { m.live[id]?.typing.isEmpty ?? true } }
     func settle() async { try? await Task.sleep(for: .milliseconds(30)) }
     func texts(_ p: BotPlace) -> [String] { bots.messages(p).map(\.text) }
 
@@ -228,7 +231,8 @@ extension Fixture {
         #expect(bots.seats(place).first?.hasStarted == false)
         hook(id, "Stop", text: "The server ended.")
         await settle()
-        #expect(bots.seats(place).first?.running != nil && !texts(place).contains("Finished without a message."))
+        // Said all the same.
+        #expect(bots.seats(place).first?.running != nil && texts(place).last == "The server ended.")
         try await answer(b, place, "Now this.")
         #expect(texts(place).last == "Now this." && bots.seats(place).first?.phase == .idle)
     }
@@ -243,6 +247,39 @@ extension Fixture {
         #expect(texts(place).last?.hasPrefix("Hasn't started yet") == true)
         try await answer(b, place, "hello")
         #expect(texts(place).last == "hello")
+    }
+
+    /// Typed, but the agent is at its prompt and began nothing: the messages behind it get their turn.
+    @Test func aMessageThatStartsNothingMakesWay() async throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        bots.post("one", in: place)
+        let id = try #require(bots.seats(place).first?.session)
+        try await answer(b, place, "1")
+        let usual = bots.startNotice
+        bots.startNotice = 0.4
+        bots.post("two", in: place)
+        bots.startNotice = usual
+        bots.post("three", in: place)
+        await sent(id)
+        hook(id, "Stop")
+        await waitUntil { f.terminal(id)?.bindings.contains { $0.hasSuffix("three") } == true }
+        #expect(texts(place).contains { $0.hasPrefix("No new turn began") })
+        try await answer(b, place, "3")
+        #expect(texts(place).last == "3" && bots.seats(place).first?.phase == .idle)
+    }
+
+    /// A prompt that comes up between the text and its Return: not answered, and the chat says so.
+    @Test func aWithheldMessageEndsItsTurn() async throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        bots.post("one", in: place)
+        let id = try #require(bots.seats(place).first?.session)
+        try await answer(b, place, "1")
+        bots.post("two", in: place)
+        hook(id, "PermissionRequest")
+        await waitUntil { bots.seats(place).first?.running == nil }
+        #expect(texts(place).last?.contains("not sent") == true && f.terminal(id)?.bindings.last == "text:two")
     }
 
     /// Seats saved before phases existed load (as idle); a phase survives a save.

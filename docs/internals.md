@@ -484,8 +484,8 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   file's `inFlight` gives "Background command" (`applyBackground`), and the job's later state ends it. On a server the
   same goes through its `foreground` (`background`), `watch` and `gone`, asked again after a reconnect.
 - Typed messages (`typeText`: `corral send`, bots; the phone's `Remote.send`) go in one after another per session: text,
-  Return after `submitDelay`, then the next. A Return that would answer a permission prompt that came up since the text
-  is withheld, and what waits behind it fails.
+  Return after `submitDelay`, then the next. A Return that would answer a prompt that came up since it was sent is
+  withheld (`TypedText.Outcome`), and what waits behind it fails.
 - Interrupts: Claude ends a turn stopped with Esc / Ctrl-C without a Stop hook. Those keys in a working Claude
   session look at the screen's bottom lines for "Interrupted · What should Claude do instead?" at `interruptChecks`
   (0.3, 1, 2 s, `checkInterrupt`), then `.interrupted` → idle.
@@ -593,7 +593,7 @@ run on this Mac, and need Corral running to pass messages on.
 - A turn (`BotSeat.phase`) starts when the agent's hooks count a new one (`LiveStatus.turn`), not at "working" alone:
   answering the trust question reads as working before the agent is up, and Claude goes on by itself when a background
   command ends. So bots need the status hooks and say so when they're missing; one not started after `startNotice` is said
-  so too (a login screen).
+  so too (a login screen), or given up when the agent is back at its prompt.
   Stop closes a session that doesn't get idle (Claude sends no hook after an interrupt). A turn that leaves a background
   command running ends with what it said; what the agent adds later is posted too (phase `open`). It ends with the Stop hook's message (Claude, Codex) or the transcript's last one (PI, OpenCode).
 - Who answers in a channel: the mentioned bots; in a thread else the last one that spoke; else the lead. One bot, or
