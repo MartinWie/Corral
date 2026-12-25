@@ -12,15 +12,18 @@ final class BotManager {
     private var observers: [() -> Void] = []
     /// Whether that place is on screen in the key window (the chat window sets it).
     var isShown: (BotPlace) -> Bool = { _ in false }
-    /// Sessions' closing messages, from their Stop hooks, until the turn's end is handled.
-    private var replies: [UUID: String] = [:]
-    /// Sessions whose end is being read from their transcript; the token ties the answer to that turn.
-    private var reading: [UUID: UUID] = [:]
-    /// Sessions that asked again while a permission prompt was up.
-    private var crowded: Set<UUID> = []
+    /// What is known about a seat's session beyond its status; dropped with each new turn.
+    private struct Memo {
+        /// The closing message from its Stop hook, until the turn's end is handled.
+        var reply: String?
+        /// It asked again while a permission prompt was up.
+        var crowded = false
+        /// Closes it when nobody writes.
+        var idle: DispatchWorkItem?
+    }
+    private var memos: [UUID: Memo] = [:]
     /// Times bots woke each other, per message of the user's.
     private var handed: [UUID: Int] = [:]
-    private var idleChecks: [UUID: DispatchWorkItem] = [:]
     /// A seat's session closes after this long without a message; the next one resumes it.
     static var idleClose: TimeInterval = 15 * 60
     /// PI and OpenCode may still be writing the closing message when they report the end.
@@ -29,6 +32,8 @@ final class BotManager {
     var restartDelay: TimeInterval = 3
     /// After Stop: an agent still at work then is ended; its next message resumes it.
     var stopGrace: TimeInterval = 4
+    /// A message the agent hasn't taken up by then: said so, as its terminal may wait for the user (a login).
+    var startNotice: TimeInterval = 60
     static let folderName = "Bots"
 
     init(manager: SessionManager, store: BotStore) {
@@ -90,7 +95,7 @@ final class BotManager {
         if ls.status.activity == .needsInput {
             return prompt(id, ls.status).map { .waiting($0) } ?? .asking(ls.status.detail ?? "")
         }
-        return seat.running?.started == true ? .working : .starting
+        return seat.hasStarted ? .working : .starting
     }
 
     private func prompt(_ id: UUID, _ s: LiveStatus) -> BotPrompt? {
@@ -98,7 +103,7 @@ final class BotManager {
         if s.prompt?.kind == .trust { return BotPrompt(text: detail, canAllow: true) }
         guard s.need == .permission else { return nil }
         // Several at once: which one the terminal shows first isn't known.
-        let single = !crowded.contains(id)
+        let single = memos[id]?.crowded != true
         if let token = SessionManager.promptToken(s) {
             guard let call = s.prompt?.call.flatMap(BotPrompt.describe) else { return BotPrompt(text: detail, token: token, canAllow: false) }
             return BotPrompt(text: SessionManager.shown(call.text, limit: .max), token: token, canAllow: call.whole && single)
@@ -175,10 +180,7 @@ final class BotManager {
     }
 
     private func forget(_ session: UUID) {
-        replies[session] = nil
-        reading[session] = nil
-        crowded.remove(session)
-        idleChecks.removeValue(forKey: session)?.cancel()
+        memos.removeValue(forKey: session)?.idle?.cancel()
     }
 
     // MARK: Talking
@@ -196,7 +198,7 @@ final class BotManager {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let message = BotMessage(text: text, thread: place.thread)
-        let roots = Set(store.state.seats.flatMap { ($0.queue + [$0.running, $0.open].compactMap { $0 }).map(\.root) })
+        let roots = Set(store.state.seats.flatMap { ($0.queue + [$0.current].compactMap { $0 }).map(\.root) })
         handed = handed.filter { roots.contains($0.key) }
         let before = store.messages(place)
         store.append(message, to: place.room)
@@ -223,11 +225,11 @@ final class BotManager {
     /// Interrupts every bot at work there and drops what waits.
     func stop(_ place: BotPlace) {
         for seat in seats(place) where seat.running != nil || !seat.queue.isEmpty {
-            edit(seat.bot, place) { $0.queue = []; $0.running = nil; $0.open = nil; $0.seen = seat.running?.message ?? $0.seen }
+            edit(seat.bot, place) { $0.queue = []; $0.phase = .idle; $0.seen = seat.running?.message ?? $0.seen }
             if seat.running != nil { notice("Stopped.", in: place, bot: seat.bot) }
-            guard let running = seat.running, let id = seat.session, let ls = manager.live[id] else { continue }
+            guard seat.running != nil, let id = seat.session, let ls = manager.live[id] else { continue }
             forget(id)
-            guard running.started, ls.launch == nil else {
+            guard seat.hasStarted, ls.launch == nil else {
                 // Its prompt is on the command line: only ending it takes that back.
                 manager.close(id)
                 continue
@@ -290,10 +292,11 @@ final class BotManager {
                 // Still coming up, or at something else (used from its terminal): its next status change asks again.
                 guard ls.launch == nil, takesMessage(ls.status) else { return }
                 let text = self.text(all, at: at, seat: seat, bot: bot, fresh: false)
-                guard manager.typeText(text, into: id, submit: true) else {
-                    return fail(botId, place, "Its terminal didn't take the message.")
+                begin(botId, place, id, setup)
+                manager.typeText(text, into: id, submit: true) { [weak self] typed in
+                    if !typed { self?.fail(botId, place, "Its terminal didn't take the message.") }
                 }
-                return begin(botId, place, id, setup)
+                return
             }
         }
         if let id = session {
@@ -347,13 +350,20 @@ final class BotManager {
 
     private func begin(_ bot: UUID, _ place: BotPlace, _ session: UUID, _ setup: String) {
         forget(session)
+        let turns = manager.live[session]?.status.turn ?? 0
         edit(bot, place) {
             $0.session = session
             $0.setup = setup
-            $0.open = nil
-            $0.running = $0.queue.removeFirst()
+            $0.phase = .starting($0.queue.removeFirst(), turns: turns)
         }
         changed()
+        guard let phase = index(bot, place).map({ store.state.seats[$0].phase }) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + startNotice) { [weak self] in
+            guard let self, let i = self.index(bot, place), self.store.state.seats[i].phase == phase,
+                  self.manager.live[session]?.status.activity != .needsInput else { return }
+            self.notice("Hasn't started yet. Its terminal may be waiting for you, for a login for example.", in: place, bot: bot)
+            self.changed()
+        }
     }
 
     /// `fresh`: a new conversation gets what was said before, its own words too.
@@ -400,42 +410,50 @@ final class BotManager {
 
     func note(_ msg: HookWire.Message) {
         if msg.event.event == "PermissionRequest", let s = manager.live[msg.surface]?.status, SessionManager.promptToken(s) != nil,
-           seat(session: msg.surface) != nil { crowded.insert(msg.surface) }
+           seat(session: msg.surface) != nil { memos[msg.surface, default: Memo()].crowded = true }
         guard msg.event.event == "Stop", let text = msg.event.lastMessage, let seat = seat(session: msg.surface),
-              seat.running != nil || seat.open != nil else { return }
-        replies[msg.surface] = text
+              seat.phase != .idle else { return }
+        memos[msg.surface, default: Memo()].reply = text
     }
 
     private func statusChanged(_ id: UUID) {
-        guard let seat = seat(session: id), let ls = manager.live[id] else { return }
-        if ls.status.activity != .needsInput { crowded.remove(id) }
-        guard let running = seat.running else {
-            if seat.open != nil { followUp(id, seat, ls.status) }
-            pump(seat.bot, seat.place)
-            return
+        guard let seat = seat(session: id), let s = manager.live[id]?.status else { return }
+        if s.activity != .needsInput { memos[id]?.crowded = false }
+        switch seat.phase {
+        case .idle: return pump(seat.bot, seat.place)
+        case .open(let turn):
+            followUp(id, seat, turn, s)
+            return pump(seat.bot, seat.place)
+        // Over already, whatever the session does next.
+        case .ending: return
+        case .starting, .working: break
         }
         defer { changed() }
         if manager.control.quit.contains(id) { return fail(seat.bot, seat.place, "Its agent ended before answering.") }
-        switch ls.status.activity {
-        // Only once its hooks report: answering the trust question reads as working too, before the agent is up.
-        case .working where !running.started && ls.status.hooksSeen: edit(seat.bot, seat.place) { $0.running?.started = true }
+        switch (seat.phase, s.phase) {
+        case (_, .exited): fail(seat.bot, seat.place, "Its session ended before answering.")
+        case (.starting(let turn, let turns), .working) where s.hooksSeen && s.turn != turns:
+            edit(seat.bot, seat.place) { $0.phase = .working(turn) }
         // It said its piece and left a command running (a server, a worker): that is the answer.
-        case .working where running.started && ls.status.inBackground && replies[id] != nil:
-            edit(seat.bot, seat.place) { $0.open = running }
-            finish(id, retry: false)
-        case .done where running.started: finish(id, retry: true)
-        case .error where running.started: fail(seat.bot, seat.place, ls.status.detail ?? "Something went wrong.")
-        case .exited: fail(seat.bot, seat.place, "Its session ended before answering.")
-        case .idle where running.started: fail(seat.bot, seat.place, "Stopped.")
+        case (.working(let turn), .working(.background)):
+            if let text = takeReply(id) { deliver(id, seat, turn, text, then: .open(turn)) }
+        case (.working(let turn), .done): finish(id, seat, turn, retry: true)
+        case (.working, .error(let why)): fail(seat.bot, seat.place, why ?? "Something went wrong.")
+        case (.working, .idle): fail(seat.bot, seat.place, "Stopped.")
         default: break
         }
     }
 
+    private func takeReply(_ id: UUID) -> String? {
+        defer { memos[id]?.reply = nil }
+        return memos[id]?.reply
+    }
+
     /// The background command ended and the agent added something (or not).
-    private func followUp(_ id: UUID, _ seat: BotSeat, _ s: LiveStatus) {
-        guard let turn = seat.open, s.activity == .done || s.activity == .error || s.inBackground else { return }
-        if !s.inBackground { edit(seat.bot, seat.place) { $0.open = nil } }
-        if let text = replies.removeValue(forKey: id) { say(text, seat, turn) }
+    private func followUp(_ id: UUID, _ seat: BotSeat, _ turn: BotSeat.Turn, _ s: LiveStatus) {
+        guard s.activity == .done || s.activity == .error || s.inBackground else { return }
+        if !s.inBackground { edit(seat.bot, seat.place) { $0.phase = .idle } }
+        if let text = takeReply(id) { say(text, seat, turn) }
     }
 
     /// A resume without the message (the server its session ran in went away): the turn is over.
@@ -445,23 +463,16 @@ final class BotManager {
     }
 
     /// Posts the turn's closing message and hands on to the bots it names.
-    private func finish(_ id: UUID, retry: Bool) {
-        guard reading[id] == nil else { return }
-        if let text = replies.removeValue(forKey: id) { return deliver(id, text) }
-        let token = UUID()
-        reading[id] = token
+    private func finish(_ id: UUID, _ seat: BotSeat, _ turn: BotSeat.Turn, retry: Bool) {
+        if let text = takeReply(id) { return deliver(id, seat, turn, text) }
+        let ending = BotSeat.Phase.ending(turn, UUID())
+        edit(seat.bot, seat.place) { $0.phase = ending }
         readReply(id) { [weak self] text in
-            guard let self, self.reading[id] == token else { return }
-            if text == nil, retry {
-                DispatchQueue.main.asyncAfter(deadline: .now() + Self.readRetry) {
-                    guard self.reading[id] == token else { return }
-                    self.reading[id] = nil
-                    self.finish(id, retry: false)
-                }
-                return
+            guard let self, self.seat(session: id)?.phase == ending else { return }
+            guard text == nil, retry else { return self.deliver(id, seat, turn, text ?? "") }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.readRetry) {
+                if self.seat(session: id)?.phase == ending { self.finish(id, seat, turn, retry: false) }
             }
-            self.reading[id] = nil
-            self.deliver(id, text ?? "")
         }
     }
 
@@ -486,13 +497,12 @@ final class BotManager {
         }
     }
 
-    private func deliver(_ id: UUID, _ raw: String) {
-        guard let seat = seat(session: id), let running = seat.running else { return }
-        edit(seat.bot, seat.place) { $0.running = nil; $0.seen = running.message }
+    private func deliver(_ id: UUID, _ seat: BotSeat, _ turn: BotSeat.Turn, _ raw: String, then next: BotSeat.Phase = .idle) {
+        edit(seat.bot, seat.place) { $0.phase = next; $0.seen = turn.message }
         if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             notice("Finished without a message.", in: seat.place, bot: seat.bot)
         } else {
-            say(raw, seat, running)
+            say(raw, seat, turn)
         }
         settle(id, seat)
     }
@@ -527,7 +537,9 @@ final class BotManager {
         let seat = store.state.seats[i]
         if let id = seat.session { forget(id) }
         edit(bot, place) {
-            if let running = $0.running { $0.seen = running.message; $0.running = nil } else if !$0.queue.isEmpty { $0.queue.removeFirst() }
+            // One it may not have got stays unseen: the next message brings it along.
+            if $0.hasStarted { $0.seen = $0.running?.message }
+            if $0.running != nil { $0.phase = .idle } else if !$0.queue.isEmpty { $0.queue.removeFirst() }
         }
         notice(why, in: place, bot: bot)
         if !isShown(place) { store.change { $0.unread[place.room.uuidString, default: 0] += 1 } }
@@ -544,17 +556,17 @@ final class BotManager {
     }
 
     private func scheduleIdle(_ id: UUID) {
-        idleChecks.removeValue(forKey: id)?.cancel()
+        memos[id]?.idle?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            self.idleChecks[id] = nil
+            self.memos[id]?.idle = nil
             guard let now = self.seat(session: id), let ls = self.manager.live[id] else { return }
             // In use: looked at again later.
             guard now.running == nil, now.queue.isEmpty, self.manager.workspace.selected != id,
                   ![.working, .needsInput].contains(ls.status.activity) else { return self.scheduleIdle(id) }
             self.manager.close(id)
         }
-        idleChecks[id] = work
+        memos[id, default: Memo()].idle = work
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.idleClose, execute: work)
     }
 
@@ -572,8 +584,12 @@ final class BotManager {
     /// At launch, before sessions restore: turns whose agent didn't outlive Corral won't end by themselves.
     func start(alive: Set<UUID>) {
         for seat in store.state.seats where seat.running != nil || !seat.queue.isEmpty {
-            if seat.running != nil, let id = seat.session, alive.contains(id) { continue }
-            edit(seat.bot, seat.place) { $0.running = nil; $0.queue = [] }
+            if let turn = seat.running, let id = seat.session, alive.contains(id) {
+                // Counted and read by the last run.
+                edit(seat.bot, seat.place) { $0.phase = seat.hasStarted ? .working(turn) : .starting(turn, turns: -1) }
+                continue
+            }
+            edit(seat.bot, seat.place) { $0.phase = .idle; $0.queue = [] }
             notice("Interrupted when Corral quit. Send it again to go on.", in: seat.place, bot: seat.bot)
         }
         // Once they are attached: a turn may have ended as Corral quit, and open ones close when nobody writes.
@@ -589,6 +605,6 @@ final class BotManager {
     /// No notification for what the user is looking at, or for a turn that says nothing.
     func mutes(_ kind: NotificationKind, session id: UUID) -> Bool {
         guard let seat = seat(session: id) else { return false }
-        return isShown(seat.place) || (kind == .finished && replies[id]?.trimmingCharacters(in: .whitespacesAndNewlines) == BotTalk.silent)
+        return isShown(seat.place) || (kind == .finished && memos[id]?.reply?.trimmingCharacters(in: .whitespacesAndNewlines) == BotTalk.silent)
     }
 }

@@ -250,8 +250,9 @@ public enum StatusReducer {
             programStatus(&s, e, focused: focused)
         case .hook(let e):
             guard accepts(s, e) else { break }
+            let known = s.hooksSeen
             s.hooksSeen = true
-            applyHook(&s, e, focused: focused)
+            applyHook(&s, e, known: known, focused: focused)
         case .terminalTitle(let t):
             let clean = cleanTitle(t)
             if !clean.isEmpty {
@@ -362,7 +363,8 @@ public enum StatusReducer {
         return e.event == "SessionStart" && (sessionSwitchSources.contains(e.source ?? "") || (e.agent == .codex && (e.source == "fork" || e.source == "startup")))
     }
 
-    private static func applyHook(_ s: inout LiveStatus, _ e: HookEvent, focused: Bool) {
+    /// `known`: its hooks reported before, so "working" isn't a guess from the terminal.
+    private static func applyHook(_ s: inout LiveStatus, _ e: HookEvent, known: Bool, focused: Bool) {
         if e.agent != .shell, s.agent != e.agent {
             s.agent = e.agent
             // Never carry the previous agent's session over to the new one.
@@ -440,7 +442,7 @@ public enum StatusReducer {
         case (.opencode, "session.status"):
             switch e.status {
             case "busy", "retry":
-                if s.activity != .working { s.turn &+= 1 }
+                if !known || s.activity != .working { s.turn &+= 1 }
                 s.phase = .busy
             case "idle": if s.activity == .working { finish(&s, focused: focused) }
             default: break

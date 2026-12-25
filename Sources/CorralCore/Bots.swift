@@ -131,8 +131,6 @@ public struct BotSeat: Codable, Equatable, Sendable {
     public struct Turn: Codable, Equatable, Sendable {
         public var message: UUID
         public var root: UUID
-        /// The agent took it up (its hooks reported work).
-        public var started = false
 
         public init(message: UUID, root: UUID? = nil) {
             self.message = message
@@ -145,16 +143,49 @@ public struct BotSeat: Codable, Equatable, Sendable {
     public var session: UUID?
     /// The last message it was shown.
     public var seen: UUID?
-    public var running: Turn?
+    public var phase = Phase.idle
     public var queue: [Turn] = []
-    /// Answered with a command still running in the background: the agent may add to it once that ends.
-    public var open: Turn?
     /// What its session was started with (`BotManager.setup`); something else now restarts it.
     public var setup: String?
+
+    public enum Phase: Codable, Equatable, Sendable {
+        case idle
+        /// Handed over; the agent takes it up once its turn count (`LiveStatus.turn`) leaves `turns`. Work before
+        /// that is something else's (an answered trust question, a background command's end).
+        case starting(Turn, turns: Int)
+        case working(Turn)
+        /// Over: its closing message is being read, for the reader with this id.
+        case ending(Turn, UUID)
+        /// Answered with a command still running in the background: the agent may add to it once that ends.
+        case open(Turn)
+    }
+
+    /// The message being answered.
+    public var running: Turn? {
+        switch phase {
+        case .starting(let t, _), .working(let t), .ending(let t, _): t
+        case .idle, .open: nil
+        }
+    }
+    /// Also one that is answered but may get more.
+    public var current: Turn? { if case .open(let t) = phase { t } else { running } }
+    public var hasStarted: Bool { if case .starting = phase { false } else { running != nil } }
 
     public init(bot: UUID, place: BotPlace) {
         self.bot = bot
         self.place = place
+    }
+
+    /// A seat saved without a phase was idle.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        bot = try c.decode(UUID.self, forKey: .bot)
+        place = try c.decode(BotPlace.self, forKey: .place)
+        session = try c.decodeIfPresent(UUID.self, forKey: .session)
+        seen = try c.decodeIfPresent(UUID.self, forKey: .seen)
+        phase = try c.decodeIfPresent(Phase.self, forKey: .phase) ?? .idle
+        queue = try c.decodeIfPresent([Turn].self, forKey: .queue) ?? []
+        setup = try c.decodeIfPresent(String.self, forKey: .setup)
     }
 }
 

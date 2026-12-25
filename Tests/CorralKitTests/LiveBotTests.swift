@@ -194,7 +194,7 @@ struct LiveBotTests {
         defer { end() }
         let b = try bot("Ivy", .full, "You are terse."), p = BotPlace(room: b.id)
         bots.post("Run this command in the foreground: sleep 45", in: p)
-        #expect(await eventually(30) { bots.seats(p).first?.running?.started == true })
+        #expect(await eventually(30) { bots.seats(p).first?.hasStarted == true })
         try await Task.sleep(for: .seconds(4))
         bots.stop(p)
         bots.post("Answer only: free", in: p)

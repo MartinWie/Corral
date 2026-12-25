@@ -41,7 +41,7 @@ extension Fixture {
         let id = try #require(bots.seats(place).first { $0.bot == b.id }?.session)
         m.launchReady(id)
         hook(id, "UserPromptSubmit")
-        #expect(bots.seat(session: id)?.running?.started == true)
+        #expect(bots.seat(session: id)?.hasStarted == true)
         hook(id, "Stop", text: text)
         await settle()
     }
@@ -94,7 +94,7 @@ extension Fixture {
         m.launchReady(id)
         m.apply(.userSubmitted, to: id)
         hook(id, "SessionStart")
-        #expect(bots.seats(place).first?.running?.started == false)
+        #expect(bots.seats(place).first?.hasStarted == false)
         try await answer(b, place, "hello")
         #expect(texts(place) == ["hi", "hello"])
     }
@@ -207,11 +207,56 @@ extension Fixture {
         hook(id, "PreToolUse")
         hook(id, "Stop", text: "It crashed.")
         #expect(texts(place).last == "It crashed.")
-        #expect(bots.seats(place).first?.open == nil)
+        #expect(bots.seats(place).first?.phase == .idle)
         // At its prompt with one running: a message goes in.
         m.apply(.backgroundCommands, to: id)
         bots.post("and now?", in: place)
         #expect(bots.seats(place).first?.running != nil)
+    }
+
+    /// A message typed while a background command runs: Claude going on because that ended isn't its turn yet.
+    @Test func workBeforeItsOwnTurnIsNotTheAnswer() async throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        bots.post("start the server", in: place)
+        let id = try #require(bots.seats(place).first?.session)
+        try await answer(b, place, "It runs.")
+        m.apply(.backgroundCommands, to: id)
+        bots.post("and now?", in: place)
+        #expect(bots.seats(place).first?.running != nil)
+        hook(id, "PostToolUse")
+        #expect(bots.seats(place).first?.hasStarted == false)
+        hook(id, "Stop", text: "The server ended.")
+        await settle()
+        #expect(bots.seats(place).first?.running != nil && !texts(place).contains("Finished without a message."))
+        try await answer(b, place, "Now this.")
+        #expect(texts(place).last == "Now this." && bots.seats(place).first?.phase == .idle)
+    }
+
+    /// No hook ever comes (a login screen): the chat says where to look, once.
+    @Test func anAgentThatNeverStartsIsNoticed() async throws {
+        defer { f.cleanup() }
+        bots.startNotice = 0.05
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        bots.post("hi", in: place)
+        await waitUntil { texts(place).count == 2 }
+        #expect(texts(place).last?.hasPrefix("Hasn't started yet") == true)
+        try await answer(b, place, "hello")
+        #expect(texts(place).last == "hello")
+    }
+
+    /// Seats saved before phases existed load (as idle); a phase survives a save.
+    @Test func seatsLoadWithAndWithoutAPhase() throws {
+        defer { f.cleanup() }
+        let place = BotPlace(room: UUID())
+        var seat = BotSeat(bot: UUID(), place: place)
+        seat.phase = .open(.init(message: UUID()))
+        let saved = try JSONEncoder().encode(seat)
+        #expect(try JSONDecoder().decode(BotSeat.self, from: saved) == seat)
+        var old = try #require(try JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        old["phase"] = nil
+        old["running"] = ["message": UUID().uuidString, "root": UUID().uuidString, "started": true]
+        #expect(try JSONDecoder().decode(BotSeat.self, from: JSONSerialization.data(withJSONObject: old)).phase == .idle)
     }
 
     @Test func changedAccessReachesAnOpenChat() async throws {
