@@ -1555,7 +1555,7 @@ final class SessionManager: TerminalActionHandler {
         bots.note(msg)
         // An agent started in a split pane becomes a session of its own.
         if panes[id] != nil, msg.event.agent != .shell { promotePane(id, agent: msg.event.agent) }
-        guard BackgroundHold.applies(to: msg.event), !flushingHooks, let ls = live[id] else { return replaying(held) { hookApplies(msg) } }
+        guard !flushingHooks, let ls = live[id], BackgroundHold.applies(to: msg.event, in: ls.status) else { return replaying(held) { hookApplies(msg) } }
         let wait = LiveSession.WaitingHooks(end: msg, held: held)
         ls.run.waitingHooks = wait
         holdForBackground(id, end: msg.event) { [weak self] result in
@@ -1584,9 +1584,9 @@ final class SessionManager: TerminalActionHandler {
     }
 
     private func hookApplies(_ msg: HookWire.Message) {
-        // Any other sign from the agent: it is back at work (or gone), the hold is over.
-        live[msg.surface]?.run.hold = nil
         apply(.hook(msg.event), to: msg.surface)
+        // Back at work or gone: the hold is over. A hook that changes nothing (a compaction, a nested run's) leaves it.
+        if let ls = live[msg.surface], !ls.status.inBackground { ls.run.hold = nil }
         // The exit report ends any launch; other hooks only a fresh start's.
         if msg.event.event == AgentLaunch.exitEvent { launchReady(msg.surface) } else { launchHint(msg.surface) }
         // Not on SessionEnd: the agent is still alive while its end hook runs.

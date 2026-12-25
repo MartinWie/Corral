@@ -340,7 +340,7 @@ private struct InputBar: View {
             }
             HStack(spacing: 8) {
                 MessageField(text: $text, placeholder: dictation.phase == .listening ? "Listening…" : "Message",
-                             onSubmit: submit, onEdit: { dictation.cancel() }, onFocus: { typing = $0 })
+                             onSubmit: submit, onEdit: { dictation.cancel(); notice = nil }, onFocus: { typing = $0 })
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .glassEffect(.regular, in: .rect(cornerRadius: 20))
@@ -367,7 +367,6 @@ private struct InputBar: View {
         .sensoryFeedback(.error, trigger: failed)
         .sensoryFeedback(.start, trigger: dictation.phase == .listening) { _, now in now }
         .animation(.easeInOut(duration: 0.2), value: notice)
-        .onChange(of: text) { old, now in if !old.isEmpty, !now.isEmpty { notice = nil } }
         .onDisappear { dictation.cancel() }
         // Not on inactive: the permission sheets make the scene inactive too.
         .onChange(of: scenePhase) { _, now in if now == .background { dictation.stop() } }
@@ -384,6 +383,7 @@ private struct InputBar: View {
 
     /// Only offered while the field is empty; typing during it keeps what's there and ends it.
     private func dictate() {
+        notice = nil
         Task { await dictation.start { [$text] spoken in $text.wrappedValue = spoken } }
     }
 

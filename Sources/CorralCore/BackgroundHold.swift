@@ -26,8 +26,10 @@ public struct BackgroundHold {
     public var isRunning: Bool { if case .running = phase { true } else { false } }
     public var remote: Set<pid_t> { if case .running(_, let pids) = phase { pids } else { [] } }
 
-    /// A Claude turn ending ("Stop", or the idle notice a minute later).
-    public static func applies(to e: HookEvent) -> Bool {
-        e.agent == .claude && (e.event == "Stop" || (e.event == "Notification" && e.notificationType == "idle_prompt"))
+    /// The session's own Claude turn ending ("Stop", or the idle notice a minute later, which says nothing
+    /// while a prompt is up).
+    public static func applies(to e: HookEvent, in s: LiveStatus) -> Bool {
+        guard e.agent == .claude, StatusReducer.accepts(s, e) else { return false }
+        return e.event == "Stop" || (e.event == "Notification" && e.notificationType == "idle_prompt" && s.activity != .needsInput)
     }
 }

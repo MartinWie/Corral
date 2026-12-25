@@ -91,9 +91,13 @@ the repo.
   launching, ≤ 4 s fresh / 8 s resume), Claude's folder trust check (`checkTrustPrompt`, twice after a fresh start),
   the interrupt check (`checkInterrupt`/`ClaudeInterrupt`, 0.3, 1, 2 s after Esc or Ctrl-C) and the blank-terminal
   check. Details: docs/internals.md › Status details.
-- `StatusReducer` (CorralCore) is the single place that maps signals to `Activity`; keep it pure and unit-tested.
+- `StatusReducer` (CorralCore) is the single place that maps signals to `LiveStatus.phase`; keep it pure and unit-tested.
   Hooks win over terminal heuristics (`hooksSeen`). Never map PreCompact to `.working` unconditionally: Claude compacts
-  idle sessions, and finished ones then spin forever and hold keep-awake (`LiveStatus.compactFrom` restores the state).
+  idle sessions, and finished ones then spin forever and hold keep-awake (`Phase.Work.compacting` knows the way back).
+- State is explicit: an enum whose cases carry their own data (`LiveStatus.phase`, `BotSeat.phase`, `Parked`,
+  `HostManager.Close`/`Update`, `StatusBoard.Asked`), never flags or maps to keep in step, and never told by a display text.
+  What ends with a session's terminal goes on `LiveSession` (`Run`: survives a replaced pane), not in a map by id.
+  "Asked again meanwhile" is `Coalesced`. An answer that comes late is tied to its request by an id in the state.
 - Agent integrations are no-ops outside Corral (check `CORRAL_SURFACE_ID` / `CORRAL_HOOK`) and never block or print
   (Claude hook stdout is interpreted). corral-hook is C on purpose: Claude runs hooks synchronously (`async: true`
   would let PostToolUse race past Stop); keep it parse-free, event name from argv. It adds `pid` (the nearest

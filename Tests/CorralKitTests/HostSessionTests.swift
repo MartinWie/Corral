@@ -276,6 +276,21 @@ struct HostSessionTests {
         #expect(hosts.state(id).info?.instance == "i1" && fake.got("quit") == 1 && !hosts.awaitsRestart(id))
     }
 
+    /// A restart asked for while the connection still comes up isn't lost.
+    @Test func aRestartWhileConnectingHappens() async throws {
+        let f = fixture()
+        defer { f.cleanup() }
+        let fake = try FakeHost(in: f.dir)
+        let id = fake.host.id, hosts = f.manager.hosts
+        hosts.connects = true
+        f.manager.setHosts([fake.host])
+        defer { hosts.stopAll() }
+        #expect(!hosts.state(id).isConnected)
+        f.manager.restartHostServer(id)
+        await waitUntil(timeout: 20) { hosts.state(id).info?.instance == "i1" }
+        #expect(hosts.state(id).info?.instance == "i1" && fake.got("quit") == 1)
+    }
+
     /// Paths of this Mac don't go to a folder's host; the login shell stays here.
     @Test func whatStaysOnThisMac() throws {
         let f = fixture()

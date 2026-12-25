@@ -478,26 +478,30 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
 - Background commands: a Claude turn end (Stop, or the idle notice) while the agent still has children started from
   Claude's shell snapshot (`ProcessInspector.claudeBackgroundShells`) is held: the session reads working
   ("Background command"), nothing is announced, exits are watched with kqueue (`ExitWatch`). Any other hook ends
-  the hold; when the commands are gone and Claude stays quiet for `backgroundGrace` the held end applies. A session
+  the hold (`BackgroundHold`); when the commands are gone and Claude stays quiet for `backgroundGrace` the held end applies.
+  The server holds the end the same way for the phones (`holdEnd`), whose status it keeps itself. A session
   attached to a Claude background job (`bgJobId`) runs its scripts in Claude's daemon: after a turn's end its job
   file's `inFlight` gives "Background command" (`applyBackground`), and the job's later state ends it. On a server the
   same goes through its `foreground` (`background`), `watch` and `gone`, asked again after a reconnect.
+- Typed messages (`typeText`: `corral send`, bots; the phone's `Remote.send`) go in one after another per session: text,
+  Return after `submitDelay`, then the next. A Return that would answer a permission prompt that came up since the text
+  is withheld, and what waits behind it fails.
 - Interrupts: Claude ends a turn stopped with Esc / Ctrl-C without a Stop hook. Those keys in a working Claude
   session look at the screen's bottom lines for "Interrupted · What should Claude do instead?" at `interruptChecks`
   (0.3, 1, 2 s, `checkInterrupt`), then `.interrupted` → idle.
 - Compaction: Claude compacts idle sessions ~55 min after a turn (PreCompact trigger auto/idle + SessionStart source
   compact, no Stop). Only mid-turn compaction or `/compact` may read as working; the reducer restores the
-  pre-compaction state (`LiveStatus.compactFrom`).
+  pre-compaction state (`Phase.Work.compacting`; an idle compaction changes nothing).
 - Restart keeps what sessions showed: `prepareForTermination` saves done/error and unread
   (`SessionRecord.lastActivity`/`lastUnread`; not needsInput, its prompt is gone after a resume); app start
-  `restore` puts them back once (`LiveStatus.resumedFrom`) and the resume's SessionStart keeps them; any later hook
+  `restore` puts them back once (`LiveStatus.restore`) and the resume's SessionStart keeps them; any later hook
   ends it. Reopening from Closed doesn't use them.
 - Claude session ids: restoring or reopening one whose conversation was never written starts fresh under the same
   id (`relaunch`). At start the index opens before restoring, and id-less Claude records take the id of the only
   conversation with their title (`recoverSessionIds`).
 - Hooks of another agent that the session's agent started (`codex exec` from Claude) don't count: `NestedAgents` looks
   up the process's ancestors once per pid. An open permission prompt ends when its own tool call finishes
-  (`LiveStatus.promptCall`; PostToolUseFailure when it fails), not when a parallel one does; `LiveStatus.turn` tells an interrupt check that a new turn began.
+  (`Prompt.call`; PostToolUseFailure when it fails), not when a parallel one does; `LiveStatus.turn` tells an interrupt check that a new turn began.
 - A state.json that can't be read isn't a new install (`WorkspaceStore.read`): unreadable, nothing is saved over it;
   damaged, it is kept as a backup. Either way no running server session is ended as an orphan, and an alert says so.
 - Closing a host session while its host is away is kept in `Workspace.hostCloses` until the host answered.
@@ -547,7 +551,7 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   a folded device or folder unfolds them in the model (`SessionManager.unfold`, then a structure reload): a hidden
   row can't be selected.
 - Undo Close (`undoCloseMinutes`, default 5, 0 off): a user-closed agent session in this Mac's server is held there
-  (`heldCloses`, Ctrl-C first if it was working); Reopen Closed Session attaches if the server still lists it, else
+  (`Parked.held`, Ctrl-C first if it was working); Reopen Closed Session attaches if the server still lists it, else
   resumes. One work item fires at the earliest deadline; forgetting, turning it off and quitting end held ones.
   Hosts' sessions close at once. Closing the shown session goes back to the one shown before it (`shownBefore`).
 - Closed sessions: kept all by default; `KeepClosed` (`days`, `count`, both optional) forgets the rest like "Remove
@@ -586,10 +590,12 @@ run on this Mac, and need Corral running to pass messages on.
   goes on the command line of a new or resumed session, else is typed once the running one is idle. A seat's session
   closes after `idleClose` and resumes with the next message, as does one whose setup changed since (access, model, job:
   `setup`), `restartDelay` after a close so the old process's exit report can't reach it.
-- A turn starts when the agent's hooks report work, not at "working" alone: answering the trust question reads as working
-  before the agent is up, and its start then as idle. So bots need the status hooks and say so when they're missing. It
+- A turn (`BotSeat.phase`) starts when the agent's hooks count a new one (`LiveStatus.turn`), not at "working" alone:
+  answering the trust question reads as working before the agent is up, and Claude goes on by itself when a background
+  command ends. So bots need the status hooks and say so when they're missing; one not started after `startNotice` is said
+  so too (a login screen).
   Stop closes a session that doesn't get idle (Claude sends no hook after an interrupt). A turn that leaves a background
-  command running ends with what it said; what the agent adds later is posted too (`BotSeat.open`). It ends with the Stop hook's message (Claude, Codex) or the transcript's last one (PI, OpenCode).
+  command running ends with what it said; what the agent adds later is posted too (phase `open`). It ends with the Stop hook's message (Claude, Codex) or the transcript's last one (PI, OpenCode).
 - Who answers in a channel: the mentioned bots; in a thread else the last one that spoke; else the lead. One bot, or
   several give the same answer. `@Name` in a bot's reply wakes that bot, `BotTalk.maxHandoffs` times in all per message
   of the user's; `NO_REPLY` posts nothing. Names in code and quotes don't count. What bots said
@@ -626,17 +632,17 @@ question counts only sessions that end with the app (`endsWithApp`).
   `urgentShare` unsent go ahead of flooding sessions' bulk output (`exited` uses `send(_:after:)`). PTY and socket
   reads take at most `ServerWire.readsPerWakeup` per wakeup (drains at exit exempt).
 - `close` takes sessions out at once (`closing` until reaped), so undo-close can spawn the same id. Each server run
-  has an `instance`: the app keeps the one each session runs in (`serverInstanceOf`), and a session missing from
+  has an `instance`: the app keeps the one each session runs in (`LiveSession.Run`), and a session missing from
   another instance resumes; `ServerLauncher.ensureRunning` returns it only for the same `ServerWire.version` (at
   launch a server of another version gets its sessions closed; they resume). Launch asks `list` once
-  (`serverAlive`): alive ones only attach, dead ones resume into the server again, ones without an open record are
+  (`Parked.queued(attaches:)`): alive ones only attach, dead ones resume into the server again, ones without an open record are
   closed. `recoverServerPane` asks the server and reattaches, resumes or closes, at most 3 times in 30 s. Close sends
   `close` (async, `askServer`); quitting only detaches.
 - Hooks: a server session's CORRAL_SOCKET is the server's hook socket (`ServerWire.hookPath`). The server takes hooks
   only for sessions it runs, holds them while no app is subscribed (`maxHeldHooks`, newest kept) and forwards them
   to the app's `ServerSubscription` (one per `instance`), which feeds `handleHook`; a turn ending while Corral is
   closed arrives at the next launch, marked held (no notifications). A hook that has to ask the server first
-  (`holdForBackground`) queues the session's later hooks behind it (`hooksWaiting`). Quitting unsubscribes first (a
+  (`holdForBackground`) queues the session's later hooks behind it (`WaitingHooks`). Quitting unsubscribes first (a
   handshake), and hooks an app never read go back to the held ones. Attached sessions keep working and needsInput
   across a restart when hooks drive them (`keptAttached`). An app's subscription alone doesn't keep an empty server.
 - Turning the setting off with server sessions asks: keep them or `endServerSessions`. Settings › Sessions ›
@@ -672,12 +678,13 @@ question counts only sessions that end with the app (`endsWithApp`).
   beside the install and swaps it in; hello reports the `build` (`InstallManifest`). A server older than the bundled
   one (`HostManager.behind`, also when it lacks a `serverFeatures` entry) gets Update in Settings › Servers and one
   question per run when it connects (Skip This Version: `skippedServerBuilds`); Update installs, then
-  restarts the server (`restartHostServer`; agents running then resume, `restartedAgents`). Restart Server shows
+  restarts the server (`restartHostServer`; agents running then resume, `Run.resumesAgent`), also one of
+  another wire version, which gets `quit` right after its hello (`HostConnection.restartServer`). Restart Server shows
   when an install landed without the restart (`awaitsRestart`). `HostInstaller.Probe.platform` picks the build.
 - What runs on a host shows in the sidebar by itself (`syncHostSessions`: on connect, activation and a hook from an
   unknown session; no timer): unknown ones attach-only into a folder bound to the host, else the top of its device
   group; ones closed only here reopen attached without taking the selection, except panes that gave up recovering.
-  Closes count as leaving until their reply (`HostManager.leaving`).
+  Closes count as leaving until their reply (`HostManager.leaving`); a reopen withdraws one, sent or not (`cancelClose`).
 - `HostDiscovery` offers ~/.ssh/config hosts, Tailscale peers and the private keys in ~/.ssh. `ServersPane` adds and
   edits them (`RemoteHost.sshOptions`, `-i` with IdentitiesOnly; targets allowlisted, since Log In types
   `RemoteHost.loginCommand` into a shell session).
@@ -744,7 +751,7 @@ question counts only sessions that end with the app (`endsWithApp`).
   to full clients (advisory only; such a connection may not send `phones`).
 - Prompts: observers get the tool input (`input`) beside `detail`. Esc / Ctrl-C in a working Claude session makes the
   server look for the interrupt notice (`ClaudeInterrupt`). AskUserQuestion reaches observers as `question` and
-  `questionId`; `choose` picks are typed one key at a time `keyGap` apart (`ClaudeQuestion.keys`: Claude's menu reads
+  `questionId` (the prompt's generation); `choose` picks are typed one key at a time `keyGap` apart (`ClaudeQuestion.keys`: Claude's menu reads
   a burst as text).
 - Generic prompt fields: `terminalPrompt` (the phone shows the terminal), `promptGeneration` (new per prompt, so a
   delayed Return can't reach a newer one), and for a card `prompt`, `request` (verbatim, echoed back as `reviewed`),

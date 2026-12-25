@@ -149,7 +149,8 @@ public final class HostConnection: @unchecked Sendable {
     }
 
     /// Ends the host's server and its sessions; the connection then starts the installed one. Also one that
-    /// speaks another wire version: every version knows `quit`.
+    /// speaks another wire version: every version knows `quit`. Not connected, it counts for this attempt only:
+    /// a host back hours later keeps its sessions.
     public func restartServer() {
         queue.async { [weak self] in
             guard let self, self.running else { return }
@@ -264,6 +265,7 @@ public final class HostConnection: @unchecked Sendable {
     }
 
     private func finish(_ state: HostState) {
+        endsOldServer = false
         set(state)
         relay?.down(state)
         guard running, case .offline = state else { return }
@@ -413,7 +415,6 @@ public final class HostConnection: @unchecked Sendable {
         guard fits, Self.required.isSubset(of: Set(m["features"] as? [String] ?? [])) else {
             let old = HostState.needsUpdate(fits ? nil : version)
             guard endsOldServer else { return fail(old) }
-            endsOldServer = false
             sendQuit()
             // It closes the link as it goes; the retry finds the new one.
             verdict = .offline("Its server is restarting")
@@ -423,7 +424,6 @@ public final class HostConnection: @unchecked Sendable {
             }
             return
         }
-        endsOldServer = false
         guard let info = HostInfo(hello: m) else { return fail(.offline("The host's server didn't say who it is")) }
         connected = true
         failures = 0
@@ -431,9 +431,13 @@ public final class HostConnection: @unchecked Sendable {
         send(ServerWire.json(["t": "subscribe", "id": "subscribe"]))
         set(.connected(info))
         relay?.connected()
+        // Asked for while it was connecting.
+        if endsOldServer { sendQuit() }
     }
 
     private func sendQuit() {
+        endsOldServer = false
+        failures = 0
         nextId += 1
         send(ServerWire.json(["t": "quit", "id": nextId]))
     }

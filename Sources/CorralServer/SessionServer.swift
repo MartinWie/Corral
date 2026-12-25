@@ -957,7 +957,7 @@ public final class SessionServer {
     /// Whether `e` ends a Claude turn that left commands running: held until they are done, so a phone sees the
     /// session at work meanwhile. The app gets the hook and holds it itself.
     private func holdEnd(_ e: HookEvent, of id: UUID) -> Bool {
-        guard BackgroundHold.applies(to: e), let pid = e.agentPid ?? board.statuses[id]?.agentPid else { return false }
+        guard let s = board.statuses[id], BackgroundHold.applies(to: e, in: s), let pid = e.agentPid ?? s.agentPid else { return false }
         let shells = ProcessInspector.claudeBackgroundShells(agent: pid)
         guard !shells.isEmpty else { return false }
         // The first end stays: an idle notice later must not replace the Stop.
@@ -988,8 +988,9 @@ public final class SessionServer {
             if let event {
                 if let s = board.statuses[surface], board.nested.covers(event, in: surface, running: s) { continue }
                 if !holdEnd(event, of: surface) {
-                    holds[surface] = nil
                     board.apply(.hook(event), to: surface)
+                    // A hook that changes nothing (a compaction, a nested run's) leaves the end held.
+                    if board.statuses[surface]?.inBackground != true { holds[surface] = nil }
                 }
                 if board.piReviewDue(surface) != nil { reviewPiSoon(surface) }
             }

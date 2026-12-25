@@ -196,8 +196,8 @@ struct ObserveTests {
         let phone = try TestClient(path: s.path)
         _ = phone.waitReply(phone.request(["t": "observe"]))
         // This process stands in for Claude: its child looks like one of its Bash tool's shells.
-        func hook(_ event: String) -> Data {
-            var e = try! JSONSerialization.jsonObject(with: SessionServerTests.hookLine(id, event)) as! [String: Any]
+        func hook(_ event: String, payload: String = "{}") -> Data {
+            var e = try! JSONSerialization.jsonObject(with: SessionServerTests.hookLine(id, event, payload: payload)) as! [String: Any]
             e["pid"] = Int(getpid())
             return try! JSONSerialization.data(withJSONObject: e) + Data("\n".utf8)
         }
@@ -214,6 +214,10 @@ struct ObserveTests {
         #expect(phone.until { _ in statuses(phone, id).last?["detail"] as? String == "Background command" })
         #expect(statuses(phone, id).last?["activity"] as? String == "working")
         #expect(!statuses(phone, id).contains { $0["activity"] as? String == "done" })
+        // Claude compacting the idle session changes nothing: the end stays held.
+        #expect(EventClient.send(hook("PreCompact", payload: #"{"trigger":"auto"}"#), to: hooks))
+        Thread.sleep(forTimeInterval: 0.1)
+        #expect(s.sync { s.board.statuses[id]?.inBackground } == true)
         first.terminate()
         #expect(phone.until { _ in statuses(phone, id).last?["activity"] as? String == "done" })
 
@@ -538,6 +542,18 @@ struct ObserveTests {
         #expect(generation() != nil && generation() != first)
         board.typed(Data("1".utf8), into: id)
         #expect(generation() == nil)
+
+        // A nested run's question doesn't take the place of the prompt that is up.
+        board.apply(.hook(HookEvent(agent: .claude, event: "UserPromptSubmit", sessionId: "own")), to: id)
+        e.toolInput = #"{"command":"git push"}"#
+        board.apply(.hook(e), to: id)
+        let own = generation()
+        var nested = HookEvent(agent: .claude, event: "PermissionRequest", sessionId: "nested")
+        nested.tool = "AskUserQuestion"
+        nested.toolInput = "{}"
+        board.apply(.hook(nested), to: id)
+        #expect(own != nil && generation() == own && board.question(id) == nil)
+        #expect(board.entry(id)?["input"] as? String == e.toolInput)
 
         let pi = UUID()
         board.open(pi)

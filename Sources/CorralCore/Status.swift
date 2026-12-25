@@ -350,7 +350,7 @@ public enum StatusReducer {
 
     /// Rejects events from a different session of the same agent while one is active, e.g. a
     /// nested `claude -p` run by the agent's own Bash tool, which inherits CORRAL_SURFACE_ID.
-    static func accepts(_ s: LiveStatus, _ e: HookEvent) -> Bool {
+    public static func accepts(_ s: LiveStatus, _ e: HookEvent) -> Bool {
         if e.isSubSession { return false }
         // Only Claude gets nested runs in practice (`claude -p` from Bash, skills). OpenCode and PI
         // switch sessions inside one process (/sessions, /new), so their events always apply.

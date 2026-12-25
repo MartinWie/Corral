@@ -67,7 +67,7 @@ final class StatusBoard {
         StatusReducer.reduce(&s, signal, focused: false)
         if s.activity != .needsInput {
             asked[id] = nil
-        } else if case .hook(let e) = signal,
+        } else if case .hook(let e) = signal, StatusReducer.accepts(before, e),
                   asked[id] == nil || s.prompt?.id != before.prompt?.id || e.event == "PermissionRequest" || (e.agent == .pi && e.event == "needs_input") {
             asked[id] = Asked(about: Self.about(e))
             changed.insert(id)

@@ -343,14 +343,14 @@ final class Remote: Identifiable {
         sendCount += 1
         let mine = sendCount
         sending[session] = (mine, Task { [weak self] in
+            // However it ends: one that failed holds back only what was sent before it was known.
+            defer { if self?.sending[session]?.count == mine { self?.sending[session] = nil } }
             // The one before didn't go through: this one would join its text, or go out alone.
             guard await before?.value ?? true, let self else { failed(); return false }
             // What the message before changed doesn't hold this one back, unless a prompt came up.
             let now = self.sessions.first { $0.id == session }
             let from = before != nil && now?.promptGeneration == nil ? now ?? original : original
-            let sent = await self.deliver(message, to: session, screen: screen, from: from, failed: failed, withheld: withheld, unsure: unsure)
-            if self.sending[session]?.count == mine { self.sending[session] = nil }
-            return sent
+            return await self.deliver(message, to: session, screen: screen, from: from, failed: failed, withheld: withheld, unsure: unsure)
         })
         return true
     }
