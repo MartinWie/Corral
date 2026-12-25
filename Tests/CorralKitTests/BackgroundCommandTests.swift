@@ -90,13 +90,13 @@ struct BackgroundCommandTests {
     }
 
     @Test func onlyClaudeTurnEndsAreHeld() {
-        #expect(SessionManager.endsTurn(HookEvent(agent: .claude, event: "Stop")))
+        #expect(BackgroundHold.applies(to: HookEvent(agent: .claude, event: "Stop")))
         var idle = HookEvent(agent: .claude, event: "Notification")
         idle.notificationType = "idle_prompt"
-        #expect(SessionManager.endsTurn(idle))
+        #expect(BackgroundHold.applies(to: idle))
         idle.notificationType = "permission_prompt"
-        #expect(!SessionManager.endsTurn(idle))
-        #expect(!SessionManager.endsTurn(HookEvent(agent: .opencode, event: "session.idle")))
+        #expect(!BackgroundHold.applies(to: idle))
+        #expect(!BackgroundHold.applies(to: HookEvent(agent: .opencode, event: "session.idle")))
     }
 
     /// The real lookup: a child started from Claude's shell snapshot counts, other children don't.
@@ -160,7 +160,7 @@ struct BackgroundCommandTests {
         hook(f, id, "Stop")
         #expect(f.manager.live[id]?.status.activity == .done)
         f.manager.backgroundChanged([dir.appendingPathComponent("timeline.jsonl").path])
-        #expect(f.manager.live[id]?.status.activity == .working && f.manager.live[id]?.status.detail == StatusReducer.backgroundDetail)
+        #expect(f.manager.live[id]?.status.activity == .working && f.manager.live[id]?.status.inBackground == true)
     }
 
     /// End Job: attached sessions (also ones still waiting to restore) close at once and the job leaves
@@ -191,7 +191,7 @@ struct BackgroundCommandTests {
         job.tempo = "idle"
         job.inFlight = 1
         f.manager.applyBackground([job])
-        #expect(f.manager.live[id]?.status.activity == .working && f.manager.live[id]?.status.detail == StatusReducer.backgroundDetail)
+        #expect(f.manager.live[id]?.status.activity == .working && f.manager.live[id]?.status.inBackground == true)
         // The script ends without another turn: done.
         job.inFlight = 0
         job.state = "done"

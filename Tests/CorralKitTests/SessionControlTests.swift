@@ -457,6 +457,29 @@ import Testing
         #expect(ask(f, ["cmd": "approve"])["error"] as? String == "Which session?")
     }
 
+    /// Sent while the last one waits for its Return: typed after it, not into it. One that finds a
+    /// permission prompt up when its turn comes isn't typed (its Return would answer it).
+    @Test func messagesGoInOneAfterAnother() async throws {
+        let (f, boss) = try setup()
+        defer { f.cleanup() }
+        SessionManager.submitDelay = 0.01
+        let id = try spawn(f, from: boss)
+        let terminal = try #require(f.terminal(id))
+        f.manager.apply(.hook(hook("Stop")), to: id)
+        for text in ["one", "two"] { f.manager.typeText(text, into: id, submit: true) }
+        await waitUntil { terminal.bindings.count == 4 }
+        #expect(terminal.bindings == ["text:one", "text:\\r", "text:two", "text:\\r"])
+        await waitUntil { f.manager.live[id]?.typing.isEmpty == true }
+        var last: Bool?
+        f.manager.typeText("three", into: id, submit: true)
+        f.manager.typeText("four", into: id, submit: true) { last = $0 }
+        f.manager.apply(.hook(hook("PermissionRequest", message: "Bash: ls", tool: "Bash")), to: id)
+        await waitUntil { last != nil }
+        // Nor does the Return of the one typed just before.
+        #expect(last == false && terminal.bindings.last == "text:three")
+        #expect(state(f, id) == "needs_permission" && f.manager.live[id]?.typing.isEmpty == true)
+    }
+
     @Test func sendTypesAPromptAndSubmitsIt() async throws {
         let (f, boss) = try setup()
         defer { f.cleanup() }
@@ -1071,7 +1094,7 @@ import Testing
         f.manager.handleControl(["cmd": "wait", "ids": [id.uuidString]]) { answers.append($0) }
         await waitUntil { !answers.isEmpty }
         let session = try #require(answers.first?["session"] as? [String: Any])
-        #expect(session["state"] as? String == "needs_input" && session["detail"] as? String == SessionManager.trustDetail)
+        #expect(session["state"] as? String == "needs_input" && session["detail"] as? String == Prompt.trustText)
         #expect(ask(f, ["cmd": "approve", "id": id.uuidString, "caller": boss.uuidString])["ok"] as? Bool == true)
         #expect(terminal.bindings == ["text:\\x1b\\x5bB"])
         await waitUntil { terminal.bindings.count == 2 }

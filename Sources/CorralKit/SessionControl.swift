@@ -155,7 +155,7 @@ extension SessionManager {
         guard Self.attentionStates.contains(state) else { return nil }
         // The shell left behind keeps changing (commands end): the agent's exit is still one event.
         if state == "exited" { return .init(state: state, since: .distantPast, prompt: nil, detail: nil) }
-        return .init(state: state, since: ls.status.since, prompt: ls.status.promptId, detail: ls.status.detail)
+        return .init(state: state, since: ls.status.since, prompt: ls.status.prompt?.id, detail: ls.status.detail)
     }
 
     // MARK: Hooks into the manager
@@ -225,7 +225,7 @@ extension SessionManager {
     /// preselected "Allow once" / Esc).
     func answerPermission(_ id: UUID, allow: Bool) -> Bool {
         guard let ls = live[id] else { return false }
-        if ls.status.activity == .needsInput, ls.status.detail == Self.trustDetail { return answerTrust(id, yes: allow) }
+        if ls.status.prompt?.kind == .trust { return answerTrust(id, yes: allow) }
         if let prompt = Self.promptToken(ls.status) {
             return answerPrompt(allow ? .allow : .deny, session: id, prompt: prompt)
         }
@@ -663,9 +663,10 @@ extension SessionManager {
             if !raw, ls.status.agent == .claude, Self.messageText(text).trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!") {
                 return fail("Text starting with ! would run as a shell command in Claude. Use --raw if that is meant.")
             }
-            guard typeText(text, into: target, submit: !raw) else { return fail("The terminal didn't take the text.") }
             // No state with it: the session only moves on once it has read what was typed.
-            reply(["ok": true, "note": raw ? "Typed." : "Sent."])
+            typeText(text, into: target, submit: !raw) { typed in
+                reply(typed ? ["ok": true, "note": raw ? "Typed." : "Sent."] : ["ok": false, "error": "The terminal didn't take the text."])
+            }
         case "debug":
             guard workspace.settings.diagnostics else { return fail(Self.diagnosticsOff) }
             guard let id = target ?? workspace.selected, let ls = live[id] else { return fail("Which session?") }
@@ -942,7 +943,7 @@ extension SessionManager {
             if let caller, workspace.sessions[caller]?.host == host.id {
                 return fail("This session runs on \(host.name): restarting its server would restart it too.")
             }
-            guard case .connected = hosts.state(host.id) else {
+            guard hosts.state(host.id).isConnected || hosts.awaitsRestart(host.id) else {
                 return fail("\(host.name) isn't connected: \(ServersPane.status(hosts.state(host.id)))")
             }
             restartHostServer(host.id)
@@ -976,7 +977,9 @@ extension SessionManager {
         case .offline(let why): h["state"] = "offline"; h["detail"] = why
         case .needsLogin(let why): h["state"] = "needs_login"; h["detail"] = why
         case .needsInstall: h["state"] = "needs_install"
-        case .needsUpdate: h["state"] = "needs_update"
+        case .needsUpdate:
+            h["state"] = "needs_update"
+            if hosts.awaitsRestart(host.id) { h["awaitsRestart"] = true }
         case .stopped: h["state"] = "stopped"
         }
         return h
@@ -1190,21 +1193,48 @@ extension SessionManager {
     /// Pause between a typed prompt and its Return, so the agent doesn't read both as one paste.
     static var submitDelay: TimeInterval = TypedMessage.submitDelay
 
-    /// Types into the session's terminal as the user would; with `submit`, Return follows.
     /// A message, not keys (`TypedMessage.clean`).
     static func messageText(_ text: String) -> String { TypedMessage.clean(text) }
 
+    /// Types into the session's terminal as the user would; with `submit`, Return follows. One at a time
+    /// per session: what comes meanwhile waits. False only when it is known not to go in.
     @discardableResult
-    func typeText(_ text: String, into id: UUID, submit: Bool) -> Bool {
-        guard let ls = live[id] else { return false }
+    func typeText(_ text: String, into id: UUID, submit: Bool, done: @escaping (Bool) -> Void = { _ in }) -> Bool {
+        guard let ls = live[id] else { done(false); return false }
+        ls.typing.append(TypedText(text: text, submit: submit, done: done))
+        return ls.typing.count > 1 || typeNext(id, ls)
+    }
+
+    /// Types the first of `typing`; the one after it once its Return went in, or the two would merge.
+    @discardableResult
+    private func typeNext(_ id: UUID, _ ls: LiveSession, waited: Bool = false) -> Bool {
+        guard let next = ls.typing.first else { return true }
+        // A message's Return answers a permission prompt that came up since: not typed, or left without it.
+        func answers() -> Bool { next.submit && ls.status.need == .permission }
+        func dropAll() {
+            let waiting = ls.typing.dropFirst()
+            ls.typing.removeAll()
+            waiting.forEach { $0.done(false) }
+        }
         // Several lines go in as one paste, or each newline would submit.
-        let payload = submit ? TypedMessage.payload(Self.messageText(text), bracketedPaste: true) : text
-        guard ls.terminal.perform(binding: Self.textBinding(payload)) else { return false }
-        guard submit else { return true }
+        let payload = next.submit ? TypedMessage.payload(Self.messageText(next.text), bracketedPaste: true) : next.text
+        let typed = live[id] === ls && !(waited && answers()) && ls.terminal.perform(binding: Self.textBinding(payload))
+        next.done(typed)
+        guard typed, next.submit else {
+            ls.typing.removeFirst()
+            typeNext(id, ls, waited: true)
+            return typed
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.submitDelay) { [weak self] in
-            guard let self, let ls = self.live[id] else { return }
+            guard let self, self.live[id] === ls, !answers() else { return dropAll() }
             ls.terminal.perform(binding: "text:\\r")
             self.apply(.userSubmitted, to: id)
+            guard ls.typing.count > 1 else { return ls.typing.removeAll() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.submitDelay) { [weak self] in
+                guard let self else { return dropAll() }
+                ls.typing.removeFirst()
+                self.typeNext(id, ls, waited: true)
+            }
         }
         return true
     }

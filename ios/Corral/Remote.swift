@@ -148,6 +148,9 @@ final class Remote: Identifiable {
     /// The latest attach asked for, per session: an older one ending late must not detach it.
     @ObservationIgnored private var attaches: [UUID: Int] = [:]
     @ObservationIgnored private var attachCount = 0
+    /// Per session, the last message on its way (`send`): the next one waits for its Return, or the two would merge.
+    @ObservationIgnored private var sending: [UUID: (count: Int, task: Task<Bool, Never>)] = [:]
+    @ObservationIgnored private var sendCount = 0
     /// Per session, the newest image or video the user saw (the "new" dot).
     var mediaSeen: [UUID: Double] = [:]
     /// The Mac's current pairing code for this phone and the machine ids it may keep (`machines`).
@@ -336,22 +339,37 @@ final class Remote: Identifiable {
               unsure: @escaping @MainActor @Sendable () -> Void = {}) -> Bool {
         guard canType, state == .ready, screens[session] === screen,
               let original = sessions.first(where: { $0.id == session }), !original.asksPermission else { return false }
+        let before = sending[session]?.task
+        sendCount += 1
+        let mine = sendCount
+        sending[session] = (mine, Task { [weak self] in
+            // The one before didn't go through: this one would join its text, or go out alone.
+            guard await before?.value ?? true, let self else { failed(); return false }
+            // What the message before changed doesn't hold this one back, unless a prompt came up.
+            let now = self.sessions.first { $0.id == session }
+            let from = before != nil && now?.promptGeneration == nil ? now ?? original : original
+            let sent = await self.deliver(message, to: session, screen: screen, from: from, failed: failed, withheld: withheld, unsure: unsure)
+            if self.sending[session]?.count == mine { self.sending[session] = nil }
+            return sent
+        })
+        return true
+    }
+
+    /// Text, then Return; false when either didn't go in.
+    private func deliver(_ message: String, to session: UUID, screen: TerminalScreen, from original: SessionStatus,
+                         failed: () -> Void, withheld: () -> Void, unsure: () -> Void) async -> Bool {
         // Encoding and the paste delay both yield. Never submit to a new prompt or a reattached terminal.
-        let sendIfCurrent: @MainActor @Sendable (Data, Bool) -> Bool = { [weak self] bytes, submit in
-            guard let self, self.screens[session] === screen,
-                  let current = self.sessions.first(where: { $0.id == session }),
+        func typeIfCurrent(_ bytes: Data, submit: Bool) -> Bool {
+            guard screens[session] === screen, let current = sessions.first(where: { $0.id == session }),
                   current.acceptsDelayedSubmit(from: original) || (!submit && current == original) else { return false }
-            return self.type(session, bytes)
+            return type(session, bytes)
         }
-        screen.encode(text: message) { text in
-            guard sendIfCurrent(text, false), let client = self.client else { return failed() }
-            Task {
-                // Answered in order: the text arrived. No answer closes the link.
-                do { _ = try await client.request("ping") } catch { return unsure() }
-                try? await Task.sleep(for: .seconds(TypedMessage.submitDelay))
-                screen.encode(.enter) { if !sendIfCurrent($0, true) { withheld() } }
-            }
-        }
+        guard typeIfCurrent(await screen.bytes(forText: message), submit: false), let client else { failed(); return false }
+        // Answered in order: the text arrived. No answer closes the link.
+        do { _ = try await client.request("ping") } catch { unsure(); return false }
+        try? await Task.sleep(for: .seconds(TypedMessage.submitDelay))
+        guard typeIfCurrent(await screen.bytes(for: .enter), submit: true) else { withheld(); return false }
+        try? await Task.sleep(for: .seconds(TypedMessage.submitDelay))
         return true
     }
 

@@ -11,11 +11,20 @@ final class LiveSession {
     var launch: LaunchState?
     /// The PI session file its hooks reported and its canonical path (resolved once per file).
     var piFile: (reported: String, canonical: String)?
+    /// What is typed into it (`typeText`), in order: the first until its Return went in, the rest waiting.
+    var typing: [TypedText] = []
 
     init(id: UUID, terminal: TerminalSurface) {
         self.id = id
         self.terminal = terminal
     }
+}
+
+/// Text for a session's terminal. `done`: whether it went in.
+struct TypedText {
+    let text: String
+    let submit: Bool
+    let done: (Bool) -> Void
 }
 
 enum ManagerChange {
@@ -209,7 +218,7 @@ public struct ManagerEnvironment {
     public var watchExit: (pid_t, @escaping () -> Void) -> AnyObject = { ExitWatch(pid: $0, queue: .main, handler: $1) }
     /// After the last background command ends, how long Claude gets to pick up before the session
     /// reads as finished.
-    public var backgroundGrace: TimeInterval = 5
+    public var backgroundGrace = BackgroundHold.grace
     /// Keeps the Mac from idle-sleeping (Settings › Keep awake). Tests swap in a fake.
     public var power: PowerAssertion = .system
     /// Seconds since boot (keep-awake re-arm throttle). Tests drive it.
@@ -330,8 +339,8 @@ final class SessionManager: TerminalActionHandler {
                 self.offerServerUpdate(host)
             }
         }
-        h.restoreClosing(Dictionary(uniqueKeysWithValues: workspace.hostCloses.compactMap { key, ids in UUID(uuidString: key).map { ($0, Set(ids)) } }))
-        h.onWaitingCloses = { [weak self] waiting in
+        h.restoreCloses(Dictionary(uniqueKeysWithValues: workspace.hostCloses.compactMap { key, ids in UUID(uuidString: key).map { ($0, Set(ids)) } }))
+        h.onLeaving = { [weak self] waiting in
             // Quitting empties the list without the hosts having answered.
             guard let self, !self.terminating else { return }
             let now = Dictionary(uniqueKeysWithValues: waiting.filter { !$0.value.isEmpty }
@@ -1065,7 +1074,6 @@ final class SessionManager: TerminalActionHandler {
 
     /// Claude asks whether to trust a folder it hasn't worked in before it runs anything, hooks
     /// included: without a look at the screen the session would sit there unnoticed.
-    static let trustDetail = "Trust this folder?"
     /// Seconds after a fresh Claude start shows: two looks, no more (as bounded as the launch probe).
     static var trustChecks: [TimeInterval] = [1, 3]
 
@@ -1088,7 +1096,7 @@ final class SessionManager: TerminalActionHandler {
         if control.trusted.contains(id) {
             answerTrust(id, yes: true)
         } else {
-            apply(.desktopNotification(title: "", body: Self.trustDetail), to: id)
+            apply(.trustPrompt, to: id)
         }
     }
 
@@ -1125,18 +1133,7 @@ final class SessionManager: TerminalActionHandler {
     /// Open sessions not started yet; they start a few at a time, or right away when selected.
     var pendingRestore: [UUID] = []
 
-    /// A Claude turn's end held back while its background commands run (`holdForBackground`).
-    struct BackgroundHold {
-        var end: HookEvent
-        /// Exit watches of the commands still running; released with the hold.
-        var watches: [AnyObject]
-        /// Those on a server, which says when they end (`gone`).
-        var hostPids: Set<pid_t> = []
-        /// Set once they all ended: the pending "finished" after `backgroundGrace`.
-        var token: UUID?
-        /// A re-check answered late applies only to the hold it was asked for.
-        let generation = UUID()
-    }
+    /// Claude turns whose end is held back (`holdForBackground`).
     var backgroundHolds: [UUID: BackgroundHold] = [:]
 
     /// The index's title last applied to each session (`applyAgentTitles`).
@@ -1458,7 +1455,7 @@ final class SessionManager: TerminalActionHandler {
         guard ls.status != before else { return }
         controlStatusChanged(id, before: before, after: ls.status)
         syncRecord(id, from: ls.status)
-        if ls.status.activity != before.activity || ls.status.unread != before.unread || ls.status.promptId != before.promptId {
+        if ls.status.activity != before.activity || ls.status.unread != before.unread || ls.status.prompt?.id != before.prompt?.id {
             notifyIfNeeded(id, before: before, after: ls.status)
             updateBadge()
         }
@@ -1535,7 +1532,7 @@ final class SessionManager: TerminalActionHandler {
         bots.note(msg)
         // An agent started in a split pane becomes a session of its own.
         if panes[id] != nil, msg.event.agent != .shell { promotePane(id, agent: msg.event.agent) }
-        guard Self.endsTurn(msg.event), !flushingHooks else { return replaying(held) { hookApplies(msg) } }
+        guard BackgroundHold.applies(to: msg.event), !flushingHooks else { return replaying(held) { hookApplies(msg) } }
         let wait = WaitingHooks(end: msg, held: held)
         hooksWaiting[id] = wait
         holdForBackground(id, end: msg.event) { [weak self] result in
@@ -1624,11 +1621,6 @@ final class SessionManager: TerminalActionHandler {
 
     // MARK: Background commands
 
-    /// A Claude turn ending ("Stop", or the idle notice a minute later).
-    static func endsTurn(_ e: HookEvent) -> Bool {
-        e.agent == .claude && (e.event == "Stop" || (e.event == "Notification" && e.notificationType == "idle_prompt"))
-    }
-
     /// A Claude turn that ends while commands it started still run in the background isn't finished:
     /// Claude goes on by itself once they end. Until then the session reads as working and nothing is
     /// announced; their exits are watched (kqueue). Returns false when nothing runs.
@@ -1647,9 +1639,9 @@ final class SessionManager: TerminalActionHandler {
             // Keep the first end: an idle notice later must not replace the Stop.
             let end = self.backgroundHolds[id]?.end ?? end
             let host = self.workspace.sessions[id]?.host
-            self.backgroundHolds[id] = BackgroundHold(end: end, watches: host != nil ? [] : shells.map { pid in
+            self.backgroundHolds[id] = BackgroundHold(end: end, .running(watches: host != nil ? [] : shells.map { pid in
                 self.env.watchExit(pid) { [weak self] in self?.backgroundExited(id) }
-            }, hostPids: host != nil ? Set(shells) : [])
+            }, remote: host != nil ? Set(shells) : []))
             self.apply(.backgroundCommands, to: id)
             done(true)
         }
@@ -1658,15 +1650,15 @@ final class SessionManager: TerminalActionHandler {
     /// One of the held session's background commands ended. When none is left and Claude stays quiet
     /// for `backgroundGrace`, the turn's end applies after all.
     func backgroundExited(_ id: UUID) {
-        guard let hold = backgroundHolds[id], hold.token == nil else { return }
+        guard let hold = backgroundHolds[id], hold.isRunning else { return }
         holdForBackground(id, end: hold.end, renewing: hold.generation) { [weak self] held in
             guard let self, held == false else { return }
-            let token = UUID()
-            self.backgroundHolds[id] = BackgroundHold(end: hold.end, watches: [], token: token)
+            let ending = BackgroundHold(end: hold.end, .ending)
+            self.backgroundHolds[id] = ending
             DispatchQueue.main.asyncAfter(deadline: .now() + self.env.backgroundGrace) { [weak self] in
-                guard let self, let hold = self.backgroundHolds[id], hold.token == token else { return }
+                guard let self, self.backgroundHolds[id]?.generation == ending.generation else { return }
                 self.backgroundHolds[id] = nil
-                self.apply(.hook(hold.end), to: id)
+                self.apply(.hook(ending.end), to: id)
             }
         }
     }
@@ -1806,14 +1798,14 @@ final class SessionManager: TerminalActionHandler {
         switch after.activity {
         case .needsInput where before.activity != .needsInput:
             return after.need == .permission ? .permission : .question
-        case .needsInput where after.promptId != nil && after.promptId != before.promptId:
+        case .needsInput where after.prompt?.id != nil && after.prompt?.id != before.prompt?.id:
             // Another permission prompt before Corral saw the last one answered.
             return .permission
         case .done where after.agent == .shell && before.activity != .done,
              .error where after.agent == .shell && before.activity != .error:
             // A plain shell reaches done / error only through a command that ran for a while.
             return .command
-        case .done where before.activity == .working && before.compactFrom == nil:
+        case .done where before.activity == .working && !before.isCompacting:
             // A `/compact` ending isn't a finished turn.
             return .finished
         case .error where before.activity != .error:
@@ -1842,11 +1834,10 @@ final class SessionManager: TerminalActionHandler {
                           sound: sound, session: id, prompt: kind == .permission && details ? promptToken(status) : nil)
     }
 
-    /// Identifies the Claude permission prompt up now (`LiveStatus.promptId`, new for every
+    /// Identifies the Claude permission prompt up now (`Prompt.id`, new for every
     /// PermissionRequest); nil when there is none Allow / Deny could answer.
     static func promptToken(_ s: LiveStatus) -> String? {
-        guard s.activity == .needsInput, s.need == .permission, s.agent == .claude else { return nil }
-        return s.promptId?.uuidString
+        s.agent == .claude && s.need == .permission ? s.prompt?.id?.uuidString : nil
     }
 
     enum PromptAnswer { case allow, deny }

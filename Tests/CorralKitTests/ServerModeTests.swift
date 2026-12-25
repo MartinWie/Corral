@@ -198,7 +198,7 @@ struct ServerModeTests {
         let id = try #require(f.selected)
         f.manager.launchReady(id)
         f.transcripts(try #require(f.manager.workspace.sessions[id]?.agentSessionId))
-        f.manager.live[id]?.status.activity = .working
+        f.manager.live[id]?.status.phase = Phase(.working)
         server.alive = [id]
         let first = try #require(f.terminal(id))
         f.manager.closeRequested(first, processAlive: false)
@@ -314,7 +314,7 @@ struct ServerModeTests {
         f.manager.handleHook(HookWire.Message(surface: held, event: HookEvent(agent: .claude, event: "UserPromptSubmit", message: nil, tool: nil)))
         f.manager.handleHook(HookWire.Message(surface: held, event: HookEvent(agent: .claude, event: "Stop")))
         #expect(f.manager.backgroundHolds[held] != nil && f.manager.live[held]?.status.activity == .working)
-        f.manager.live[quiet]?.status.activity = .working  // from progress reports, no hooks
+        f.manager.live[quiet]?.status.phase = Phase(.working)  // from progress reports, no hooks
         server.alive = [held, quiet]
         f.manager.saveNow(wait: true)
         f.manager.prepareForTermination()
@@ -330,12 +330,12 @@ struct ServerModeTests {
         f.manager.setKeepSessionsRunning(true)
         f.manager.newSession(agent: .claude, cwd: f.dir.path)
         let kept = try #require(f.selected)
-        f.manager.live[kept]?.status.activity = .working
+        f.manager.live[kept]?.status.phase = Phase(.working)
         #expect(f.manager.workspace.sessions[kept]?.serverHosted == true && f.manager.busyStoppedByQuit == 0)
         f.manager.setKeepSessionsRunning(false)
         f.manager.newSession(agent: .claude, cwd: f.dir.path)
         let local = try #require(f.selected)
-        f.manager.live[local]?.status.activity = .needsInput
+        f.manager.live[local]?.status.phase = Phase(.needsInput)
         #expect(f.manager.workspace.sessions[local]?.serverHosted != true && f.manager.busyStoppedByQuit == 1)
     }
 

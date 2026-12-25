@@ -95,12 +95,12 @@ final class BotManager {
 
     private func prompt(_ id: UUID, _ s: LiveStatus) -> BotPrompt? {
         let detail = s.detail ?? ""
-        if detail == SessionManager.trustDetail { return BotPrompt(text: detail, canAllow: true) }
+        if s.prompt?.kind == .trust { return BotPrompt(text: detail, canAllow: true) }
         guard s.need == .permission else { return nil }
         // Several at once: which one the terminal shows first isn't known.
         let single = !crowded.contains(id)
         if let token = SessionManager.promptToken(s) {
-            guard let call = s.promptCall.flatMap(BotPrompt.describe) else { return BotPrompt(text: detail, token: token, canAllow: false) }
+            guard let call = s.prompt?.call.flatMap(BotPrompt.describe) else { return BotPrompt(text: detail, token: token, canAllow: false) }
             return BotPrompt(text: SessionManager.shown(call.text, limit: .max), token: token, canAllow: call.whole && single)
         }
         return BotPrompt(text: SessionManager.shown(detail), canAllow: s.agent == .opencode && single && !detail.hasSuffix("…"))
@@ -329,10 +329,8 @@ final class BotManager {
 
     /// At its prompt: idle, or finished with a command still running in the background.
     private func takesMessage(_ s: LiveStatus) -> Bool {
-        s.agent != .shell && ([.idle, .done, .error].contains(s.activity) || inBackground(s))
+        s.agent != .shell && ([.idle, .done, .error].contains(s.activity) || s.inBackground)
     }
-
-    private func inBackground(_ s: LiveStatus) -> Bool { s.activity == .working && s.detail == StatusReducer.backgroundDetail }
 
     private func directory(_ bot: Bot, _ place: BotPlace) -> String {
         channel(place.room)?.directory ?? bot.directory ?? store.home(bot).path
@@ -422,7 +420,7 @@ final class BotManager {
         // Only once its hooks report: answering the trust question reads as working too, before the agent is up.
         case .working where !running.started && ls.status.hooksSeen: edit(seat.bot, seat.place) { $0.running?.started = true }
         // It said its piece and left a command running (a server, a worker): that is the answer.
-        case .working where running.started && inBackground(ls.status) && replies[id] != nil:
+        case .working where running.started && ls.status.inBackground && replies[id] != nil:
             edit(seat.bot, seat.place) { $0.open = running }
             finish(id, retry: false)
         case .done where running.started: finish(id, retry: true)
@@ -435,8 +433,8 @@ final class BotManager {
 
     /// The background command ended and the agent added something (or not).
     private func followUp(_ id: UUID, _ seat: BotSeat, _ s: LiveStatus) {
-        guard let turn = seat.open, s.activity == .done || s.activity == .error || inBackground(s) else { return }
-        if !inBackground(s) { edit(seat.bot, seat.place) { $0.open = nil } }
+        guard let turn = seat.open, s.activity == .done || s.activity == .error || s.inBackground else { return }
+        if !s.inBackground { edit(seat.bot, seat.place) { $0.open = nil } }
         if let text = replies.removeValue(forKey: id) { say(text, seat, turn) }
     }
 

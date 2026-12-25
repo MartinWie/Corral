@@ -88,12 +88,12 @@ extension SessionManager {
 
     /// A command `host` watches for us ended.
     func hostGone(_ pid: pid_t, on host: UUID) {
-        for (id, hold) in backgroundHolds where hold.hostPids.contains(pid) && workspace.sessions[id]?.host == host { backgroundExited(id) }
+        for (id, hold) in backgroundHolds where hold.remote.contains(pid) && workspace.sessions[id]?.host == host { backgroundExited(id) }
     }
 
     /// Watches end with the connection: asked again on the next one.
     func recheckHolds(on host: UUID) {
-        for (id, hold) in backgroundHolds where !hold.hostPids.isEmpty && workspace.sessions[id]?.host == host { backgroundExited(id) }
+        for (id, hold) in backgroundHolds where !hold.remote.isEmpty && workspace.sessions[id]?.host == host { backgroundExited(id) }
     }
 
     /// When a server session's pane ends, the session may still run there: its client was dropped, or
@@ -336,8 +336,7 @@ extension SessionManager {
     private func carryOver(_ previous: LiveStatus, to ls: LiveSession) {
         ls.status.unread = previous.unread
         guard previous.agent != .shell, Self.keptResumed.contains(previous.activity) else { return }
-        ls.status.activity = previous.activity
-        ls.status.resumedFrom = previous.activity
+        ls.status.restore(previous.activity)
     }
 
     /// A session whose processes end with the app: the server's sessions and Claude's background jobs
@@ -531,8 +530,7 @@ extension SessionManager {
         let ls = spawn(record, input: input, resuming: resuming, attachOnly: attach)
         // What it showed when Corral quit (finished, failed, waiting), until it does something new.
         if resuming, let last = record.lastActivity, (attach ? Self.keptAttached : Self.keptResumed).contains(last) {
-            ls.status.activity = last
-            ls.status.resumedFrom = last
+            ls.status.restore(last)
             ls.status.unread = record.lastUnread == true
         }
         // Used once: a crash later must not bring back this quit's state (a clean quit saves anew).
@@ -773,7 +771,7 @@ extension SessionManager {
 
     func offerServerUpdate(_ host: UUID) {
         guard hosts.behind(host), !hosts.awaitsRestart(host), !hosts.askedToUpdate.contains(host),
-              !hosts.installing.contains(host), let build = hosts.bundledBuild,
+              !hosts.isCopying(host), let build = hosts.bundledBuild,
               workspace.settings.skippedServerBuilds[host.uuidString] != build,
               let server = workspace.settings.hosts.first(where: { $0.id == host }) else { return }
         hosts.askedToUpdate.insert(host)

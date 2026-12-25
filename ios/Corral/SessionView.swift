@@ -402,6 +402,9 @@ private struct InputBar: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
+    /// `message` in the field again, after what is there by now (an earlier one that failed too, a new draft).
+    static func back(_ message: String, in field: String) -> String { field.isEmpty ? message : field + "\n" + message }
+
     /// Kept when it couldn't go out; Return while dictating only stops it (the text is checked first).
     private func submit() {
         guard dictation.phase == .idle else { return dictation.stop() }
@@ -410,13 +413,13 @@ private struct InputBar: View {
         notice = nil
         // Cleared at once; back in the field if it didn't go out after all.
         if remote.send(message: message, to: session, screen: screen, failed: { [$text] in
-            if $text.wrappedValue.isEmpty { $text.wrappedValue = message }
+            $text.wrappedValue = Self.back(message, in: $text.wrappedValue)
             failed += 1
         }, withheld: {
             notice = "Return not sent: the session changed. Check it, then tap return."
             failed += 1
         }, unsure: { [$text, $notice] in
-            if $text.wrappedValue.isEmpty { $text.wrappedValue = message }
+            $text.wrappedValue = Self.back(message, in: $text.wrappedValue)
             $notice.wrappedValue = "The connection dropped. Your message may not have arrived."
             failed += 1
         }) {

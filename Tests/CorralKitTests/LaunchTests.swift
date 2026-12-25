@@ -524,7 +524,7 @@ struct LaunchTests {
         #expect(ready.subtitleIsPath)
         #expect(ready.accessibilityState == "Idle")
         // Real states win over the launch label.
-        s.activity = .needsInput
+        s.phase = Phase(.needsInput)
         let asking = SessionRowModel.make(title: "T", status: s, agent: .claude, cwd: "/tmp/x", launching: .starting)
         #expect(asking.subtitle == "Waiting for your input")
         #expect(asking.accessibilityState == "Needs input")

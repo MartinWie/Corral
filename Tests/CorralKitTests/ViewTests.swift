@@ -43,9 +43,8 @@ struct ViewTests {
     @Test func sessionContentByState() {
         func model(_ a: Activity, unread: Bool = false, detail: String? = nil) -> SessionRowModel {
             var s = LiveStatus()
-            s.activity = a
+            s.phase = Phase(a, detail: detail)
             s.unread = unread
-            s.detail = detail
             return .make(title: "T", status: s, agent: .claude, cwd: NSHomeDirectory() + "/repo")
         }
         #expect(model(.needsInput).subtitle == "Waiting for your input")

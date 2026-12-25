@@ -29,6 +29,8 @@ public final class HostConnection: @unchecked Sendable {
     private let environment: [String: String]
     private let delays: [TimeInterval]
     private let helloTimeout: TimeInterval
+    /// How long an old server gets to quit (it gives its sessions 2 s).
+    private let quitTimeout: TimeInterval = 8
 
     // Everything below is the queue's.
     private var running = false
@@ -53,6 +55,8 @@ public final class HostConnection: @unchecked Sendable {
     private var failures = 0
     /// Bytes read on this connection: `verify` takes any as an answer.
     private var received = 0
+    /// Asked to restart a server this app can't talk to (another wire version): the next hello is followed by its quit.
+    private var endsOldServer = false
     private var retry: DispatchWorkItem?
     private var helloWait: DispatchWorkItem?
     private var nextId = 0
@@ -138,6 +142,20 @@ public final class HostConnection: @unchecked Sendable {
     public func retryNow() {
         queue.async { [weak self] in
             guard let self, self.running, self.process == nil else { return }
+            self.retry?.cancel()
+            self.failures = 0
+            self.connect()
+        }
+    }
+
+    /// Ends the host's server and its sessions; the connection then starts the installed one. Also one that
+    /// speaks another wire version: every version knows `quit`.
+    public func restartServer() {
+        queue.async { [weak self] in
+            guard let self, self.running else { return }
+            if self.connected { return self.sendQuit() }
+            self.endsOldServer = true
+            guard self.process == nil else { return }
             self.retry?.cancel()
             self.failures = 0
             self.connect()
@@ -391,8 +409,21 @@ public final class HostConnection: @unchecked Sendable {
     private func hello(_ m: [String: Any]) {
         helloWait?.cancel()
         let version = m["version"] as? Int
-        guard version == ServerWire.version else { return fail(.needsUpdate(version)) }
-        guard Self.required.isSubset(of: Set(m["features"] as? [String] ?? [])) else { return fail(.needsUpdate(nil)) }
+        let fits = version == ServerWire.version
+        guard fits, Self.required.isSubset(of: Set(m["features"] as? [String] ?? [])) else {
+            let old = HostState.needsUpdate(fits ? nil : version)
+            guard endsOldServer else { return fail(old) }
+            endsOldServer = false
+            sendQuit()
+            // It closes the link as it goes; the retry finds the new one.
+            verdict = .offline("Its server is restarting")
+            let gen = generation
+            queue.asyncAfter(deadline: .now() + quitTimeout) { [weak self] in
+                if let self, self.generation == gen { self.fail(old) }
+            }
+            return
+        }
+        endsOldServer = false
         guard let info = HostInfo(hello: m) else { return fail(.offline("The host's server didn't say who it is")) }
         connected = true
         failures = 0
@@ -400,6 +431,11 @@ public final class HostConnection: @unchecked Sendable {
         send(ServerWire.json(["t": "subscribe", "id": "subscribe"]))
         set(.connected(info))
         relay?.connected()
+    }
+
+    private func sendQuit() {
+        nextId += 1
+        send(ServerWire.json(["t": "quit", "id": nextId]))
     }
 
     private func answer(_ id: Int, _ m: [String: Any]?) {

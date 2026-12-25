@@ -94,15 +94,15 @@ struct ServersPaneTests {
         pane.install = { h, _ in installed.append(h.target); return .success(()) }
         asked = []
         pane.actionClicked(row.action)
-        #expect(pane.installing == [host.id] && row.row.caption.hasSuffix("Installing Corral's server…") && row.action.isHidden)
-        #expect(await eventually { pane.installing.isEmpty })
+        #expect(pane.asking == [host.id] && row.row.caption.hasSuffix("Installing Corral's server…") && row.action.isHidden)
+        #expect(await eventually { pane.asking.isEmpty })
         #expect(asked == ["Install Corral's server on mini?"] && installed == ["mini.tail.ts.net"])
 
         // A host it can't run on: told why, nothing sent.
         pane.probe = { _ in .success(.init(os: "freebsd", arch: "amd64", installed: nil)) }
         asked = []
         pane.actionClicked(row.action)
-        #expect(await eventually { pane.installing.isEmpty })
+        #expect(await eventually { pane.asking.isEmpty })
         #expect(asked == ["Couldn't install Corral's server on mini"] && installed.count == 1)
 
         // Log In: ssh in a terminal session, where the user can answer it.
@@ -123,7 +123,7 @@ struct ServersPaneTests {
         #expect(f.manager.workspace.settings.hosts.count == 1 && uninstalled.isEmpty)
         answer = .alertSecondButtonReturn
         pane.removeClicked(row.remove)
-        #expect(await eventually { !uninstalled.isEmpty && pane.installing.isEmpty })
+        #expect(await eventually { !uninstalled.isEmpty && pane.asking.isEmpty })
         #expect(f.manager.workspace.settings.hosts.count == 1)
         answer = .alertFirstButtonReturn
         pane.removeClicked(row.remove)
@@ -146,7 +146,7 @@ struct ServersPaneTests {
         asked = []
         let boxRow = try #require(pane.rows[box.id])
         pane.actionClicked(boxRow.action)
-        #expect(await eventually { pane.installing.isEmpty })
+        #expect(await eventually { pane.asking.isEmpty })
         #expect(asked.isEmpty && installed.count == 1)
     }
 
