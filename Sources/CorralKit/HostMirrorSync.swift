@@ -12,11 +12,11 @@ final class HostMirrorSync {
     /// File work; the mirrors are touched only here.
     private let io = DispatchQueue(label: "corral.mirror", qos: .utility)
     private var mirrors: [UUID: HostMirror] = [:]
-    private var running: Set<UUID> = []
-    private var again: Set<UUID> = []
+    /// A host's pass while it runs: `again` when more changed meanwhile, `dropping` when the host was removed
+    /// (its end deletes the copy instead).
+    private enum Pass { case running, again, dropping }
+    private var passes: [UUID: Pass] = [:]
     private var soon: [UUID: DispatchWorkItem] = [:]
-    /// Hosts removed while a pass ran: its end deletes their copy instead.
-    private var dropping: Set<UUID> = []
     /// Each host's copy after its last pass (Settings › Servers). Main queue.
     private(set) var usage: [UUID: HostMirror.Usage] = [:]
     /// A host's usage changed.
@@ -32,7 +32,7 @@ final class HostMirrorSync {
 
     func dir(_ host: UUID) -> URL { root.appendingPathComponent(host.uuidString) }
 
-    var busy: Bool { !running.isEmpty }
+    var busy: Bool { !passes.isEmpty }
 
     /// A pass a little later, unless one is already waiting (a busy host doesn't push it back forever).
     func schedule(_ host: UUID) {
@@ -46,9 +46,8 @@ final class HostMirrorSync {
     }
 
     func sync(_ host: UUID) {
-        guard enabled, let manager, case .connected = manager.hosts.state(host), !dropping.contains(host) else { return }
-        guard !running.contains(host) else { again.insert(host); return }
-        running.insert(host)
+        guard enabled, let manager, case .connected = manager.hosts.state(host), passes[host] != .dropping else { return }
+        guard passes.updateValue(passes[host] == nil ? .running : .again, forKey: host) == nil else { return }
         let started = Date()
         manager.hosts.request(host, ["t": "transcripts"]) { [weak self] reply in
             guard let self else { return }
@@ -74,7 +73,7 @@ final class HostMirrorSync {
 
     /// Fetches `needs[i]` from `offset`, then the rest; indexes when all are here.
     private func fetch(_ host: UUID, _ needs: [HostMirror.Need], _ i: Int, _ offset: Int64, _ started: Date, _ copied: Int64) {
-        guard let manager, case .connected = manager.hosts.state(host), !dropping.contains(host) else {
+        guard let manager, case .connected = manager.hosts.state(host), passes[host] != .dropping else {
             return io.async { self.mirrors[host]?.save(); DispatchQueue.main.async { self.finish(host, started, copied) } }
         }
         var i = i, offset = offset
@@ -112,9 +111,9 @@ final class HostMirrorSync {
             let piRemote = mirror.state.pi, claude = mirror.claudeRoot, pi = mirror.piRoot, usage = mirror.usage
             DispatchQueue.main.async {
                 self.note(host, usage)
-                guard copied > 0, let manager = self.manager, !self.dropping.contains(host) else {
+                guard copied > 0, let manager = self.manager, self.passes[host] != .dropping else {
                     // Nothing new, but ones held back last time (or a reset mark) still get their look.
-                    if let manager = self.manager, !self.dropping.contains(host) { manager.addFoundConversations(on: host) }
+                    if let manager = self.manager, self.passes[host] != .dropping { manager.addFoundConversations(on: host) }
                     return self.finish(host, started, copied)
                 }
                 manager.index.refreshMirror(claude: claude, pi: pi, piRemote: piRemote, host: host) { [weak self] in
@@ -126,10 +125,13 @@ final class HostMirrorSync {
     }
 
     private func finish(_ host: UUID, _ started: Date, _ copied: Int64) {
-        running.remove(host)
+        let pass = passes.removeValue(forKey: host)
         onPass?(host, copied, Date().timeIntervalSince(started))
-        if dropping.remove(host) != nil { return delete(host) }
-        if again.remove(host) != nil { sync(host) }
+        switch pass {
+        case .dropping: delete(host)
+        case .again: sync(host)
+        case .running, nil: break
+        }
     }
 
     private func note(_ host: UUID, _ now: HostMirror.Usage?) {
@@ -156,8 +158,7 @@ final class HostMirrorSync {
     func delete(_ host: UUID) {
         note(host, nil)
         soon.removeValue(forKey: host)?.cancel()
-        again.remove(host)
-        if running.contains(host) { dropping.insert(host); return }
+        guard passes[host] == nil else { return passes[host] = .dropping }
         let dir = dir(host)
         io.async {
             self.mirrors[host] = nil
@@ -168,7 +169,7 @@ final class HostMirrorSync {
     /// Stops waiting passes for hosts no longer saved (their copy stays).
     func keep(_ hosts: Set<UUID>) {
         for (h, w) in soon where !hosts.contains(h) { w.cancel(); soon[h] = nil }
-        again = again.intersection(hosts)
+        for (h, p) in passes where p == .again && !hosts.contains(h) { passes[h] = .running }
         for h in usage.keys where !hosts.contains(h) { note(h, nil) }
         io.async { self.mirrors = self.mirrors.filter { hosts.contains($0.key) } }
     }

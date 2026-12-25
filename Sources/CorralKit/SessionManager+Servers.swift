@@ -108,7 +108,7 @@ extension SessionManager {
                   let record = self.workspace.sessions[id] else { return }
             let list = Self.sessionList(reply)
             // Answered by the instance it runs in: still there (attach again) or ended (close).
-            if let list, list.instance != nil, list.instance == self.serverInstanceOf[id] {
+            if let list, list.instance != nil, list.instance == ls.run.serverInstance {
                 guard list.alive.contains(id) else {
                     self.apply(.processExited, to: id)
                     return self.close(id)
@@ -133,7 +133,7 @@ extension SessionManager {
     func recoverRemotePane(_ id: UUID, _ terminal: TerminalSurface) -> Bool {
         guard !terminating, let host = workspace.sessions[id]?.host else { return false }
         guard workspace.settings.hosts.contains(where: { $0.id == host }), allowRecovery(id) else {
-            if workspace.settings.hosts.contains(where: { $0.id == host }) { hostGaveUp.insert(id) }
+            if workspace.settings.hosts.contains(where: { $0.id == host }) { parked[id] = .gaveUp }
             close(id, endingOnHost: false)
             return true
         }
@@ -157,7 +157,9 @@ extension SessionManager {
                 return
             }
             let previous = ls.status
-            if self.restartedAgents.remove(id) != nil, alive != true, record.agent != .shell {
+            let resumesAgent = ls.run.resumesAgent
+            ls.run.resumesAgent = false
+            if resumesAgent, alive != true, record.agent != .shell {
                 self.workspace.sessions[id]?.agentRunning = true
                 let record = self.workspace.sessions[id] ?? record
                 self.resumeAgain(record, showing: previous)
@@ -217,7 +219,7 @@ extension SessionManager {
                 if let r = self.workspace.sessions[id] {
                     guard r.host == host else { continue }
                     if r.closedAt != nil {
-                        guard !self.hostGaveUp.contains(id) else { continue }
+                        guard self.parked[id] != .gaveUp else { continue }
                         self.workspace.reopen(id)
                         guard let reopened = self.workspace.sessions[id] else { continue }
                         self.noteInstance(id, on: host)
@@ -276,13 +278,15 @@ extension SessionManager {
     /// At most `serverRecoveryLimit` recoveries of a session's pane in `recoveryWindow`.
     private func allowRecovery(_ id: UUID) -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
-        let recent = (serverRecoveries[id] ?? []).filter { now - $0 < recoveryWindow }
-        guard recent.count < Self.serverRecoveryLimit else {
-            serverRecoveries[id] = nil
-            return false
-        }
-        serverRecoveries[id] = recent + [now]
+        let recent = (live[id]?.run.recoveries ?? []).filter { now - $0 < recoveryWindow }
+        guard recent.count < Self.serverRecoveryLimit else { return false }
+        live[id]?.run.recoveries = recent + [now]
         return true
+    }
+
+    /// Sessions given up on, whose host `where` names, may be opened by `syncHostSessions` again.
+    func retryGivenUp(where back: (UUID) -> Bool) {
+        parked = parked.filter { $0.value != .gaveUp || workspace.sessions[$0.key]?.host.map { !back($0) } ?? false }
     }
 
     private func paneReplaced(_ id: UUID) {
@@ -375,7 +379,7 @@ extension SessionManager {
         askServer(["t": "close", "sessions": hosted.map(\.uuidString)])
         for id in hosted {
             guard let record = workspace.sessions[id], let previous = live[id]?.status else { continue }
-            serverInstanceOf[id] = nil
+            live[id]?.run.serverInstance = nil
             resumeAgain(record, showing: previous)
         }
         emit(.structure)
@@ -400,33 +404,35 @@ extension SessionManager {
         guard minutes > 0, !terminating, let r = workspace.sessions[id], r.host == nil, r.agent != .shell,
               !missingTranscript(r) else { return false }
         if ls.status.activity == .working { askServer(["t": "interrupt", "session": id.uuidString]) }
-        heldCloses[id] = Date().addingTimeInterval(TimeInterval(minutes * 60))
+        parked[id] = .held(until: Date().addingTimeInterval(TimeInterval(minutes * 60)), instance: ls.run.serverInstance)
         scheduleHeldCloses()
         return true
     }
 
-    /// Held and still running in the server: no longer held, the caller attaches.
-    private func takeHeldClose(_ id: UUID) -> Bool {
-        guard heldCloses.removeValue(forKey: id) != nil else { return false }
+    /// Held and still running in the server: no longer held, the caller attaches (`instance`: where it runs).
+    private func takeHeldClose(_ id: UUID) -> (attaches: Bool, instance: String?) {
+        guard case .held(_, let instance)? = parked[id] else { return (false, nil) }
+        parked[id] = nil
         scheduleHeldCloses()
-        guard let socket = env.serverSocket, let list = serverSessions(socket) else { return false }
-        return list.alive.contains(id)
+        guard let socket = env.serverSocket, let list = serverSessions(socket) else { return (false, nil) }
+        return (list.alive.contains(id), instance)
     }
 
     /// Ends held sessions: `ids`, or the ones past their time (nil).
     func endHeldCloses(_ ids: [UUID]? = nil, now: Date = Date()) {
-        let due = ids?.filter { heldCloses[$0] != nil } ?? heldCloses.filter { $0.value <= now }.map(\.key)
+        let due = ids?.filter(isHeld) ?? heldCloses.filter { $0.value <= now }.map(\.key)
         guard !due.isEmpty else { return }
-        for id in due { heldCloses[id] = nil }
+        for id in due { parked[id] = nil }
         askServer(["t": "close", "sessions": due.map(\.uuidString)])
         scheduleHeldCloses()
     }
 
     /// Quitting: held sessions end with the app either way (they were closed).
     func endHeldClosesForQuit() {
-        guard !heldCloses.isEmpty, let socket = env.serverSocket else { return }
-        _ = env.serverRequest(socket, ["t": "close", "sessions": heldCloses.keys.map(\.uuidString)])
-        heldCloses = [:]
+        let held = Array(heldCloses.keys)
+        guard !held.isEmpty, let socket = env.serverSocket else { return }
+        _ = env.serverRequest(socket, ["t": "close", "sessions": held.map(\.uuidString)])
+        for id in held { parked[id] = nil }
         scheduleHeldCloses()
     }
 
@@ -505,27 +511,19 @@ extension SessionManager {
     /// Starts queued sessions: agent resumes while fewer than `restoreConcurrency` are launching,
     /// plain shells (cheap, nothing to replay) right away.
     func pumpRestores() {
-        var i = 0
-        while i < pendingRestore.count {
-            let id = pendingRestore[i]
+        for id in pendingRestore {
+            // Started meanwhile, with the session whose card it shares.
+            guard case .queued(let attaches)? = parked[id] else { continue }
             // One still running in the server only attaches: nothing to replay, nothing to wait for.
-            let resumes = workspace.sessions[id]?.restoreInput != nil && AgentLaunch.supportsDirect(shell: env.loginShell)
-                && !serverAlive.contains(id)
-            if !resumes || launchingCount < env.restoreConcurrency {
-                // Leaves the queue, with any partners on its card (also ones before `i`): rescan.
-                restore(id)
-                i = 0
-            } else {
-                i += 1
-            }
+            let resumes = !attaches && workspace.sessions[id]?.restoreInput != nil && AgentLaunch.supportsDirect(shell: env.loginShell)
+            if !resumes || launchingCount < env.restoreConcurrency { restore(id) }
         }
     }
 
     func restore(_ id: UUID) {
-        pendingRestore.removeAll { $0 == id }
+        guard case .queued(let attach)? = parked[id] else { return }
+        parked[id] = nil
         guard live[id] == nil, var record = workspace.sessions[id], record.closedAt == nil else { return }
-        // Still running in the server: the pane attaches, nothing resumes or replays.
-        let attach = record.serverHosted == true && serverAlive.remove(id) != nil
         let (input, resuming) = attach ? (nil, true) : restartInput(&record)
         let ls = spawn(record, input: input, resuming: resuming, attachOnly: attach)
         // What it showed when Corral quit (finished, failed, waiting), until it does something new.
@@ -553,11 +551,9 @@ extension SessionManager {
     /// callback, so a launching terminal's screen is checked every `launchProbeInterval`, only while
     /// some session is launching, each for at most `launchProbeCap`. One-shot, re-armed per tick.
     func scheduleLaunchProbe() {
-        guard !launchProbeScheduled, !terminating, live.values.contains(where: { $0.launch != nil }) else { return }
-        launchProbeScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + env.launchProbeInterval) { [weak self] in
+        guard !terminating, live.values.contains(where: { $0.launch != nil }) else { return }
+        launchProbe.run(after: env.launchProbeInterval) { [weak self] in
             guard let self else { return }
-            self.launchProbeScheduled = false
             self.probeLaunches()
         }
     }
@@ -756,7 +752,7 @@ extension SessionManager {
     /// resumed.
     func restartHostServer(_ host: UUID) {
         for (id, r) in workspace.sessions where r.host == host && r.agentRunning && r.agent != .shell && live[id] != nil {
-            restartedAgents.insert(id)
+            live[id]?.run.resumesAgent = true
         }
         hosts.restartServer(host)
     }
@@ -870,12 +866,7 @@ extension SessionManager {
     /// `undoable`: the user closed it; one in this Mac's server may be held for Undo Close.
     func close(_ id: UUID, endingOnHost: Bool = true, undoable: Bool = false) {
         controlClosed(id)
-        pendingRestore.removeAll { $0 == id }
-        backgroundHolds[id] = nil
-        serverRecoveries[id] = nil
-        serverInstanceOf[id] = nil
-        restartedAgents.remove(id)
-        hooksWaiting[id] = nil
+        if isPendingRestore(id) { parked[id] = nil }
         forgetNested(id)
         // Also one still waiting to be restored: its host runs it.
         if endingOnHost, let host = workspace.sessions[id]?.host, workspace.settings.hosts.contains(where: { $0.id == host }) {
@@ -898,6 +889,8 @@ extension SessionManager {
             }
             ls.terminal.destroy()
             ls.terminal.view.removeFromSuperview()
+            // Whoever still holds it (a timer, a request) finds nothing to go on with.
+            ls.run = LiveSession.Run()
             live[id] = nil
         }
         let partners = sideBySide(id).filter { $0 != id }
@@ -943,8 +936,8 @@ extension SessionManager {
         let held = takeHeldClose(id)
         workspace.reopen(id, in: folder, at: index)
         guard let reopened = workspace.sessions[id] else { return }
-        if held {
-            spawn(reopened, input: nil, resuming: true, attachOnly: true)
+        if held.attaches {
+            spawn(reopened, input: nil, resuming: true, attachOnly: true).run.serverInstance = held.instance
         } else {
             let (input, resuming) = relaunch(reopened, input: reopened.reopenInput)
             spawn(reopened, input: input, resuming: resuming)
@@ -955,7 +948,7 @@ extension SessionManager {
 
     /// A bot's closed session goes on with `prompt`; false when it can't (no conversation left to resume).
     func resume(_ id: UUID, prompt: String, extra: [String], vars: [String: String], model: String?, folder: UUID?) -> Bool {
-        guard let record = workspace.sessions[id], record.closedAt != nil, live[id] == nil, heldCloses[id] == nil,
+        guard let record = workspace.sessions[id], record.closedAt != nil, live[id] == nil, !isHeld(id),
               let sid = record.agentSessionId, !missingTranscript(record),
               let input = record.agent.resumeCommand(sessionId: sid, model: model, extra: extra, prompt: prompt) else { return false }
         workspace.reopen(id, in: .some(folder))

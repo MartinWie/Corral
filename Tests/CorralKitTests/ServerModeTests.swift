@@ -598,6 +598,28 @@ struct ServerModeTests {
         #expect(w.keepRunningSwitch.isEnabled, "on from before the shell changed: can still be turned off")
     }
 
+    /// Reopened from Undo Close it still knows which server it runs in, also one started after Corral: its pane
+    /// ending there closes it, as for any session, instead of resuming its agent.
+    @Test func aReopenedHeldSessionClosesWhenItEnds() throws {
+        let server = FakeServer()
+        let f = fixture(server)
+        defer { f.cleanup() }
+        server.down = true
+        f.manager.newSession(agent: .claude, cwd: f.dir.path)
+        let id = try #require(f.selected)
+        #expect(server.instance != f.manager.launchInstance)
+        f.manager.launchReady(id)
+        f.transcripts(try #require(f.manager.workspace.sessions[id]?.agentSessionId))
+        server.alive = [id]
+        f.manager.close(id, undoable: true)
+        #expect(f.manager.isHeld(id))
+        f.manager.reopen(id)
+        #expect(f.manager.live[id]?.run.serverInstance == server.instance && !f.manager.isHeld(id))
+        server.alive = []
+        f.manager.closeRequested(try #require(f.terminal(id)), processAlive: false)
+        #expect(f.manager.live[id] == nil && f.manager.workspace.sessions[id]?.closedAt != nil)
+    }
+
     /// Undo Close: a closed agent session stays in the server (interrupted if working) for the set minutes;
     /// reopening it attaches, the time running out or a quit closes it there.
     @Test func undoCloseAttachesToAHeldSession() throws {

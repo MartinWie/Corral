@@ -149,7 +149,7 @@ public final class SessionServer {
     let board = StatusBoard()
     lazy var phoneSeen = PhoneSeen(socket: path)
     static let maxMetaBatch = 1000
-    private var boardFlushQueued = false
+    private let boardFlush = Coalesced()
     /// Sessions whose Pi confirmation waits for the screen to be read again.
     private var piReviewsQueued: Set<UUID> = []
     lazy var remoteIO = RemoteIOService(queue: queue)
@@ -1020,11 +1020,8 @@ public final class SessionServer {
 
     /// Changed statuses go out once per queue turn, the latest of each.
     private func flushBoardSoon() {
-        guard !boardFlushQueued else { return }
-        boardFlushQueued = true
-        queue.async { [weak self] in
+        boardFlush.run(on: queue) { [weak self] in
             guard let self else { return }
-            self.boardFlushQueued = false
             let changed = self.board.takeChanged()
             guard !changed.isEmpty else { return }
             let observers = self.clients.values.filter(\.observing)
