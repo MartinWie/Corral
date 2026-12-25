@@ -1091,6 +1091,7 @@ import Testing
         defer { f.cleanup() }
         SessionManager.trustChecks = [0.01]
         SessionManager.submitDelay = 0.01
+        let onYes = "Is this a project you created or one you trust?\n   No, exit\n ❯ Yes, I trust this folder\n Enter to confirm · Esc to cancel"
         let question = "Is this a project you created or one you trust?\n ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm · Esc to cancel"
         func spawn(_ more: [String: Any] = [:]) throws -> (UUID, FakeTerminal) {
             let answer = ask(f, ["cmd": "spawn", "agent": "claude", "cwd": f.dir.path, "caller": boss.uuidString].merging(more) { $1 })
@@ -1109,13 +1110,23 @@ import Testing
         #expect(session["state"] as? String == "needs_input" && session["detail"] as? String == Prompt.trustText)
         #expect(ask(f, ["cmd": "approve", "id": id.uuidString, "caller": boss.uuidString])["ok"] as? Bool == true)
         #expect(terminal.bindings == ["text:\\x1b\\x5bB"])
+        // Return waits for the pointer: on "No, exit" it would end Claude. A missed Down is sent again.
         await waitUntil { terminal.bindings.count == 2 }
+        #expect(terminal.bindings == ["text:\\x1b\\x5bB", "text:\\x1b\\x5bB"])
+        terminal.text = onYes
+        await waitUntil { terminal.bindings.count == 3 }
         #expect(terminal.bindings.last == "text:\\r" && f.manager.controlState(id) == "working")
         // --trust answers by itself; with the pointer already on Yes it only confirms.
         let (auto, autoTerminal) = try spawn(["trust": true])
-        autoTerminal.text = question.replacingOccurrences(of: "❯ No", with: "  No").replacingOccurrences(of: "  Yes", with: "❯ Yes")
+        autoTerminal.text = onYes
         await waitUntil { autoTerminal.bindings.count == 1 }
         #expect(autoTerminal.bindings == ["text:\\r"] && f.manager.controlState(auto) == "working")
+        // A pointer that never moves: no Return, the user's to answer.
+        let (stuck, stuckTerminal) = try spawn(["trust": true])
+        await waitUntil { f.manager.controlState(stuck) == "needs_input" }
+        #expect(f.manager.controlState(stuck) == "needs_input" && stuckTerminal.bindings.count == SessionManager.trustDowns
+            && !stuckTerminal.bindings.contains("text:\\r"))
+        f.manager.close(stuck)
         // deny says no (Esc); nothing is typed once the question is gone or a hook has come.
         let (no, noTerminal) = try spawn()
         await waitUntil { f.manager.controlState(no) == "needs_input" }

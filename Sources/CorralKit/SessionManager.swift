@@ -13,6 +13,8 @@ final class LiveSession {
     var piFile: (reported: String, canonical: String)?
     /// What is typed into it (`typeText`), in order: the first until its Return went in, the rest waiting.
     var typing: [TypedText] = []
+    /// The folder trust question is being answered with yes (`confirmTrust`).
+    var confirmingTrust = false
     var run = Run()
 
     /// What stays when its terminal is replaced (a pane recovered, the agent resumed) and ends with the session.
@@ -164,6 +166,8 @@ protocol SessionUI: AnyObject {
     func findAction(_ action: TerminalAction, terminal: TerminalSurface)
     /// Puts keyboard focus in `terminal` (moving between split panes).
     func focus(terminal: TerminalSurface?)
+    /// The chat at `place`; nil: the last one shown.
+    func showBots(_ place: BotPlace?, focus: Bool)
     /// Where the terminals on `owner`'s card are on screen (unit square, y down), the ones shown only.
     func cardBoxes(_ owner: UUID) -> [UUID: PaneBox]?
 }
@@ -174,6 +178,7 @@ extension SessionUI {
         confirm(title: title, message: message, button: buttons.first ?? "OK") { completion($0 ? 0 : nil) }
     }
     func focus(terminal: TerminalSurface?) {}
+    func showBots(_ place: BotPlace?, focus: Bool) {}
     func cardBoxes(_ owner: UUID) -> [UUID: PaneBox]? { nil }
 }
 
@@ -819,7 +824,7 @@ final class SessionManager: TerminalActionHandler {
     func start() {
         syncPhoneKeysAtLaunch()
         let order = workspace.openSessionsInOrder
-        if workspace.selected == nil { workspace.selected = order.first }
+        if workspace.selected == nil { workspace.selected = workspace.listedSessionsInOrder.first }
         // Cards shared by sessions of the last run (only open ones; shells in panes aren't kept).
         for (owner, layout) in workspace.openSplits { setLayout(layout, for: owner) }
         saveSplits()
@@ -1107,14 +1112,15 @@ final class SessionManager: TerminalActionHandler {
         emit(.status(id))
         controlPublish(id)
         pumpRestores()
-        if launch.agent == .claude, launch.kind == .starting { scheduleTrustChecks(id) }
+        // A resume may be asked too, when Claude lost its answer: looked at where Corral is to give it.
+        if launch.agent == .claude, launch.kind == .starting || launch.kind == .resuming && control.trusted.contains(id) { scheduleTrustChecks(id) }
     }
 
     // MARK: Folder trust
 
     /// Claude asks whether to trust a folder it hasn't worked in before it runs anything, hooks
     /// included: without a look at the screen the session would sit there unnoticed.
-    /// Seconds after a fresh Claude start shows: two looks, no more (as bounded as the launch probe).
+    /// Seconds after a Claude start shows: two looks, no more (as bounded as the launch probe).
     static var trustChecks: [TimeInterval] = [1, 3]
 
     static func isTrustPrompt(_ screen: String) -> Bool {
@@ -1144,22 +1150,45 @@ final class SessionManager: TerminalActionHandler {
     /// (Claude then exits).
     @discardableResult
     func answerTrust(_ id: UUID, yes: Bool) -> Bool {
-        guard let ls = live[id] else { return false }
-        let screen = ls.terminal.viewportText()
-        guard Self.isTrustPrompt(screen) else { return false }
+        guard let ls = live[id], Self.isTrustPrompt(ls.terminal.viewportText()) else { return false }
         guard yes else {
             guard ls.terminal.perform(binding: "text:\\x1b") else { return false }
             apply(.userCancelled, to: id)
             return true
         }
-        let onYes = screen.components(separatedBy: "\n").contains { $0.contains("❯") && $0.range(of: "yes", options: .caseInsensitive) != nil }
-        if !onYes, !ls.terminal.perform(binding: Self.textBinding("\u{1b}[B")) { return false }
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.submitDelay) { [weak self] in
-            guard let self, let ls = self.live[id] else { return }
-            ls.terminal.perform(binding: "text:\\r")
-            self.apply(.userSubmitted, to: id)
-        }
+        guard !ls.confirmingTrust else { return true }
+        ls.confirmingTrust = true
+        confirmTrust(ls, look: 0)
         return true
+    }
+
+    /// Looks at the pointer, and Downs for it: Claude may miss the first while it starts, and Return on
+    /// "No, exit" ends it.
+    static let trustLooks = 4, trustDowns = 3
+
+    static func trustsAtPointer(_ screen: String) -> Bool {
+        screen.components(separatedBy: "\n").last { $0.contains("❯") }?.range(of: "yes", options: .caseInsensitive) != nil
+    }
+
+    /// Return only once the pointer is seen on Yes. Down again only when a whole round of looks saw nothing
+    /// move: the menu wraps.
+    private func confirmTrust(_ ls: LiveSession, look: Int) {
+        let screen = ls.terminal.viewportText()
+        guard live[ls.id] === ls, !ls.status.hooksSeen, Self.isTrustPrompt(screen) else { return ls.confirmingTrust = false }
+        if Self.trustsAtPointer(screen) {
+            ls.confirmingTrust = false
+            ls.terminal.perform(binding: "text:\\r")
+            return apply(.userSubmitted, to: ls.id)
+        }
+        guard look < Self.trustLooks * Self.trustDowns,
+              look % Self.trustLooks != 0 || ls.terminal.perform(binding: Self.textBinding("\u{1b}[B")) else {
+            // The user's to answer.
+            ls.confirmingTrust = false
+            return apply(.trustPrompt, to: ls.id)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.submitDelay * Double(look % Self.trustLooks + 1)) { [weak self] in
+            self?.confirmTrust(ls, look: look + 1)
+        }
     }
 
     /// A hint the agent is up (a hook, a title). Enough for a fresh start; a resume or attach is
@@ -1357,6 +1386,13 @@ final class SessionManager: TerminalActionHandler {
         move(sel, to: parent, at: target > i ? siblings[target] + 1 : siblings[target])
     }
 
+    /// Whether the sidebar lists bots above the sessions.
+    func listBots(_ any: Bool, quietly: Bool = false) {
+        guard workspace.hasBots != any else { return }
+        workspace.hasBots = any
+        if !quietly { emit(.structure) }
+    }
+
     // MARK: Selection
 
     /// Whether the last selection change should move keyboard focus into the terminal.
@@ -1396,7 +1432,7 @@ final class SessionManager: TerminalActionHandler {
     /// The latest session shown before that is still open.
     func previouslyShown() -> UUID? {
         while let id = shownBefore.popLast() {
-            if let r = workspace.sessions[id], r.closedAt == nil { return id }
+            if let r = workspace.sessions[id], r.closedAt == nil, r.bot == nil { return id }
         }
         return nil
     }
@@ -1409,24 +1445,43 @@ final class SessionManager: TerminalActionHandler {
     }
 
     func selectRelative(_ delta: Int) {
-        let order = workspace.openSessionsInOrder
+        let order = workspace.listedSessionsInOrder
         guard !order.isEmpty else { return }
         let i = workspace.selected.flatMap { order.firstIndex(of: $0) } ?? 0
         select(order[((i + delta) % order.count + order.count) % order.count])
     }
 
+    /// Selects a session; a bot's shows as its chat, which answers for it.
+    func show(_ id: UUID) {
+        guard let place = bots.seat(session: id)?.place, let ui else { return select(id) }
+        ui.showBots(place, focus: true)
+    }
+
+    /// The open sessions, from the one after what is shown round to it. A chat stands for its room's bots, who
+    /// come last.
+    private var othersInOrder: [UUID] {
+        let order = workspace.openSessionsInOrder
+        guard workspace.selected == nil, let shown = bots.shown?.place else {
+            let next = workspace.selected.flatMap { order.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+            return Array(order[next...] + order[..<next])
+        }
+        // Its other threads before the one that is open.
+        let room = order.filter { bots.seat(session: $0)?.place.room == shown.room }
+        let here = room.filter { bots.seat(session: $0)?.place != shown } + room.filter { bots.seat(session: $0)?.place == shown }
+        let next = room.last.flatMap { order.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+        return (order[next...] + order[..<next]).filter { !here.contains($0) } + here
+    }
+
     /// Cycles through sessions that want attention: needs input first, then errors, then unread done.
     func selectNextAttention() {
-        let order = workspace.openSessionsInOrder
-        let start = workspace.selected.flatMap { order.firstIndex(of: $0) } ?? -1
-        let rotated = order.indices.map { order[(start + 1 + $0) % order.count] }
+        let rotated = othersInOrder
         let ranked = rotated.compactMap { id -> (UUID, Int)? in
             guard let s = live[id]?.status else { return nil }
             let rank = s.activity == .needsInput ? 3 : (s.unread ? s.activity.attentionRank : 0)
             return rank > 0 ? (id, rank) : nil
         }
         if let best = ranked.max(by: { $0.1 < $1.1 }) {
-            select(ranked.first { $0.1 == best.1 }?.0)
+            if let id = ranked.first(where: { $0.1 == best.1 })?.0 { show(id) }
         } else if let bg = background.first(where: { $0.activity == .needsInput }) {
             attach(bg)
         }
@@ -1434,20 +1489,16 @@ final class SessionManager: TerminalActionHandler {
 
     /// Bottom-bar segments: cycle through sessions in one state (unread only for done).
     func selectNext(activity: Activity, unreadOnly: Bool = false) {
-        let order = workspace.openSessionsInOrder
-        guard !order.isEmpty else { return }
-        let start = workspace.selected.flatMap { order.firstIndex(of: $0) } ?? -1
-        for i in 0..<order.count {
-            let id = order[(start + 1 + i) % order.count]
+        for id in othersInOrder {
             guard let s = live[id]?.status, s.activity == activity, !unreadOnly || s.unread else { continue }
-            select(id)
+            show(id)
             return
         }
     }
 
-    /// Counts per state for the status line and toolbar.
+    /// Counts per state for the status line and toolbar; `total` as the sidebar lists them.
     var activityCounts: (needsInput: Int, working: Int, doneUnread: Int, error: Int, total: Int) {
-        var c = (0, 0, 0, 0, live.count)
+        var c = (0, 0, 0, 0, live.keys.count { workspace.sessions[$0]?.bot == nil })
         for ls in live.values {
             switch ls.status.activity {
             case .needsInput: c.0 += 1
@@ -1938,8 +1989,8 @@ final class SessionManager: TerminalActionHandler {
 
     /// A clicked notification: select its session and bring it into view in the sidebar.
     func reveal(_ id: UUID) {
-        guard let record = workspace.sessions[id], record.closedAt == nil else { return }
-        select(id)
+        guard let record = workspace.sessions[id], record.closedAt == nil || record.bot != nil else { return }
+        show(id)
         emit(.reveal(id))
     }
 

@@ -88,7 +88,7 @@ the repo.
 - Status is event-driven only: hooks over the Unix socket, Ghostty actions, FSEvents, kqueue. No polling timers (the
   30 s sidebar timer only re-renders relative times). The only exceptions are bounded, start- or key-triggered screen
   reads; never widen them into a poll: the launch probe (`scheduleLaunchProbe`, viewport only, every 100 ms while
-  launching, ≤ 4 s fresh / 8 s resume), Claude's folder trust check (`checkTrustPrompt`, twice after a fresh start),
+  launching, ≤ 4 s fresh / 8 s resume), Claude's folder trust check (`checkTrustPrompt`, twice after a start; `confirmTrust` while answering),
   the interrupt check (`checkInterrupt`/`ClaudeInterrupt`, 0.3, 1, 2 s after Esc or Ctrl-C) and the blank-terminal
   check. Details: docs/internals.md › Status details.
 - `StatusReducer` (CorralCore) is the single place that maps signals to `LiveStatus.phase`; keep it pure and unit-tested.
@@ -186,9 +186,10 @@ the repo.
 ## Bots
 
 `BotManager` (Kit) and `Bots.swift` (Core); behaviour: docs/internals.md › Bots. A bot's chat, channel and thread each are
-an ordinary session. Rules: event-driven like the status; a turn begins only once hooks report it; trust is answered only
-for the bot's own folder; bot text is data (web links only, no `!`/`/` commands typed bare); after changing how bots start
-or end turns run `LiveBotTests` (fake terminals passed while real Claude ended every first turn).
+an ordinary session, on this Mac or a server, listed as its chat (`Workspace.listed`, `SessionManager.show`). Rules:
+event-driven like the status; a turn begins only once hooks report it; trust is answered only for the bot's own folder;
+bot text is data (web links only, no `!`/`/` commands typed bare); after changing how bots start or end turns run
+`LiveBotTests` (fake terminals passed while real Claude ended every first turn).
 
 ## Session server
 

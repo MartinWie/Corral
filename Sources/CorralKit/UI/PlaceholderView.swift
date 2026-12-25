@@ -9,6 +9,8 @@ final class PlaceholderView: NSView {
         case empty
         case closed(UUID)
         case background(String)
+        /// Not drawn here: the bots' chat covers the card instead.
+        case bots
     }
 
     /// Primary action of a preview page (Reopen / Attach); ↩ triggers it.

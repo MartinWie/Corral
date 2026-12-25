@@ -13,6 +13,9 @@ final class TerminalContainerViewController: NSViewController {
     /// Over the selected terminal while its agent launches (one shared view, configured per session).
     let launchCover = LaunchCoverView()
     let findBar = FindBar()
+    /// The bots' chat; its header also sits above a bot's terminal.
+    let bots: BotsPage
+    private var stackTop: NSLayoutConstraint!
     /// Where a session dragged in from the sidebar would go.
     let dropPreview = SplitDropPreview()
     private weak var findTarget: TerminalSurface?
@@ -37,7 +40,11 @@ final class TerminalContainerViewController: NSViewController {
 
     init(manager: SessionManager) {
         self.manager = manager
+        bots = BotsPage(manager.bots)
+        bots.isHidden = true
+        bots.header.isHidden = true
         super.init(nibName: nil, bundle: nil)
+        manager.bots.onScreen = { [weak self] in self?.botsOnScreen }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -53,6 +60,8 @@ final class TerminalContainerViewController: NSViewController {
         card.addSubview(stack)
         card.addSubview(launchCover)
         card.addSubview(placeholder)
+        card.addSubview(bots)
+        card.addSubview(bots.header)
         card.addSubview(dropPreview)
         card.addSubview(findBar)
         card.dropTarget = self
@@ -61,10 +70,11 @@ final class TerminalContainerViewController: NSViewController {
         cardLeading = card.leadingAnchor.constraint(equalTo: root.leadingAnchor)
         cardTrailing = card.trailingAnchor.constraint(equalTo: root.trailingAnchor)
         cardBottom = card.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+        stackTop = stack.topAnchor.constraint(equalTo: card.topAnchor, constant: inset)
         NSLayoutConstraint.activate([
             card.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor),
             cardLeading, cardTrailing, cardBottom,
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: inset),
+            stackTop,
             stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: inset),
             stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -inset),
             stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -inset),
@@ -76,7 +86,15 @@ final class TerminalContainerViewController: NSViewController {
             placeholder.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             placeholder.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             placeholder.bottomAnchor.constraint(equalTo: card.bottomAnchor),
-            findBar.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
+            // Inside the card's border.
+            bots.header.topAnchor.constraint(equalTo: card.topAnchor, constant: 1),
+            bots.header.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 1),
+            bots.header.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -1),
+            bots.topAnchor.constraint(equalTo: bots.header.bottomAnchor),
+            bots.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 1),
+            bots.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -1),
+            bots.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -1),
+            findBar.topAnchor.constraint(equalTo: stack.topAnchor, constant: 4),
             findBar.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
         ])
         // Below the window-drag priority: the bar never sets a minimum card (or window) width.
@@ -114,6 +132,7 @@ final class TerminalContainerViewController: NSViewController {
         _ = view
         isFullScreen = on
         card.flat = on
+        bots.header.flat = on
         updateMargins()
     }
 
@@ -167,14 +186,56 @@ final class TerminalContainerViewController: NSViewController {
 
     // MARK: Terminals
 
-    /// The closed-session or background-job page covering the selected session's terminal.
+    /// The page over the selected session's terminal: a closed session, a background job, or the bots' chat
+    /// (which has no session selected behind it).
     var coveringPage: PlaceholderView.Page? {
-        placeholder.isHidden || placeholder.page == .empty ? nil : placeholder.page
+        if !bots.isHidden { return .bots }
+        return placeholder.isHidden || placeholder.page == .empty ? nil : placeholder.page
     }
     /// The selection when that page came up: a page never outlives a change of it.
     private var coveredSelection: UUID?
 
+    /// The bots' chat, until a session is selected.
+    func showBots(_ place: BotPlace?, focus: Bool) {
+        _ = view
+        bots.isHidden = false
+        bots.open(place, focus: false)
+        if manager.workspace.selected != nil { manager.select(nil, focus: false) } else { showSelected(focus: false) }
+        // Once the terminal is gone from under it.
+        if focus { bots.takeFocus() }
+    }
+
+    private var botsOnScreen: BotManager.Shown? {
+        guard let sel = manager.workspace.selected else { return bots.isHidden ? nil : bots.place.map { .chat($0) } }
+        guard placeholder.isHidden || placeholder.page == .empty else { return nil }
+        return manager.bots.seat(session: sel).map { .terminal($0.place) }
+    }
+
+    /// Nothing to go back to: the empty page.
+    func leaveBots() {
+        bots.isHidden = true
+        showSelected(focus: false)
+    }
+
+    /// A bot's header above its terminal or chat, with the room it takes.
+    private func placeBotHeader(_ session: UUID?) {
+        let seat = session.flatMap(manager.bots.seat(session:))
+        let chat = !bots.isHidden
+        if let seat {
+            bots.header.isHidden = false
+            bots.fillHeader(seat.place, session: session)
+        } else {
+            bots.header.isHidden = !chat || bots.room == nil
+        }
+        let top = Self.terminalInset + (seat == nil ? 0 : BotHeader.height)
+        guard stackTop.constant != top else { return }
+        stackTop.constant = top
+        // Terminals get their size from the stack right after this.
+        card.layoutSubtreeIfNeeded()
+    }
+
     private var keepsPage: Bool {
+        if !bots.isHidden { return true }
         guard coveredSelection == manager.workspace.selected else { return false }
         switch coveringPage {
         case .closed(let id)?: return manager.workspace.sessions[id]?.closedAt != nil
@@ -203,9 +264,12 @@ final class TerminalContainerViewController: NSViewController {
     /// Hidden terminals don't autoresize; the visible one gets its frame refreshed when shown.
     func showSelected(focus: Bool) {
         _ = view
+        defer { if let place = manager.bots.shown?.place { manager.bots.seeShown(place) } }
         let sel = manager.workspace.selected
         let host = sel.map(hostId)
         let previous = shownHost
+        if sel != nil { bots.isHidden = true }
+        placeBotHeader(sel)
         var incoming: NSView?
         // Hiding the view that holds keyboard focus makes AppKit search the whole window for the
         // next key view (every sidebar row): hand focus over first.
@@ -253,6 +317,9 @@ final class TerminalContainerViewController: NSViewController {
             }
             updateLaunchCover(animated: false, entrance: faded)
             if focus { view.window?.makeFirstResponder(manager.focusedTerminal(sel)?.view ?? ls.terminal.view) }
+        } else if !bots.isHidden {
+            placeholder.isHidden = true
+            launchCover.dismiss(animated: false)
         } else {
             launchCover.dismiss(animated: false)
             presentPlaceholder(.empty) {
@@ -318,6 +385,7 @@ final class TerminalContainerViewController: NSViewController {
     }
 
     func focusTerminal() {
+        if !bots.isHidden { return bots.takeFocus() }
         guard coveringPage == nil, let sel = manager.workspace.selected, let t = manager.focusedTerminal(sel) else { return }
         view.window?.makeFirstResponder(t.view)
     }
@@ -497,6 +565,8 @@ final class TerminalContainerViewController: NSViewController {
 
     private func hideTerminals() {
         _ = view
+        bots.isHidden = true
+        placeBotHeader(nil)
         for id in manager.live.keys {
             guard hostId(id) == id, let v = hostView(id) else { continue }
             if !v.isHidden {
@@ -557,7 +627,7 @@ extension TerminalContainerViewController: CardDropTarget {
     /// The open session a sidebar drag carries when it can join the shown session's card.
     func droppableSession(_ token: String?) -> UUID? {
         guard let token, token.hasPrefix("s:"), let id = UUID(uuidString: String(token.dropFirst(2))),
-              let sel = shownSession, sel != id, manager.live[sel] != nil, manager.live[id] != nil,
+              let sel = shownSession, sel != id, manager.workspace.sessions[sel]?.bot == nil, manager.live[sel] != nil, manager.live[id] != nil,
               !manager.sideBySide(sel).contains(id) else { return nil }
         return id
     }

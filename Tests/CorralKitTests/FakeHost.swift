@@ -30,7 +30,10 @@ struct FakeHost {
             m = json.loads(sys.stdin.buffer.read(struct.unpack(">IB", head)[0] - 1))
             with open(log, "a") as f: f.write(m["t"] + "\n")
             if m["t"] == "close" and got("close") == 1: break
+            if m["t"] == "bot-home" and got("bot-home") == 1: break
             r = {"t": m["t"], "id": m.get("id")}
+            if m["t"] == "bot-home":
+                r.update(path="/fake/home", files={"SOUL.md": "", "MEMORY.md": "", **m.get("put", {})}, hooks=True)
             if m["t"] == "hello":
                 r.update(version=current if got("quit") else old, instance="i%d" % got("quit"), features=sys.argv[5].split(","), sessions=0)
             send(r)

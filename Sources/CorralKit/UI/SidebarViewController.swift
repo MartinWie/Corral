@@ -13,6 +13,9 @@ final class SidebarNode: NSObject {
         case device(UUID?)
         /// Closed sessions of one device, inside Closed.
         case closedDevice(UUID?)
+        case botsHeader
+        /// A bot's chat or a channel.
+        case room(UUID)
     }
 
     let kind: Kind
@@ -22,7 +25,7 @@ final class SidebarNode: NSObject {
 
     var isHeader: Bool {
         switch kind {
-        case .backgroundHeader, .closedHeader, .device, .closedDevice: return true
+        case .backgroundHeader, .closedHeader, .device, .closedDevice, .botsHeader: return true
         default: return false
         }
     }
@@ -44,7 +47,7 @@ extension SidebarNode.Kind {
     /// Folders and section headers: nodes with a child list.
     var isContainer: Bool {
         switch self {
-        case .folder, .backgroundHeader, .closedHeader, .device, .closedDevice: return true
+        case .folder, .backgroundHeader, .closedHeader, .device, .closedDevice, .botsHeader: return true
         default: return false
         }
     }
@@ -55,6 +58,9 @@ protocol SidebarDelegate: AnyObject {
     func sidebarShowBackground(_ agent: BackgroundAgent)
     func sidebarFocusTerminal()
     func sidebarNewSession(_ agent: AgentKind, folder: UUID)
+    func showBots(_ place: BotPlace?, focus: Bool)
+    func sidebarEditRoom(_ room: UUID)
+    func sidebarDeleteRoom(_ room: UUID)
 }
 
 /// Session list: folders and sessions (drag and drop), background agents, recently closed.
@@ -229,6 +235,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             case .appearance, .focus: break
             }
         }
+        manager.bots.observe { [weak self] in self?.botsChanged() }
         refreshAppIcons()  // first: no rows yet, so reload draws them once
         reload()
         updateBanner(animated: false)
@@ -327,17 +334,24 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     /// Structure path (§4.4): rebuild nodes, then animate a planned diff or fall back to `reloadData`
     /// (always with `forceFull`).
     func reload(forceFull: Bool = false) {
-        let ws = manager.workspace
+        // First: it says whether bots are listed.
+        let bots = manager.bots
+        let ws = manager.workspace, tree = ws.listed(ws.tree)
         let devices = ws.devices
         var top: [SidebarNode]
         if let devices {
             top = devices.map { d in
                 let g = node(.device(d))
-                g.children = ws.tree.filter { ws.device($0) == d }.map(build)
+                g.children = tree.filter { ws.device($0) == d }.map(build)
                 return g
             }
         } else {
-            top = ws.tree.map(build)
+            top = tree.map(build)
+        }
+        if !bots.bots.isEmpty {
+            let h = node(.botsHeader)
+            h.children = (bots.bots.map(\.id) + bots.channels.map(\.id)).map { node(.room($0)) }
+            top.insert(h, at: 0)
         }
         let bg = manager.unattachedBackground
         if !bg.isEmpty {
@@ -405,6 +419,19 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         }
         if !commandHints.isEmpty { setCommandHeld(true) }
         refreshChrome(animated: true)
+    }
+
+    /// Bots came or went, or what they are doing changed.
+    private func botsChanged() {
+        let rooms = manager.bots.bots.map(\.id) + manager.bots.channels.map(\.id)
+        guard node(.botsHeader).children.map(\.kind) == rooms.map(Kind.room) else { return reload() }
+        rebuildWaiting()
+        outline.enumerateAvailableRowViews { [self] rv, row in
+            guard let n = outline.item(atRow: row) as? SidebarNode, case .room = n.kind else { return }
+            (rv as? SidebarRowView)?.tone = tone(n)
+            configure((rv as? SidebarRowView)?.cellView, for: n, animated: true)
+        }
+        refreshEdgeChips(animated: true)
     }
 
     /// Nodes and job icon ids of rows gone for good (closed out of the list, forgotten, jobs ended).
@@ -646,6 +673,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
                 // A reload keeps an item's expansion: one the model has closed is closed here.
                 set(n, manager.workspace.folders[id]?.expanded ?? true)
                 expand(n.children, changed: &changed)
+            case .botsHeader:
+                if !UserDefaults.standard.bool(forKey: "sidebar.bots.collapsed") { set(n, true) }
             case .backgroundHeader:
                 if !UserDefaults.standard.bool(forKey: "sidebar.background.collapsed") { set(n, true) }
             case .closedHeader:
@@ -663,14 +692,17 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
 
     private func rebuildWaiting() {
         var w: Set<Kind> = []
-        for (id, ls) in manager.live where ls.status.activity == .needsInput { w.insert(.session(id)) }
+        for (id, ls) in manager.live where ls.status.activity == .needsInput && nodes[.session(id)] != nil { w.insert(.session(id)) }
+        for n in node(.botsHeader).children {
+            if case .room(let id) = n.kind, manager.bots.activity(id) == .needsInput { w.insert(n.kind) }
+        }
         for a in manager.unattachedBackground where a.activity == .needsInput { w.insert(.background(a.id)) }
         waiting = w
     }
 
     /// Status path (§4.4): reconfigure the visible cell, its row view and folder ancestors in place.
     private func reloadStatus(_ id: UUID) {
-        guard let n = nodes[.session(id)] else { return }
+        guard let n = nodes[.session(id)] else { return refreshChrome(animated: true) }
         if manager.status(id)?.activity == .needsInput { waiting.insert(.session(id)) } else { waiting.remove(.session(id)) }
         let row = outline.row(forItem: n)
         if row >= 0 {
@@ -723,9 +755,19 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         }
     }
 
-    private func syncSelection() {
+    /// The row of what the card shows. A bot's chat and its terminal are one.
+    private var shownKind: Kind? {
+        guard let id = manager.workspace.selected else { return manager.bots.shown.map { .room($0.place.room) } }
+        return manager.bots.seat(session: id).map { .room($0.place.room) } ?? .session(id)
+    }
+
+    func syncSelection() {
         refreshCompanions()
-        guard let sel = manager.workspace.selected, let n = nodes[.session(sel)] else { return }
+        guard let n = shownKind.flatMap({ nodes[$0] }) else {
+            // A chat that was left: its row opens it again.
+            if let selected = outline.item(atRow: outline.selectedRow) as? SidebarNode, case .room = selected.kind { outline.deselectAll(nil) }
+            return
+        }
         let row = outline.row(forItem: n)
         guard row >= 0, outline.selectedRow != row else { return }
         syncingSelection = true
@@ -796,6 +838,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         case .session(let id): return manager.status(id)?.activity == .needsInput ? .attention : .plain
         case .background(let job):
             return manager.background.first { $0.id == job }?.activity == .needsInput ? .attention : .plain
+        case .room(let id): return manager.bots.activity(id) == .needsInput ? .attention : .plain
         default: return .plain
         }
     }
@@ -804,8 +847,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         switch n.kind {
         case .session: return .session
         case .folder: return .folder
-        case .backgroundHeader, .closedHeader, .device, .closedDevice: return .header
-        case .background, .closed: return .compact
+        case .backgroundHeader, .closedHeader, .device, .closedDevice, .botsHeader: return .header
+        case .background, .closed, .room: return .compact
         }
     }
 
@@ -849,7 +892,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         switch n.kind {
         case .session: return 38
         case .folder: return 28
-        case .backgroundHeader, .closedHeader, .device: return 30
+        case .backgroundHeader, .closedHeader, .device, .botsHeader: return 30
+        case .room: return 30
         case .closedDevice: return 26
         case .background, .closed: return 26
         }
@@ -893,7 +937,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         switch n.kind {
         case .session: cell = reuse(SessionRowView.self, outlineView)
         case .folder: cell = reuse(FolderRowView.self, outlineView)
-        case .backgroundHeader, .closedHeader, .device, .closedDevice: cell = reuse(SectionHeaderView.self, outlineView)
+        case .backgroundHeader, .closedHeader, .device, .closedDevice, .botsHeader: cell = reuse(SectionHeaderView.self, outlineView)
+        case .room: cell = reuse(RoomRowView.self, outlineView)
         case .background, .closed: cell = reuse(CompactRowView.self, outlineView)
         }
         // Rows scrolling in configure without animation.
@@ -920,6 +965,15 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
                 cell.disclosure.target = self
                 cell.disclosure.action = #selector(disclosureClicked(_:))
             }
+        case .botsHeader:
+            guard let cell = view as? SectionHeaderView else { return }
+            cell.configure(title: "Bots", count: n.children.count, noun: "chat", expanded: outline.isItemExpanded(n), animated: animated)
+            cell.offerAdd("New bot or channel", target: self, action: #selector(addBotClicked(_:)))
+        case .room(let id):
+            guard let cell = view as? RoomRowView else { return }
+            let bots = manager.bots, bot = bots.bot(id)
+            cell.configure(RoomRowModel(title: bot?.name ?? bots.channel(id)?.name ?? "", picture: bot.map { BotPictures.image($0, bots.store, size: RoomRowView.picture) },
+                                        server: bot?.host.map { Self.shortServer(manager.serverName($0)) }, activity: bots.activity(id), unread: bots.unread(id)))
         case .backgroundHeader:
             (view as? SectionHeaderView)?.configure(title: "Background", count: n.children.count, noun: "agent",
                                                     expanded: outline.isItemExpanded(n), animated: animated)
@@ -1084,6 +1138,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         defer { revealing = false }
         switch n.kind {
         case .session(let id): manager.select(id, focus: false)
+        case .room(let id): delegate?.showBots(BotPlace(room: id), focus: false)
         case .background, .folder: outline.selectRowIndexes([row], byExtendingSelection: false)
         default: break
         }
@@ -1240,6 +1295,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         case .session(let id):
             // Keyboard navigation keeps focus in the list; a click moves it to the terminal.
             manager.select(id, focus: byMouse && !revealing)
+        case .room(let id):
+            delegate?.showBots(BotPlace(room: id), focus: byMouse && !revealing)
         case .closed(let id):
             delegate?.sidebarShowClosed(id)
         case .background(let job):
@@ -1252,8 +1309,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     /// A selected session wants what is typed, also while the list has the keyboard: its terminal
     /// takes focus and the key.
     func typeIntoSession(_ event: NSEvent) -> Bool {
-        guard let id = manager.workspace.selected, manager.live[id] != nil, outline.selectedRow >= 0,
-              (outline.item(atRow: outline.selectedRow) as? SidebarNode)?.kind == .session(id) else { return false }
+        guard outline.selectedRow >= 0, let kind = (outline.item(atRow: outline.selectedRow) as? SidebarNode)?.kind else { return false }
+        guard kind == shownKind, manager.workspace.selected.map({ manager.live[$0] != nil }) ?? true else { return false }
         delegate?.sidebarFocusTerminal()
         guard let terminal = view.window?.firstResponder as? NSView, terminal !== outline else { return false }
         terminal.keyDown(with: event)
@@ -1266,7 +1323,12 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     func handleClick(row: Int) {
         guard row >= 0, let n = outline.item(atRow: row) as? SidebarNode else { return }
         switch n.kind {
-        case .backgroundHeader, .closedHeader, .device, .closedDevice: toggle(n, animated: true)
+        case .backgroundHeader, .closedHeader, .device, .closedDevice, .botsHeader: toggle(n, animated: true)
+        case .room(let id) where shownKind == .room(id):
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.outline.window?.firstResponder === self.outline else { return }
+                self.delegate?.sidebarFocusTerminal()
+            }
         case .session(let id) where id == manager.workspace.selected:
             // After AppKit finishes tracking the click: else the outline takes focus back after the
             // selection callback, leaving Return and the arrow keys in the sidebar.
@@ -1337,6 +1399,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         switch n.kind {
         case .folder(let id): manager.setExpanded(id, expanded)
         case .closedHeader: UserDefaults.standard.set(expanded, forKey: "sidebar.closed.expanded")
+        case .botsHeader: UserDefaults.standard.set(!expanded, forKey: "sidebar.bots.collapsed")
         case .backgroundHeader: UserDefaults.standard.set(!expanded, forKey: "sidebar.background.collapsed")
         case .device(let d): manager.setDeviceCollapsed(d, !expanded)
         case .closedDevice(let d):
@@ -1408,7 +1471,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     /// The tree index of child `index` of device group `d` (past its last: right after that one).
     func treeIndex(device d: UUID?, _ index: Int) -> Int {
         let ws = manager.workspace
-        let mine = ws.tree.indices.filter { ws.device(ws.tree[$0]) == d }
+        let mine = ws.tree.indices.filter { ws.device(ws.tree[$0]) == d && !ws.listed([ws.tree[$0]]).isEmpty }
         if index < mine.count { return mine[max(index, 0)] }
         return mine.last.map { $0 + 1 } ?? ws.tree.count
     }
@@ -1416,7 +1479,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     /// Tree index `i` as a child index of device group `d`.
     func groupIndex(device d: UUID?, _ i: Int) -> Int {
         let ws = manager.workspace
-        return ws.tree.indices.filter { $0 < i && ws.device(ws.tree[$0]) == d }.count
+        return ws.tree.indices.filter { $0 < i && ws.device(ws.tree[$0]) == d && !ws.listed([ws.tree[$0]]).isEmpty }.count
     }
 
     /// The device a dragged item runs on.
@@ -1593,6 +1656,13 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             menu.addItem(item("Attach in New Session", #selector(attachClicked(_:)), represented: job))
             menu.addItem(.separator())
             menu.addItem(item("End Job…", #selector(endJobClicked(_:)), represented: job))
+        case .botsHeader:
+            menu.addItem(chainItem("New Bot…", #selector(MainWindowController.newBot(_:))))
+            menu.addItem(chainItem("New Channel…", #selector(MainWindowController.newChannel(_:))))
+        case .room(let id):
+            menu.addItem(item("Edit…", #selector(editRoomClicked(_:)), represented: id))
+            menu.addItem(.separator())
+            menu.addItem(item("Delete…", #selector(deleteRoomClicked(_:)), represented: id))
         case .backgroundHeader:
             menu.addItem(item("Refresh", #selector(refreshBackground), represented: nil))
         case .device(let d):
@@ -1609,6 +1679,15 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             }
         }
     }
+
+    @objc func addBotClicked(_ sender: NSView) {
+        let menu = NSMenu()
+        populate(menu, for: node(.botsHeader))
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.isFlipped ? sender.bounds.maxY + 4 : -4), in: sender)
+    }
+
+    @objc func editRoomClicked(_ sender: NSMenuItem) { (sender.representedObject as? UUID).map { delegate?.sidebarEditRoom($0) } }
+    @objc func deleteRoomClicked(_ sender: NSMenuItem) { (sender.representedObject as? UUID).map { delegate?.sidebarDeleteRoom($0) } }
 
     /// A removed server's sessions, search entries and copied conversations leave this Mac, after asking.
     @objc func forgetServerClicked(_ sender: NSMenuItem) {
@@ -1686,7 +1765,11 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         sub.addItem(top)
         sub.addItem(.separator())
         let host = manager.workspace.sessions[id]?.host, grouped = manager.workspace.devices != nil
-        for f in manager.workspace.folders.values.filter({ !grouped || $0.host == host }).sorted(by: { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) {
+        for f in manager.workspace.folders.values.filter({ f in
+            // Not one that holds only bots' sessions.
+            let children = manager.workspace.children(of: f.id)
+            return (!grouped || f.host == host) && (children.isEmpty || !manager.workspace.listed(children).isEmpty)
+        }).sorted(by: { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) {
             sub.addItem(item(f.name, #selector(moveToFolder(_:)), represented: [id, f.id] as [Any?]))
         }
         sub.addItem(.separator())

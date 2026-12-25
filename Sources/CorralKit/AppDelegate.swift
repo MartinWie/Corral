@@ -294,12 +294,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
     /// A clicked notification brings Corral forward on its session (the test one just on the window).
     func openNotification(session id: UUID?) {
         guard let main, let manager else { return }
-        // A bot's turn: its chat.
-        if let id, let seat = manager.bots.seat(session: id) {
-            NSApp.activate()
-            botsWindow.present()
-            return botsWindow.open(seat.place)
-        }
         main.showWindow(nil)
         NSApp.activate()
         if let id { manager.reveal(id) }
@@ -461,17 +455,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         return bar
     }
 
-    private(set) lazy var botsWindow: BotsWindowController = {
-        let w = BotsWindowController(manager.bots)
-        w.onTerminal = { [weak self] id in
-            guard let self else { return }
-            self.main.showWindow(nil)
-            // Closed after a quiet while: its terminal comes back with it.
-            if self.manager.workspace.sessions[id]?.closedAt != nil { self.manager.reopen(id) } else { self.manager.reveal(id) }
-        }
-        return w
-    }()
-    @objc func showBots(_ sender: Any?) { botsWindow.present() }
+    @objc func showBots(_ sender: Any?) {
+        // Behind another window it comes forward rather than going back.
+        let front = main.window?.isKeyWindow == true
+        main.showWindow(nil)
+        if front { main.toggleBots(sender) } else { main.showBots(nil, focus: true) }
+    }
 
     @objc func showMain(_ sender: Any?) { main.showWindow(nil) }
 

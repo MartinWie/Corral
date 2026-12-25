@@ -662,7 +662,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         botAccessPopup.font = Self.smallFont
         botAccessPopup.setAccessibilityLabel("Bot access")
         botAccessPopup.widthAnchor.constraint(equalToConstant: Self.popupWidth).isActive = true
-        page.addSection("Bots", SettingsList([SettingsRow(title: "Bot access", caption: Self.botAccessCaption, accessory: botAccessPopup)]))
+        let picture = NSButton(title: "Choose…", target: self, action: #selector(chooseMyPicture(_:)))
+        picture.controlSize = .small
+        picture.font = Self.smallFont
+        picture.setAccessibilityLabel("Your picture")
+        page.addSection("Bots", SettingsList([
+            SettingsRow(title: "Bot access", caption: Self.botAccessCaption, accessory: botAccessPopup),
+            SettingsRow(title: "Your picture", caption: "Shown next to your messages in the chats.", accessory: picture),
+        ]))
         page.addSection("Command line", SettingsList([control, remoteIO, all, gate, note, noteText, tidy, quiet, measure]))
         return page
     }
@@ -912,7 +919,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 }
             }
         }
-        walk(ws.tree, depth: 0)
+        walk(ws.listed(ws.tree), depth: 0)
         let signature = entries.map { "\($0.id?.uuidString ?? "-")|\($0.depth)|\($0.title)" }
         let rebuild = signature != folderSignature
         folderSignature = signature
@@ -1273,6 +1280,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     @objc func controlAllChanged(_ sender: NSSwitch) {
         manager.setControlAll(sender.state == .on)
     }
+
+    @objc func chooseMyPicture(_ sender: Any?) { MyPicture.choose(manager.bots, on: window) }
 
     @objc func botAccessChanged(_ sender: NSPopUpButton) { manager.setBotAccess(BotAccess.allCases[max(0, sender.indexOfSelectedItem)]) }
 

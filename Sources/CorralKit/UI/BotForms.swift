@@ -49,9 +49,12 @@ class BotForm: NSView {
     }
 }
 
-/// A folder to work in: its path, Choose…, and clearing it.
+/// A folder to work in: its path, Choose…, and clearing it. On a server the path is typed.
 final class BotFolderField: NSView {
     var path: String? { didSet { refresh() } }
+    var onServer = false { didSet { refresh() } }
+    let typed = NSTextField(string: "")
+    private let choose = NSButton(title: "Choose…", target: nil, action: nil)
     private let empty: String
     private let label = NSTextField(labelWithString: "")
     private let clear = NSButton(title: "Clear", target: nil, action: nil)
@@ -60,13 +63,16 @@ final class BotFolderField: NSView {
         self.path = path
         self.empty = empty
         super.init(frame: .zero)
-        let choose = NSButton(title: "Choose…", target: self, action: #selector(pick))
+        choose.target = self
+        choose.action = #selector(pick)
+        typed.placeholderString = empty
+        typed.setContentHuggingPriority(.defaultLow, for: .horizontal)
         clear.target = self
         clear.action = #selector(reset)
         label.lineBreakMode = .byTruncatingMiddle
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         label.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let row = NSStackView(views: [label, clear, choose])
+        let row = NSStackView(views: [label, typed, clear, choose])
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
         for b in [choose, clear] { b.controlSize = .small }
@@ -82,7 +88,18 @@ final class BotFolderField: NSView {
     private func refresh() {
         label.stringValue = path.map(RelativeTime.abbreviatePath) ?? empty
         label.textColor = path == nil ? .secondaryLabelColor : .labelColor
-        clear.isHidden = path == nil
+        clear.isHidden = path == nil || onServer
+        label.isHidden = onServer
+        choose.isHidden = onServer
+        typed.isHidden = !onServer
+        if onServer { typed.stringValue = path ?? "" }
+    }
+
+    /// What is set, also when it was typed.
+    var chosen: String? {
+        guard onServer else { return path }
+        let p = typed.stringValue.trimmingCharacters(in: .whitespaces)
+        return p.isEmpty ? nil : p
     }
 
     @objc private func reset() { path = nil }
@@ -100,11 +117,12 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
     let name = NSTextField(string: ""), emoji = NSTextField(string: "")
     let model = ModelField()
     let soul = NSTextView(frame: NSRect(x: 0, y: 0, width: 316, height: 110))
-    let agent = NSPopUpButton(), access = NSPopUpButton()
+    let agent = NSPopUpButton(), access = NSPopUpButton(), place = NSPopUpButton()
     let accessNote = NSTextField(wrappingLabelWithString: "")
     let folder: BotFolderField
     let picture: BotPicturePicker
-    private let agents: [AgentKind]
+    private var agents: [AgentKind] = []
+    private let places: [(host: UUID?, name: String)]
     static let accessNames: [BotAccess: String] = [.full: "Full access", .ask: "Ask first"]
     static let fullNote = "Runs commands and edits files without asking, and skips the agent's own warning about that."
     static let askNote = "The agent's permission prompts show in the chat."
@@ -112,22 +130,28 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
 
     init(_ bots: BotManager, bot: Bot?) {
         self.bots = bots
-        let offered = bots.agents
-        self.bot = bot ?? Bot(name: "", agent: offered.contains(.claude) ? .claude : offered.first ?? .claude)
-        agents = offered.contains(self.bot.agent) ? offered : offered + [self.bot.agent]
+        let offered = bots.places
+        self.bot = bot ?? Bot(name: "", host: offered.first?.host)
+        let host = self.bot.host
+        // One that can't run it now (a removed server) stays named until another is chosen.
+        places = offered.contains { $0.host == host } ? offered : offered + [(host, host.map(bots.manager.serverName) ?? "This Mac")]
         folder = BotFolderField(self.bot.directory, empty: "Its own folder")
         // A new bot starts with a creature no other has.
         let taken = Set(bots.bots.compactMap(\.picture))
-        picture = BotPicturePicker(bots.store, picture: bot == nil ? BotPictures.shipped.first { !taken.contains($0) } : self.bot.picture, emoji: self.bot.emoji)
+        picture = BotPicturePicker(bots.store, picture: bot == nil ? BotPictures.shipped.first { !taken.contains($0) } : self.bot.picture,
+                                   plain: .emoji(self.bot.emoji))
         super.init()
         name.stringValue = self.bot.name
         name.placeholderString = "Scout"
         emoji.stringValue = self.bot.emoji
         emoji.delegate = self
-        picture.onEmoji = { [weak self] in self.map { _ = $0.window?.makeFirstResponder($0.emoji) } }
+        picture.onPlain = { [weak self] in self.map { _ = $0.window?.makeFirstResponder($0.emoji) } }
         model.model = self.bot.model
-        agent.addItems(withTitles: agents.map(\.displayName))
-        agent.selectItem(at: agents.firstIndex(of: self.bot.agent) ?? 0)
+        // Items, not titles: a popup drops doubled titles.
+        for p in places { place.menu?.addItem(NSMenuItem(title: p.name, action: nil, keyEquivalent: "")) }
+        place.selectItem(at: places.firstIndex { $0.host == host } ?? 0)
+        place.target = self
+        place.action = #selector(placeChanged)
         agent.target = self
         agent.action = #selector(agentChanged)
         access.target = self
@@ -147,11 +171,14 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         row("Picture", picture)
         row("Emoji", emoji)
         row("Job", box)
+        if places.count > 1 { row("Runs on", place) }
         row("Agent", agent)
         row("Model", model)
         row("Access", access)
         caption(accessNote)
         row("Works in", folder)
+        fillAgents(self.bot.agent)
+        folder.onServer = host != nil
         fillAccess(self.bot.access)
         fillModels()
         fit()
@@ -165,7 +192,26 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
     func controlTextDidChange(_ note: Notification) {
         guard note.object as? NSTextField === emoji else { return }
         picture.choose(nil)
-        picture.emoji = chosenEmoji
+        picture.plain = .emoji(chosenEmoji)
+    }
+
+    private var chosenHost: UUID? { places.indices.contains(place.indexOfSelectedItem) ? places[place.indexOfSelectedItem].host : bot.host }
+
+    private func fillAgents(_ selected: AgentKind) {
+        let offered = bots.agents(on: chosenHost)
+        // The bot's own stays while its place is the same: it may come back there.
+        agents = offered.contains(selected) || chosenHost != bot.host ? offered : offered + [selected]
+        agent.removeAllItems()
+        agent.addItems(withTitles: agents.map(\.displayName))
+        agent.selectItem(at: agents.firstIndex(of: selected) ?? 0)
+    }
+
+    /// Another machine: its agents, and a folder there.
+    @objc func placeChanged() {
+        fillAgents(chosenAgent)
+        folder.onServer = chosenHost != nil
+        folder.path = chosenHost == bot.host ? bot.directory : nil
+        agentChanged()
     }
 
     private var chosenAgent: AgentKind { agents.indices.contains(agent.indexOfSelectedItem) ? agents[agent.indexOfSelectedItem] : bot.agent }
@@ -189,8 +235,10 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
     private func fillModels() {
         let agent = chosenAgent
         model.offer([])
+        // The other agents' lists are what this Mac has; Claude's names are the same everywhere.
+        guard chosenHost == nil || agent == .claude else { return }
         bots.manager.loadModels(agent) { [weak self] list in
-            if let self, self.chosenAgent == agent { self.model.offer(list) }
+            if let self, self.chosenAgent == agent, self.chosenHost == nil || agent == .claude { self.model.offer(list) }
         }
     }
 
@@ -214,7 +262,8 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         bot.agent = chosenAgent
         bot.model = model.model
         bot.access = chosenAccess
-        bot.directory = folder.path
+        bot.directory = folder.chosen
+        bot.host = chosenHost
         let text = soul.string.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             bot.picture = try picture.save()
@@ -257,6 +306,9 @@ final class BotChannelEditor: BotForm {
         row("Lead", lead)
         caption(NSTextField(wrappingLabelWithString: "Answers what mentions nobody. In a thread, the bot that spoke last does."))
         row("Works in", folder)
+        if bots.bots.contains(where: { $0.host != nil }) {
+            caption(NSTextField(wrappingLabelWithString: "A folder on this Mac. Bots on servers work in their own."))
+        }
         fillLead(self.channel.lead)
         fit()
     }

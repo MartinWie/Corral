@@ -806,7 +806,7 @@ extension SessionManager {
     /// `host`: that server's folders (not checked there; its home is the server's to add).
     func recentDirectories(limit: Int = 30, host: UUID? = nil) -> [String] {
         var latest: [String: Date] = [:]
-        for r in workspace.sessions.values where r.host == host {
+        for r in workspace.sessions.values where r.host == host && r.bot == nil {
             let path = r.closedAt == nil ? live[r.id]?.status.cwd ?? r.cwd : r.cwd
             // Closed ones rank after open ones.
             let used = r.closedAt.map { $0.addingTimeInterval(-1e9) } ?? r.lastActiveAt
@@ -900,8 +900,8 @@ extension SessionManager {
         closePanes(of: id)
         // Also for one still waiting to be restored: its last run's notification may be up.
         removeNotification(id)
-        let order = workspace.openSessionsInOrder
-        let wasSelected = workspace.selected == id
+        let order = workspace.listedSessionsInOrder
+        let wasSelected = workspace.selected == id, chat = bots.seat(session: id)?.place
         // Only sessions that ran an agent go to Closed; a plain terminal is simply gone, and so is a
         // session whose conversation doesn't exist (a resume that found nothing).
         let folder = workspace.parent(of: id) ?? nil
@@ -916,6 +916,9 @@ extension SessionManager {
         if wasSelected, let partner = partners.first(where: { live[$0] != nil }) {
             // Stay on the card.
             select(partner)
+        } else if wasSelected, let chat, let ui {
+            // Its terminal was up: its chat goes on.
+            ui.showBots(chat, focus: true)
         } else if wasSelected, let back = previouslyShown() {
             select(back)
         } else if wasSelected, let i = order.firstIndex(of: id) {

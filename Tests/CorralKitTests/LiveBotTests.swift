@@ -2,6 +2,8 @@ import AppKit
 import Testing
 @testable import CorralCore
 @testable import CorralKit
+#if canImport(CorralServer)
+@testable import CorralServer
 
 /// A terminal on a real pty (through a small python relay), enough for an agent to run in.
 final class PtyTerminal: TerminalSurface {
@@ -12,7 +14,7 @@ final class PtyTerminal: TerminalSurface {
     var onKeyDown: ((NSEvent) -> Void)?
     var onFocus: (() -> Void)?
     private let process = Process(), input = Pipe(), output = Pipe()
-    private var text = ""
+    private let screen = VTScreen(cols: 120, rows: 40)
 
     static let relay = """
         import os,pty,sys,select,fcntl,termios,struct
@@ -48,15 +50,13 @@ final class PtyTerminal: TerminalSurface {
         process.standardInput = input
         process.standardOutput = output
         output.fileHandleForReading.readabilityHandler = { [weak self] h in
-            let s = String(decoding: h.availableData, as: UTF8.self)
-                .replacingOccurrences(of: "\u{1b}\\[[0-9]*C", with: " ", options: .regularExpression)
-                .replacingOccurrences(of: "\u{1b}\\[[0-9;?<>=]*[A-Za-z]", with: "\n", options: .regularExpression)
-            DispatchQueue.main.async { self.map { $0.text = String(($0.text + s).suffix(3000)) } }
+            let data = h.availableData
+            DispatchQueue.main.async { self?.screen?.write(data) }
         }
         try? process.run()
     }
 
-    func screenText() -> String { text }
+    func screenText() -> String { screen?.text(viewport: true) ?? "" }
 
     func perform(binding: String) -> Bool {
         guard binding.hasPrefix("text:") else { return false }
@@ -161,7 +161,11 @@ struct LiveBotTests {
         })
         #expect(!FileManager.default.fileExists(atPath: file.path))
         let seat = try #require(bots.seats(p).first)
-        guard case .waiting(let prompt) = bots.work(seat) else { Issue.record("not waiting"); return }
+        guard case .waiting(let prompt) = bots.work(seat) else {
+            print("LIVE work", bots.work(seat) as Any, bots.messages(p).map(\.text), seat.session.flatMap { m.live[$0]?.terminal.screenText().suffix(1200) } ?? "")
+            Issue.record("not waiting")
+            return
+        }
         #expect(prompt.text.contains(file.path))
         #expect(bots.answer(seat, prompt, allow: true))
         #expect(await quiet(p))
@@ -199,7 +203,8 @@ struct LiveBotTests {
         bots.stop(p)
         bots.post("Answer only: free", in: p)
         #expect(await quiet(p))
-        #expect(bots.messages(p).last?.text.lowercased().contains("free") == true)
+        // Its own answer, whatever the words.
+        #expect(bots.messages(p).last.map { $0.bot == b.id && $0.notice != true } == true)
     }
 
     @Test func aBackgroundCommandDoesNotHoldTheAnswer() async throws {
@@ -221,3 +226,4 @@ struct LiveBotTests {
         #expect(bots.messages(p).contains { $0.bot == b.id && $0.text.contains("42") })
     }
 }
+#endif

@@ -282,9 +282,9 @@ when Corral isn't running it starts it with `open -g`.
   sessions restart, agents resume): from a session only with control over all sessions, and never the
   server the caller runs on.
 - Folder trust: Claude asks whether to trust a folder it hasn't worked in before any hook runs. After
-  a fresh Claude start shows, the screen is looked at twice (1 s and 3 s later, `checkTrustPrompt`);
+  a fresh Claude start shows (a resume too, where Corral answers: bots), the screen is looked at twice (1 s and 3 s later, `checkTrustPrompt`);
   with the question up the session reads "needs input: Trust this folder?", `approve` answers yes
-  (moves to "Yes" when the pointer isn't on it, then Return), `deny` no, and a session started with
+  (moves to "Yes" and presses Return only once the pointer is there, `confirmTrust`: Claude may miss a key while it starts), `deny` no, and a session started with
   `spawn --trust` answers yes by itself. `--trust` is refused unless the folder is one a session the
   user opened (not a spawned one) works in, so a session can't have Claude trust a folder it picked.
 - Corral drops an agent session's variables (`CLAUDECODE`, `CLAUDE_CODE_CHILD_SESSION`, …) from its
@@ -578,18 +578,31 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
 
 ## Bots
 
-Long-lived agents you chat with (Window › Bots, ⇧⌘B), alone or several in a channel with threads. App only for now: bots
-run on this Mac, and need Corral running to pass messages on.
+Long-lived agents you chat with (the sidebar's Bots section, ⇧⌘B), alone or several in a channel with threads. They run on
+this Mac or on a server, and need Corral running to pass messages on.
 
 - Core `Bots.swift`: `Bot`, `BotChannel`, `BotMessage`, `BotPlace` (a room or a thread in it), `BotSeat` (a bot's session
   in one place, its running turn and queue), `BotTalk` (who answers, what is typed: pure, tested) and `BotStore`. Files in
   `bots/` of the support folder: `bots.json`, `rooms/<id>.jsonl` (append only), `home/<name>/{SOUL,MEMORY}.md`. Deleting
   moves things to `bots/removed`.
-- `BotManager` (Kit): each seat is an ordinary Corral session (`SessionRecord.bot`) in the folded "Bots" folder, so
-  terminals, approvals, restarts and the iPhone work as for any other; closed ones aren't listed in the sidebar. A message
+- `BotManager` (Kit): each seat is an ordinary Corral session (`SessionRecord.bot`) in a "Bots" folder per device, so
+  terminals, approvals, restarts and the iPhone work as for any other. The sidebar lists the room instead
+  (`Workspace.listed`; the folder shows on the iPhone only), and what would select such a session opens its chat
+  (`SessionManager.show`). A message
   goes on the command line of a new or resumed session, else is typed once the running one is idle. A seat's session
   closes after `idleClose` and resumes with the next message, as does one whose setup changed since (access, model, job:
   `setup`), `restartDelay` after a close so the old process's exit report can't reach it.
+- `BotsPage` covers the main card: the room's chat and a thread beside it. `BotHeader` sits above it and above a bot's
+  terminal; its right button swaps the two. `BotManager.shown` reads which is up (what is on screen is read and doesn't
+  notify). A bot's terminal closed while shown goes back to the chat.
+- On a server (`Bot.host`) the files are in its support folder, `bot-homes/<name>-<id>/`, reached by the `bot-home` request
+  (`BotHomes`: only those two files, whole or not at all; what is replaced goes to `.removed`). The Mac keeps a copy, read
+  back after each turn. Before each start `BotManager.home` asks for the folder, the hooks and the working folder, and
+  sends what the Mac changed (`Bot.unsent`: a new job, or both files after a move, fetched from the old server once no turn
+  runs there). An edit meanwhile drops the answer and asks anew. A message for a server that isn't connected waits
+  (`Work.offline`); so does putting a deleted or moved bot's folder aside (`BotStore.State.retired`). A turn at work when
+  Corral quit goes on there (`Phase.resumed`): idle means nothing until the server's hooks report again, and another
+  server `instance` means it is lost. A channel's folder is one on this Mac: bots on servers use their own.
 - A turn (`BotSeat.phase`) starts when the agent's hooks count a new one (`LiveStatus.turn`), not at "working" alone:
   answering the trust question reads as working before the agent is up, and Claude goes on by itself when a background
   command ends. So bots need the status hooks and say so when they're missing; one not started after `startNotice` is said
@@ -609,7 +622,8 @@ run on this Mac, and need Corral running to pass messages on.
   names (it has no list). Any other name can be typed.
 - Pictures (`Bot.picture`, `BotPictures`): `art:<name>` from `Resources/app/avatars` (sea creatures, drawn and as pixel art;
   made with `scripts/make-avatars.swift`, which drops the generator's metadata), `file:<name>` in `bots/pictures` (the user's
-  image as a 256 px square), else the emoji.
+  image as a 256 px square), else the emoji. The user's (`BotStore.State.me`, set in Settings › Agents or by clicking it in a
+  chat) is a gray figure until chosen.
 - Live check: `CORRAL_LIVE_BOTS=1 CORRAL_LIVE_HOOK=$PWD/.build/debug/corral-hook scripts/test.sh --filter LiveBotTests`
   (real Claude, the user's login, smallest model).
 

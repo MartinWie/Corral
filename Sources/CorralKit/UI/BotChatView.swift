@@ -14,6 +14,16 @@ final class BotMessageRow: NSView {
     static let pictureSize: CGFloat = 30
     private var tracking: NSTrackingArea?
     var onThread: (() -> Void)?
+    /// A click on the user's own picture; nil on others' messages.
+    var onPicture: (() -> Void)? {
+        didSet {
+            avatar.toolTip = onPicture == nil ? nil : "Change your picture"
+            if onPicture != nil, avatar.gestureRecognizers.isEmpty {
+                avatar.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(pictureClicked)))
+            }
+        }
+    }
+    private let avatar = NSImageView()
 
     init(_ message: BotMessage, bot: Bot?, picture: NSImage?, replies: Int, threads: Bool) {
         self.message = message
@@ -22,7 +32,6 @@ final class BotMessageRow: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         let notice = message.notice == true
-        let avatar = NSImageView()
         avatar.image = picture
         avatar.setAccessibilityElement(false)
         name.stringValue = message.bot == nil ? (notice ? "" : "You") : bot?.name ?? message.name ?? "Bot"
@@ -98,6 +107,7 @@ final class BotMessageRow: NSView {
     }
 
     @objc private func openThread() { onThread?() }
+    @objc func pictureClicked() { onPicture?() }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -151,15 +161,13 @@ private final class BotFieldBox: NSView {
 /// Stacks from the top.
 private final class TopStack: NSStackView { override var isFlipped: Bool { true } }
 
-/// One place's conversation on a card: header, messages, what the bots there are doing, the message field.
-/// The channel and the thread beside it are two of these.
+/// One place's conversation: messages, what the bots there are doing, the message field. The room and the
+/// thread beside it are two of these; the thread has a bar with its title.
 final class BotChatView: NSView, NSTextViewDelegate {
     let bots: BotManager
     private(set) var place: BotPlace?
-    let card = CardView()
     let title = NSTextField(labelWithString: "")
-    let subtitle = NSTextField(labelWithString: "")
-    let buttons = NSStackView()
+    let close = GhostButton(symbol: "xmark", size: 11)
     let scroll = NSScrollView()
     private let list = TopStack()
     /// What each bot at work is doing, with Stop, Allow and Deny.
@@ -178,23 +186,19 @@ final class BotChatView: NSView, NSTextViewDelegate {
     static let shown = 200
     var onThread: ((UUID) -> Void)?
     var onTerminal: ((UUID) -> Void)?
-    /// The bot's in a direct chat.
-    let picture = NSImageView()
-    private var titleLeading: NSLayoutConstraint!
-    static let pictureSize: CGFloat = 32
+    var onMe: (() -> Void)?
 
-    init(_ bots: BotManager) {
+    init(_ bots: BotManager, bar: String? = nil) {
         self.bots = bots
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         fieldBox.wantsLayer = true
-        title.font = .systemFont(ofSize: 14, weight: .semibold)
-        subtitle.font = Fonts.caption
-        for l in [title, subtitle] {
-            l.lineBreakMode = .byTruncatingTail
-            l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        }
-        buttons.spacing = 2
+        title.font = Fonts.rowTitleStrong
+        title.stringValue = bar ?? ""
+        close.surface = .card
+        close.toolTip = "Close thread"
+        close.setAccessibilityLabel("Close thread")
+        for v in [title, close] as [NSView] { v.isHidden = bar == nil }
         list.orientation = .vertical
         list.alignment = .leading
         list.spacing = 2
@@ -233,47 +237,36 @@ final class BotChatView: NSView, NSTextViewDelegate {
         send.action = #selector(sendMessage)
         send.toolTip = "Send"
         send.setAccessibilityLabel("Send")
-        addSubview(card)
-        for v in [picture, title, subtitle, buttons, scroll, activity, mentions, fieldBox, field, send] as [NSView] {
+        for v in [title, close, scroll, activity, mentions, fieldBox, field, send] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
-            card.addSubview(v)
+            addSubview(v)
         }
-        titleLeading = title.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16)
         fieldHeight = field.heightAnchor.constraint(equalToConstant: 34)
         NSLayoutConstraint.activate([
-            card.topAnchor.constraint(equalTo: topAnchor), card.bottomAnchor.constraint(equalTo: bottomAnchor),
-            card.leadingAnchor.constraint(equalTo: leadingAnchor), card.trailingAnchor.constraint(equalTo: trailingAnchor),
-            title.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
-            titleLeading,
-            picture.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
-            picture.topAnchor.constraint(equalTo: card.topAnchor, constant: 11),
-            picture.widthAnchor.constraint(equalToConstant: Self.pictureSize), picture.heightAnchor.constraint(equalToConstant: Self.pictureSize),
-            title.trailingAnchor.constraint(lessThanOrEqualTo: buttons.leadingAnchor, constant: -8),
-            subtitle.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 1),
-            subtitle.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            subtitle.trailingAnchor.constraint(lessThanOrEqualTo: buttons.leadingAnchor, constant: -8),
-            buttons.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
-            buttons.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
-            scroll.topAnchor.constraint(equalTo: subtitle.bottomAnchor, constant: 8),
-            scroll.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 1),
-            scroll.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -1),
+            title.centerYAnchor.constraint(equalTo: topAnchor, constant: 20),
+            title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            close.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            close.centerYAnchor.constraint(equalTo: title.centerYAnchor),
+            scroll.topAnchor.constraint(equalTo: topAnchor, constant: bar == nil ? 0 : 38),
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1),
             list.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
             list.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
             list.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
             activity.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 4),
-            activity.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
-            activity.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+            activity.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            activity.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
             mentions.topAnchor.constraint(equalTo: activity.bottomAnchor, constant: 6),
             mentions.leadingAnchor.constraint(equalTo: activity.leadingAnchor),
             mentions.trailingAnchor.constraint(lessThanOrEqualTo: activity.trailingAnchor),
             field.topAnchor.constraint(equalTo: mentions.bottomAnchor, constant: 6),
-            field.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+            field.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
             field.trailingAnchor.constraint(equalTo: send.leadingAnchor, constant: -6),
-            field.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -14),
+            field.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14),
             fieldHeight,
             fieldBox.topAnchor.constraint(equalTo: field.topAnchor), fieldBox.bottomAnchor.constraint(equalTo: field.bottomAnchor),
             fieldBox.leadingAnchor.constraint(equalTo: field.leadingAnchor), fieldBox.trailingAnchor.constraint(equalTo: field.trailingAnchor),
-            send.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            send.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             send.bottomAnchor.constraint(equalTo: field.bottomAnchor, constant: -3),
         ])
         applyColors()
@@ -284,18 +277,11 @@ final class BotChatView: NSView, NSTextViewDelegate {
     func applyColors() {
         let r = Theme.ramp(.card)
         title.textColor = r.primary
-        subtitle.textColor = r.secondary
         composer.textColor = r.primary
         composer.insertionPointColor = r.primary
         fieldBox.needsDisplay = true
         rows.forEach { $0.applyColors() }
         activityKey = []
-        card.needsDisplay = true
-    }
-
-    func setPicture(_ image: NSImage?) {
-        picture.image = image
-        titleLeading.constant = image == nil ? 16 : 14 + Self.pictureSize + 10
     }
 
     func show(_ place: BotPlace?) {
@@ -324,11 +310,12 @@ final class BotChatView: NSView, NSTextViewDelegate {
         rows.forEach { known[$0.message.id] = $0 }
         let next = messages.map { m -> BotMessageRow in
             // Cached images: the same one until the bot's picture changes.
-            let picture = m.notice == true ? nil : m.bot == nil ? BotPictures.image(nil, emoji: "🧑", bots.store, size: BotMessageRow.pictureSize)
+            let picture = m.notice == true ? nil : m.bot == nil ? BotPictures.me(bots.store, size: BotMessageRow.pictureSize)
                 : BotPictures.image(bots.bot(m.bot), bots.store, size: BotMessageRow.pictureSize)
             if let row = known[m.id], row.replies == replies[m.id] ?? 0, row.picture === picture { return row }
             let row = BotMessageRow(m, bot: bots.bot(m.bot), picture: picture, replies: replies[m.id] ?? 0, threads: threads)
             row.onThread = { [weak self] in self?.onThread?(m.id) }
+            if m.bot == nil, m.notice != true { row.onPicture = { [weak self] in self?.onMe?() } }
             return row
         }
         if next.count != rows.count || !zip(next, rows).allSatisfy({ $0 === $1 }) {
@@ -365,6 +352,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
             }
             switch work {
             case .queued: label.stringValue = "\(name) is up next"
+            case .offline(let server): label.stringValue = "\(name) waits for \(server), which isn’t connected"
             case .starting: label.stringValue = "\(name) is starting…"
             case .working: label.stringValue = "\(name) is working…"
             case .asking(let what):

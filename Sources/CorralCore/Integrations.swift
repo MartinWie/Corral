@@ -143,6 +143,15 @@ public enum Integrations {
         return dir.appendingPathComponent("settings.json")
     }
 
+    /// Whether `agent` reports its status on this host, with its folders as `folders` found them.
+    public static func hostHooks(_ agent: AgentKind, _ folders: SkillFolders) -> Bool {
+        var paths = Paths.standard(home: URL(fileURLWithPath: folders.home)) { _ in nil }
+        paths.claudeSettings = URL(fileURLWithPath: folders.claude).appendingPathComponent("settings.json")
+        paths.codexHooks = URL(fileURLWithPath: folders.codex).appendingPathComponent("hooks.json")
+        paths.piExtensionDir = URL(fileURLWithPath: folders.pi).appendingPathComponent("extensions")
+        return status(paths: paths).installed(agent)
+    }
+
     /// HOME first: macOS's homeDirectoryForCurrentUser ignores it (tests set it).
     static func hostHome(_ environment: [String: String]) -> URL {
         environment["HOME"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil } ?? FileManager.default.homeDirectoryForCurrentUser

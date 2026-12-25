@@ -111,7 +111,8 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
     /// What a current server reports on every platform (`hello`); one lacking any is behind even with the
     /// same build number (builds between commits share it).
     public static let serverFeatures = ["codex", "terminal", "watch", "ls", "transcripts", "control", "skills", "observe", "phones",
-                                        "viewport", "ping", "media", "machines", "app", "conversation", "pi-confirm", "phone-anywhere", RemoteIO.feature]
+                                        "viewport", "ping", "media", "machines", "app", "conversation", "pi-confirm", "phone-anywhere", "bot-home",
+                                        RemoteIO.feature]
     public static let remoteServer = installDir + "/bin/corral-server"
 
     /// The connection's process.

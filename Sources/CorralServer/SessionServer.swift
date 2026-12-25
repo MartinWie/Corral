@@ -157,6 +157,8 @@ public final class SessionServer {
     public var transcripts = TranscriptFiles.standard()
     /// The agents' skills here (`skills`, `skill-*`), and the binary `corral` links to.
     public var skills = SkillFolders.standard()
+    /// Folders of the bots that run here.
+    public var botHomes = BotHomes()
     private let skillQueue = DispatchQueue(label: "corral.server.skills", qos: .utility)
     public var executable: URL?
     static let maxListing = 5000
@@ -663,6 +665,13 @@ public final class SessionServer {
             skillQueue.async { [weak self] in
                 guard let self else { return }
                 later(Self.skillReply(m, self.skills, executable: executable))
+            }
+        case "bot-home":
+            let homes = botHomes, home = self.home
+            // Behind the login shell's look for the agents' folders.
+            skillQueue.async { [weak self] in
+                guard let self else { return }
+                later(homes.reply(m, home: home) { Integrations.hostHooks($0, self.skills) })
             }
         case "media", "media-read", "media-thumb":
             // The agent's folder (its hooks report it), else where the session started.

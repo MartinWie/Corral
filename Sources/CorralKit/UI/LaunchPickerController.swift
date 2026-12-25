@@ -158,7 +158,7 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
         var out = m.shownApplications.filter { $0.agent == nil }.map {
             Option(kind: .app($0.id), title: $0.name, detail: "Start on \(thisMac) · \($0.command)", icon: $0.icon)
         }
-        for id in m.workspace.openSessionsInOrder where id != current {
+        for id in m.workspace.listedSessionsInOrder where id != current {
             guard let r = m.workspace.sessions[id] else { continue }
             let place = r.host.map { m.serverName($0) } ?? RelativeTime.compactPath(r.cwd)
             out.append(Option(kind: .session(id), title: m.title(of: r, m.status(id) ?? LiveStatus()), detail: "Switch to · \(place)",

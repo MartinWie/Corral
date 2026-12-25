@@ -208,6 +208,9 @@ struct SidebarTests {
             func sidebarShowBackground(_ agent: BackgroundAgent) { bg = agent.id }
             func sidebarFocusTerminal() { focus += 1 }
             func sidebarNewSession(_ agent: AgentKind, folder: UUID) {}
+            func showBots(_ place: BotPlace?, focus: Bool) {}
+            func sidebarEditRoom(_ room: UUID) {}
+            func sidebarDeleteRoom(_ room: UUID) {}
         }
         let spy = Spy()
         s.delegate = spy
@@ -887,6 +890,9 @@ struct SidebarTests {
             func sidebarShowBackground(_ agent: BackgroundAgent) {}
             func sidebarFocusTerminal() { target.window?.makeFirstResponder(target) }
             func sidebarNewSession(_ agent: AgentKind, folder: UUID) {}
+            func showBots(_ place: BotPlace?, focus: Bool) {}
+            func sidebarEditRoom(_ room: UUID) {}
+            func sidebarDeleteRoom(_ room: UUID) {}
         }
         let terminal = Keys(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
         w.contentView?.addSubview(terminal)

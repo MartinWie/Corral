@@ -22,13 +22,25 @@ public struct Bot: Codable, Identifiable, Equatable, Sendable {
     public var model: String
     /// nil follows `AppSettings.botAccess`.
     public var access: BotAccess?
-    /// Where it works; nil: its own folder.
+    /// Where it works, a path where it runs; nil: its own folder.
     public var directory: String?
+    /// The server it runs on; nil: this Mac.
+    public var host: UUID?
+    /// What the folder where it runs lacks; nil: nothing.
+    public var unsent: Unsent?
     /// Its folder's name below `bots/`.
     public var folder: String
 
+    public enum Unsent: Codable, Equatable, Sendable {
+        /// SOUL.md was changed here.
+        case soul
+        /// It ran elsewhere before (nil: on this Mac): both files come from there.
+        case moved(from: UUID?)
+    }
+
     public init(id: UUID = UUID(), name: String, emoji: String = "🤖", agent: AgentKind = .claude, model: String = "",
-                access: BotAccess? = nil, directory: String? = nil, folder: String = "") {
+                access: BotAccess? = nil, directory: String? = nil, folder: String = "", host: UUID? = nil) {
+        self.host = host
         self.id = id
         self.name = name
         self.emoji = emoji
@@ -77,7 +89,7 @@ public struct BotChannel: Codable, Identifiable, Equatable, Sendable {
     public var members: [UUID]
     /// Answers what mentions nobody; nil: nobody does.
     public var lead: UUID?
-    /// Where its bots work; nil: each bot's own place.
+    /// Where its bots on this Mac work; nil: each bot's own place.
     public var directory: String?
 
     public init(id: UUID = UUID(), name: String, members: [UUID], lead: UUID? = nil, directory: String? = nil) {
@@ -154,6 +166,9 @@ public struct BotSeat: Codable, Equatable, Sendable {
         /// that is something else's (an answered trust question, a background command's end).
         case starting(Turn, turns: Int)
         case working(Turn)
+        /// Handed over in Corral's last run, to a session on a server: it goes on there. `instance`: the server run
+        /// it was in; another one on the first connection means it is gone. `started`: the agent had taken it up.
+        case resumed(Turn, instance: String?, started: Bool)
         /// Over: its closing message is being read, for the reader with this id.
         case ending(Turn, UUID)
         /// Answered with a command still running in the background: the agent may add to it once that ends.
@@ -163,13 +178,19 @@ public struct BotSeat: Codable, Equatable, Sendable {
     /// The message being answered.
     public var running: Turn? {
         switch phase {
-        case .starting(let t, _), .working(let t), .ending(let t, _): t
+        case .starting(let t, _), .working(let t), .resumed(let t, _, _), .ending(let t, _): t
         case .idle, .open: nil
         }
     }
     /// Also one that is answered but may get more.
     public var current: Turn? { if case .open(let t) = phase { t } else { running } }
-    public var hasStarted: Bool { if case .starting = phase { false } else { running != nil } }
+    public var hasStarted: Bool {
+        switch phase {
+        case .starting: false
+        case .resumed(_, _, let started): started
+        default: running != nil
+        }
+    }
 
     public init(bot: UUID, place: BotPlace) {
         self.bot = bot
@@ -337,7 +358,28 @@ public final class BotStore {
         public var seats: [BotSeat] = []
         /// Bot messages the user hasn't seen, per room id.
         public var unread: [String: Int] = [:]
+        /// The user's picture, as `Bot.picture`; nil: a plain figure.
+        public var me: String?
+        /// Deleted or moved bots' folders on servers, until those have put them aside.
+        public var retired: [Retired] = []
         public init() {}
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            bots = try c.decodeIfPresent([Bot].self, forKey: .bots) ?? []
+            channels = try c.decodeIfPresent([BotChannel].self, forKey: .channels) ?? []
+            seats = try c.decodeIfPresent([BotSeat].self, forKey: .seats) ?? []
+            unread = try c.decodeIfPresent([String: Int].self, forKey: .unread) ?? [:]
+            me = try c.decodeIfPresent(String.self, forKey: .me)
+            retired = try c.decodeIfPresent([Retired].self, forKey: .retired) ?? []
+        }
+    }
+
+    public struct Retired: Codable, Equatable, Sendable {
+        public var host: UUID
+        /// `BotHomes.name`.
+        public var name: String
+        public init(host: UUID, name: String) { self.host = host; self.name = name }
     }
 
     public let root: URL
@@ -436,6 +478,17 @@ public final class BotStore {
         (try? String(contentsOf: home(bot).appendingPathComponent(name), encoding: .utf8)) ?? ""
     }
 
+    /// Its files as the server it runs on has them.
+    public func keep(_ files: [String: String], of bot: Bot) {
+        for name in BotHomes.files {
+            guard let text = files[name], text != read(name, of: bot) else { continue }
+            do {
+                try FileManager.default.createDirectory(at: home(bot), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                try Data(text.utf8).write(to: home(bot).appendingPathComponent(name), options: .atomic)
+            } catch { Diag.log("Corral: keeping a bot's file failed") }
+        }
+    }
+
     public func writeSoul(_ text: String, of bot: Bot) throws {
         let dir = home(bot)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -460,9 +513,9 @@ public final class BotStore {
         return picture
     }
 
-    /// A picture no bot shows any more goes to `bots/removed`.
+    /// A picture nobody shows any more goes to `bots/removed`.
     public func retire(picture: String?) {
-        guard let picture, !state.bots.contains(where: { $0.picture == picture }), let file = pictureFile(picture) else { return }
+        guard let picture, state.me != picture, !state.bots.contains(where: { $0.picture == picture }), let file = pictureFile(picture) else { return }
         let removed = root.appendingPathComponent("removed", isDirectory: true)
         try? FileManager.default.createDirectory(at: removed, withIntermediateDirectories: true)
         try? FileManager.default.moveItem(at: file, to: removed.appendingPathComponent(file.lastPathComponent))

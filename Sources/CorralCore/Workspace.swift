@@ -26,6 +26,9 @@ public struct Workspace: Codable, Equatable, Sendable {
     public var foundHeld: [String: [String]] = [:]
     /// Per server: sessions closed here that it hasn't confirmed (it was out of reach).
     public var hostCloses: [String: [UUID]] = [:]
+    /// Bots are listed above the sessions, which then sit below device headers even without servers. Not
+    /// saved: `BotManager` sets it.
+    public var hasBots = false
 
     public init() {}
 
@@ -134,6 +137,20 @@ public struct Workspace: Codable, Equatable, Sendable {
         return out
     }
 
+    /// The sidebar's sessions: a bot's shows as its chat, so neither it nor a folder of only such is listed.
+    public func listed(_ items: [TreeItem]) -> [TreeItem] {
+        items.compactMap { item in
+            switch item {
+            case .session(let id): return sessions[id]?.bot == nil ? item : nil
+            case .folder(let id, let children):
+                let kept = listed(children)
+                return kept.isEmpty && !children.isEmpty ? nil : .folder(id, kept)
+            }
+        }
+    }
+
+    public var listedSessionsInOrder: [UUID] { openSessionsInOrder.filter { sessions[$0]?.bot == nil } }
+
     /// Open sessions as the sidebar shows them: sessions inside collapsed folders are skipped.
     /// Cmd+1…9 count these, so the number always matches a visible row.
     public var visibleSessionsInOrder: [UUID] {
@@ -141,7 +158,7 @@ public struct Workspace: Codable, Equatable, Sendable {
         func walk(_ items: [TreeItem]) {
             for item in items {
                 switch item {
-                case .session(let id): out.append(id)
+                case .session(let id): if sessions[id]?.bot == nil { out.append(id) }
                 case .folder(let id, let children): if folders[id]?.expanded ?? true { walk(children) }
                 }
             }
@@ -682,13 +699,13 @@ extension Workspace {
         var gone = Set<UUID>()
         func walk(_ items: [TreeItem]) {
             for item in items {
-                if let h = device(item) { gone.insert(h) }
+                if let h = device(item), !listed([item]).isEmpty { gone.insert(h) }
                 if case .folder(_, let c) = item { walk(c) }
             }
         }
         walk(tree)
         gone.subtract(saved)
-        guard !saved.isEmpty || !gone.isEmpty else { return nil }
+        guard !saved.isEmpty || !gone.isEmpty || hasBots else { return nil }
         return [nil] + saved.map(Optional.some) + gone.sorted { $0.uuidString < $1.uuidString }.map(Optional.some)
     }
 
