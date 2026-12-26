@@ -337,13 +337,35 @@ struct ModelTests {
             try #require(SessionStatus(["session": UUID().uuidString, "agent": "claude", "activity": activity, "need": need, "cwd": "/w"]))
         }
         let all = try [s("working"), s("working"), s("done"), s("needsInput", need: "permission"), s("error"), s("idle")]
-        #expect(SessionFilter.counts(all) == [.working: 2, .done: 1, .needsYou: 1, .error: 1, .idle: 1])
+        #expect(all.map(SessionFilter.of) == [.working, .working, .done, .needsYou, .error, .idle])
         var chosen = SessionFilter.toggled(.working, in: [])
         chosen = SessionFilter.toggled(.done, in: chosen)
         #expect(chosen == [.working, .done])
         #expect(SessionFilter.toggled(.done, in: chosen) == [.working])
         #expect(SessionFilter.toggled(.working, in: [.working]) == [], "none chosen shows all")
         #expect(SessionFilter.toggled(.idle, in: [.needsYou, .working, .done, .error]) == [], "all chosen is all")
+    }
+
+    @Test func botsShowAsTheirChats() throws {
+        let pairing = UUID(), bot = UUID(), seat = UUID()
+        func session(_ id: UUID, _ activity: String) throws -> SessionStatus {
+            try #require(SessionStatus(["session": id.uuidString, "agent": "claude", "activity": activity, "need": "", "cwd": "/w"]))
+        }
+        let model = BotsModel()
+        model.take(["rooms": [["id": bot.uuidString, "kind": "bot", "name": "Scout", "unread": 2, "activity": "idle",
+                               "last": ["text": "hi", "ts": 5.0, "name": "Scout"]], ["name": "no id"]],
+                    "sessions": [seat.uuidString]], pairing)
+        let room = try #require(model.rooms(pairing).first)
+        #expect(model.rooms(pairing).count == 1 && room.unread == 2 && room.last?.text == "hi" && room.state == .done && model.room(room.link) == room)
+        #expect(try model.hides(session(seat, "working"), pairing) && !model.hides(session(seat, "needsInput"), pairing))
+        #expect(try !model.hides(session(UUID(), "working"), pairing) && !model.hides(session(seat, "working"), UUID()))
+
+        let chat = try #require(BotChat(["version": "a", "more": true, "messages": [
+            ["id": UUID().uuidString, "text": "go", "ts": 1.0], ["id": UUID().uuidString, "text": "ok", "ts": 2.0, "bot": bot.uuidString, "name": "Scout", "replies": 3]],
+            "work": [["bot": bot.uuidString, "state": "waiting", "text": "Bash", "prompt": "p", "canAllow": true, "session": seat.uuidString, "machine": "mac"]]]))
+        #expect(chat.lines.map(\.bot) == [nil, bot] && chat.lines[1].replies == 3 && chat.more)
+        #expect(chat.work.first?.state == .waiting(text: "Bash", prompt: "p", canAllow: true) && chat.work.first?.session?.session == seat)
+        #expect(BotChat(["unchanged": true, "version": "a"]) == nil)
     }
 
     @Test func terminalHistoryComesInBlocks() {

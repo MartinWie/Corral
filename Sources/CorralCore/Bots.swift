@@ -142,6 +142,7 @@ public struct BotMessage: Codable, Identifiable, Equatable, Sendable {
     public var notice: Bool?
     /// A trigger said it for the user.
     public var trigger: BotTrigger.Mark?
+    public var isQuiet: Bool { trigger?.quiet == true }
 
     public init(id: UUID = UUID(), bot: UUID? = nil, name: String? = nil, text: String, date: Date = Date(),
                 thread: UUID? = nil, notice: Bool? = nil, trigger: BotTrigger.Mark? = nil) {
@@ -386,7 +387,7 @@ public enum BotTalk {
             .replacingOccurrences(of: #"@(?=["'~]|\S*/)"#, with: "@ ", options: .regularExpression)
     }
 
-    static func clip(_ s: String, _ limit: Int) -> String {
+    public static func clip(_ s: String, _ limit: Int) -> String {
         s.count <= limit ? s : String(s.prefix(limit)) + "\n[cut: \(s.count - limit) more characters]"
     }
 }
@@ -431,6 +432,9 @@ public final class BotStore {
     /// The saved file couldn't be read: it stays as it is, and nothing is saved over it.
     public private(set) var unreadable = false
     private var rooms: [UUID: [BotMessage]] = [:]
+    /// The last thing said in rooms not read yet.
+    private var ends: [UUID: BotMessage?] = [:]
+    static let endWindow = 64 << 10
     /// Bytes read back of a room: older messages stay in the file.
     static let window = 4 << 20
 
@@ -460,19 +464,35 @@ public final class BotStore {
 
     private func file(_ room: UUID) -> URL { root.appendingPathComponent("rooms/\(room.uuidString).jsonl") }
 
+    /// The last thing said in a room (not in its threads), without reading all of it.
+    public func last(_ room: UUID) -> BotMessage? {
+        func last(_ all: [BotMessage]) -> BotMessage? { all.last { $0.thread == nil && $0.notice != true && !$0.isQuiet } }
+        if let known = rooms[room] { return last(known) }
+        if let end = ends[room] { return end }
+        let end = last(read(room, window: Self.endWindow))
+        ends[room] = .some(end)
+        return end
+    }
+
     public func messages(_ room: UUID) -> [BotMessage] {
         if let known = rooms[room] { return known }
+        let out = read(room, window: Self.window)
+        rooms[room] = out
+        ends[room] = nil
+        return out
+    }
+
+    private func read(_ room: UUID, window: Int) -> [BotMessage] {
         var out: [BotMessage] = []
         if let h = try? FileHandle(forReadingFrom: file(room)) {
             defer { try? h.close() }
             let size = (try? h.seekToEnd()) ?? 0
-            try? h.seek(toOffset: size > UInt64(Self.window) ? size - UInt64(Self.window) : 0)
+            try? h.seek(toOffset: size > UInt64(window) ? size - UInt64(window) : 0)
             // A line cut by the window (or a crash) doesn't decode: skipped.
             for line in ((try? h.readToEnd()) ?? Data()).split(separator: 0x0A) {
                 if let m = try? WorkspaceStore.decoder.decode(BotMessage.self, from: Data(line)) { out.append(m) }
             }
         }
-        rooms[room] = out
         return out
     }
 
@@ -622,6 +642,7 @@ public final class BotStore {
     /// Moves a deleted bot's folder or a room's messages to `bots/removed`; nothing is erased.
     public func retire(folder: Bot? = nil, room: UUID) {
         rooms[room] = nil
+        ends[room] = nil
         let removed = root.appendingPathComponent("removed", isDirectory: true)
         let stamp = Int(Date().timeIntervalSince1970)
         try? FileManager.default.createDirectory(at: removed, withIntermediateDirectories: true)
@@ -636,7 +657,7 @@ public final class BotStore {
 /// The permission prompt a bot waits on, as the chat shows it: Allow answers this one only.
 public struct BotPrompt: Equatable, Sendable {
     public var text: String
-    /// The agent's own mark for it (Claude).
+    /// Tells it from another one with the same text: the agent's own mark (Claude), else Corral's.
     public var token: String?
     /// All of it is shown and Allow means just that; else the terminal answers it.
     public var canAllow: Bool

@@ -79,6 +79,7 @@ final class AppModel {
         await withTaskGroup(of: Void.self) { group in
             for r in remotes { group.addTask { await r.refresh() } }
         }
+        await bots.refresh(self)
     }
 
     func disconnectAll() {
@@ -119,7 +120,8 @@ final class AppModel {
         var failed = false
     }
     /// The home screen's stack: search and new sessions open theirs here.
-    var stack: [SessionLink] = []
+    var stack = NavigationPath()
+    let bots = BotsModel()
 
     /// Names given on this phone only, by machine id.
     @ObservationIgnored private var nicknames: [String: String] = UserDefaults.standard.dictionary(forKey: "machineNames") as? [String: String] ?? [:]
@@ -191,7 +193,7 @@ final class AppModel {
         let nameCount = nicknames.count
         nicknames = nicknames.filter { ids.contains($0.key) }
         if nicknames.count != nameCount { UserDefaults.standard.set(nicknames, forKey: "machineNames") }
-        let keptFolds = folded.filter { ids.contains(String($0.split(separator: "|", maxSplits: 1)[0])) }
+        let keptFolds = folded.filter { $0 == MachineList.botsFold || ids.contains(String($0.split(separator: "|", maxSplits: 1)[0])) }
         if keptFolds != folded {
             folded = keptFolds
             UserDefaults.standard.set(Array(folded), forKey: "folded")

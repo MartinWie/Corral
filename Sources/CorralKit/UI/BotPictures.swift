@@ -30,12 +30,18 @@ enum BotPictures {
 
     static func me(_ store: BotStore, size: CGFloat) -> NSImage { image(store.state.me, .person, store, size: size) }
 
+    private static func file(_ picture: String, _ store: BotStore) -> URL? {
+        picture.hasPrefix("art:") ? folder?.appendingPathComponent("\(picture.dropFirst(4)).png") : store.pictureFile(picture)
+    }
+
+    /// For the phone.
+    static func png(_ picture: String, _ store: BotStore, side: Int) -> Data? { file(picture, store).flatMap { square($0, side: side) } }
+
     /// The picture, or `plain` when there is none (or its file is gone).
     static func image(_ picture: String?, _ plain: Plain, _ store: BotStore, size: CGFloat) -> NSImage {
         let key = "\(picture ?? "")|\(plain)@\(size)"
         if let hit = cache[key] { return hit }
-        let file = picture.flatMap { p in p.hasPrefix("art:") ? folder?.appendingPathComponent("\(p.dropFirst(4)).png") : store.pictureFile(p) }
-        let made = file.flatMap(NSImage.init(contentsOf:)).map { round($0, size: size, pixels: picture?.hasSuffix("-pixel") == true) }
+        let made = picture.flatMap { file($0, store) }.flatMap(NSImage.init(contentsOf:)).map { round($0, size: size, pixels: picture?.hasSuffix("-pixel") == true) }
             ?? image(plain, size: size)
         if cache.count >= cacheCap { cache.removeAll() }
         cache[key] = made
@@ -83,7 +89,7 @@ enum BotPictures {
     }
 
     /// The middle square of a picked image as a small PNG (turned upright, without its metadata).
-    static func square(_ url: URL) -> Data? {
+    static func square(_ url: URL, side: Int = side) -> Data? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               let info = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
               let w = info[kCGImagePropertyPixelWidth] as? Int, let h = info[kCGImagePropertyPixelHeight] as? Int, min(w, h) > 0 else { return nil }

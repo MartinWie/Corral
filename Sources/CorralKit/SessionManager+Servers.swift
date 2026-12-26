@@ -531,24 +531,43 @@ extension SessionManager {
     }
 
     /// At the start, before anything resumes: which folders are blocked. Off the main thread, since a read
-    /// may also hang (a volume that is gone); what doesn't answer at once counts as blocked for now.
+    /// may also hang (a volume that is gone); what doesn't answer at once counts as blocked until it does.
     func lookAtFolders() {
-        let dirs = Set(pendingRestore.compactMap { id -> String? in
+        blockedFolders = Set(pendingRestore.compactMap { id in
             guard case .queued(attaches: false)? = parked[id], let r = workspace.sessions[id], r.host == nil, r.restoreInput != nil else { return nil }
             return r.launchDirectory(resuming: true)
         })
-        guard !dirs.isEmpty else { return }
-        let open = Mutex<Set<String>>([]), done = DispatchSemaphore(value: 0), blocked = env.folderBlocked
-        DispatchQueue.global(qos: .userInitiated).async {
-            for dir in dirs where !blocked(dir) { open.withLock { _ = $0.insert(dir) } }
-            done.signal()
+        guard !blockedFolders.isEmpty else { return }
+        let open = Mutex<Set<String>>([]), answers = DispatchGroup()
+        for dir in blockedFolders {
+            answers.enter()
+            look(at: dir) { blocked in
+                if !blocked { open.withLock { _ = $0.insert(dir) } }
+                answers.leave()
+            }
         }
-        _ = done.wait(timeout: .now() + 0.25)
-        blockedFolders = dirs.subtracting(open.withLock { $0 })
+        _ = answers.wait(timeout: .now() + 0.25)
+        blockedFolders.subtract(open.withLock { $0 })
         recheckFolders()
     }
 
-    /// Looks again for a while (macOS doesn't say when the user answered), and whenever Corral comes forward.
+    /// One look per folder at a time, each on its own: one that hangs holds up no other.
+    private func look(at dir: String, _ answered: @escaping @Sendable (Bool) -> Void = { _ in }) {
+        guard folderLooks.insert(dir).inserted else { return }
+        let isBlocked = env.folderBlocked
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let blocked = isBlocked(dir)
+            answered(blocked)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.folderLooks.remove(dir)
+                if !blocked, !self.terminating { self.foldersOpened([dir]) }
+            }
+        }
+    }
+
+    /// Looks again for a while (macOS doesn't say when the user answered): after the start, when Corral comes
+    /// forward and when a waiting session is selected.
     func recheckFolders() {
         guard !blockedFolders.isEmpty else { return }
         folderLooksLeft = env.folderLooks
@@ -559,16 +578,11 @@ extension SessionManager {
         guard !terminating, !blockedFolders.isEmpty, folderLooksLeft > 0 else { return }
         folderLook.run(after: env.folderLookInterval) { [weak self] in
             guard let self else { return }
-            let dirs = self.blockedFolders, blocked = self.env.folderBlocked
-            DispatchQueue.global(qos: .userInitiated).async {
-                let still = dirs.filter(blocked)
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, !self.terminating else { return }
-                    self.folderLooksLeft -= 1
-                    self.foldersOpened(dirs.subtracting(still))
-                    self.lookAgain()
-                }
-            }
+            // Only those a session still waits for.
+            self.blockedFolders = Set(self.pendingRestore.compactMap(self.awaitsFolder))
+            self.folderLooksLeft -= 1
+            for dir in self.blockedFolders { self.look(at: dir) }
+            self.lookAgain()
         }
     }
 

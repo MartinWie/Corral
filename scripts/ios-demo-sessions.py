@@ -2,7 +2,7 @@
 """Fills a sandbox corral-server (scripts/ios-demo.sh) with demo sessions: made-up agent screens,
 names and folders (meta), and statuses through its hook socket; with MEDIA, the iOS app session's folder
 gets those images and videos (the phone's media view). Usage: ios-demo-sessions.py SOCKET mac|server [MEDIA]"""
-import json, os, shutil, socket, struct, sys, time, uuid
+import base64, json, os, shutil, socket, struct, sys, time, uuid
 
 sock_path, profile = sys.argv[1], sys.argv[2]
 media = sys.argv[3] if len(sys.argv) > 3 else None
@@ -184,5 +184,93 @@ for key, name, folder, state in PLANS[profile]:
     elif state == "done":
         hook(sid, "Stop")
 client.request({"t": "meta", "sessions": metas})
+
+def bots_app():
+    """Plays Corral on the Mac for the phone's Bots section: two bots and a channel that answer."""
+    scout, helper, team, root = (str(uuid.uuid5(uuid.NAMESPACE_DNS, n)).upper() for n in ("scout", "helper", "team", "root"))
+    art = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Resources", "app", "avatars")
+    now = time.time()
+    faces = [{"id": scout, "name": "Scout", "emoji": "🐙", "picture": "art:octopus"}, {"id": helper, "name": "Harbor", "emoji": "🦀"}]
+    def say(i, text, ago, **more): return dict({"id": i, "text": text, "ts": now - ago}, **more)
+    def new(): return str(uuid.uuid4()).upper()
+    rooms = {
+        scout: [say(new(), "What came in overnight?", 900),
+                say(new(), "Two things:\n\n- The nightly build is **green** again\n- One new issue about the login redirect", 860, bot=scout, name="Scout"),
+                say(new(), "Every morning, 9:00", 600, trigger="Morning check"),
+                say(new(), "Nothing new since then.", 580, bot=scout, name="Scout")],
+        helper: [say(new(), "Clean up the old branches", 300)],
+        team: [say(root, "Who can look at the search?", 500, replies=2),
+               say(new(), "I can. It slows down past 10k documents.", 480, bot=scout, name="Scout")],
+    }
+    threads = {root: [say(root, "Who can look at the search?", 500), say(new(), "Profile it first.", 450),
+                      say(new(), "On it.", 440, bot=helper, name="Harbor")]}
+    unread, work, n = {scout: 1}, {helper: [{"bot": helper, "state": "waiting", "prompt": "p1", "canAllow": True,
+                                             "text": "Bash\ncommand: git branch -d old-login old-search"}]}, 0
+    def answer(q):
+        nonlocal n
+        cmd, room, thread = q.get("cmd"), q.get("room"), q.get("thread")
+        lines = threads.setdefault(thread, []) if thread else rooms.get(room, [])
+        if cmd == "bots":
+            def row(i, kind, name, about, **more):
+                last = [m for m in rooms[i] if not m.get("notice")][-1]
+                busy = work.get(i)
+                return dict({"id": i, "kind": kind, "name": name, "about": about, "unread": unread.get(i, 0),
+                             "activity": "idle" if not busy else "needsInput" if busy[0]["state"] == "waiting" else "working",
+                             "last": {"text": last["text"], "ts": last["ts"], "name": last.get("name", "You")}}, **more)
+            return {"ok": True, "sessions": [], "rooms": [
+                row(scout, "bot", "Scout", "Claude · Full access", emoji="🐙", picture="art:octopus"),
+                row(helper, "bot", "Harbor", "Claude · Asks first", emoji="🦀"), row(team, "channel", "team", "Scout, Harbor")]}
+        if cmd == "bot-picture":
+            with open(os.path.join(art, q["picture"][4:] + ".png"), "rb") as f: return {"ok": True, "png": base64.b64encode(f.read()).decode()}
+        if cmd == "bot-chat":
+            unread.pop(room, None)
+            version = f"{n}-{len(lines)}-{room}-{thread}"
+            if q.get("since") == version: return {"ok": True, "unchanged": True, "version": version}
+            return {"ok": True, "version": version, "messages": lines, "more": False, "sessions": [],
+                    "bots": faces if room == team else [f for f in faces if f["id"] == room], "work": [] if thread else work.get(room, [])}
+        n += 1
+        if cmd == "bot-post":
+            lines.append(say(new(), q["text"], now - time.time()))
+            if not thread: work[room] = [{"bot": helper if room == helper else scout, "state": "working"}]
+            replies.append((time.time() + 3, room, thread))
+        elif cmd == "bot-answer":
+            work[room] = []
+            lines.append(say(new(), "Done, both are gone." if q["allow"] else "Left them alone.", now - time.time(), bot=helper, name="Harbor"))
+        elif cmd == "bot-stop":
+            work[room] = []
+            replies.clear()
+            lines.append(say(new(), "Stopped.", now - time.time(), notice=True))
+        return {"ok": True}
+    replies = []
+    app = Client(sock_path)
+    app.request({"t": "hello", "client": "app"})
+    app.request({"t": "subscribe"})
+    app.s.settimeout(0.5)
+    while True:
+        for r in [r for r in replies if r[0] < time.time()]:
+            replies.remove(r)
+            n += 1
+            work[r[1]] = []
+            (threads[r[2]] if r[2] else rooms[r[1]]).append(say(new(), "On it.", now - time.time(), bot=scout, name="Scout"))
+        while len(app.buf) >= 4 and len(app.buf) >= 4 + struct.unpack(">I", app.buf[:4])[0]:
+            size = struct.unpack(">I", app.buf[:4])[0]
+            kind, body = app.buf[4], app.buf[5:4 + size]
+            app.buf = app.buf[4 + size:]
+            m = json.loads(body) if kind == 1 else {}
+            if m.get("t") == "phone":
+                p = json.dumps({"t": "phoneReply", "phone": m["phone"], "reply": answer(m["request"])}).encode()
+                app.s.sendall(struct.pack(">I", len(p) + 1) + b"\x01" + p)
+        try: chunk = app.s.recv(65536)
+        except socket.timeout: continue
+        if not chunk: return
+        app.buf += chunk
+
+# Until the sandbox's server ends, in the background.
+if profile == "mac" and os.fork() == 0:
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2): os.dup2(null, fd)
+    try: bots_app()
+    finally: os._exit(0)
 time.sleep(0.5)
 print(f"{len(metas)} demo sessions")

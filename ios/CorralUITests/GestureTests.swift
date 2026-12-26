@@ -3,6 +3,18 @@ import XCTest
 /// The phone's hands-on checks. Images: swipes through a session's images every way a thumb does: each stop shows one whole image. All need the demo
 /// machines and CORRAL_SWIPES (skipped without).
 final class GestureTests: XCTestCase {
+    /// A session's row, scrolled to (Needs You and Bots come first).
+    private func row(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        let row = app.staticTexts[name].firstMatch
+        _ = app.buttons["filter-all"].waitForExistence(timeout: 20)
+        // Clear of the search field, a short way at a time: a swipe can carry it past.
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)), to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+        for _ in 0..<10 where !(row.exists && row.frame.maxY < app.frame.height * 0.8) {
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        return row
+    }
+
     /// Typed, not sent: still there after a look at another session, and after the app was away.
     func testADraftStays() throws {
         let env = ProcessInfo.processInfo.environment
@@ -14,8 +26,7 @@ final class GestureTests: XCTestCase {
         app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
         app.launch()
         func open(_ name: String) -> XCUIElement {
-            XCTAssertTrue(app.staticTexts[name].firstMatch.waitForExistence(timeout: 20))
-            app.staticTexts[name].firstMatch.tap()
+            row(name, in: app).tap()
             let field = app.textViews["Message"]
             XCTAssertTrue(field.waitForExistence(timeout: 15))
             return field
@@ -60,8 +71,7 @@ final class GestureTests: XCTestCase {
         }
         let last = app.staticTexts["The profile screen is done. Next is the about screen."]
         for round in 1...3 {
-            XCTAssertTrue(app.staticTexts["Dark mode for settings"].firstMatch.waitForExistence(timeout: 20))
-            app.staticTexts["Dark mode for settings"].firstMatch.tap()
+            row("Dark mode for settings", in: app).tap()
             Thread.sleep(forTimeInterval: 1.5)
             shot("open-\(round)")
             XCTAssertTrue(last.exists && last.isHittable, "round \(round): the last message isn't there")
@@ -93,9 +103,7 @@ final class GestureTests: XCTestCase {
         app.launchEnvironment["CORRAL_DEMO_KEY"] = key
         app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
         app.launch()
-        let session = app.staticTexts["Dark mode for settings"]
-        XCTAssertTrue(session.waitForExistence(timeout: 20))
-        session.tap()
+        row("Dark mode for settings", in: app).tap()
         XCTAssertTrue(app.buttons["media"].waitForExistence(timeout: 10))
         app.buttons["media"].tap()
         let tiles = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'media-'"))
@@ -149,6 +157,53 @@ final class GestureTests: XCTestCase {
         XCTAssertTrue(bad.isEmpty, bad.joined(separator: "\n"))
     }
 
+    /// The Mac's bots: their chats, an answer, a permission, a channel's thread.
+    func testChatsWithBots() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORRAL_SWIPES"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
+            throw XCTSkip("no demo environment")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        app.launch()
+        func shot(_ name: String) {
+            Thread.sleep(forTimeInterval: 0.8)
+            guard let dir = env["CORRAL_SHOTS"] else { return }
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+        }
+        func row(_ name: String) -> XCUIElement { app.descendants(matching: .any)["bot-" + name].firstMatch }
+        func says(_ text: String) -> Bool { app.staticTexts[text].firstMatch.waitForExistence(timeout: 10) }
+        XCTAssertTrue(row("Scout").waitForExistence(timeout: 20))
+        app.swipeUp(velocity: .slow)
+        shot("bots-list")
+        row("Scout").tap()
+        XCTAssertTrue(says("Nothing new since then."))
+        shot("bots-chat")
+        let field = app.textViews["Message"]
+        field.tap()
+        field.typeText("Thanks")
+        app.buttons["botSend"].tap()
+        XCTAssertTrue(says("Thanks") && app.buttons["botStop"].waitForExistence(timeout: 5))
+        shot("bots-working")
+        XCTAssertTrue(says("On it.") && app.buttons["botStop"].waitForNonExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(row("Harbor").waitForExistence(timeout: 5))
+        row("Harbor").tap()
+        XCTAssertTrue(app.buttons["Allow"].waitForExistence(timeout: 10))
+        shot("bots-permission")
+        app.buttons["Allow"].tap()
+        XCTAssertTrue(says("Done, both are gone.") && app.buttons["Allow"].waitForNonExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(row("team").waitForExistence(timeout: 5))
+        row("team").tap()
+        XCTAssertTrue(app.buttons["2 replies"].waitForExistence(timeout: 10))
+        shot("bots-channel")
+        app.buttons["2 replies"].tap()
+        XCTAssertTrue(says("Profile it first."))
+        shot("bots-thread")
+    }
+
     func testTheListNarrowsToAState() throws {
         let env = ProcessInfo.processInfo.environment
         guard env["CORRAL_SWIPES"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
@@ -177,6 +232,6 @@ final class GestureTests: XCTestCase {
         working.tap()
         XCTAssertTrue(dark.waitForNonExistence(timeout: 5) && login.exists)
         all.tap()
-        XCTAssertTrue(dark.waitForExistence(timeout: 5) && login.exists && all.isSelected && !needsYou.isSelected)
+        XCTAssertTrue(app.descendants(matching: .any)["bot-Scout"].firstMatch.waitForExistence(timeout: 5) && login.exists && all.isSelected && !needsYou.isSelected)
     }
 }

@@ -30,6 +30,13 @@ final class BotManager {
         var idle: DispatchWorkItem?
     }
     private var memos: [UUID: Memo] = [:]
+    /// Tells apart prompts the agent doesn't number (the trust question, OpenCode's): a new one for each that may be up.
+    private var asks: [UUID: Int] = [:]
+    private var lastAsk = 0
+    private func newAsk(_ id: UUID) {
+        lastAsk += 1
+        asks[id] = lastAsk
+    }
     /// Where a bot's process starts, as looked up for the next start.
     private struct Home {
         var path: String
@@ -167,7 +174,8 @@ final class BotManager {
 
     private func prompt(_ id: UUID, _ s: LiveStatus) -> BotPrompt? {
         let detail = s.detail ?? ""
-        if s.prompt?.kind == .trust { return BotPrompt(text: detail, canAllow: true) }
+        let ask = "\(asks[id] ?? 0)"
+        if s.prompt?.kind == .trust { return BotPrompt(text: detail, token: ask, canAllow: true) }
         guard s.need == .permission else { return nil }
         // Several at once: which one the terminal shows first isn't known.
         let single = memos[id]?.crowded != true
@@ -175,7 +183,7 @@ final class BotManager {
             guard let call = s.prompt?.call.flatMap(BotPrompt.describe) else { return BotPrompt(text: detail, token: token, canAllow: false) }
             return BotPrompt(text: SessionManager.shown(call.text, limit: .max), token: token, canAllow: call.whole && single)
         }
-        return BotPrompt(text: SessionManager.shown(detail), canAllow: s.agent == .opencode && single && !detail.hasSuffix("…"))
+        return BotPrompt(text: SessionManager.shown(detail), token: ask, canAllow: s.agent == .opencode && single && !detail.hasSuffix("…"))
     }
 
     // MARK: Bots and channels
@@ -361,11 +369,14 @@ final class BotManager {
 
     private func forget(_ session: UUID) {
         memos.removeValue(forKey: session)?.idle?.cancel()
+        asks[session] = nil
     }
 
     // MARK: Talking
 
     func messages(_ place: BotPlace) -> [BotMessage] { store.messages(place) }
+    /// What a chat shows: a quiet trigger's question only through what the bot has to say.
+    func shownMessages(_ place: BotPlace) -> [BotMessage] { messages(place).filter { !$0.isQuiet } }
 
     /// What came in there is seen, if it is on screen.
     func seeShown(_ place: BotPlace) {
@@ -481,6 +492,8 @@ final class BotManager {
         }
         // The message goes once it is back (`hostsChanged`).
         guard missing(bot) == nil else { return }
+        // Its folder can't be read yet: the message goes once its session is back.
+        if let id = seat.session, manager.awaitsFolder(id) != nil { return }
         let setup = setup(bot, place)
         let renewed = seat.setup.map { $0 != setup } ?? false
         var session = seat.session.flatMap { manager.workspace.sessions[$0] != nil ? $0 : nil }
@@ -1000,6 +1013,8 @@ final class BotManager {
     // MARK: How turns end
 
     func note(_ msg: HookWire.Message) {
+        // Another one while one is up.
+        if msg.event.agent == .opencode, ["permission.asked", "permission.updated"].contains(msg.event.event), seat(session: msg.surface) != nil { newAsk(msg.surface) }
         if msg.event.event == "PermissionRequest", let s = manager.live[msg.surface]?.status, SessionManager.promptToken(s) != nil,
            seat(session: msg.surface) != nil { memos[msg.surface, default: Memo()].crowded = true }
         guard msg.event.event == "Stop", let text = msg.event.lastMessage, let seat = seat(session: msg.surface),
@@ -1009,7 +1024,10 @@ final class BotManager {
 
     private func statusChanged(_ id: UUID) {
         guard let seat = seat(session: id), let s = manager.live[id]?.status else { return }
-        if s.activity != .needsInput { memos[id]?.crowded = false }
+        if s.activity != .needsInput {
+            memos[id]?.crowded = false
+            newAsk(id)
+        }
         switch seat.phase {
         case .idle: return pump(seat.bot, seat.place)
         case .open(let turn):

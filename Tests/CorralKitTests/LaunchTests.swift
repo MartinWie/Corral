@@ -396,6 +396,39 @@ struct LaunchTests {
         #expect(f.manager.live[id] != nil)
     }
 
+    /// A folder that never answers (a dead volume) holds up only its own sessions, with one look at a time.
+    @Test func aHangingFolderHoldsUpNoOther() async throws {
+        let release = DispatchSemaphore(value: 0), looks = Mutex(0)
+        let f = Fixture {
+            $0.folderBlocked = { dir in
+                guard dir.hasSuffix("dead") else { return false }
+                looks.withLock { $0 += 1 }
+                release.wait()
+                return false
+            }
+            $0.folderLookInterval = 0.01
+        }
+        defer { f.cleanup() }
+        let dead = f.dir.appendingPathComponent("dead").path
+        try FileManager.default.createDirectory(atPath: dead, withIntermediateDirectories: true)
+        f.manager.newSession(agent: .claude, cwd: dead, agentSessionId: "s1")
+        let stuck = f.selected!
+        f.manager.newSession(agent: .claude, cwd: f.dir.path, agentSessionId: "s2")
+        let fine = f.selected!
+        f.manager.prepareForTermination()
+        f.makeManager()
+        let m = f.manager!
+        m.start()
+        #expect(m.live[fine] != nil && m.live[stuck] == nil && m.blockedFolders == [dead])
+        m.select(stuck)
+        let left = m.folderLooksLeft
+        await waitUntil { m.folderLooksLeft < left - 5 }
+        #expect(looks.withLock { $0 } == 1)
+        release.signal()
+        await waitUntil { m.live[stuck] != nil }
+        #expect(m.live[stuck] != nil && m.blockedFolders.isEmpty)
+    }
+
     /// A resumed agent that quits before it is up didn't end: the next start resumes it again. One that ran,
     /// that the user stopped, or that ended without an error did.
     @Test func aFailedResumeIsTriedAgain() {

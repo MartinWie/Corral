@@ -122,9 +122,6 @@ struct ConversationView: View {
         _log = State(initialValue: remote.conversations[session] ?? ConversationLog())
     }
 
-    /// The last messages are laid out at once: a lazy stack can stay blank until its content changes.
-    static let eager = 40
-
     /// Seconds between the looks after a status change that isn't "working".
     static let settling = [0.5, 1, 2, 4]
 
@@ -140,36 +137,24 @@ struct ConversationView: View {
                 ContentUnavailableView("No Messages Yet", systemImage: "text.bubble",
                                        description: Text(note ?? "The conversation shows here once the agent writes it."))
             } else if let messages {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        LazyVStack(alignment: .leading, spacing: 14) {
-                            if log.hasEarlier {
-                                ProgressView()
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 6)
-                                    .task(id: Earlier(end: log.earliest, file: log.file, connection: remote.connection)) { await loadEarlier() }
-                            }
-                            ForEach(messages.dropLast(Self.eager)) { MessageRow(message: $0) }
-                        }
-                        ForEach(messages.suffix(Self.eager)) { m in
-                            MessageRow(message: m, waiting: m.id == messages.last?.id && status?.asksQuestion == true)
-                        }
-                        if activity == "working" {
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.small)
-                                Text("Working…").font(.subheadline).foregroundStyle(.secondary)
-                            }
-                            .transition(.opacity)
-                        }
+                MessageScroll(messages: messages) {
+                    if log.hasEarlier {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .task(id: Earlier(end: log.earliest, file: log.file, connection: remote.connection)) { await loadEarlier() }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: 760)
-                    .frame(maxWidth: .infinity)
+                } row: { m in
+                    MessageRow(message: m, waiting: m.id == messages.last?.id && status?.asksQuestion == true)
+                } bottom: {
+                    if activity == "working" {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Working…").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        .transition(.opacity)
+                    }
                 }
-                .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .defaultScrollAnchor(.bottom, for: .sizeChanges)
-                .scrollDismissesKeyboard(.interactively)
             } else {
                 ProgressView()
             }
@@ -226,6 +211,51 @@ struct ConversationView: View {
     }
 }
 
+/// Messages that open at their end and follow new ones, with `top` above the first (the loader of earlier ones).
+struct MessageScroll<Message: Identifiable, Top: View, Row: View, Bottom: View>: View {
+    let messages: [Message]
+    @ViewBuilder let top: () -> Top
+    @ViewBuilder let row: (Message) -> Row
+    @ViewBuilder let bottom: () -> Bottom
+
+    /// The last ones are laid out at once: a lazy stack can stay blank until its content changes.
+    private var eager: Int { 40 }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    top()
+                    ForEach(messages.dropLast(eager)) { row($0) }
+                }
+                ForEach(messages.suffix(eager)) { row($0) }
+                bottom()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: 760)
+            .frame(maxWidth: .infinity)
+        }
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(.bottom, for: .sizeChanges)
+        .scrollDismissesKeyboard(.interactively)
+    }
+}
+
+/// What the user said.
+struct UserBubble: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.body)
+            .textSelection(.enabled)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Theme.accent.opacity(0.16), in: .rect(cornerRadius: 18))
+    }
+}
+
 private struct MessageRow: View {
     let message: ChatMessage
     /// The question up now (its card answers it).
@@ -238,12 +268,7 @@ private struct MessageRow: View {
         case "user":
             HStack {
                 Spacer(minLength: 48)
-                Text(message.text)
-                    .font(.body)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(Theme.accent.opacity(0.16), in: .rect(cornerRadius: 18))
+                UserBubble(text: message.text)
             }
         case "tool":
             Label {
@@ -253,21 +278,30 @@ private struct MessageRow: View {
             }
             .padding(.leading, 2)
         default:
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(Self.blocks(message.text).enumerated()), id: \.offset) { _, block in
-                    if block.code {
-                        ScrollView(.horizontal) {
-                            Text(block.text).font(.footnote.monospaced()).textSelection(.enabled).padding(12)
-                        }
-                        .scrollIndicators(.hidden)
-                        .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 12))
-                    } else {
-                        Text(Self.markdown(block.text)).font(.body).textSelection(.enabled)
+            AgentText(text: message.text)
+        }
+    }
+}
+
+/// What an agent said: prose with inline Markdown, and code.
+struct AgentText: View {
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(Self.blocks(text).enumerated()), id: \.offset) { _, block in
+                if block.code {
+                    ScrollView(.horizontal) {
+                        Text(block.text).font(.footnote.monospaced()).textSelection(.enabled).padding(12)
                     }
+                    .scrollIndicators(.hidden)
+                    .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 12))
+                } else {
+                    Text(Self.markdown(block.text)).font(.body).textSelection(.enabled)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// Prose and ``` code blocks.

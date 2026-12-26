@@ -79,7 +79,7 @@ the repo.
   `corral-server`. `CorralWire` is the wire format shared with the iPhone app. App-only CorralCore files are
   `#if canImport(Darwin)`; platform differences live in `Platform.swift` (`Sys`, `Spawn`, `ExitWatch`).
 - `SessionManager` spans `SessionManager.swift` (state, lifecycle, status) and extensions (`+Servers`, `+Cards`,
-  `+Phones`, `+PhoneRequests`, `+Apps`, `SessionControl.swift`). Stored state stays in the class.
+  `+Phones`, `+PhoneRequests`, `+PhoneBots`, `+Apps`, `SessionControl.swift`). Stored state stays in the class.
 - One path each: socket listeners via `UnixListener` (the only `accept`; the caller says blocking or not, since BSD
   sockets inherit O_NONBLOCK on accept and Linux's don't); child processes via `Spawn.run`; exit watches via
   `ExitWatch`; a dispatch source's fd closed only via `SourceFD`; alerts via `NSAlert(_:_:buttons:)` and
@@ -88,10 +88,11 @@ the repo.
 - Status is event-driven only: hooks over the Unix socket, Ghostty actions, FSEvents, kqueue. No polling timers (the
   30 s sidebar timer only re-renders relative times). The only exceptions are bounded, start- or key-triggered screen
   reads; never widen them into a poll: the launch probe (`scheduleLaunchProbe`, viewport only, every 100 ms while
-  launching, ≤ 4 s fresh / 8 s resume), Claude's folder trust check (`checkTrustPrompt`, twice after a start; `confirmTrust` while answering),
-  blocked folders (`recheckFolders`, every 0.5 s for 2 min after a start or
-  when Corral comes forward, only while a session waits for one), the interrupt check (`checkInterrupt`/`ClaudeInterrupt`, 0.3, 1, 2 s after Esc or Ctrl-C) and the blank-terminal
-  check. Details: docs/internals.md › Status details.
+  launching, ≤ 4 s fresh / 8 s resume), Claude's folder trust check (`checkTrustPrompt`, twice after a start;
+  `confirmTrust` while answering), blocked folders (`recheckFolders`, every 0.5 s for 2 min after a start, or when
+  Corral comes forward or a waiting session is selected, only while a session waits for one), the interrupt check
+  (`checkInterrupt`/`ClaudeInterrupt`, 0.3, 1, 2 s after Esc or Ctrl-C) and the blank-terminal check. Details:
+  docs/internals.md › Status details.
 - `StatusReducer` (CorralCore) is the single place that maps signals to `LiveStatus.phase`; keep it pure and unit-tested.
   Hooks win over terminal heuristics (`hooksSeen`). Never map PreCompact to `.working` unconditionally: Claude compacts
   idle sessions, and finished ones then spin forever and hold keep-awake (`Phase.Work.compacting` knows the way back).
@@ -235,7 +236,7 @@ and printing in CorralCore (`CorralCLI`), the app's side in `SessionControl.swif
 
 ## iPhone
 
-Mac side: `PhonesPane`, `SessionManager+Phones`, `+PhoneRequests`, core `PhonePairing.swift`. App: `ios/` (needs
+Mac side: `PhonesPane`, `SessionManager+Phones`, `+PhoneRequests`, `+PhoneBots`, core `PhonePairing.swift`. App: `ios/` (needs
 Xcode; `scripts/ios-project.sh` generates the xcodegen project, builds pass
 `-onlyUsePackageVersionsFromResolvedFile`). Details: docs/internals.md › iPhone. Rules:
 - authorized_keys: never rewrite from a failed read (missing is empty, anything else throws); `expiry-time` is local

@@ -1234,6 +1234,8 @@ final class SessionManager: TerminalActionHandler {
     var blockedFolders: Set<String> = []
     let folderLook = Coalesced()
     var folderLooksLeft = 0
+    /// Folders being looked at right now.
+    var folderLooks: Set<String> = []
 
     func isPendingRestore(_ id: UUID) -> Bool { if case .queued? = parked[id] { true } else { false } }
 
@@ -1427,7 +1429,10 @@ final class SessionManager: TerminalActionHandler {
     func select(_ id: UUID?, focus: Bool = true) {
         selectionWantsFocus = focus
         // Still queued from the app start: start it now, it's the one being looked at.
-        if let id, isPendingRestore(id) { restore(id) }
+        if let id, isPendingRestore(id) {
+            restore(id)
+            if awaitsFolder(id) != nil { recheckFolders() }
+        }
         let changed = workspace.selected != id
         if changed, let prev = workspace.selected {
             shownBefore.removeAll { $0 == prev || $0 == id }

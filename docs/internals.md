@@ -476,10 +476,11 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   App start restores the selected session first, then agent resumes `restoreConcurrency` (2) at a time; a restored
   terminal is placed in the window at once (a resume at the default size would redraw everything when shown).
 - Resuming waits for the folder: macOS can block Documents, Desktop or a volume until the user allows it (it may ask
-  again after an update), and reads there fail at once with EPERM, so an agent quits as it starts. `lookAtFolders` checks
-  the folders of agents about to resume before the first one; those in a blocked one stay queued (`awaitsFolder`, a page
-  with Start Anyway) until `recheckFolders` can read it. A resumed agent that ends with an error within 10 s, before any
-  hook, keeps `agentRunning` (`LiveSession.resumeFailed`), so the next start resumes it again.
+  again after an update), and reads there fail at once with EPERM, so an agent quits as it starts. `lookAtFolders`
+  checks the folders of agents about to resume before the first one; those in a blocked one stay queued
+  (`awaitsFolder`, a page with Start Anyway) until `recheckFolders` can read it. One look per folder at a time, as one
+  on a dead volume may hang. A resumed agent that ends with an error within 10 s, before any hook, keeps
+  `agentRunning` (`LiveSession.resumeFailed`), so the next start resumes it again (zsh logins: others report no exit).
 - Background commands: a Claude turn end (Stop, or the idle notice) while the agent still has children started from
   Claude's shell snapshot (`ProcessInspector.claudeBackgroundShells`) is held: the session reads working
   ("Background command"), nothing is announced, exits are watched with kqueue (`ExitWatch`). Any other hook ends
@@ -594,7 +595,7 @@ this Mac or on a server, and need Corral running to pass messages on.
   moves things to `bots/removed`.
 - `BotManager` (Kit): each seat is an ordinary Corral session (`SessionRecord.bot`) in a "Bots" folder per device, so
   terminals, approvals, restarts and the iPhone work as for any other. The sidebar lists the room instead
-  (`Workspace.listed`; the folder shows on the iPhone only), and what would select such a session opens its chat
+  (`Workspace.listed`), and what would select such a session opens its chat
   (`SessionManager.show`). A message
   goes on the command line of a new or resumed session, else is typed once the running one is idle. A seat's session
   closes after `idleClose` and resumes with the next message, as does one whose setup changed since (access, model, job:
@@ -844,6 +845,11 @@ question counts only sessions that end with the app (`endsWithApp`).
 - List filters (`SessionFilter`): each session is in one state, and several can be chosen (none is All); a filtered list
   is flat, by machine, without folders. Rows open with the plain push: the zoom transition hides its source row until
   well after going back.
+- Bots (`BotsModel`, `BotChatView`): the Mac app answers `bots` and `bot-…` requests (`SessionManager+PhoneBots`) through its
+  own connection with full access only, never a server's relay. The phone lists rooms instead of the bots' sessions (one
+  that needs an answer stays under Needs You), asks again when any session's state changes (`AppModel.pulse`) and every 2 s
+  while a chat on screen has a bot at work. A chat's `version` answers `unchanged`; an answer to a prompt names the one shown
+  (`phoneId`). Without Corral running on the Mac there is no Bots section and their sessions are listed.
 - Unsent messages (`Drafts`, `drafts.json`, the newest 100) belong to the app, not to the session's screen: one that
   couldn't go out comes back to its field even after the user left. They go with their machine.
 - Dictation fills the message field, never sends. Settings › Mobile notes when sshd still takes passwords

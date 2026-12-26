@@ -19,9 +19,9 @@ struct MachineList: View {
             if searching {
                 SearchResults(search: search)
             } else {
-            let listed = model.remotes.flatMap(\.listed)
-            if listed.count > 1 || !filter.isEmpty {
-                FilterBar(filter: $filter, counts: SessionFilter.counts(listed), total: listed.count)
+            let states = model.remotes.flatMap { r in listed(r).map(SessionFilter.of) } + rooms.compactMap(\.state)
+            if states.count > 1 || !filter.isEmpty {
+                FilterBar(filter: $filter, counts: Dictionary(states.map { ($0, 1) }, uniquingKeysWith: +), total: states.count)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
@@ -38,6 +38,7 @@ struct MachineList: View {
                     Text("Needs You").font(.headline).foregroundStyle(Color.primary).textCase(nil)
                 }
             }
+            if !rooms.isEmpty { bots(rooms) }
             ForEach(model.remotes) { remote in
                 MachineSection(remote: remote)
             }
@@ -54,6 +55,16 @@ struct MachineList: View {
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy, value: waiting.map { "\($0.session.id)\($0.session.asksPermission)" })
         .refreshable { await model.refresh() }
         .task { model.connectAll() }
+        // A bot's reply is posted a moment after its session is done.
+        .task(id: model.pulse) {
+            var next = [0.3, 1.5, 3][...], answered = true
+            // Corral not running there: seen when it is back, as nothing tells.
+            while let wait = next.popFirst() ?? (answered ? nil : 20) {
+                guard (try? await Task.sleep(for: .seconds(wait))) != nil else { return }
+                answered = await model.bots.refresh(model)
+            }
+        }
+        .navigationDestination(for: BotLink.self) { BotChatView(link: $0) }
         .navigationDestination(for: SessionLink.self) { link in
             if let remote = model.remote(link.machine) {
                 SessionView(remote: remote, session: link.session, drafts: model.drafts)
@@ -65,11 +76,51 @@ struct MachineList: View {
 }
 
 extension MachineList {
+    /// Every Mac's chats, those with an unread answer or a question first.
+    private var rooms: [BotRoom] {
+        let all = Set(model.remotes.map(\.machine.pairing)).sorted { $0.uuidString < $1.uuidString }.flatMap(model.bots.rooms)
+        func isNews(_ r: BotRoom) -> Bool { r.unread > 0 || r.activity == "needsInput" }
+        return all.filter(isNews) + all.filter { !isNews($0) }
+    }
+
+    private func listed(_ r: Remote) -> [SessionStatus] { r.listed.filter { !model.bots.hides($0, r.machine.pairing) } }
+
+    private func bots(_ rooms: [BotRoom]) -> some View {
+        Section {
+            if !model.folded.contains(Self.botsFold) {
+                ForEach(rooms) { r in
+                    NavigationLink(value: r.link) { BotRoomRow(room: r) }
+                        .opacity(model.mac(r.pairing)?.hasBots == true ? 1 : 0.5)
+                }
+            }
+        } header: {
+            Button {
+                withAnimation(.snappy) { model.toggleFold(Self.botsFold) }
+            } label: {
+                HStack(spacing: 6) {
+                    Text("Bots").font(.headline).foregroundStyle(Color.primary)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(model.folded.contains(Self.botsFold) ? 0 : 90))
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .textCase(nil)
+            .accessibilityValue(model.folded.contains(Self.botsFold) ? "Folded" : "Open")
+        }
+    }
+
+    static let botsFold = "bots"
+
     /// The sessions in the chosen states, by machine, without their folders.
     @ViewBuilder private var filtered: some View {
-        let found = model.remotes.map { r in (remote: r, sessions: r.listed.filter { filter.contains(.of($0)) }.sorted(by: SessionStatus.order)) }
+        let found = model.remotes.map { r in (remote: r, sessions: listed(r).filter { filter.contains(.of($0)) }.sorted(by: SessionStatus.order)) }
             .filter { !$0.sessions.isEmpty }
-        if found.isEmpty {
+        let chats = rooms.filter { $0.state.map(filter.contains) == true }
+        if !chats.isEmpty { bots(chats) }
+        if found.isEmpty, chats.isEmpty {
             Text(filter.count == 1 ? filter.first!.empty : "No sessions in these states").foregroundStyle(.secondary)
         }
         ForEach(found, id: \.remote.id) { item in
@@ -133,10 +184,6 @@ enum SessionFilter: String, CaseIterable, Identifiable {
         case "error": return .error
         default: return .idle
         }
-    }
-
-    static func counts(_ sessions: [SessionStatus]) -> [SessionFilter: Int] {
-        Dictionary(grouping: sessions, by: of).mapValues(\.count)
     }
 
     /// A tap on a state adds or removes it. Every one chosen is all of them again.
@@ -285,7 +332,7 @@ private struct MachineSection: View {
     var body: some View {
         let ready = remote.state == .ready
         // Ones needing you are listed on top while connected.
-        let sessions = remote.shown.filter { !(ready && $0.needsUser) }
+        let sessions = remote.shown.filter { !(ready && $0.needsUser) && !model.bots.hides($0, remote.machine.pairing) }
         let foldedMachine = model.folded.contains(remote.id)
         Section {
             if foldedMachine {

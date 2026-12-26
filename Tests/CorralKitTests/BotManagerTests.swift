@@ -1,4 +1,5 @@
 import AppKit
+import Synchronization
 import Testing
 @testable import CorralCore
 @testable import CorralKit
@@ -79,6 +80,103 @@ extension Fixture {
         try await answer(b, place, "again")
         #expect(texts(place).last == "again")
         #expect(f.factory.made.count { $0.sessionId == id } == 1)
+    }
+
+    /// Its folder can't be read yet after a start: a message waits for its session instead of starting another.
+    @Test func aMessageWaitsForABlockedFolder() async throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        bots.post("one", in: place)
+        try await answer(b, place, "first")
+        let id = try #require(bots.seats(place).first?.session), home = bots.store.home(b).path
+        let blocked = Mutex(true)
+        m.prepareForTermination()
+        f.env.folderBlocked = { $0 == home && blocked.withLock { $0 } }
+        f.env.folderLookInterval = 0.01
+        f.makeManager()
+        m.bots.restartDelay = 0
+        m.start()
+        let sessions = m.workspace.sessions.count
+        #expect(m.awaitsFolder(id) == home)
+        bots.post("two", in: place)
+        await settle()
+        #expect(m.workspace.sessions.count == sessions && bots.seats(place).first?.session == id && bots.seats(place).first?.queue.count == 1)
+        blocked.withLock { $0 = false }
+        await waitUntil { m.live[id] != nil }
+        m.launchReady(id)
+        hook(id, "SessionStart")
+        try await answer(b, place, "second")
+        #expect(texts(place) == ["one", "first", "two", "second"] && m.workspace.sessions.count == sessions)
+    }
+
+    /// The phone lists the rooms, reads and writes in them, and answers the prompt it showed.
+    @Test func thePhoneChatsWithBots() async throws {
+        defer { f.cleanup() }
+        var restricted = false, relay: UUID?
+        func ask(_ cmd: String, _ fields: [String: Any] = [:]) -> [String: Any] {
+            var got: [String: Any] = [:]
+            m.phoneRequest(fields.merging(["cmd": cmd]) { a, _ in a }, from: relay, restricted: restricted) { got = $0 }
+            return got
+        }
+        func refused(_ r: [String: Any]) -> Bool { r["ok"] as? Bool == false }
+        m.setBotAccess(.ask)
+        let a = try bot("Scout"), b = try bot("Helper"), room = a.id.uuidString
+        let c = BotChannel(name: "team", members: [a.id, b.id], lead: a.id)
+        bots.save(c)
+
+        #expect(ask("bot-post", ["room": room, "text": " hi there "])["ok"] as? Bool == true)
+        #expect(texts(BotPlace(room: a.id)) == ["hi there"])
+        let id = try #require(bots.seats(BotPlace(room: a.id)).first?.session)
+        let list = ask("bots"), rooms = try #require(list["rooms"] as? [[String: Any]])
+        #expect(rooms.map { $0["name"] as? String } == ["Scout", "Helper", "team"] && rooms.map { $0["kind"] as? String } == ["bot", "bot", "channel"])
+        #expect(rooms[0]["activity"] as? String == "working" && (rooms[0]["last"] as? [String: Any])?["name"] as? String == "You")
+        #expect(list["sessions"] as? [String] == [id.uuidString])
+
+        // Its prompt: only the one shown can be answered.
+        m.launchReady(id)
+        hook(id, "UserPromptSubmit")
+        hook(id, "PermissionRequest", text: "ls -la")
+        let chat = ask("bot-chat", ["room": room]), work = try #require((chat["work"] as? [[String: Any]])?.first)
+        #expect(work["state"] as? String == "waiting" && (work["text"] as? String)?.contains("ls -la") == true && work["canAllow"] as? Bool == true)
+        #expect(refused(ask("bot-answer", ["room": room, "prompt": "another", "allow": true])))
+        #expect(ask("bot-answer", ["room": room, "prompt": work["prompt"]!, "allow": true])["ok"] as? Bool == true)
+        #expect(refused(ask("bot-answer", ["room": room, "prompt": work["prompt"]!, "allow": true])), "once")
+
+        hook(id, "Stop", text: "hello")
+        await waitUntil { texts(BotPlace(room: a.id)).last == "hello" }
+        #expect(bots.unread(a.id) == 1)
+        let after = ask("bot-chat", ["room": room, "seen": true]), version = try #require(after["version"] as? String)
+        #expect((after["messages"] as? [[String: Any]])?.map { $0["text"] as? String } == ["hi there", "hello"] && bots.unread(a.id) == 0)
+        #expect(ask("bot-chat", ["room": room, "since": version])["unchanged"] as? Bool == true)
+        let one = ask("bot-chat", ["room": room, "count": 1])
+        #expect((one["messages"] as? [[String: Any]])?.count == 1 && one["more"] as? Bool == true)
+
+        // A quiet trigger's question shows nowhere.
+        bots.store.append(BotMessage(text: "quiet", trigger: .init(id: UUID(), name: "t", quiet: true)), to: a.id, saved: false)
+        #expect((ask("bot-chat", ["room": room])["messages"] as? [[String: Any]])?.last?["text"] as? String == "hello")
+        #expect(((ask("bots")["rooms"] as? [[String: Any]])?[0]["last"] as? [String: Any])?["text"] as? String == "hello")
+        // The end of a room not read yet.
+        #expect(BotStore(root: bots.store.root).last(a.id)?.text == "hello")
+
+        // A channel, with a thread.
+        _ = ask("bot-post", ["room": c.id.uuidString, "text": "all"])
+        let root = try #require(bots.messages(BotPlace(room: c.id)).first?.id)
+        _ = ask("bot-post", ["room": c.id.uuidString, "thread": root.uuidString, "text": "in it"])
+        #expect(texts(BotPlace(room: c.id, thread: root)) == ["all", "in it"])
+        #expect((ask("bot-chat", ["room": c.id.uuidString])["messages"] as? [[String: Any]])?.first?["replies"] as? Int == 1)
+        _ = ask("bot-stop", ["room": c.id.uuidString])
+        #expect(bots.seats(BotPlace(room: c.id)).allSatisfy { $0.running == nil && $0.queue.isEmpty })
+
+        #expect(refused(ask("bot-post", ["room": room, "text": "  "])) && refused(ask("bot-chat", ["room": UUID().uuidString])))
+        #expect(refused(ask("bot-post", ["room": room, "thread": root.uuidString, "text": "x"])) && refused(ask("bot-dance", ["room": room])))
+        #expect(refused(ask("bot-picture", ["picture": "file:../../secret"])))
+        // Not for approve-only phones, nor through a server.
+        let said = texts(BotPlace(room: a.id))
+        restricted = true
+        #expect(refused(ask("bots")) && refused(ask("bot-post", ["room": room, "text": "x"])))
+        (restricted, relay) = (false, UUID())
+        #expect(refused(ask("bots")) && refused(ask("bot-post", ["room": room, "text": "x"])))
+        #expect(texts(BotPlace(room: a.id)) == said)
     }
 
     @Test func accessFollowsTheSettingAndTheBot() async throws {

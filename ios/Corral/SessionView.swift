@@ -315,7 +315,7 @@ struct PermissionCard: View {
     }
 }
 
-private struct InputBar: View {
+struct InputBar: View {
     let remote: Remote
     let session: UUID
     let screen: TerminalScreen
@@ -488,7 +488,7 @@ private struct InputBar: View {
 
 /// Tap to start and tap again to stop, or hold while speaking and let go to stop. One view for both
 /// states, so a hold that starts dictation isn't cut off when the icon changes.
-private struct MicButton: View {
+struct MicButton: View {
     let phase: Dictation.Phase
     let start: () -> Void
     let stop: () -> Void
@@ -531,7 +531,7 @@ private struct MicButton: View {
     }
 }
 
-private struct ActionIcon: View {
+struct ActionIcon: View {
     let name: String
     var body: some View {
         Image(systemName: name).font(.body.weight(.semibold)).frame(width: 22, height: 22)
@@ -553,7 +553,8 @@ private struct Attach: Hashable {
 /// A permission's command, the same in the list and on the session.
 struct CommandText: View {
     let text: String
-    var lines = 3
+    /// nil: all of it.
+    var lines: Int? = 3
 
     var body: some View {
         Text(text)

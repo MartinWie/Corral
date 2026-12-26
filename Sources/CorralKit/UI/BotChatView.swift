@@ -312,8 +312,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
         let atEnd = isAtEnd
         let threads = place.thread == nil && bots.channel(place.room) != nil
         var replies: [UUID: Int] = [:]
-        // A quiet trigger's question shows only through what the bot has to say.
-        let messages = Array(bots.messages(place).filter { $0.trigger?.quiet != true }.suffix(Self.shown))
+        let messages = Array(bots.shownMessages(place).suffix(Self.shown))
         if threads { for m in messages { replies[m.id] = 0 } }
         if threads { for m in bots.store.messages(place.room) { if let t = m.thread, replies[t] != nil { replies[t]! += 1 } } }
         // Rows are kept while their message and reply count stay the same.
