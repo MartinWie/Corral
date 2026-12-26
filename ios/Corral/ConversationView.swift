@@ -38,26 +38,23 @@ struct ConversationLog: Equatable {
     private(set) var file: String?
     /// Where the first message shown starts: earlier pages end there (0 or nil: none).
     private(set) var earliest: Int64?
-    /// Earlier pages are shown: a refresh keeps them.
-    private(set) var paged = false
 
     /// What one screen keeps at most (earlier pages stop loading there).
-    static let maxMessages = 1000
+    static let maxMessages = 5000
 
     var hasEarlier: Bool { (earliest ?? 0) > 0 && (messages?.count ?? 0) < Self.maxMessages }
 
-    /// The latest page. With earlier pages shown, what it doesn't cover stays (unless a gap opened since
-    /// the last look, or it's another conversation: then it starts over).
+    /// The latest page. What came before it stays, unless a gap opened since the last look or it's another
+    /// conversation: then it starts over.
     mutating func take(_ r: ConversationPage) {
         guard let latest = r.messages else { return }
         let start = r.start ?? 0
         defer { size = r.size }
-        if paged, r.file == file, let messages, let size, start <= size, latest.allSatisfy({ $0.at != nil }) {
-            self.messages = messages.filter { ($0.at ?? .max) < start } + latest
+        if r.file == file, let messages, let size, start <= size, (r.size ?? 0) >= size, latest.allSatisfy({ $0.at != nil }) {
+            self.messages = Array((messages.filter { ($0.at ?? .max) < start } + latest).suffix(Self.maxMessages))
             return
         }
         file = r.file
-        paged = false
         earliest = r.start
         messages = latest
     }
@@ -65,7 +62,6 @@ struct ConversationLog: Equatable {
     /// The page before `end`. One without messages (long tool output) still moves `earliest` back.
     mutating func prepend(_ r: ConversationPage, before end: Int64) {
         guard let older = r.messages, let current = messages, r.file == file, earliest == end else { return }
-        paged = true
         let start = r.start ?? 0
         earliest = start < end ? start : 0
         messages = Array((older.filter { ($0.at ?? 0) < end } + current).suffix(Self.maxMessages))
@@ -98,8 +94,8 @@ extension Remote {
 }
 
 /// An agent session as a conversation: what was asked, answered and run, in readable text. Reloaded when
-/// its status changes, and every 2 s while it works and this is on screen. Scrolling to the top loads
-/// the messages before.
+/// its status changes (and a few times after: agents write their last message once they report being done),
+/// and every 2 s while it works and this is on screen. Scrolling to the top loads the messages before.
 struct ConversationView: View {
     let remote: Remote
     let session: UUID
@@ -107,6 +103,9 @@ struct ConversationView: View {
     @State private var note: String?
     @State private var failure: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Seconds between the looks after a status change that isn't "working".
+    static let settling = [0.5, 1, 2, 4]
 
     private var messages: [ChatMessage]? { log.messages }
     private var status: SessionStatus? { remote.sessions.first { $0.id == session } }
@@ -153,12 +152,13 @@ struct ConversationView: View {
         }
         .animation(reduceMotion ? nil : .snappy, value: messages?.last?.id)
         .task(id: Refresh(connection: remote.connection, activity: activity)) {
+            var after = Self.settling[...]
             repeat {
                 await load()
                 // Nothing shown yet and it failed: tried again, less often.
                 let failed = failure != nil && messages == nil
-                guard activity == "working" || failed,
-                      (try? await Task.sleep(for: .seconds(failed ? 5 : 2))) != nil else { return }
+                guard let wait = failed ? 5 : activity == "working" ? 2 : after.popFirst(),
+                      (try? await Task.sleep(for: .seconds(wait))) != nil else { return }
             } while !Task.isCancelled
         }
     }

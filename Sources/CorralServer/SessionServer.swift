@@ -13,7 +13,7 @@ import Foundation
 ///   the terminal environment itself (`TerminalEnvironment`; `env` adds to it; CORRAL_SURFACE_ID is the
 ///   session, so its hooks arrive), for clients on another machine; no command runs the login shell
 ///   attach {session} → attached {seq, cols, rows}, then output frames: a snapshot (reset + scrollback + screen), then live
-///   detach {session} · resize {session, cols, rows} · text {session} → text {text}
+///   detach {session} · resize {session, cols, rows} · text {session, history?} → text {text}, or {history} (only what scrolled off)
 ///   close {session | sessions} → closing: the sessions leave at once (their ids can start again), their
 ///   processes end
 ///   foreground {session, background?} → foreground {pid, agent?, background?}: the terminal's foreground
@@ -617,8 +617,9 @@ public final class SessionServer {
             reply(["t": "ok"])
         case "text":
             guard let (_, s) = running() else { return }
-            let text = s.screen.text()
-            reply(["t": "text", "text": text.utf8.count > Self.maxText ? String(decoding: text.utf8.suffix(Self.maxText), as: UTF8.self) : text])
+            // `history`: only what scrolled off the screen.
+            let past = m["history"] as? Bool == true, text = past ? s.screen.history() : s.screen.text()
+            reply(["t": "text", past ? "history" : "text": text.utf8.count > Self.maxText ? String(decoding: text.utf8.suffix(Self.maxText), as: UTF8.self) : text])
         case "foreground":
             // The app's agent detection reads the terminal's foreground process: its own pane's is the
             // attach client.

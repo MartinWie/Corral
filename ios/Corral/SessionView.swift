@@ -56,7 +56,8 @@ struct SessionView: View {
                     .transition(.opacity)
             } else if let screen {
                 // Kept through a reconnect, dimmed, until the new attach replaces it.
-                TerminalText(screen: screen)
+                TerminalText(screen: screen, history: { await remote.history(session) })
+                    .id(ObjectIdentifier(screen))
                     .opacity(ready ? 1 : 0.45)
                     .transition(.opacity)
             } else if let error {
@@ -175,8 +176,28 @@ struct SessionView: View {
     }
 }
 
+extension Remote {
+    /// What scrolled off a session's screen, oldest first, in blocks of lines; nil: not now.
+    func history(_ session: UUID) async -> [String]? {
+        guard state == .ready, let r = try? await request("text", ["session": session.uuidString, "history": true]) else { return nil }
+        return Self.blocks(r["history"] as? String ?? "")
+    }
+
+    /// The newest `limit` lines, `size` to a block (one text of thousands of lines is slow to lay out).
+    static func blocks(_ text: String, limit: Int = 3000, size: Int = 50) -> [String] {
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: false).suffix(limit)
+        if lines.last?.isEmpty == true { lines.removeLast() }
+        let all = Array(lines)
+        return stride(from: 0, to: all.count, by: size).map { all[$0..<min($0 + size, all.count)].joined(separator: "\n") }
+    }
+}
+
 private struct TerminalText: View {
     let screen: TerminalScreen
+    let history: () async -> [String]?
+    /// Above the live screen: as of the last drag up from it.
+    @State private var past: [String] = []
+    @State private var loaded: ContinuousClock.Instant?
     @AppStorage("terminalZoom") private var zoom = 1.0
     @GestureState private var pinch = 1.0
 
@@ -186,7 +207,10 @@ private struct TerminalText: View {
             // stays). While pinching only the drawing scales; the font changes when it ends.
             let fit = max(4, ((geo.size.width - 10) / (CGFloat(screen.cols) * Theme.monoAdvance) * 10).rounded(.down) / 10)
             ScrollView([.horizontal, .vertical]) {
-                Rows(screen: screen)
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(past.indices, id: \.self) { Text(past[$0]).fixedSize().foregroundStyle(Color.primary.opacity(0.8)) }
+                    Rows(screen: screen)
+                }
                     .font(.system(size: fit * zoom, design: .monospaced))
                 .padding(.horizontal, 4)
                 .frame(minWidth: geo.size.width, alignment: .leading)
@@ -198,11 +222,25 @@ private struct TerminalText: View {
             .defaultScrollAnchor(.topLeading, for: .alignment)
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
+            // Only from the live end: further up, more lines would shift what is being read.
+            .onScrollPhaseChange { _, now, at in
+                let g = at.geometry
+                if now == .interacting, g.contentOffset.y + g.containerSize.height > g.contentSize.height - 40 { Task { await look() } }
+            }
+            // The first ones make it a new view, which opens at its end.
+            .id(past.isEmpty)
         }
+        .task { await look() }
         .gesture(MagnifyGesture()
             .updating($pinch) { value, state, _ in state = min(4 / zoom, max(1 / zoom, value.magnification)) }
             .onEnded { value in zoom = min(4, max(1, zoom * value.magnification)) })
         .onTapGesture(count: 2) { withAnimation(.snappy) { zoom = zoom > 1 ? 1 : 2 } }
+    }
+
+    private func look() async {
+        if let loaded, .now - loaded < .seconds(2) { return }
+        loaded = .now
+        if let now = await history(), now != past { past = now }
     }
 }
 

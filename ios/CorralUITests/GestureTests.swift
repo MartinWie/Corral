@@ -1,0 +1,96 @@
+import XCTest
+
+/// The phone's hands-on checks. Images: swipes through a session's images every way a thumb does: each stop shows one whole image. All need the demo
+/// machines and CORRAL_SWIPES (skipped without).
+final class GestureTests: XCTestCase {
+    func testEveryStopShowsOneWholeImage() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORRAL_SWIPES"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
+            throw XCTSkip("no demo environment")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        app.launch()
+        let session = app.staticTexts["Dark mode for settings"]
+        XCTAssertTrue(session.waitForExistence(timeout: 20))
+        session.tap()
+        XCTAssertTrue(app.buttons["media"].waitForExistence(timeout: 10))
+        app.buttons["media"].tap()
+        let tiles = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'media-'"))
+        XCTAssertTrue(tiles.firstMatch.waitForExistence(timeout: 10))
+        let count = tiles.count
+        XCTAssertGreaterThan(count, 3)
+        tiles.firstMatch.tap()
+        XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 1.5)
+
+        let window = app.windows.firstMatch.frame
+        func drag(from: CGFloat, to: CGFloat, y: CGFloat = 0.5, dy: CGFloat = 0, _ v: XCUIGestureVelocity, hold: TimeInterval = 0) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: from, dy: y))
+                .press(forDuration: 0.02, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: to, dy: y + dy)), withVelocity: v, thenHoldForDuration: hold)
+        }
+        var bad: [String] = []
+        func check(_ step: String) {
+            Thread.sleep(forTimeInterval: 0.7)
+            // A video's page has no image.
+            if app.navigationBars.staticTexts.allElementsBoundByIndex.contains(where: { $0.label.hasSuffix(".mp4") }) { return }
+            let shown = app.images.allElementsBoundByIndex.filter { $0.label.hasSuffix(".png") && $0.frame.intersects(window) && $0.frame.intersection(window).width > 2 }
+            let whole = shown.count == 1 && abs(shown[0].frame.midX - window.midX) < 1.5 && shown[0].frame.width <= window.width + 1
+            guard !whole else { return }
+            bad.append("\(step): " + shown.map { "\($0.label) \($0.frame)" }.joined(separator: ", "))
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.lifetime = .keepAlways
+            add(shot)
+            if let dir = env["CORRAL_SHOTS"] {
+                try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("swipe-\(bad.count).png"))
+            }
+        }
+        check("open")
+        for i in 1..<count { drag(from: 0.85, to: 0.15, .fast); check("next \(i)") }
+        for i in 1..<count { drag(from: 0.15, to: 0.85, .fast); check("back \(i)") }
+        // Quick ones on top of each other, a slow half one, a diagonal one, past both ends.
+        // From the second one: a drag to the right on the first closes the viewer.
+        drag(from: 0.85, to: 0.15, .fast); check("second")
+        drag(from: 0.9, to: 0.3, .fast); drag(from: 0.9, to: 0.3, .fast); check("quick next")
+        drag(from: 0.1, to: 0.7, .fast); drag(from: 0.1, to: 0.7, .fast); check("quick back")
+        drag(from: 0.8, to: 0.38, .slow, hold: 0.2); check("half next")
+        drag(from: 0.2, to: 0.62, .slow, hold: 0.2); check("half back")
+        drag(from: 0.8, to: 0.2, y: 0.4, dy: 0.2, .default); check("diagonal next")
+        drag(from: 0.2, to: 0.8, y: 0.6, dy: -0.2, .default); check("diagonal back")
+        // Zoomed and back out, then on.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
+        Thread.sleep(forTimeInterval: 0.6)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
+        check("zoomed out")
+        drag(from: 0.85, to: 0.15, .fast); check("next after zoom")
+        drag(from: 0.15, to: 0.85, .fast); check("back after zoom")
+        XCTAssertTrue(bad.isEmpty, bad.joined(separator: "\n"))
+    }
+
+    func testTheListNarrowsToAState() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORRAL_SWIPES"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
+            throw XCTSkip("no demo environment")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        app.launch()
+        func shot(_ name: String) {
+            Thread.sleep(forTimeInterval: 0.8)
+            guard let dir = env["CORRAL_SHOTS"] else { return }
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+        }
+        let working = app.buttons["filter-working"], login = app.staticTexts["Fix login redirect"], dark = app.staticTexts["Dark mode for settings"]
+        XCTAssertTrue(working.waitForExistence(timeout: 20) && login.waitForExistence(timeout: 10))
+        shot("list-all")
+        working.tap()
+        XCTAssertTrue(dark.waitForExistence(timeout: 5) && login.waitForNonExistence(timeout: 5))
+        shot("list-working")
+        app.buttons["filter-needsYou"].tap()
+        XCTAssertTrue(login.waitForExistence(timeout: 5) && dark.waitForNonExistence(timeout: 5))
+        app.buttons["filter-all"].tap()
+        XCTAssertTrue(login.waitForExistence(timeout: 5))
+    }
+}

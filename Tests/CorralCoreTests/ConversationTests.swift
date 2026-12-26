@@ -76,6 +76,26 @@ struct ConversationTests {
         #expect(first.messages[1].at == Int64(data.firstIndex(of: 0x0A)! + 1))
     }
 
+    /// A look for news is short; OpenCode's export, which has no pages, is long but bounded.
+    @Test func newsIsShortAndAnExportBounded() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("conv-\(UUID().uuidString)").resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try lines((0..<300).map { ["type": "user", "message": ["content": "\($0)"]] }).write(to: dir.appendingPathComponent("t.jsonl"))
+        let place = Conversation.Place(root: dir.path, parts: ["t.jsonl"])
+        #expect(Conversation.read(agent: "claude", place)?.messages?.count == Conversation.maxMessages)
+        let news = try #require(Conversation.read(agent: "claude", place, since: 5))
+        #expect(news.messages?.count == Conversation.maxNews && news.messages?.last?.text == "299" && news.start == news.messages?.first?.at)
+        func export(_ n: Int, _ text: String) throws -> [Conversation.Message] {
+            Conversation.parseOpenCode(try JSONSerialization.data(withJSONObject: ["messages": (0..<n).map {
+                ["info": ["role": "user"], "parts": [["type": "text", "text": "\($0) \(text)"]]]
+            }]))
+        }
+        #expect(try export(900, "x").count == 900)
+        let long = try export(400, String(repeating: "x", count: 7000))
+        #expect(long.count < 160 && long.count > 100 && long.last?.text.hasPrefix("399 ") == true)
+    }
+
     /// A line longer than the window (an image in a tool result) doesn't end the history.
     @Test func pagesStepOverLongLines() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("conv-\(UUID().uuidString)").resolvingSymlinksInPath()

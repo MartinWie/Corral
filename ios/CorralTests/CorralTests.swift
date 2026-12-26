@@ -260,15 +260,36 @@ struct ModelTests {
         #expect(shown(log) == Array(10..<15) + Array(20..<35))
         log.take(ConversationPage(size: 35, file: "a"))
         #expect(shown(log).count == 20 && log.size == 35)
+        // A short look for news keeps a first page that went further back.
+        var first = ConversationLog()
+        first.take(page(20..<60, size: 60))
+        first.take(page(55..<70, size: 70))
+        #expect(shown(first) == Array(20..<70) && first.earliest == 20)
         // A gap, or another conversation, starts over.
         var gap = log
         gap.take(page(50..<60, size: 60))
-        #expect(shown(gap) == Array(50..<60) && !gap.paged)
+        #expect(shown(gap) == Array(50..<60) && gap.earliest == 50)
         log.take(page(0..<3, size: 3, file: "b"))
         #expect(shown(log) == [0, 1, 2] && !log.hasEarlier)
         // One that can't go further back ends it.
         gap.prepend(ConversationPage(messages: [], size: 60, start: 50, file: "a"), before: 50)
         #expect(!gap.hasEarlier)
+    }
+
+    @Test func theListNarrowsToAState() throws {
+        func s(_ activity: String, need: String = "") throws -> SessionStatus {
+            try #require(SessionStatus(["session": UUID().uuidString, "agent": "claude", "activity": activity, "need": need, "cwd": "/w"]))
+        }
+        let all = try [s("working"), s("working"), s("done"), s("needsInput", need: "permission"), s("error"), s("idle")]
+        #expect(SessionFilter.counts(all) == [.all: 6, .working: 2, .done: 1, .needsYou: 1, .error: 1, .idle: 1])
+        #expect(all.filter(SessionFilter.working.matches).count == 2 && all.filter(SessionFilter.all.matches).count == 6)
+        for f in SessionFilter.allCases where f != .all && f != .working { #expect(all.filter(f.matches).count == 1, "\(f)") }
+    }
+
+    @Test func terminalHistoryComesInBlocks() {
+        #expect(Remote.blocks("") == [] && Remote.blocks("a\n\nb\n") == ["a\n\nb"])
+        let many = Remote.blocks((0..<120).map { "\($0)" }.joined(separator: "\n"), limit: 110, size: 50)
+        #expect(many.count == 3 && many[0].hasPrefix("10\n") && many[2].hasSuffix("\n119"))
     }
 
     @Test func hiddenTerminalsDrawWhenShown() async throws {

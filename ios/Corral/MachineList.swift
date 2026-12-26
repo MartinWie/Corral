@@ -6,6 +6,7 @@ struct MachineList: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var zoom
     @State private var search = SearchModel()
+    @State private var filter = SessionFilter.all
 
     var body: some View {
         @Bindable var search = search
@@ -18,6 +19,16 @@ struct MachineList: View {
             if searching {
                 SearchResults(search: search)
             } else {
+            let counts = SessionFilter.counts(model.remotes.flatMap(\.listed))
+            if counts[.all, default: 0] > 1 || filter != .all {
+                FilterBar(filter: $filter, counts: counts)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+            if filter != .all {
+                filtered
+            } else {
             if !waiting.isEmpty {
                 Section {
                     ForEach(waiting, id: \.link) { item in
@@ -29,6 +40,7 @@ struct MachineList: View {
             }
             ForEach(model.remotes) { remote in
                 MachineSection(remote: remote, zoom: zoom)
+            }
             }
             }
         }
@@ -50,6 +62,126 @@ struct MachineList: View {
                 ContentUnavailableView("Machine Removed", systemImage: "questionmark.circle")
             }
         }
+    }
+}
+
+extension MachineList {
+    /// The sessions in the chosen state, by machine, without their folders.
+    @ViewBuilder private var filtered: some View {
+        let found = model.remotes.map { r in (remote: r, sessions: r.listed.filter(filter.matches).sorted(by: SessionStatus.order)) }
+            .filter { !$0.sessions.isEmpty }
+        if found.isEmpty {
+            Text(filter.empty).foregroundStyle(.secondary)
+        }
+        ForEach(found, id: \.remote.id) { item in
+            Section {
+                ForEach(item.sessions) { SessionItem(remote: item.remote, session: $0, zoom: zoom) }
+            } header: {
+                Text(item.remote.name).font(.headline).foregroundStyle(Color.primary).textCase(nil)
+            }
+        }
+    }
+}
+
+extension Remote {
+    /// What the list shows: a machine out of reach may have been answered meanwhile, so nothing there needs you.
+    var listed: [SessionStatus] { state == .ready ? shown : shown.filter { !$0.needsUser } }
+}
+
+/// The states the list can be narrowed to.
+enum SessionFilter: String, CaseIterable, Identifiable {
+    case all, needsYou, working, done, error, idle
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: "All"
+        case .needsYou: "Needs You"
+        case .working: "Working"
+        case .done: "Done"
+        case .error: "Error"
+        case .idle: "Idle"
+        }
+    }
+
+    var empty: String {
+        switch self {
+        case .all: "No sessions"
+        case .needsYou: "Nothing needs you right now"
+        case .working: "Nothing is working right now"
+        case .done: "Nothing finished that you haven’t seen"
+        case .error: "No errors"
+        case .idle: "Nothing is idle"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .all: Theme.accent
+        case .needsYou: Theme.attention
+        case .working: Theme.working
+        case .done: Theme.done
+        case .error: Theme.failed
+        case .idle: .secondary
+        }
+    }
+
+    /// The state a session is in: one each.
+    static func of(_ s: SessionStatus) -> SessionFilter {
+        if s.needsUser { return .needsYou }
+        switch s.activity {
+        case "needsInput": return .needsYou
+        case "working": return .working
+        case "done": return .done
+        case "error": return .error
+        default: return .idle
+        }
+    }
+
+    func matches(_ s: SessionStatus) -> Bool { self == .all || self == Self.of(s) }
+
+    static func counts(_ sessions: [SessionStatus]) -> [SessionFilter: Int] {
+        var out: [SessionFilter: Int] = [.all: sessions.count]
+        for s in sessions { out[of(s), default: 0] += 1 }
+        return out
+    }
+}
+
+/// The states there are sessions in, with how many; the one chosen stays when it empties.
+private struct FilterBar: View {
+    @Binding var filter: SessionFilter
+    let counts: [SessionFilter: Int]
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(SessionFilter.allCases.filter { $0 == .all || $0 == filter || counts[$0, default: 0] > 0 }) { f in
+                    let on = f == filter, count = counts[f, default: 0]
+                    Button {
+                        // A second tap goes back to all.
+                        withAnimation(.snappy) { filter = on ? .all : f }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(f.title).fontWeight(.medium)
+                            Text("\(count)").monospacedDigit().foregroundStyle(on ? f.tint : Color.secondary)
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(on ? f.tint : Color.primary)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 36)
+                        .background(on ? f.tint.opacity(0.18) : Color(.secondarySystemGroupedBackground), in: .capsule)
+                        .contentShape(.capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(f.title), \(count)")
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                    .accessibilityIdentifier("filter-" + f.rawValue)
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+        .scrollClipDisabled()
     }
 }
 
