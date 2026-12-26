@@ -377,6 +377,15 @@ final class BotChatView: NSView, NSTextViewDelegate {
                 label.stringValue = "\(name) needs an answer" + (what.isEmpty ? "" : ": \(what)")
                 spell(label, row)
                 button("Open Terminal") { [weak self] in self?.openTerminal(seat) }
+            case .waiting(let prompt) where prompt.answers != nil:
+                let answers = prompt.answers ?? []
+                label.stringValue = "\(name) asks: \(prompt.text)" + (answers.isEmpty ? "\nSkip it, then write your answer." : "")
+                spell(label, row)
+                for (i, title) in answers.enumerated() {
+                    let line = NSStackView(views: [BotActionButton(title.count > 90 ? title.prefix(90) + "…" : title, .plain) { [weak self] in _ = self?.bots.answer(seat, prompt, .pick(i)) }])
+                    activity.addArrangedSubview(line)
+                }
+                button("Skip") { [weak self] in _ = self?.bots.answer(seat, prompt, .deny) }
             case .waiting(let prompt):
                 label.stringValue = "\(name) needs permission" + (prompt.text.isEmpty ? "" : ": \(prompt.text)")
                 spell(label, row)

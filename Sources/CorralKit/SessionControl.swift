@@ -702,7 +702,7 @@ extension SessionManager {
             }
         case "trigger":
             // It could wake itself for ever, or one with more access than its own.
-            if let caller, isBots(caller) { return fail("Bots can't set off triggers. In a channel, mention the other bot with @.") }
+            if caller.map(isBots) ?? (request["caller"] != nil) { return fail("Bots can't set off triggers. In a channel, mention the other bot with @.") }
             if let why = bots.call(request["bot"] as? String ?? "", request["name"] as? String ?? "", input: request["input"] as? String) { return fail(why) }
             reply(["ok": true, "note": "Told \(bots.bots.first { $0.name.caseInsensitiveCompare(request["bot"] as? String ?? "") == .orderedSame }?.name ?? "the bot")."])
         case "bot", "channel":

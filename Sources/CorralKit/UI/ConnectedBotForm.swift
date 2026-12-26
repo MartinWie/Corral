@@ -47,6 +47,8 @@ final class ConnectedBotEditor: BotForm {
     /// The search or look under way: an earlier one's answer comes too late.
     private var search = UUID()
     private var settings: Settings
+    /// Asked once per form: each look starts a conversation there.
+    private var offered: [(host: UUID?, agent: BotConnection, settings: [BotConnection.Option])] = []
     private enum Settings {
         case unseen
         case looking(() -> Void)
@@ -163,14 +165,21 @@ final class ConnectedBotEditor: BotForm {
     private func look() {
         guard let chosen else { return showSettings() }
         if case .looking(let end) = settings { end() }
+        let host = chosenHost
+        if let known = offered.first(where: { $0.host == host && $0.agent.isSame(chosen) }) {
+            settings = .shown(known.settings)
+            return showSettings()
+        }
         // Before the call: it may answer at once.
         settings = .looking({})
         var answered = false
-        let end = bots.links.look(chosen, on: chosenHost) { [weak self] r in
+        let end = bots.links.look(chosen, on: host) { [weak self] r in
             answered = true
             guard let self else { return }
             switch r {
-            case .success(let all): self.settings = .shown(all)
+            case .success(let all):
+                self.offered.append((host, chosen, all))
+                self.settings = .shown(all)
             case .failure(let p): self.settings = .failed(p.text)
             }
             self.showSettings()
@@ -232,7 +241,8 @@ final class ConnectedBotEditor: BotForm {
             show(page: 2)
             return why
         }
-        for (id, popup) in popups { connection.options[id] = popup.selectedItem?.representedObject as? String }
+        // All of them: one it no longer offers would keep it from answering.
+        if case .shown = settings { connection.options = popups.compactMapValues { $0.selectedItem?.representedObject as? String } }
         (bot.name, bot.host, bot.connection) = (clean, chosenHost, connection)
         do {
             bot.picture = try picture.save()

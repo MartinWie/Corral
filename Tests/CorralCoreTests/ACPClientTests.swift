@@ -32,11 +32,31 @@ import Testing
             elif p["sessionId"] == "busy" and now.get("tried", 0) < 2: now["tried"] = now.get("tried", 0) + 1; send({"id": m["id"], "error": {"code": -32603, "message": "busy"}})
             else: send({"id": m["id"], "result": {"configOptions": options()}})
         elif method == "session/set_config_option": now[p["configId"]] = p["value"]; send({"id": m["id"], "result": {"configOptions": options()}})
+        elif method == "session/cancel" and now.get("late"):
+            send({"id": 903, "method": "session/request_permission", "params": {"sessionId": turn[0], "toolCall": {"title": "late"}, "options": []}})
         elif method == "session/cancel": send({"id": turn[1], "result": {"stopReason": "cancelled"}}); turn = None
         elif method == "session/prompt":
             s, text, i = p["sessionId"], p["prompt"][0]["text"], m["id"]
             if text == "die": sys.stderr.write("out of memory\n"); sys.stderr.flush(); os._exit(3)
             if text == "wait": turn = (s, i); continue
+            if text == "late": turn = (s, i); now["late"] = 1; continue
+            if text == "lost": send({"id": i, "error": {"code": -32603, "message": "not_found"}}); continue
+            if text == "flood":
+                while True: sys.stdout.write("x" * 5000 + "\n")
+            if text.startswith("which") or text.startswith("content"):
+                turn = (s, i)
+                call = {"toolCallId": "q", "title": "Which one?", "rawInput": {"question": "Which one?", "choices": ["A", "B"]}, "content": [{"type": "content", "content": {"type": "text", "text": "Which one?"}}]}
+                options = [{"optionId": "c0", "name": "A", "kind": "allow_once"}, {"optionId": "c1", "name": "B", "kind": "allow_once"}, {"optionId": "skip", "name": "Skip", "kind": "reject_once"}]
+                if text.startswith("content"):
+                    options = [options[0], options[2]]
+                    call = {"content": {"title": "Model", "rawInput": {"model": "x"}, "content": [{"type": "content", "content": {"type": "text", "text": "It costs money."}}]},
+                            "content edit": {"title": "Edit /a", "rawInput": {"tool": "write", "arguments": {"path": "/a", "content": "new"}}, "content": [{"type": "diff", "path": "/a", "newText": "new"}]},
+                            "content twice": {"title": "x: ls", "rawInput": {"command": "ls", "description": "x"}, "content": [{"type": "content", "content": {"type": "text", "text": "x\n$ ls"}}]},
+                            "content empty": {"title": "Do it", "rawInput": {}}, "content odd": {"title": "Do it", "rawInput": {"a": "b"}, "content": [{"type": "terminal", "terminalId": "1"}]}}[text]
+                    call["toolCallId"] = "q"
+                send({"id": 902, "method": "session/request_permission", "params": {"sessionId": s, "toolCall": call, "options": options}})
+                if text == "which closed": update(s, {"sessionUpdate": "tool_call_update", "toolCallId": "q", "status": "failed"})
+                continue
             if text.startswith("ask"):
                 turn = (s, i)
                 call = {"toolCallId": "t", "title": "terminal: ls", "rawInput": {"command": "ls" if text == "ask" else "x" * 9000}}
@@ -75,10 +95,16 @@ import Testing
     @Test func itTalksAndTakesSettings() async throws {
         let c = client()
         defer { c.stop(); try? FileManager.default.removeItem(at: dir) }
-        #expect(await open(c, nil, ["model": "b", "odd": "x", "unknown": "y"]) == .success(.init(session: "s1", isNew: true)) && c.state == .ready)
+        #expect(await open(c, nil, ["model": "b"]) == .success(.init(session: "s1", isNew: true)) && c.state == .ready)
         #expect(c.options == [.init(id: "model", name: "Model", current: "b", choices: [.init(value: "a", name: "A"), .init(value: "b", name: "B")])])
         // The answer alone: no thought, nothing said on the way.
         #expect(await say(c, "hällo\nyou") == .answered("You said: hällo\nyou"))
+        // Not without what the user chose.
+        for lost in [["model": "z"], ["unknown": "y"]] {
+            guard case .failure(let p) = await open(c, nil, lost) else { Issue.record("went on"); continue }
+            #expect(p.text.contains("no longer offers"))
+        }
+        #expect(await say(c, "lost") == .gone)
         #expect(await open(c, "s1") == .success(.init(session: "s1", isNew: false)))
         // Asked for before a new connection is up.
         let next = client()
@@ -111,11 +137,79 @@ import Testing
             #expect(ask.canAllow == (text == "ask"))
             if text == "ask" { #expect(ask.text.contains("command: ls")) }
             // What can't be read whole isn't allowed.
-            if !ask.canAllow { #expect(!c.answer(ask, allow: true)) }
-            #expect(c.answer(ask, allow: allow) && !c.answer(ask, allow: allow) && c.ask(in: "s1") == nil)
+            if !ask.canAllow { #expect(!c.answer(ask, .allow)) }
+            #expect(!c.answer(ask, .pick(0)))
+            #expect(c.answer(ask, allow ? .allow : .deny) && !c.answer(ask, .deny) && c.ask(in: "s1") == nil)
             guard case .answered(let said) = await end else { Issue.record("no answer"); continue }
             #expect(said.contains("\"\(chose)\""))
         }
+    }
+
+    @Test func whatItAsksIsShownWhole() async throws {
+        let c = client()
+        defer { c.stop(); try? FileManager.default.removeItem(at: dir) }
+        _ = await open(c)
+        var tokens: Set<String> = []
+        for (text, whole, shown) in [("content", true, "Model\nmodel: x\nnote: It costs money."), ("content edit", true, "Edit\u{a0}/a\narguments.content: new\narguments.path: /a\ntool: write"),
+                                     ("content twice", true, "x:\u{a0}ls\ncommand: ls\ndescription: x"), ("content empty", false, "Do it"), ("content odd", false, "Do\u{a0}it\na: b")] {
+            async let end = say(c, text)
+            #expect(await until { c.ask(in: "s1") != nil })
+            let ask = try #require(c.ask(in: "s1"))
+            #expect(ask.text == shown && ask.canAllow == whole && ask.answers == nil, "\(text)")
+            tokens.insert(ask.token)
+            #expect(c.answer(ask, .deny))
+            _ = await end
+        }
+        #expect(tokens.count == 5)
+
+        // A question: its answers, never a plain yes.
+        async let end = say(c, "which")
+        #expect(await until { c.ask(in: "s1") != nil })
+        let ask = try #require(c.ask(in: "s1"))
+        #expect(ask.text == "Which one?" && ask.answers == ["A", "B"] && !ask.canAllow)
+        #expect(!c.answer(ask, .allow) && !c.answer(ask, .pick(2)) && c.answer(ask, .pick(1)))
+        guard case .answered(let said) = await end else { Issue.record("no answer"); return }
+        #expect(said.contains("\"c1\""))
+    }
+
+    @Test func questionsEndElsewhereAndWithTheTurn() async throws {
+        let c = client()
+        defer { c.stop(); try? FileManager.default.removeItem(at: dir) }
+        _ = await open(c)
+        var most = 0
+        c.onChange = { most = max(most, c.ask(in: "s1") == nil ? 0 : 1) }
+        async let end = say(c, "which closed")
+        #expect(await until { most == 1 && c.ask(in: "s1") == nil })
+        c.cancel("s1")
+        #expect(await end == .stopped)
+        // Asked while it was being stopped: answered at once, so it doesn't wait for ever.
+        async let late = say(c, "late")
+        #expect(await until { (try? String(contentsOf: log, encoding: .utf8))?.contains("\"late\"") == true })
+        c.cancel("s1")
+        guard case .answered(let said) = await late else { Issue.record("still waits"); return }
+        #expect(said.contains("cancelled") && c.ask(in: "s1") == nil)
+        #expect(ACPClient.isGone("not_found") && ACPClient.isGone("Session x not found") && !ACPClient.isGone("model not found") && !ACPClient.isGone("busy"))
+    }
+
+    @Test func aFloodCanBeEnded() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let c = client()
+        _ = await open(c)
+        async let end = say(c, "flood")
+        try await Task.sleep(for: .milliseconds(200))
+        c.stop()
+        #expect(await end == .failed("Disconnected."))
+        #expect(await until { !Self.runs(dir.path) })
+    }
+
+    static func runs(_ path: String) -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        p.arguments = ["-f", path]
+        p.standardOutput = FileHandle.nullDevice
+        try? p.run()
+        p.waitUntilExit()
+        return p.terminationStatus == 0
     }
 
     @Test func itSaysWhyThereIsNoConnection() async {
@@ -139,8 +233,9 @@ import Testing
         try script(tools.appendingPathComponent("hermes"), "")
         try script(tools.appendingPathComponent("docker"), """
         [ "$1" = ps ] && { echo "my-hermes nousresearch/hermes-agent:stable"; echo "db postgres:17"; exit; }
-        [ "$1 $2 $4" = "exec -e my-hermes" ] || exit 1
-        export "$3" HERMES_HOME='\(dir.path)/data' HOME=/nowhere; shift 4; exec "$@"
+        [ "$1 $2" = "exec my-hermes" ] || exit 1
+        printf 'hermes\\t0\\t/x\\r\\ncorral-agent\\t\\thermes\\t0\\t/evil\\t/\\n'
+        export HERMES_HOME='\(dir.path)/data' HOME=/nowhere; shift 2; exec "$@"
         """)
         let r = await Subprocess.run(["/bin/sh", "-c", BotConnection.find], environment: ["PATH": "/usr/bin:/bin:\(tools.path)", "HOME": home.path], timeout: 20)
         let found = BotConnection.found("Welcome!\n" + String(decoding: r.out, as: UTF8.self))
@@ -148,6 +243,7 @@ import Testing
             BotConnection(kind: .openclaw, program: bin.path + "/openclaw", folder: home.path + "/.openclaw/workspace"),
             BotConnection(kind: .hermes, container: "my-hermes", user: "\(getuid())", program: tools.path + "/hermes", folder: dir.path + "/data"),
         ])
+        #expect(BotConnection.found("corral-agent\t\thermes\t0\t/a\u{202e}b\t/\n").isEmpty)
         #expect(found.last?.command == "exec docker exec -i -u \(getuid()) my-hermes \(shellQuote(tools.path + "/hermes")) acp")
     }
 

@@ -6,15 +6,20 @@ import Foundation
 final class LineProcess: @unchecked Sendable {
     /// A line past this is no message.
     static let maxLine = 16 << 20
+    /// Lines not handled yet may take this much: an agent that floods is ended.
+    private static let maxWaiting = 64 << 20
     private static let maxErrors = 8 << 10
     private let queue = DispatchQueue(label: "corral.lines")
     /// Blocks while the child doesn't read, and only itself.
     private let writer = DispatchQueue(label: "corral.lines.write")
     private let pid: pid_t
     private let input: SourceFD, output: SourceFD, errors: SourceFD
+    /// Only on `writer`.
+    private var inputOpen = true
     private var sources: [DispatchSourceRead] = []
     private var exit: ExitWatch?
     private var line = Data(), said = Data()
+    private var waiting = 0
     private var ended = false
     private let onLine: (Data) -> Void, onEnd: (Int32, String) -> Void
 
@@ -31,19 +36,23 @@ final class LineProcess: @unchecked Sendable {
         for p in pipes { try? p.fileHandleForReading.close(); try? p.fileHandleForWriting.close() }
         (self.onLine, self.onEnd) = (onLine, onEnd)
         Sys.noSigPipe(pipe: input.fd)
-        for (fd, read) in [(output, readLines), (errors, readErrors)] as [(SourceFD, () -> Void)] {
-            _ = fcntl(fd.fd, F_SETFL, fcntl(fd.fd, F_GETFL) | O_NONBLOCK)
-            let s = DispatchSource.makeReadSource(fileDescriptor: fd.fd, queue: queue)
-            s.setEventHandler(handler: read)
-            fd.watch(s)
-            sources.append(s)
-            s.resume()
+        queue.sync {
+            for (fd, read) in [(output, { self.readLines() }), (errors, { self.readErrors() })] as [(SourceFD, () -> Void)] {
+                _ = fcntl(fd.fd, F_SETFL, fcntl(fd.fd, F_GETFL) | O_NONBLOCK)
+                let s = DispatchSource.makeReadSource(fileDescriptor: fd.fd, queue: queue)
+                s.setEventHandler(handler: read)
+                fd.watch(s)
+                sources.append(s)
+                s.resume()
+            }
+            exit = ExitWatch(pid: pid, queue: queue) { self.finish() }
         }
-        queue.sync { exit = ExitWatch(pid: pid, queue: queue) { self.finish() } }
     }
 
     func send(_ data: Data) {
-        writer.async { [input] in
+        writer.async { [self] in
+            // Closed, its number may be another file's by now.
+            guard inputOpen else { return }
             data.withUnsafeBytes { raw in
                 var at = 0
                 while at < raw.count {
@@ -58,14 +67,22 @@ final class LineProcess: @unchecked Sendable {
 
     /// Its stdin ends; whatever still runs a moment later is ended.
     func stop(after grace: TimeInterval = 3) {
-        writer.async { [input] in input.release() }
+        closeInput()
         queue.asyncAfter(deadline: .now() + grace) { if !self.ended { kill(-self.pid, SIGTERM) } }
         queue.asyncAfter(deadline: .now() + grace * 2) { if !self.ended { kill(-self.pid, SIGKILL) } }
     }
 
-    private func readAll(_ fd: SourceFD, _ source: Int, _ take: (Data) -> Void) {
+    private func closeInput() {
+        writer.async { [self] in
+            if inputOpen { input.release() }
+            inputOpen = false
+        }
+    }
+
+    /// A few reads per wakeup, so ending it gets a turn; `drain`: more than a pipe holds, after it ended.
+    private func readAll(_ fd: SourceFD, _ source: Int, drain: Bool, _ take: (Data) -> Void) {
         var buffer = [UInt8](repeating: 0, count: 64 << 10)
-        while !sources[source].isCancelled {
+        for _ in 0..<(drain ? 64 : ServerWire.readsPerWakeup) where !sources[source].isCancelled {
             let n = Sys.read(fd.fd, &buffer, buffer.count)
             if n > 0 { take(Data(buffer[..<n])); continue }
             if n < 0, errno == EINTR { continue }
@@ -74,13 +91,13 @@ final class LineProcess: @unchecked Sendable {
         }
     }
 
-    private func readLines() {
-        readAll(output, 0) { data in
+    private func readLines(drain: Bool = false) {
+        readAll(output, 0, drain: drain) { data in
             var rest = data[...]
             while let end = rest.firstIndex(of: 10) {
                 line.append(rest[..<end])
                 rest = rest[(end + 1)...]
-                if !line.isEmpty { DispatchQueue.main.async { [line, onLine] in onLine(line) } }
+                if !line.isEmpty { deliver(line) }
                 line = Data()
             }
             line.append(rest)
@@ -88,22 +105,32 @@ final class LineProcess: @unchecked Sendable {
         }
     }
 
-    private func readErrors() { readAll(errors, 1) { said = (said + $0).suffix(Self.maxErrors) } }
+    private func deliver(_ line: Data) {
+        let size = line.count + 512
+        guard waiting + size < Self.maxWaiting else { return _ = kill(-pid, SIGKILL) }
+        waiting += size
+        DispatchQueue.main.async { [self] in
+            onLine(line)
+            queue.async { self.waiting -= size }
+        }
+    }
+
+    private func readErrors(drain: Bool = false) { readAll(errors, 1, drain: drain) { said = (said + $0).suffix(Self.maxErrors) } }
 
     private func finish() {
         guard !ended else { return }
         ended = true
-        readLines()
-        readErrors()
+        // What it started and left behind.
+        kill(-pid, SIGKILL)
+        readLines(drain: true)
+        readErrors(drain: true)
         sources.forEach { $0.cancel() }
         output.release()
         errors.release()
-        // What it started and left behind.
-        kill(-pid, SIGKILL)
         var status: Int32 = 0
         while waitpid(pid, &status, 0) < 0, errno == EINTR {}
         AskpassPids.remove(pid)
-        writer.async { [input] in input.release() }
+        closeInput()
         exit = nil
         let code = status & 127 == 0 ? status >> 8 & 255 : 128 + (status & 127), text = String(decoding: said, as: UTF8.self)
         DispatchQueue.main.async { [onEnd] in onEnd(code, text) }

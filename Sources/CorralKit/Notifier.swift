@@ -14,6 +14,8 @@ public struct CorralNote: Equatable {
     /// A Claude permission prompt this note can answer (Allow / Deny buttons): the prompt's token,
     /// checked again before anything is typed.
     public var prompt: String?
+    /// Clicking it opens this chat.
+    var place: BotPlace?
 
     public init(id: String, title: String, subtitle: String, body: String, sound: Bool, session: UUID?,
                 prompt: String? = nil) {
@@ -24,6 +26,11 @@ public struct CorralNote: Equatable {
         self.sound = sound
         self.session = session
         self.prompt = prompt
+    }
+
+    init(id: String, title: String, subtitle: String, body: String, sound: Bool, session: UUID?, place: BotPlace) {
+        self.init(id: id, title: title, subtitle: subtitle, body: body, sound: sound, session: session)
+        self.place = place
     }
 }
 
@@ -84,6 +91,11 @@ public struct Notifier {
                 content.userInfo["prompt"] = prompt
                 content.categoryIdentifier = permissionCategory
             }
+        }
+        if let place = note.place {
+            content.userInfo["room"] = place.room.uuidString
+            if let thread = place.thread { content.userInfo["thread"] = thread.uuidString }
+            content.threadIdentifier = place.room.uuidString
         }
         return UNNotificationRequest(identifier: note.id, content: content, trigger: nil)
     }

@@ -45,19 +45,25 @@ public struct BotConnection: Codable, Equatable, Sendable {
           for m in "$HOME/.local/bin/$k" $more; do [ -n "$p" ] || { [ -x "$m" ] && p=$m; }; done
           [ -n "$p" ] || continue
           w=$d/workspace; [ -d "$w" ] || w=$d
-          printf "corral-agent\t%s\t%s\t%s\t%s\t%s\n" "$k" "$C" "$(stat -c %u "$d" 2>/dev/null || stat -f %u "$d")" "$p" "$w"
+          printf "%s\t%s\t%s\t%s\n" "$k" "$(stat -c %u "$d" 2>/dev/null || stat -f %u "$d")" "$p" "$w"
         done
         """#
-        return "C= sh -c \(shellQuote(look))\n" + #"""
+        // Where it is comes from out here: a container could claim to be the machine.
+        return #"""
+        put() { head -n 20 | while IFS= read -r l; do printf 'corral-agent\t%s\t%s\n' "$1" "$l"; done; }
+
+        """# + "sh -c \(shellQuote(look)) | put ''\n" + #"""
         command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null | grep -iE 'hermes|openclaw' | while read -r c i; do
-        """# + "\n  docker exec -e C=\"$c\" \"$c\" sh -c \(shellQuote(look)) </dev/null 2>/dev/null\ndone\nexit 0"
+        """# + "\n  docker exec \"$c\" sh -c \(shellQuote(look)) </dev/null 2>/dev/null | put \"$c\"\ndone\nexit 0"
     }()
 
     public static func found(_ output: String) -> [BotConnection] {
-        output.split(whereSeparator: \.isNewline).compactMap { line in
+        output.utf8.split(separator: 10).map { String(decoding: $0, as: UTF8.self) }.compactMap { line in
+            // Paths as they are, with nothing hidden in them.
+            guard !line.unicodeScalars.contains(where: { $0 != "\t" && [.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory) }) else { return nil }
             let f = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-            guard f.count == 6, f[0] == "corral-agent", let kind = Kind(rawValue: f[1]), f[4].hasPrefix("/"), f[5].hasPrefix("/") else { return nil }
-            return BotConnection(kind: kind, container: f[2].isEmpty ? nil : f[2], user: f[2].isEmpty || f[3].isEmpty ? nil : f[3], program: f[4], folder: f[5])
+            guard f.count == 6, f[0] == "corral-agent", let kind = Kind(rawValue: f[2]), f[4].hasPrefix("/"), f[5].hasPrefix("/") else { return nil }
+            return BotConnection(kind: kind, container: f[1].isEmpty ? nil : f[1], user: f[1].isEmpty || f[3].isEmpty ? nil : f[3], program: f[4], folder: f[5])
         }
     }
 

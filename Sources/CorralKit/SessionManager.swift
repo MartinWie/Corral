@@ -517,8 +517,11 @@ final class SessionManager: TerminalActionHandler {
     }
 
     private var hasWorkingAgent: Bool {
-        live.values.contains(where: isWorking) || background.contains { $0.activity == .working }
+        live.values.contains(where: isWorking) || background.contains { $0.activity == .working } || bots.talking > 0
     }
+
+    /// A connected agent has no session whose status would tell.
+    func botsChanged() { if workspace.settings.keepAwake { updateKeepAwake() } }
 
     /// Working sessions plus working background jobs (a job attached to a counted session once).
     var workingAgents: Int {
@@ -528,7 +531,7 @@ final class SessionManager: TerminalActionHandler {
             n += 1
             if let job = workspace.sessions[ls.id]?.bgJobId { counted.insert(job) }
         }
-        return n + background.filter { $0.activity == .working && !counted.contains($0.id) }.count
+        return n + bots.talking + background.filter { $0.activity == .working && !counted.contains($0.id) }.count
     }
 
     /// Stores one setting; saved and announced (`emit`, nil: not) only when it changed. `then` runs

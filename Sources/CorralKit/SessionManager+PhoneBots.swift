@@ -43,11 +43,12 @@ extension SessionManager {
         case "bot-stop":
             bots.stop(place)
         case "bot-answer":
+            let pick = request["pick"] as? Int
             guard let allow = request["allow"] as? Bool, let asked = request["prompt"] as? String,
                   let (seat, prompt) = bots.seats(place).lazy.compactMap({ seat -> (BotSeat, BotPrompt)? in
                       guard case .waiting(let p)? = self.bots.work(seat), Self.phoneId(p, seat) == asked else { return nil }
                       return (seat, p)
-                  }).first, bots.answer(seat, prompt, allow: allow) else { return fail("That prompt isn’t up anymore.") }
+                  }).first, pick.map({ bots.answer(seat, prompt, .pick($0)) }) ?? bots.answer(seat, prompt, allow: allow) else { return fail("That prompt isn’t up anymore.") }
         default:
             return fail("Corral on the Mac doesn't know “\(cmd)”. Update it.")
         }
@@ -78,7 +79,7 @@ extension SessionManager {
 
     private func phoneBot(_ b: Bot) -> [String: Any] {
         ["id": b.id.uuidString, "name": b.name, "picture": MainActor.assumeIsolated { BotPictures.picture(b) },
-         "mark": BotMark.symbol(b), "kindName": b.kindName]
+         "mark": BotMark.symbol(b), "kindName": b.kindName, "alone": b.connection != nil]
     }
 
     /// The newest messages, who is at work, and `version`: the same one again answers `unchanged`.
@@ -145,6 +146,7 @@ extension SessionManager {
             o["text"] = p.text
             o["prompt"] = Self.phoneId(p, seat)
             o["canAllow"] = p.canAllow
+            o["answers"] = p.answers
         }
         return o
     }

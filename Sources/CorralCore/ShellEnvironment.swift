@@ -8,6 +8,11 @@ public enum ShellEnvironment {
     public static let keys = ["PATH", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
                               "SSH_AUTH_SOCK", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"]
 
+    /// This process' environment with the login shell's PATH.
+    public static var full: [String: String] {
+        ProcessInfo.processInfo.environment.merging(["PATH": value("PATH") ?? ""]) { $1.isEmpty ? $0 : $1 }
+    }
+
     private static let lock = NSLock()
     private static var values: [String: String] = [:]
 

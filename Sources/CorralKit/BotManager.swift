@@ -50,7 +50,7 @@ final class BotManager {
     /// A server that didn't answer is asked once more after this long.
     static var askAgain: TimeInterval = 1
     /// Questions of connected agents the user was notified of, by their token.
-    private var told: [BotPlace: String] = [:]
+    private var told: [String: String] = [:]
     /// Times bots woke each other, per message of the user's.
     private var handed: [UUID: Int] = [:]
     /// A seat's session is put in order (`tidy`) and closes after this long without a message; the next one resumes it.
@@ -94,6 +94,7 @@ final class BotManager {
         manager.listBots(!bots.isEmpty)
         servers.changed()
         checkWaiting()
+        manager.botsChanged()
         observers.forEach { $0() }
     }
 
@@ -194,7 +195,9 @@ final class BotManager {
         return seat.hasStarted ? .working : .starting
     }
 
-    private static func prompt(_ ask: ACPClient.Ask) -> BotPrompt { BotPrompt(text: ask.text, token: ask.token, canAllow: ask.canAllow) }
+    private static func prompt(_ ask: ACPClient.Ask) -> BotPrompt {
+        BotPrompt(text: SessionManager.shown(ask.text, limit: .max), token: ask.token, canAllow: ask.canAllow, answers: ask.answers?.map { SessionManager.shown($0, limit: 200) })
+    }
 
     private func prompt(_ id: UUID, _ s: LiveStatus) -> BotPrompt? {
         let detail = s.detail ?? ""
@@ -204,7 +207,7 @@ final class BotManager {
         // Several at once: which one the terminal shows first isn't known.
         let single = memos[id]?.crowded != true
         if let token = SessionManager.promptToken(s) {
-            guard let call = s.prompt?.call.flatMap(BotPrompt.describe) else { return BotPrompt(text: detail, token: token, canAllow: false) }
+            guard let call = s.prompt?.call.flatMap({ BotPrompt.describe(call: $0) }) else { return BotPrompt(text: detail, token: token, canAllow: false) }
             return BotPrompt(text: SessionManager.shown(call.text, limit: .max), token: token, canAllow: call.whole && single)
         }
         return BotPrompt(text: SessionManager.shown(detail), token: ask, canAllow: s.agent == .opencode && single && !detail.hasSuffix("…"))
@@ -547,6 +550,11 @@ final class BotManager {
     private func dropSeats(_ which: (BotSeat) -> Bool) {
         let gone = store.state.seats.filter(which)
         store.change { s in s.seats.removeAll(where: which) }
+        for seat in gone where bot(seat.bot)?.connection != nil {
+            links.leave(seat.bot, seat.place)
+            told[Self.note(seat.bot, seat.place)] = nil
+            withdraw([Self.note(seat.bot, seat.place)])
+        }
         for id in gone.compactMap(\.session) {
             forget(id)
             if manager.live[id] != nil || manager.isPendingRestore(id) { manager.close(id) }
@@ -583,6 +591,8 @@ final class BotManager {
     func markSeen(_ place: BotPlace) {
         guard unread(place.room) > 0 else { return }
         store.change { $0.unread[place.room.uuidString] = nil }
+        // Read: what a connected agent said there leaves Notification Center too, a question once it is answered.
+        withdraw(store.state.seats.filter { $0.place.room == place.room && bot($0.bot)?.connection != nil }.map { Self.note($0.bot, $0.place) }.filter { told[$0] == nil })
         changed()
     }
 
@@ -660,7 +670,10 @@ final class BotManager {
             for t in seat.queue where isQuiet(t, place) { store.drop(t.message, from: place.room) }
             edit(seat.bot, place) { $0.queue = []; if $0.tidying == nil { $0.phase = .idle }; $0.seen = seen }
             if seat.running != nil { notice("Stopped.", in: place, bot: seat.bot) }
-            links.stop(seat.bot, place)
+            if bot(seat.bot)?.connection != nil {
+                links.stop(seat.bot, place)
+                triggers.turnEnded(seat.bot)
+            }
             guard seat.running != nil, let id = seat.session, let ls = manager.live[id] else { continue }
             forget(id)
             guard seat.hasStarted, ls.launch == nil else {
@@ -689,12 +702,16 @@ final class BotManager {
     /// Allow or deny `prompt`, if it is still the one that is up.
     @discardableResult
     func answer(_ seat: BotSeat, _ prompt: BotPrompt, allow: Bool) -> Bool {
-        if bot(seat.bot)?.connection != nil {
-            guard let ask = links.ask(seat.bot, seat.place), Self.prompt(ask) == prompt else { return false }
-            return links.answer(seat.bot, ask, allow: allow)
-        }
+        if bot(seat.bot)?.connection != nil { return answer(seat, prompt, allow ? .allow : .deny) }
         guard let id = seat.session, let now = self.seat(session: id), work(now) == .waiting(prompt), prompt.canAllow || !allow else { return false }
         return manager.answerPermission(id, allow: allow)
+    }
+
+    /// A connected agent's permission or question.
+    @discardableResult
+    func answer(_ seat: BotSeat, _ prompt: BotPrompt, _ answer: ACPClient.Answer) -> Bool {
+        guard let ask = links.ask(seat.bot, seat.place), Self.prompt(ask) == prompt else { return false }
+        return links.answer(seat.bot, ask, answer)
     }
 
     // MARK: Turns
@@ -796,26 +813,30 @@ final class BotManager {
 
     private func talk(_ bot: Bot, _ connection: BotConnection, _ seat: BotSeat, _ turn: BotSeat.Turn, _ all: [BotMessage], _ at: Int) {
         let place = seat.place
-        // It is still ending the turn that was stopped (`linkChanged`).
-        guard !links.isEnding(bot.id, place) else { return }
+        // It is still ending the turn that was stopped, or at work as the agent it was before (`linkChanged`).
+        guard !links.isEnding(bot.id, place), !links.isElsewhere(bot, connection) else { return }
         edit(bot.id, place) {
             $0.phase = .talking(turn)
             $0.queue.removeFirst()
         }
         changed()
-        links.say(bot, connection, in: place, conversation: seat.conversation, text: { [self] fresh in
-            (fresh ? channel(place.room).map { BotTalk.introduction(bot, $0, members($0)) } ?? "" : "") + text(all, at: at, seat: seat, bot: bot, fresh: fresh)
-        }, done: { [weak self] end, conversation in
-            guard let self, let now = self.seats(place).first(where: { $0.bot == bot.id }), now.phase == .talking(turn) else { return }
+        links.say(bot, connection, in: place, conversation: seat.conversation, text: { [weak self] fresh in
+            guard let self else { return "" }
+            return (fresh ? self.channel(place.room).map { BotTalk.introduction(bot, $0, self.members($0)) } ?? "" : "") + self.text(all, at: at, seat: seat, bot: bot, fresh: fresh)
+        }, told: { [weak self] conversation in
+            guard let self, let now = self.bot(bot.id), now.host == bot.host, now.connection?.isSame(connection) == true else { return }
             self.edit(bot.id, place) { $0.conversation = conversation }
+        }, done: { [weak self] end in
+            guard let self, let now = self.seats(place).first(where: { $0.bot == bot.id }), now.phase == .talking(turn) else { return }
+            self.triggers.turnEnded(bot.id)
             switch end {
+            case .gone: break
             case .failed(let why): self.fail(bot.id, place, why)
             case .stopped: self.fail(bot.id, place, "Stopped.")
             case .answered(let text):
                 let quiet = self.isQuiet(turn, place), seen = self.seen(turn, now)
                 self.edit(bot.id, place) { $0.phase = .idle; $0.seen = seen }
                 if !text.isEmpty { self.say(text, now, turn) } else if !quiet { self.notice("Finished without a message.", in: place, bot: bot.id) }
-                self.triggers.turnEnded(bot.id)
                 self.changed()
                 DispatchQueue.main.async { self.pumpWaiting(bot.id) }
             }
@@ -823,14 +844,17 @@ final class BotManager {
         })
     }
 
+    /// Connected agents at work: their turns are lost when Corral quits or its connection drops.
+    var talking: Int { store.state.seats.count { if case .talking = $0.phase { links.isWorking($0.bot, $0.place) } else { false } } }
+
     /// Something about a connected agent's turns changed.
     func linkChanged(_ bot: UUID) {
         if let b = self.bot(bot) {
             for seat in store.state.seats where seat.bot == bot {
-                if let ask = links.ask(bot, seat.place), told[seat.place] != ask.token {
-                    told[seat.place] = ask.token
-                    notify(b, seat.place, nil, ask.text)
-                }
+                let ask = links.ask(bot, seat.place), key = Self.note(bot, seat.place)
+                guard told[key] != ask?.token else { continue }
+                told[key] = ask?.token
+                if let ask { notify(b, seat.place, nil, ask) } else { withdraw([key]) }
             }
         }
         changed()
@@ -838,19 +862,23 @@ final class BotManager {
     }
 
     /// As its sessions tell for other bots. `end` nil: it asks.
-    private func notify(_ bot: Bot, _ place: BotPlace, _ end: ACPClient.End?, _ ask: String = "") {
+    private static func note(_ bot: UUID, _ place: BotPlace) -> String { "bot-\(bot.uuidString)-\((place.thread ?? place.room).uuidString)" }
+
+    private func withdraw(_ notes: [String]) { if manager.env.notifications, !notes.isEmpty { manager.env.notifier.withdraw(notes) } }
+
+    private func notify(_ bot: Bot, _ place: BotPlace, _ end: ACPClient.End?, _ ask: ACPClient.Ask? = nil) {
         let prefs = manager.workspace.settings.notifications
         let kind: NotificationKind, body: String
         switch end {
-        case nil: (kind, body) = (.permission, ask)
+        case nil: (kind, body) = (ask?.answers == nil ? .permission : .question, ask?.text ?? "")
         case .answered(let text): (kind, body) = (.finished, text)
         case .failed(let why): (kind, body) = (.failed, why)
-        case .stopped: return
+        case .stopped, .gone: return
         }
         guard manager.env.notifications, prefs[kind].on, prefs.whileActive || !manager.env.appIsActive(), !isShown(place), !body.isEmpty, body != BotTalk.silent else { return }
-        let title = end == nil ? "\(bot.name) needs permission" : bot.name
-        manager.env.notifier.post(CorralNote(id: "bot-\(bot.id.uuidString)-\(place.thread?.uuidString ?? place.room.uuidString)", title: title, subtitle: channel(place.room).map { "#\($0.name)" } ?? "",
-                                             body: prefs.showDetails ? SessionManager.shown(body, limit: 200) : "", sound: prefs[kind].sound, session: nil))
+        let title = kind == .permission ? "\(bot.name) needs permission" : kind == .question ? "\(bot.name) asks" : bot.name
+        manager.env.notifier.post(CorralNote(id: Self.note(bot.id, place), title: title, subtitle: channel(place.room).map { "#\($0.name)" } ?? "",
+                                             body: prefs.showDetails ? SessionManager.shown(body, limit: 200) : "", sound: prefs[kind].sound, session: nil, place: place))
     }
 
     /// At its prompt: idle, or finished with a command still running in the background.
@@ -1390,9 +1418,8 @@ final class BotManager {
         }
         switch record.agent {
         case .opencode:
-            let env = ProcessInfo.processInfo.environment.merging(["PATH": ShellEnvironment.value("PATH") ?? ""]) { $0.isEmpty ? $1 : $1.isEmpty ? $0 : $1 }
             Task { @MainActor in
-                done(last(await Conversation.openCode(id: sid, home: NSHomeDirectory(), environment: env)))
+                done(last(await Conversation.openCode(id: sid, home: NSHomeDirectory(), environment: ShellEnvironment.full)))
             }
         default:
             let place = Conversation.locate(agent: record.agent.rawValue, path: nil, id: sid, roots: localRoots)

@@ -757,17 +757,19 @@ public struct BotPrompt: Equatable, Sendable {
     public var token: String?
     /// All of it is shown and Allow means just that; else the terminal answers it.
     public var canAllow: Bool
+    /// A question of a connected agent, with its answers; nil: a permission.
+    public var answers: [String]?
 
-    public init(text: String, token: String? = nil, canAllow: Bool) {
+    public init(text: String, token: String? = nil, canAllow: Bool, answers: [String]? = nil) {
+        self.answers = answers
         self.text = text
         self.token = token
         self.canAllow = canAllow
     }
 
-    static let maxText = 2_000, maxLines = 24
 
     /// `call` is "Bash {json}" (`LiveStatus.promptCall`); nil when it isn't a tool with its whole input.
-    public static func describe(call: String) -> (text: String, whole: Bool)? {
+    public static func describe(call: String, maxText: Int = 2_000, maxLines: Int = 24) -> (text: String, whole: Bool)? {
         guard let space = call.firstIndex(of: " "),
               let input = try? JSONSerialization.jsonObject(with: Data(call[call.index(after: space)...].utf8)) as? [String: Any]
         else { return nil }

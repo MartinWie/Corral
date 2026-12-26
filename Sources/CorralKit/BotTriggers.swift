@@ -42,7 +42,5 @@ final class BotTriggers: TriggerOwner {
     func failed(_ t: BotTrigger, _ why: String) { bots.say(why, for: t) }
     func calendar(_ t: BotTrigger) -> Calendar { .current }
     var home: String { NSHomeDirectory() }
-    var commandEnvironment: [String: String] {
-        ProcessInfo.processInfo.environment.merging(["PATH": ShellEnvironment.value("PATH") ?? ""]) { $1.isEmpty ? $0 : $1 }
-    }
+    var commandEnvironment: [String: String] { ShellEnvironment.full }
 }

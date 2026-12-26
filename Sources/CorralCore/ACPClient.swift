@@ -25,15 +25,32 @@ public final class ACPClient {
         public var token: String
         /// It offers a yes for just this once.
         public var canAllow: Bool
+        /// Not a permission but a question: its answers. nil: a permission.
+        public var answers: [String]?
     }
 
-    public enum End: Equatable, Sendable { case answered(String), stopped, failed(String) }
+    public enum Answer: Equatable, Sendable {
+        case allow, deny
+        /// One of `Ask.answers`.
+        case pick(Int)
+    }
+
+    /// `gone`: it no longer has the conversation, and nothing was told.
+    public enum End: Equatable, Sendable { case answered(String), stopped, failed(String), gone }
 
     private struct Turn {
         /// Since the last tool it used; `before`: what it said until then.
         var text = "", before = ""
         var message: String?
+        var isCancelled = false
+        let id = UUID()
         let done: (End) -> Void
+    }
+
+    private struct Question {
+        let ask: Ask, id: Any, call: String?
+        /// What it calls each answer.
+        let allow: [String], deny: String?
     }
 
     public private(set) var state = State.starting
@@ -46,18 +63,20 @@ public final class ACPClient {
     private var pending: [Int: (Result<[String: Any], Problem>) -> Void] = [:]
     private var turns: [String: Turn] = [:]
     /// Questions up, the oldest first, with the id of their request.
-    private var asks: [(ask: Ask, id: Any, allow: String?, deny: String?)] = []
+    private var asks: [Question] = []
     private var canResume = false, canLoad = false
     /// Waits until it is `ready`, or has ended.
     private var unready: [() -> Void] = []
-    static let maxText = 200_000
+    static let maxText = 50_000, maxTitle = 500
 
     public struct Problem: Error, Equatable {
         public var text: String
         /// It doesn't have the conversation (any more).
         public var isGone = false
+        var code: Int?
 
         public init(text: String, isGone: Bool = false) { (self.text, self.isGone) = (text, isGone) }
+        init(text: String, isGone: Bool, code: Int?) { (self.text, self.isGone, self.code) = (text, isGone, code) }
     }
     /// Its last connection may still be letting go of the conversation: asked again after this long.
     static var openAgain: TimeInterval = 2
@@ -127,9 +146,21 @@ public final class ACPClient {
         if state == .starting { return unready.append { [weak self] in self?.open(known, folder: folder, choices: choices, tries: tries, done) } }
         let place: [String: Any] = ["cwd": folder, "mcpServers": [Any]()]
         func set(_ session: String, new: Bool, _ r: [String: Any]) {
-            options = BotConnection.Option.list(r["configOptions"])
+            let listed = r["configOptions"] != nil
+            if listed { options = BotConnection.Option.list(r["configOptions"]) }
             onChange()
-            choose(options.compactMap { o in choices[o.id].flatMap { v in v != o.current && o.choices.contains { $0.value == v } ? (o.id, v) : nil } }, session) { done($0.map { Opened(session: session, isNew: new) }) }
+            var left: [(String, String)] = []
+            for (id, value) in choices.sorted(by: { $0.key < $1.key }) {
+                // Never goes on with less care than the user chose. Not listed: it says itself whether it takes it.
+                if listed {
+                    guard let o = options.first(where: { $0.id == id }), o.choices.contains(where: { $0.value == value }) else {
+                        return done(.failure(Problem(text: "It no longer offers the setting “\(id): \(value)”. Choose another in the bot's settings.")))
+                    }
+                    if o.current == value { continue }
+                }
+                left.append((id, value))
+            }
+            choose(left, session) { done($0.map { Opened(session: session, isNew: new) }) }
         }
         func new() {
             request("session/new", place) { r in
@@ -145,7 +176,7 @@ public final class ACPClient {
             guard let self else { return }
             switch r {
             case .success(let r): set(known, new: false, r)
-            case .failure(let p) where p.isGone: new()
+            case .failure(let p) where p.isGone || p.code == Self.invalid: new()
             case .failure(let p):
                 guard self.state == .ready, tries > 1 else { return done(.failure(p)) }
                 DispatchQueue.main.asyncAfter(deadline: .now() + Self.openAgain) { [weak self] in
@@ -161,7 +192,6 @@ public final class ACPClient {
         request("session/set_config_option", ["sessionId": session, "configId": id, "value": value]) { [weak self] r in
             guard let self else { return }
             switch r {
-            // Never goes on with less care than the user chose.
             case .failure(let p): done(.failure(Problem(text: "It didn't take a setting: \(p.text)")))
             case .success(let r):
                 if r["configOptions"] != nil { self.options = BotConnection.Option.list(r["configOptions"]) }
@@ -177,12 +207,14 @@ public final class ACPClient {
             guard let self, let turn = self.turns.removeValue(forKey: session) else { return }
             self.asks.removeAll { $0.ask.session == session }
             switch r {
-            case .failure(let p): turn.done(.failed(p.text))
+            case .failure(let p): turn.done(p.isGone ? .gone : .failed(p.text))
             case .success(let r):
                 switch r["stopReason"] as? String {
                 case "cancelled": turn.done(.stopped)
                 case "refusal": turn.done(.failed("It declined to answer."))
-                default: turn.done(.answered((turn.text.isEmpty ? turn.before : turn.text).trimmingCharacters(in: .whitespacesAndNewlines)))
+                default:
+                    let last = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    turn.done(.answered(last.isEmpty ? turn.before.trimmingCharacters(in: .whitespacesAndNewlines) : last))
                 }
             }
             self.onChange()
@@ -191,19 +223,31 @@ public final class ACPClient {
 
     /// Ends the turn there; its `done` comes with the agent's word on it.
     public func cancel(_ session: String) {
+        turns[session]?.isCancelled = true
         for a in asks where a.ask.session == session { reply(a.id, ["outcome": ["outcome": "cancelled"]]) }
         asks.removeAll { $0.ask.session == session }
         send(["method": "session/cancel", "params": ["sessionId": session]])
     }
 
-    public func isAnswering(_ session: String) -> Bool { turns[session] != nil }
+    public var isAnswering: Bool { !turns.isEmpty }
+    /// The turn that runs in `session`.
+    public func turn(in session: String) -> UUID? { turns[session]?.id }
     public func ask(in session: String) -> Ask? { asks.first { $0.ask.session == session }?.ask }
 
     /// False: it isn't up any more.
-    public func answer(_ ask: Ask, allow: Bool) -> Bool {
-        guard let i = asks.firstIndex(where: { $0.ask == ask }), !allow || ask.canAllow else { return false }
-        let a = asks.remove(at: i)
-        let choice = allow ? a.allow : a.deny
+    public func answer(_ ask: Ask, _ answer: Answer) -> Bool {
+        guard let i = asks.firstIndex(where: { $0.ask == ask }) else { return false }
+        let a = asks[i], choice: String?
+        switch answer {
+        case .deny: choice = a.deny
+        case .allow:
+            guard ask.canAllow else { return false }
+            choice = a.allow.first
+        case .pick(let n):
+            guard ask.answers != nil, a.allow.indices.contains(n) else { return false }
+            choice = a.allow[n]
+        }
+        asks.remove(at: i)
         reply(a.id, ["outcome": choice.map { ["outcome": "selected", "optionId": $0] } ?? ["outcome": "cancelled"]])
         onChange()
         return true
@@ -240,19 +284,36 @@ public final class ACPClient {
                     return send(["id": id, "error": ["code": -32601, "message": "Not offered"]])
                 }
                 asked(id, params)
+            } else if method == "$/cancel_request", let id = params["requestId"] {
+                settled { ($0.id as? NSObject) == (id as? NSObject) }
             } else if method == "session/update", let session = params["sessionId"] as? String, let update = params["update"] as? [String: Any] {
                 updated(session, update)
             }
         } else if let id = m["id"] as? Int, let done = pending.removeValue(forKey: id) {
             if let e = m["error"] as? [String: Any] {
-                let text = String((e["message"] as? String ?? "It reported an error.").prefix(500)), data = (e["data"] as? String ?? "") + text
-                done(.failure(Problem(text: text, isGone: e["code"] as? Int == -32002 || ["not_found", "not found"].contains { data.lowercased().contains($0) })))
+                let text = String((e["message"] as? String ?? "It reported an error.").prefix(500)), code = e["code"] as? Int
+                done(.failure(Problem(text: text, isGone: code == -32002 || Self.isGone(text) || Self.isGone(e["data"] as? String ?? ""), code: code)))
             } else if m["result"] is NSNull {
                 done(.failure(Problem(text: "It has nothing by that name.", isGone: true)))
             } else {
                 done(.success(m["result"] as? [String: Any] ?? [:]))
             }
         }
+    }
+
+    private static let invalid = -32602
+
+    /// A model or a file can be missing too: only the conversation counts.
+    static func isGone(_ text: String) -> Bool {
+        let text = text.lowercased().replacingOccurrences(of: "_", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        return text == "not found" || text.contains("not found") && (text.contains("session") || text.contains("conversation"))
+    }
+
+    /// Answered elsewhere, or no longer asked.
+    private func settled(_ which: (Question) -> Bool) {
+        let before = asks.count
+        asks.removeAll(where: which)
+        if asks.count != before { onChange() }
     }
 
     private func updated(_ session: String, _ u: [String: Any]) {
@@ -262,13 +323,17 @@ public final class ACPClient {
             let message = u["messageId"] as? String
             if let message, let was = turn.message, was != message { (turn.before, turn.text) = (turn.text, "") }
             turn.message = message ?? turn.message
-            if turn.text.utf8.count < Self.maxText { turn.text += text }
+            let room = Self.maxText - turn.text.utf8.count
+            if room > 0 { turn.text += text.prefix(room) }
             turns[session] = turn
         // What it said before was on its way to the answer.
         case "tool_call":
             guard var turn = turns[session], !turn.text.isEmpty else { return }
             (turn.before, turn.text) = (turn.text, "")
             turns[session] = turn
+        case "tool_call_update":
+            guard let call = u["toolCallId"] as? String, ["completed", "failed"].contains(u["status"] as? String) else { return }
+            settled { $0.call == call && $0.ask.session == session }
         case "config_option_update":
             options = BotConnection.Option.list(u["configOptions"])
             onChange()
@@ -277,18 +342,60 @@ public final class ACPClient {
     }
 
     private func asked(_ id: Any, _ p: [String: Any]) {
-        guard let session = p["sessionId"] as? String, turns[session] != nil else { return reply(id, ["outcome": ["outcome": "cancelled"]]) }
+        guard let session = p["sessionId"] as? String, let turn = turns[session], !turn.isCancelled else {
+            return reply(id, ["outcome": ["outcome": "cancelled"]])
+        }
         let call = p["toolCall"] as? [String: Any] ?? [:], choices = p["options"] as? [[String: Any]] ?? []
-        func option(_ kind: String) -> String? { choices.first { $0["kind"] as? String == kind }?["optionId"] as? String }
-        let title = call["title"] as? String ?? "Use a tool"
-        let input = (call["rawInput"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }.map { String(decoding: $0, as: UTF8.self) }
-        let one = title.split(whereSeparator: \.isWhitespace).joined(separator: "\u{a0}")
-        // Without its input nobody can tell what the yes is for.
-        let shown = input.flatMap { BotPrompt.describe(call: one + " " + $0) }
-        let allow = option("allow_once"), whole = shown?.whole == true
-        nextId += 1
-        asks.append((Ask(session: session, text: shown?.text ?? title, whole: whole, token: "\(nextId)", canAllow: whole && allow != nil), id, allow, option("reject_once")))
+        func options(_ kind: String) -> [(id: String, name: String)] {
+            choices.compactMap { o in o["kind"] as? String == kind ? (o["optionId"] as? String).map { ($0, o["name"] as? String ?? $0) } : nil }
+        }
+        let yes = options("allow_once"), input = call["rawInput"] as? [String: Any] ?? [:]
+        // Several answers, or Hermes' question: a yes would pick one of them.
+        let asks = yes.count > 1 || input["question"] is String
+        let shown = Self.describe(call, input, asks: asks)
+        let ask = Ask(session: session, text: shown.text, whole: shown.whole, token: UUID().uuidString, canAllow: shown.whole && !asks && yes.count == 1,
+                      answers: asks ? yes.map { $0.name } : nil)
+        self.asks.append(Question(ask: ask, id: id, call: call["toolCallId"] as? String, allow: yes.map { $0.id }, deny: options("reject_once").first?.id))
         onChange()
+    }
+
+    /// What a yes is for. Its input is what will run: without one, or with something that can't be shown, it isn't whole.
+    private static func describe(_ call: [String: Any], _ input: [String: Any], asks: Bool) -> (text: String, whole: Bool) {
+        let title = call["title"] as? String ?? "Use a tool", short = String(title.prefix(maxTitle))
+        let content = call["content"] as? [[String: Any]] ?? []
+        var texts: [String] = [], whole = true
+        for c in content {
+            switch c["type"] as? String {
+            case "content":
+                if let t = (c["content"] as? [String: Any])?["text"] as? String { texts.append(t) } else { whole = false }
+            case "diff":
+                // Its input says what changes; else the new text does.
+                let path = c["path"] as? String ?? "?"
+                if input.isEmpty { texts.append("\(path):\n\(c["newText"] as? String ?? "?")") } else if !title.contains(path) { texts.append(path) }
+            default: whole = false
+            }
+        }
+        if asks {
+            let question = input["question"] as? String ?? title
+            return (String(([question] + texts.filter { $0 != question && $0 != title }).joined(separator: "\n").prefix(8_000)), whole)
+        }
+        // "arguments" of its own: their fields.
+        var fields: [String: Any] = [:]
+        for (key, value) in input {
+            if let inner = value as? [String: Any], !inner.isEmpty { for (k, v) in inner { fields["\(key).\(k)"] = v } } else { fields[key] = value }
+        }
+        // Mostly the input once more.
+        for (i, t) in texts.filter({ !repeats($0, input) }).enumerated() { fields[i == 0 ? "note" : "note \(i + 1)"] = t }
+        guard !fields.isEmpty, let json = try? JSONSerialization.data(withJSONObject: fields) else { return (short, false) }
+        let one = short.split(whereSeparator: \.isWhitespace).joined(separator: "\u{a0}")
+        guard let all = BotPrompt.describe(call: one + " " + String(decoding: json, as: UTF8.self), maxText: 8_000, maxLines: 160) else { return (short, false) }
+        return (all.text, all.whole && whole && short == title)
+    }
+
+    private static func repeats(_ text: String, _ input: [String: Any]) -> Bool {
+        var rest = text
+        for v in input.values.compactMap({ $0 as? String }).sorted(by: { $0.count > $1.count }) where !v.isEmpty { rest = rest.replacingOccurrences(of: v, with: "") }
+        return rest.allSatisfy { $0.isWhitespace || $0 == "$" || $0 == ":" }
     }
 }
 #endif

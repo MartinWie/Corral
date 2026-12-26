@@ -367,6 +367,14 @@ struct BotControl {
     private func changeTrigger() throws -> (() -> Void)? {
         let b = try bot(string("name")), old = string("action") == "trigger-edit" ? try trigger(string("trigger"), of: b) : nil
         let new = try wantedTrigger(b, old?.id)
+        // Those of a connected bot go off on the Mac: its files and commands aren't a server's to use.
+        let place = b.connection == nil ? machine(b) : "this Mac"
+        if origin != nil, b.connection != nil {
+            switch new.when {
+            case .output, .file: throw refuse("\(b.name)'s triggers run on the user's Mac: from a server only --every, --at and --call.")
+            default: break
+            }
+        }
         let what = "“\(shown(new.name))”: \(shown(new.summary(), limit: 200))\nPrompt:\n\(shown(new.prompt, limit: 1_000))"
         var gated: [String] = [], confirm: [String] = [], full = what
         if case .output(let command, _) = new.when { full += "\nCommand:\n\(shown(command, limit: 1_000))" }
@@ -374,7 +382,7 @@ struct BotControl {
         let wakes = new.on && (old.map { !$0.on || $0.when != new.when || $0.prompt != new.prompt || $0.channel != new.channel } ?? true)
         if wakes || old?.prompt != new.prompt || old?.when != new.when {
             if case .output(let command, _) = new.when, old?.on != true || old?.when != new.when {
-                gated.append("run this command again and again on \(machine(b)):\n\(shown(command, limit: 1_000))")
+                gated.append("run this command again and again on \(place):\n\(shown(command, limit: 1_000))")
             }
             if isFree(b), !made(b.madeBy) { gated.append("wake the bot “\(shown(b.name))”, which runs commands and edits files without asking, by the trigger \(what)") }
         }
