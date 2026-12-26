@@ -3,6 +3,41 @@ import XCTest
 /// The phone's hands-on checks. Images: swipes through a session's images every way a thumb does: each stop shows one whole image. All need the demo
 /// machines and CORRAL_SWIPES (skipped without).
 final class GestureTests: XCTestCase {
+    /// Typed, not sent: still there after a look at another session, and after the app was away.
+    func testADraftStays() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORRAL_SWIPES"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
+            throw XCTSkip("no demo environment")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        app.launch()
+        func open(_ name: String) -> XCUIElement {
+            XCTAssertTrue(app.staticTexts[name].firstMatch.waitForExistence(timeout: 20))
+            app.staticTexts[name].firstMatch.tap()
+            let field = app.textViews["Message"]
+            XCTAssertTrue(field.waitForExistence(timeout: 15))
+            return field
+        }
+        func back() { app.navigationBars.buttons.firstMatch.tap() }
+        let text = "please check the login test again and tell me what is still slow about it, one line for each step"
+        var field = open("Dark mode for settings")
+        field.tap()
+        field.typeText(text)
+        back()
+        field = open("Release notes 0.4")
+        XCTAssertNotEqual(field.value as? String, text)
+        back()
+        field = open("Dark mode for settings")
+        XCTAssertEqual(field.value as? String, text)
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 2)
+        app.activate()
+        XCTAssertTrue(app.textViews["Message"].waitForExistence(timeout: 20))
+        XCTAssertEqual(app.textViews["Message"].value as? String, text)
+    }
+
     func testEveryStopShowsOneWholeImage() throws {
         let env = ProcessInfo.processInfo.environment
         guard env["CORRAL_SWIPES"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {

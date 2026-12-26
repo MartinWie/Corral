@@ -56,7 +56,7 @@ struct MachineList: View {
         .task { model.connectAll() }
         .navigationDestination(for: SessionLink.self) { link in
             if let remote = model.remote(link.machine) {
-                SessionView(remote: remote, session: link.session)
+                SessionView(remote: remote, session: link.session, drafts: model.drafts)
                     .navigationTransition(.zoom(sourceID: link, in: zoom))
             } else {
                 ContentUnavailableView("Machine Removed", systemImage: "questionmark.circle")

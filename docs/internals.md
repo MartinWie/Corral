@@ -833,6 +833,8 @@ question counts only sessions that end with the app (`endsWithApp`).
   after reporting done), and every 2 s while working. A shell's earlier output (`text` with `history`, 3000 lines) shows as
   plain text above the live rows, as of the last drag up from the end.
 - List filters (`SessionFilter`): each session is in one state; a filtered list is flat, by machine, without folders.
+- Unsent messages (`Drafts`, `drafts.json`, the newest 100) belong to the app, not to the session's screen: one that
+  couldn't go out comes back to its field even after the user left. They go with their machine.
 - Dictation fills the message field, never sends. Settings › Mobile notes when sshd still takes passwords
   (`SSHLoginMethods`). Add Device asks the background server for `machines` first and offers a restart when it's
   older; Scan Updated Code (`PairView(updating:)`) without Remote Login.

@@ -177,6 +177,55 @@ struct KeyTests {
     }
 }
 
+/// What was typed and not sent.
+@MainActor
+struct DraftTests {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "drafts-\(UUID().uuidString)")
+
+    @Test func theyOutliveTheScreenAndTheApp() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let drafts = Drafts(directory: dir), a = UUID(), b = UUID()
+        drafts["mac/1", a].text = "half a thou"
+        drafts["mac/1", b].text = "another"
+        drafts["mac/2", b].notice = "Not sent."
+        #expect(drafts["mac/1", a].text == "half a thou" && drafts["mac/2", a] == Drafts.Draft())
+        // Written by itself, all of it.
+        #expect(await eventually { Drafts(directory: dir)["mac/2", b].notice == "Not sent." })
+        drafts["mac/1", a].text += "ght"
+        #expect(await eventually { Drafts(directory: dir)["mac/1", a].text == "half a thought" })
+        // Sent: nothing is left. A machine forgotten takes its own.
+        drafts["mac/1", a].text = ""
+        drafts.keep(machines: ["mac/2"])
+        let saved = Drafts(directory: dir)
+        #expect(saved["mac/1", a].text.isEmpty && saved["mac/1", b].text.isEmpty && saved["mac/2", b].notice != nil)
+    }
+
+    @Test func theOldestGo() {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let drafts = Drafts(directory: dir), ids = (0...Drafts.most).map { _ in UUID() }
+        for id in ids { drafts["m", id].text = "x" }
+        #expect(drafts["m", ids[0]].text.isEmpty && drafts["m", ids[1]].text == "x" && drafts["m", ids.last!].text == "x")
+    }
+
+    /// Longer than the field: it scrolls at once, not only after the next key.
+    @Test func aLongOneCanBeReadAtOnce() async throws {
+        let text = (1...12).map { "line \($0)" }.joined(separator: "\n")
+        let host = UIHostingController(rootView: MessageField(text: .constant(text), placeholder: "Message", onSubmit: {}))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 300, height: 400))
+        window.rootViewController = host
+        window.isHidden = false
+        window.layoutIfNeeded()
+        func field(_ v: UIView) -> UITextView? {
+            if let t = v as? UITextView { return t }
+            for s in v.subviews { if let t = field(s) { return t } }
+            return nil
+        }
+        #expect(await eventually { field(host.view)?.isScrollEnabled == true })
+        let v = try #require(field(host.view))
+        #expect(v.text == text && v.contentSize.height > v.bounds.height)
+    }
+}
+
 @MainActor
 struct ModelTests {
     @Test func machinesPersistAndReplaceAPairing() throws {

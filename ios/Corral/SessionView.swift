@@ -5,12 +5,9 @@ import SwiftUI
 struct SessionView: View {
     let remote: Remote
     let session: UUID
+    let drafts: Drafts
     @State private var screen: TerminalScreen?
     @State private var error: String?
-    /// Here, not in the input bar: it outlives a permission card or a reconnect.
-    @State private var draft = ""
-    /// Why the last message, or its Return, may not have gone out.
-    @State private var notice: String?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
@@ -20,10 +17,16 @@ struct SessionView: View {
     /// This screen's own switch between conversation and terminal (Settings sets where it starts).
     @State private var showsTerminal: Bool?
 
-    init(remote: Remote, session: UUID) {
+    init(remote: Remote, session: UUID, drafts: Drafts) {
         self.remote = remote
         self.session = session
+        self.drafts = drafts
         _media = State(initialValue: MediaStore(remote: remote, session: session))
+    }
+
+    /// Works on after this screen is gone: a message that didn't go out comes back to it.
+    private var draft: Binding<Drafts.Draft> {
+        Binding { [drafts, id = remote.id, session] in drafts[id, session] } set: { [drafts, id = remote.id, session] in drafts[id, session] = $0 }
     }
 
     private var status: SessionStatus? { remote.sessions.first { $0.id == session } }
@@ -105,7 +108,7 @@ struct SessionView: View {
         .animation(.easeInOut(duration: 0.2), value: conversational)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if ready, let status {
-                BottomBar(remote: remote, status: status, screen: screen, draft: $draft, notice: $notice, covered: showsMedia)
+                BottomBar(remote: remote, status: status, screen: screen, draft: draft, covered: showsMedia)
             }
         }
         .navigationTitle(status?.name ?? "Session")
@@ -249,8 +252,7 @@ private struct BottomBar: View {
     let remote: Remote
     let status: SessionStatus
     let screen: TerminalScreen?
-    @Binding var draft: String
-    @Binding var notice: String?
+    @Binding var draft: Drafts.Draft
     var covered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -272,7 +274,7 @@ private struct BottomBar: View {
                     .frame(maxWidth: .infinity)
                     .background(.bar)
             } else if let screen {
-                InputBar(remote: remote, session: status.id, screen: screen, text: $draft, notice: $notice, covered: covered)
+                InputBar(remote: remote, session: status.id, screen: screen, text: $draft.text, notice: $draft.notice, covered: covered)
                     .transition(.opacity)
             }
         }
@@ -453,8 +455,8 @@ private struct InputBar: View {
         if remote.send(message: message, to: session, screen: screen, failed: { [$text] in
             $text.wrappedValue = Self.back(message, in: $text.wrappedValue)
             failed += 1
-        }, withheld: {
-            notice = "Return not sent: the session changed. Check it, then tap return."
+        }, withheld: { [$notice] in
+            $notice.wrappedValue = "Return not sent: the session changed. Check it, then tap return."
             failed += 1
         }, unsure: { [$text, $notice] in
             $text.wrappedValue = Self.back(message, in: $text.wrappedValue)

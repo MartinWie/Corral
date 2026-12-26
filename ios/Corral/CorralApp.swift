@@ -40,6 +40,12 @@ final class AppModel {
         #endif
         return Machines()
     }()
+    let drafts: Drafts = {
+        #if targetEnvironment(simulator)
+        if Demo.pairings != nil { return Drafts(directory: Demo.directory) }
+        #endif
+        return Drafts()
+    }()
     /// One per saved machine, rebuilt only when those change: views only read it.
     private(set) var remotes: [Remote] = []
 
@@ -179,8 +185,9 @@ final class AppModel {
             r.onMachines = { [weak self] info, known in self?.synced(info, known: known) }
             return r
         }
-        // Names and folds of forgotten machines go with them.
+        // Names, folds and drafts of forgotten machines go with them.
         let ids = Set(remotes.map(\.id))
+        drafts.keep(machines: ids)
         let nameCount = nicknames.count
         nicknames = nicknames.filter { ids.contains($0.key) }
         if nicknames.count != nameCount { UserDefaults.standard.set(nicknames, forKey: "machineNames") }
