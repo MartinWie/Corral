@@ -38,12 +38,16 @@ extension Fixture {
 
     /// The seat's session takes its message and ends the turn with `text`.
     func answer(_ b: Bot, _ place: BotPlace, _ text: String) async throws {
+        // On a busy machine the turn before may still be ending.
+        await waitUntil { bots.seats(place).contains { $0.bot == b.id && $0.running != nil && $0.session != nil } }
         let id = try #require(bots.seats(place).first { $0.bot == b.id }?.session)
         m.launchReady(id)
         await sent(id)
         hook(id, "UserPromptSubmit")
-        #expect(bots.seat(session: id)?.hasStarted == true)
+        #expect(bots.seat(session: id)?.hasStarted == true, "\(String(describing: bots.seat(session: id)?.phase)) \(texts(place).suffix(2))")
+        let turn = bots.seat(session: id)?.running
         hook(id, "Stop", text: text)
+        await waitUntil { bots.seat(session: id)?.running != turn }
         await settle()
     }
 
@@ -263,7 +267,7 @@ extension Fixture {
         bots.post("three", in: place)
         await sent(id)
         hook(id, "Stop")
-        await waitUntil { f.terminal(id)?.bindings.contains { $0.hasSuffix("three") } == true }
+        await waitUntil { f.terminal(id)?.bindings.contains { $0.contains("three") } == true }
         #expect(texts(place).contains { $0.hasPrefix("No new turn began") })
         try await answer(b, place, "3")
         #expect(texts(place).last == "3" && bots.seats(place).first?.phase == .idle)

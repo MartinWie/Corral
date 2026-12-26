@@ -124,6 +124,8 @@ final class BotsPane: NSObject {
         place.setAccessibilityLabel("\(item.title) runs on")
         let both = NSStackView(views: [place, edit])
         both.spacing = 8
+        for v in [place, edit] { v.setContentHuggingPriority(.required, for: .horizontal) }
+        both.setHuggingPriority(.required, for: .horizontal)
         return SettingsRow(title: item.title, caption: item.caption, leading: Self.icon(image), accessory: both)
     }
 

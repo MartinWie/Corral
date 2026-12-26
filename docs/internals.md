@@ -598,11 +598,30 @@ this Mac or on a server, and need Corral running to pass messages on.
 - On a server (`Bot.host`) the files are in its support folder, `bot-homes/<name>-<id>/`, reached by the `bot-home` request
   (`BotHomes`: only those two files, whole or not at all; what is replaced goes to `.removed`). The Mac keeps a copy, read
   back after each turn. Before each start `BotManager.home` asks for the folder, the hooks and the working folder, and
-  sends what the Mac changed (`Bot.unsent`: a new job, or both files after a move, fetched from the old server once no turn
-  runs there). An edit meanwhile drops the answer and asks anew. A message for a server that isn't connected waits
+  sends what the Mac changed (`Bot.unsent`: the files edited here, or both after a move, fetched from the old server once
+  no turn runs there, except those edited here). An edit meanwhile drops the answer and asks anew. A message for a server that isn't connected waits
   (`Work.offline`); so does putting a deleted or moved bot's folder aside (`BotStore.State.retired`). A turn at work when
   Corral quit goes on there (`Phase.resumed`): idle means nothing until the server's hooks report again, and another
   server `instance` means it is lost. A channel's folder is one on this Mac: bots on servers use their own.
+- A move (the form, or the popup in Settings › Bots) also copies the seats' conversations (`BotManager.carry`,
+  `ConversationFiles`): Claude's and PI's transcript, in 512 KB parts through `bot-home`'s `conversation`, into the folder
+  the agent looks in for the new working folder (Claude's project folder name; PI's, with the header's `cwd` rewritten). A
+  staging file is renamed at the end, one that is replaced goes to `.removed`. The next start resumes the copy in a new
+  session (`BotSeat.carried`) and tells it its new instructions. A lost connection waits; a file that can't be copied (said
+  once, `.failed`), and Codex and OpenCode, start anew with the chat's last messages. The originals stay where they were.
+- Soul and memory: SOUL.md is the bot's job, MEMORY.md what it noted. Both can be edited in the form, which refuses once when
+  the bot wrote the same file meanwhile. `Bot.soulRule` says whether it may change its soul: when asked (default), by itself,
+  or never. After each turn `reviewSoul` compares it with the newest kept version (`bots/souls/<name>/<ms>.md`): a change is
+  kept as a new version and said in the chat, or undone when it may never (the bot's text goes to `bots/removed`, the held one to its server at
+  once: `sendSoul`). Saving the form or moving the bot isn't a yes to a soul the user didn't write. An edited
+  memory (`memoryEdited`) restarts its sessions, one the bot wrote doesn't.
+- Triggers (`BotTrigger`, `BotTriggers`; the form's last page) say a prompt to one bot, in its chat or a channel: every N
+  minutes, at a time on chosen weekdays, when a file or folder on this Mac changes (`FSWatcher`), or when a command's
+  output changes (zsh in the home folder, 60 s, compared by digest; the first look only learns it). One wall-clock timer for the
+  next one due, so what came due while the Mac slept or Corral was closed happens once. One still unanswered isn't said
+  again. A file that never rests sets it off every `gap`; one not there yet is awaited through the nearest folder above it.
+  File changes while the bot works, and 5 s after, don't count: it would wake itself. What changed is quoted as
+  data. A quiet one ("Only post when there is something to say") is never saved nor shown, and `NO_REPLY` ends it.
 - A turn (`BotSeat.phase`) starts when the agent's hooks count a new one (`LiveStatus.turn`), not at "working" alone:
   answering the trust question reads as working before the agent is up, and Claude goes on by itself when a background
   command ends. So bots need the status hooks and say so when they're missing; one not started after `startNotice` is said
@@ -790,8 +809,8 @@ question counts only sessions that end with the app (`endsWithApp`).
   code; the phone asks `machines` after connecting and `Machines.sync` updates its list.
 - `conversation`: the server reads the transcript tail (`Conversation`: Claude and Codex by `transcript_path` or id, PI
   by its file, only beneath each agent's folder, links not followed; OpenCode through `opencode export`, one at a time
-  per session, reused for 3 s, 10 s while it works, never past a state change); `since` answers `unchanged`; `before` pages back
-  (1000 at most), stepping over up to 16 windows without messages (a tool result can be longer than one).
+  per session, reused for 3 s, 10 s while it works, never past a state change; its newest 1 MB of text); `since` answers
+  `unchanged` or the last 80 messages, which the phone merges; else pages of 250, `before` pages back (5000 at most), stepping over up to 16 windows without messages (a tool result can be longer than one).
 - Media (full connections only): `SessionMedia` lists images and videos changed in the session's folder (never `/`,
   home or above) since it started; regular files, one link, no hidden or skipped folders, 200 MB, opened component by
   component (`Beneath`). Walks stop after 1 s or 20k entries; parts are 256 KB in the bulk lane. Previews from
@@ -810,13 +829,16 @@ question counts only sessions that end with the app (`endsWithApp`).
 - Terminal: attaches ask for `viewport` (no scrollback, 1 MB backlog); libghostty-vt runs on its own queue
   (`VTEngine`), handing the main actor changed rows (`Frame`) at most every 33 ms under load; key encoding there too.
   Rows carry a generation; grids clamped to 1000x500. Agent sessions show as their conversation (Raw Terminal View
-  setting for the terminal), reloaded on status changes and every 2 s while working.
+  setting for the terminal), reloaded on status changes, a few times in the seconds after (agents write their last message
+  after reporting done), and every 2 s while working. A shell's earlier output (`text` with `history`, 3000 lines) shows as
+  plain text above the live rows, as of the last drag up from the end.
+- List filters (`SessionFilter`): each session is in one state; a filtered list is flat, by machine, without folders.
 - Dictation fills the message field, never sends. Settings › Mobile notes when sshd still takes passwords
   (`SSHLoginMethods`). Add Device asks the background server for `machines` first and offers a restart when it's
   older; Scan Updated Code (`PairView(updating:)`) without Remote Login.
 - Scripts: `scripts/ios-e2e.sh` (throwaway sshd on 127.0.0.1:2222 with a full and an approve-only key, sandboxed
   `corral-server stdio`; Face ID path not covered), `scripts/ios-demo.sh` (sandbox machines with made-up sessions,
-  then the UI tour into `dist/ios-demo/`, simulator-only `Demo.swift`), shared setup `scripts/ios-sandbox.sh`.
+  then the UI tour into `dist/ios-demo/`, simulator-only `Demo.swift`; with `CORRAL_SWIPES=1` also `GestureTests`), shared setup `scripts/ios-sandbox.sh`.
 - Smaller rules: `ServerWire.json` already frames its message. A scanned code is shown (machines, short host-key
   fingerprints) before it's saved; pairing again replaces the same machine's entry; Scan Updated Code requires the same
   pairing id. Reconnects retry with backoff (`WireClient.Closed`, unreachable) but not after a server `error` reply,

@@ -10,7 +10,11 @@ final class BotTriggers {
     private var timer: DispatchSourceTimer?
     private struct Watch {
         var path: String
+        /// What is watched: the file, or the nearest folder above it while it isn't there.
+        var root: String
         var watcher: FSWatcher
+        /// The first change not told yet.
+        var since: Date?
         /// Files changed since it last went off, to be told of together.
         var changed: [String] = []
         var pending: DispatchWorkItem?
@@ -23,21 +27,23 @@ final class BotTriggers {
     /// When each bot's last turn ended: a watched file it wrote itself reports a moment later.
     private var ended: [UUID: Date] = [:]
     private var started = false
-    private var zone: NSObjectProtocol?
+    private var clocks: [NSObjectProtocol] = []
     /// Changes this close together are one.
     static var quiet: TimeInterval = 3
-    /// A file that keeps changing sets it off this often at most.
+    /// A file that keeps changing sets it off this often.
     static var gap: TimeInterval = 60
     static let ownChange: TimeInterval = 5
 
     init(_ bots: BotManager) { self.bots = bots }
 
-    deinit { zone.map(NotificationCenter.default.removeObserver) }
+    deinit { clocks.forEach(NotificationCenter.default.removeObserver) }
 
     func start() {
         started = true
-        zone = NotificationCenter.default.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
+        clocks = [.NSSystemTimeZoneDidChange, .NSSystemClockDidChange].map {
+            NotificationCenter.default.addObserver(forName: $0, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refresh() }
+            }
         }
         refresh()
     }
@@ -47,6 +53,8 @@ final class BotTriggers {
         guard started else { return }
         timer?.cancel()
         timer = nil
+        // The clock was set back: it counts from now, not from a time to come.
+        for t in store.state.triggers where t.last > Date() { edit(t.id) { $0.last = Date() } }
         let on = store.state.triggers.filter(\.on)
         if let next = on.compactMap({ $0.due() }).min() {
             let t = DispatchSource.makeTimerSource(queue: .main)
@@ -63,12 +71,8 @@ final class BotTriggers {
             watches[id] = nil
         }
         for (id, path) in files where watches[id] == nil {
-            // The path keeps reporting when its file is replaced; one not there yet, through its folder.
-            let there = FileManager.default.fileExists(atPath: path) ? path : (path as NSString).deletingLastPathComponent
-            let watcher = FSWatcher(paths: [there], latency: 0.5) { [weak self] paths in
-                MainActor.assumeIsolated { self?.changed(id, paths) }
-            }
-            watches[id] = Watch(path: path, watcher: watcher)
+            let (root, watcher) = watch(id, path)
+            watches[id] = Watch(path: path, root: root, watcher: watcher)
         }
         let known = Set(store.state.triggers.map(\.id))
         failing.formIntersection(known)
@@ -92,21 +96,37 @@ final class BotTriggers {
 
     // MARK: Files
 
+    /// The path itself keeps reporting when its file is replaced.
+    private func watch(_ id: UUID, _ path: String) -> (String, FSWatcher) {
+        var root = path
+        while root != "/", !FileManager.default.fileExists(atPath: root) { root = (root as NSString).deletingLastPathComponent }
+        return (root, FSWatcher(paths: [root], latency: 0.5) { [weak self] paths in
+            MainActor.assumeIsolated { self?.changed(id, paths) }
+        })
+    }
+
     private func changed(_ id: UUID, _ paths: [String]) {
         guard let w = watches[id], let t = store.state.triggers.first(where: { $0.id == id }) else { return }
+        // There now, or nearer: no need to hear of all that happens above it.
+        if w.root != w.path, FileManager.default.fileExists(atPath: w.path) { (watches[id]!.root, watches[id]!.watcher) = watch(id, w.path) }
         let ours = paths.filter { ($0 == w.path || $0.hasPrefix(w.path + "/")) && !$0.hasSuffix("/.DS_Store") }
         // Written by the bot itself, answering: it would wake itself for ever.
         guard !ours.isEmpty, !bots.isAtWork(t.bot), Date().timeIntervalSince(ended[t.bot] ?? .distantPast) > Self.ownChange else { return }
-        for p in ours where !w.changed.contains(p) && watches[id]!.changed.count < 50 { watches[id]!.changed.append(p) }
+        for p in ours where !watches[id]!.changed.contains(p) && watches[id]!.changed.count < 50 { watches[id]!.changed.append(p) }
         w.pending?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.report(id) }
+        let now = Date(), since = w.since ?? now, open = t.last.addingTimeInterval(Self.gap)
+        watches[id]!.since = since
         watches[id]!.pending = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(Self.quiet, Self.gap - Date().timeIntervalSince(t.last)), execute: work)
+        // Once it is quiet, or after `gap` when it never is.
+        let at = max(open, min(now.addingTimeInterval(Self.quiet), since.addingTimeInterval(Self.gap)))
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, at.timeIntervalSince(now)), execute: work)
     }
 
     private func report(_ id: UUID) {
         guard let w = watches[id], let t = store.state.triggers.first(where: { $0.id == id }), t.on else { return }
         watches[id]!.changed = []
+        watches[id]!.since = nil
         watches[id]!.pending = nil
         edit(id) { $0.last = Date() }
         bots.setOff(t, data: w.changed.map { FileManager.default.fileExists(atPath: $0) ? $0 : "\($0) (gone)" }.joined(separator: "\n"))

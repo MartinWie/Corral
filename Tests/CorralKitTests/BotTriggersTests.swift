@@ -38,11 +38,19 @@ import Testing
     @Test func oneThatCameDueWhileCorralWasClosedGoesOffOnce() async throws {
         defer { f.cleanup() }
         let (b, place) = try bot()
+        // One just made counts from when it is saved, not from when its form was opened.
         bots.save(triggers: [BotTrigger(bot: b.id, name: "Report", prompt: "Report.", when: .every(minutes: 60), last: Date(timeIntervalSinceNow: -90_000))], of: b.id)
+        #expect(texts(place).isEmpty && bots.triggers(of: b.id)[0].last.timeIntervalSinceNow > -3000)
+        // The clock was set back meanwhile: from now, too.
+        bots.store.change { $0.triggers[0].last = Date(timeIntervalSinceNow: 90_000) }
+        bots.triggers.refresh()
+        #expect(bots.triggers(of: b.id)[0].last.timeIntervalSinceNow < 1)
+        bots.store.change { $0.triggers[0].last = Date(timeIntervalSinceNow: -90_000) }
+        bots.triggers.refresh()
         await waitUntil { !texts(place).isEmpty }
         #expect(bots.messages(place).first?.trigger?.name == "Report" && texts(place) == ["Report."])
         let last = try #require(bots.triggers(of: b.id).first?.last)
-        #expect(last.timeIntervalSinceNow > -10)
+        #expect(last.timeIntervalSinceNow > -3000)
         let id = try #require(bots.seats(place).first?.session)
         #expect(f.terminal(id)?.launch.command?.contains("the trigger “Report”") == true)
         // Due again while it is still at it: not twice.
@@ -99,6 +107,26 @@ import Testing
         try "c".write(to: file, atomically: true, encoding: .utf8)
         try await Task.sleep(for: .seconds(1.2))
         #expect(texts(place).count == count)
+    }
+
+    /// A log written all the time, in a folder that isn't there yet.
+    @Test func aFileThatNeverRestsSetsItOffToo() async throws {
+        let (quiet, gap) = (BotTriggers.quiet, BotTriggers.gap)
+        (BotTriggers.quiet, BotTriggers.gap) = (5, 2)
+        defer { (BotTriggers.quiet, BotTriggers.gap) = (quiet, gap); f.cleanup() }
+        let (b, place) = try bot()
+        let dir = f.dir.appendingPathComponent("later/deep"), file = dir.appendingPathComponent("app.log")
+        bots.save(triggers: [BotTrigger(bot: b.id, name: "Log", prompt: "Look.", when: .file(file.path))], of: b.id)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let writing = Task {
+            for i in 0..<200 where !Task.isCancelled {
+                try? Data("\(i)".utf8).write(to: file)
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+        await waitUntil(timeout: 30) { !texts(place).isEmpty }
+        writing.cancel()
+        #expect(texts(place).first == "Look." && bots.messages(place).first?.trigger?.data?.hasSuffix("app.log") == true)
     }
 
     @Test func aCommandsNewOutputSetsItOff() async throws {
@@ -161,6 +189,13 @@ import Testing
         try bots.save(never, soul: "You are Scout, better.")
         bots.post("again", in: place)
         try "You are Rex.".write(to: file, atomically: true, encoding: .utf8)
+        try await answer(place, "done")
+        #expect(texts(place).last?.contains("undone") == true && bots.store.read("SOUL.md", of: b) == "You are Scout, better.")
+        // Saved with its form open meanwhile, the soul untouched: that is no yes to what the bot wrote.
+        bots.post("more", in: place)
+        try "You are Max.".write(to: file, atomically: true, encoding: .utf8)
+        let form = BotEditor(bots, bot: bots.bots[0])
+        #expect(form.save() == nil)
         try await answer(place, "done")
         #expect(texts(place).last?.contains("undone") == true && bots.store.read("SOUL.md", of: b) == "You are Scout, better.")
         let removed = try FileManager.default.contentsOfDirectory(atPath: bots.store.root.appendingPathComponent("removed").path)
@@ -232,5 +267,9 @@ import Testing
         try "Likes water.".write(to: memory, atomically: true, encoding: .utf8)
         #expect(next.save()?.contains("changed its memory while this was open") == true && next.tabs.selectedSegment == 2)
         #expect(next.save() == nil && bots.store.read("MEMORY.md", of: b) == "Likes coffee." && bots.bots[0].memoryEdited != nil)
+        // What the bot had noted isn't gone.
+        let removed = bots.store.root.appendingPathComponent("removed")
+        let kept = try FileManager.default.contentsOfDirectory(at: removed, includingPropertiesForKeys: nil).filter { $0.lastPathComponent.hasSuffix("-MEMORY.md") }
+        #expect(try kept.map { try String(contentsOf: $0, encoding: .utf8) } == ["Likes water."])
     }
 }

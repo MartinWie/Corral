@@ -48,8 +48,10 @@ public struct Bot: Codable, Identifiable, Equatable, Sendable {
     public enum Unsent: Codable, Equatable, Sendable {
         /// These files were changed here.
         case edited([String])
-        /// It ran elsewhere before (nil: on this Mac): its memory comes from there, unless it was changed here.
-        case moved(from: UUID?, memoryEdited: Bool = false)
+        /// It ran elsewhere before (nil: on this Mac): both come from there, except those changed here.
+        case moved(from: UUID?, edited: [String] = [])
+
+        public var edited: [String] { switch self { case .edited(let files), .moved(_, let files): files } }
     }
 
     public init(id: UUID = UUID(), name: String, emoji: String = "🤖", agent: AgentKind = .claude, model: String = "",
@@ -176,8 +178,15 @@ public struct BotSeat: Codable, Equatable, Sendable {
     public var queue: [Turn] = []
     /// What its session was started with (`BotManager.setup`); something else now restarts it.
     public var setup: String?
-    /// Its conversation, copied to where the bot runs now: the next start goes on with it.
-    public var carried: String?
+    /// Its conversation, once the bot runs elsewhere.
+    public var carried: Carried?
+
+    public enum Carried: Codable, Equatable, Sendable {
+        /// There under this id: the next start goes on with it.
+        case copied(String)
+        /// Said and not tried again: it goes on from the chat.
+        case failed
+    }
 
     public enum Phase: Codable, Equatable, Sendable {
         case idle
@@ -226,7 +235,7 @@ public struct BotSeat: Codable, Equatable, Sendable {
         phase = try c.decodeIfPresent(Phase.self, forKey: .phase) ?? .idle
         queue = try c.decodeIfPresent([Turn].self, forKey: .queue) ?? []
         setup = try c.decodeIfPresent(String.self, forKey: .setup)
-        carried = try c.decodeIfPresent(String.self, forKey: .carried)
+        carried = try c.decodeIfPresent(Carried.self, forKey: .carried)
     }
 }
 
@@ -236,7 +245,8 @@ public enum BotTalk {
     public static let maxHandoffs = 10
     /// What a bot answers when it has nothing to add: not posted.
     public static let silent = "NO_REPLY"
-    static let maxHistory = 40, maxHistoryText = 10_000, maxMessage = 16_000, maxMemory = 8_000
+    public static let maxMessage = 16_000
+    static let maxHistory = 40, maxHistoryText = 10_000, maxMemory = 8_000
 
     /// The bots `text` names as `@Name` (any case, the longest name that fits; `@everyone` is all of them),
     /// in order. Names in code and quoted lines are text, not calls.
@@ -536,8 +546,10 @@ public final class BotStore {
         keepSoul(text, of: bot)
     }
 
+    /// The user's: what the bot had noted goes to `bots/removed`.
     public func writeMemory(_ text: String, of bot: Bot) throws {
-        let dir = home(bot)
+        let dir = home(bot), old = read("MEMORY.md", of: bot)
+        if !old.isEmpty { setAside(old, "\(bot.folder)-MEMORY.md") }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try Data(text.utf8).write(to: dir.appendingPathComponent("MEMORY.md"), options: .atomic)
     }

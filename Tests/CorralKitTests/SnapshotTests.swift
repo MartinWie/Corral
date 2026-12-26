@@ -125,6 +125,7 @@ struct SnapshotTests {
         let f = Fixture.withHooks()
         defer { f.cleanup() }
         _ = try BotsPageTests.populate(f)
+        f.manager.setHosts([RemoteHost(name: "Build Server", target: "box")])
         let c = SettingsWindowController(manager: f.manager), window = try #require(c.window)
         c.show(.bots, animated: false)
         window.setContentSize(SettingsWindowController.minSize)

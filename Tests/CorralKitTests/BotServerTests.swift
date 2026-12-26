@@ -84,7 +84,7 @@ import Testing
         ada.host = nil
         try "Likes coffee.".write(to: b.folder(ada).appendingPathComponent("MEMORY.md"), atomically: true, encoding: .utf8)
         try bots.save(ada, soul: "You are Ada, here.")
-        #expect(bots.bots[0].unsent == .moved(from: b.host.id))
+        #expect(bots.bots[0].unsent == .moved(from: b.host.id, edited: ["SOUL.md"]))
         bots.post("and now?", in: place)
         await waitUntil(timeout: 15) { bots.seats(place).first?.session.map { $0 != id } ?? false }
         let here = try #require(bots.seats(place).first?.session)
@@ -143,7 +143,8 @@ import Testing
         try bots.move(ada.id, to: b.host.id)
         let fourth = try await run("four")
         #expect(m.workspace.sessions[fourth]?.agentSessionId != sid)
-        #expect(bots.messages(place).contains { $0.notice == true && $0.text.contains("couldn't be brought along") })
+        func notices() -> Int { bots.messages(place).count { $0.notice == true && $0.text.contains("couldn't be brought along") } }
+        #expect(notices() == 1)
     }
 
     /// A soul changed there against its rule is put back there before the next message.
@@ -166,7 +167,9 @@ import Testing
         hook(m, id, "Stop", text: "hello")
         await waitUntil(timeout: 10) { bots.messages(place).last?.notice == true }
         #expect(bots.messages(place).last?.text.contains("undone") == true && bots.store.read("SOUL.md", of: ada) == "mine")
-        #expect(bots.bots[0].unsent == .edited(["SOUL.md"]))
+        // Put right there at once, not with the next start.
+        await waitUntil(timeout: 10) { b.text("SOUL.md", ada) == "mine" && bots.bots[0].unsent == nil }
+        #expect(b.text("SOUL.md", ada) == "mine" && bots.bots[0].unsent == nil)
         m.close(id)
         bots.post("again", in: place)
         await waitUntil(timeout: 15) { bots.seats(place).first?.running != nil }
@@ -327,13 +330,16 @@ import Testing
         ada.host = other.host.id
         try bots.save(ada, soul: "x")
         bots.post("hi", in: chat)
+        // What it makes of its soul in that turn comes along too.
+        try "x, but better".write(to: b.folder(ada).appendingPathComponent("SOUL.md"), atomically: true, encoding: .utf8)
         try await Task.sleep(for: .milliseconds(200))
         #expect(bots.seats(chat).first?.session == nil, "its turn at the old place goes first")
         try "Noted late.".write(to: b.folder(ada).appendingPathComponent("MEMORY.md"), atomically: true, encoding: .utf8)
         hook(m, id, "Stop", text: "done")
         await waitUntil(timeout: 15) { bots.seats(chat).first?.session != nil }
         let there = try #require(bots.seats(chat).first?.session)
-        #expect(m.workspace.sessions[there]?.host == other.host.id && other.text("MEMORY.md", ada) == "Noted late.")
+        #expect(m.workspace.sessions[there]?.host == other.host.id && other.text("MEMORY.md", ada) == "Noted late." && other.text("SOUL.md", ada) == "x, but better")
+        #expect(bots.store.soulVersions(ada).map(\.text) == ["x, but better", "x"])
         await waitUntil(timeout: 10) { bots.store.state.retired.isEmpty }
         #expect(!FileManager.default.fileExists(atPath: b.folder(ada).path) && bots.store.state.retired.isEmpty)
     }
@@ -359,18 +365,20 @@ import Testing
             b.unsent = unsent
             return b
         }
+        let soul = ["SOUL.md"]
         func unsent(_ from: Bot, _ to: UUID?, soul: Bool = false) -> Bot.Unsent? {
             var b = from
             b.host = to
-            return BotManager.unsent(b, before: from, soulChanged: soul)
+            return BotManager.unsent(b, before: from, edited: soul ? ["SOUL.md"] : [])
         }
         #expect(unsent(bot(nil), nil, soul: true) == nil && unsent(bot(a), a) == nil && unsent(bot(a), a, soul: true) == .edited(["SOUL.md"]))
         #expect(unsent(bot(nil), a) == .moved(from: nil) && unsent(bot(a), c) == .moved(from: a) && unsent(bot(a), nil) == .moved(from: a))
         // Changed again before it ran there.
-        #expect(unsent(bot(c, .moved(from: a)), nil) == .moved(from: a) && unsent(bot(c, .moved(from: a)), a) == .edited(["SOUL.md"]))
+        #expect(unsent(bot(c, .moved(from: a)), nil) == .moved(from: a) && unsent(bot(c, .moved(from: a)), a) == nil)
         // A memory changed here isn't replaced by the one there.
-        #expect(BotManager.unsent(bot(c), before: bot(a), soulChanged: false, memoryChanged: true) == .moved(from: a, memoryEdited: true))
-        #expect(BotManager.unsent(bot(a), before: bot(a, .edited(["SOUL.md"])), soulChanged: false, memoryChanged: true) == .edited(["SOUL.md", "MEMORY.md"]))
-        #expect(unsent(bot(a, .moved(from: nil)), nil) == nil && unsent(bot(c, .moved(from: a)), c, soul: true) == .moved(from: a))
+        #expect(BotManager.unsent(bot(c), before: bot(a), edited: ["MEMORY.md"]) == .moved(from: a, edited: ["MEMORY.md"]))
+        #expect(BotManager.unsent(bot(a), before: bot(a, .edited(soul)), edited: ["MEMORY.md"]) == .edited(["SOUL.md", "MEMORY.md"]))
+        #expect(unsent(bot(a, .moved(from: nil)), nil) == nil && unsent(bot(c, .moved(from: a)), c, soul: true) == .moved(from: a, edited: soul))
+        #expect(unsent(bot(c, .moved(from: a, edited: soul)), a) == .edited(soul))
     }
 }

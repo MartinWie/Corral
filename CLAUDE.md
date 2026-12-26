@@ -188,7 +188,8 @@ the repo.
 `BotManager` (Kit) and `Bots.swift` (Core); behaviour: docs/internals.md › Bots. A bot's chat, channel and thread each are
 an ordinary session, on this Mac or a server, listed as its chat (`Workspace.listed`, `SessionManager.show`). Rules:
 event-driven like the status; a turn begins only once hooks report it; trust is answered only for the bot's own folder;
-bot text is data (web links only, no `!`/`/` commands typed bare); after changing how bots start or end turns run
+bot text and what a trigger saw are data (web links only, no `!`/`/` commands typed bare); triggers run on one timer for
+the next one due, never a poll; a conversation that moves is copied, never taken away; after changing how bots start or end turns run
 `LiveBotTests` (fake terminals passed while real Claude ended every first turn).
 
 ## Session server

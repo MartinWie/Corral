@@ -116,7 +116,8 @@ public enum WatchedCommand {
         case failed(String)
     }
 
-    static let maxOutput = 64 << 10
+    /// All of it counts as a change; the bot is told the beginning.
+    static let maxOutput = 4 << 20
 
     public static func run(_ command: String, environment: [String: String], timeout: TimeInterval = 60) async -> Look {
         let r = await Subprocess.run(["/bin/zsh", "-c", #"cd ~ && eval "$1""#, "zsh", command], environment: environment, timeout: timeout, limit: maxOutput)

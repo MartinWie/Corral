@@ -51,6 +51,8 @@ struct ConversationLog: Equatable {
         let start = r.start ?? 0
         defer { size = r.size }
         if r.file == file, let messages, let size, start <= size, (r.size ?? 0) >= size, latest.allSatisfy({ $0.at != nil }) {
+            // Fewer bytes of messages than before may reach further back.
+            if let e = earliest { earliest = min(e, start) }
             self.messages = Array((messages.filter { ($0.at ?? .max) < start } + latest).suffix(Self.maxMessages))
             return
         }

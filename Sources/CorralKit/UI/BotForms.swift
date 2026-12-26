@@ -411,9 +411,10 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         let rule = Self.rules[max(0, soulRule.indexOfSelectedItem)].0
         bot.soulRule = rule == .asked ? nil : rule
         let text = soul.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        let written = text.isEmpty ? "You are \(clean). Help with whatever you are asked." : soul.string == opened["SOUL.md"] ? nil : text
         do {
             bot.picture = try picture.save()
-            try bots.save(bot, soul: text.isEmpty ? "You are \(clean). Help with whatever you are asked." : text, memory: memory.string)
+            try bots.save(bot, soul: written, memory: memory.string == opened["MEMORY.md"] ? nil : memory.string)
             bots.save(triggers: triggers.triggers, of: bot.id)
         } catch {
             return "Couldn't save: \(error.localizedDescription)"

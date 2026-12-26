@@ -265,6 +265,9 @@ struct ModelTests {
         first.take(page(20..<60, size: 60))
         first.take(page(55..<70, size: 70))
         #expect(shown(first) == Array(20..<70) && first.earliest == 20)
+        // A look that reached further back (long tool output): the next page before ends there.
+        first.take(page(10..<72, size: 72))
+        #expect(shown(first) == Array(10..<72) && first.earliest == 10)
         // A gap, or another conversation, starts over.
         var gap = log
         gap.take(page(50..<60, size: 60))
