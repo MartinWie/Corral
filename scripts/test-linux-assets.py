@@ -51,6 +51,9 @@ class Packaging(unittest.TestCase):
             name = f'Corral-linux-{arch}.tar.gz'
             self.assertEqual((self.res / 'linux-servers' / name).read_bytes(), (self.app.parent / name).read_bytes())
             self.assertTrue(assets['fresh'](arch))
+        later = Path('dist/linux-aarch64/corral-hook').stat().st_mtime + 60
+        os.utime('Package.resolved', (later, later))
+        self.assertTrue(assets['fresh']('aarch64'))
         with self.assertRaisesRegex(ValueError, 'pins only'):
             run('check', self.app)
         self.release()

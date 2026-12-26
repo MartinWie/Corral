@@ -622,7 +622,7 @@ this Mac or on a server, and need Corral running to pass messages on.
   names (it has no list). Any other name can be typed.
 - Pictures (`Bot.picture`, `BotPictures`): `art:<name>` from `Resources/app/avatars` (sea creatures, drawn and as pixel art;
   made with `scripts/make-avatars.swift`, which drops the generator's metadata), `file:<name>` in `bots/pictures` (the user's
-  image as a 256 px square), else the emoji. The user's (`BotStore.State.me`, set in Settings › Agents or by clicking it in a
+  image as a 256 px square), else the emoji. The user's (`BotStore.State.me`, set in Settings › Bots or by clicking it in a
   chat) is a gray figure until chosen.
 - Live check: `CORRAL_LIVE_BOTS=1 CORRAL_LIVE_HOOK=$PWD/.build/debug/corral-hook scripts/test.sh --filter LiveBotTests`
   (real Claude, the user's login, smallest model).

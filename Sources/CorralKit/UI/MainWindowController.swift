@@ -442,8 +442,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
 
     @objc func newBot(_ sender: Any?) { container.bots.newBot(sender) }
     @objc func newChannel(_ sender: Any?) { container.bots.newChannel(sender) }
-    func sidebarEditRoom(_ room: UUID) { container.bots.edit(room: room) }
-    func sidebarDeleteRoom(_ room: UUID) { container.bots.confirmDelete(room) }
+    func sidebarEditRoom(_ room: UUID) { container.bots.editing.edit(room: room) }
+    func sidebarDeleteRoom(_ room: UUID) { container.bots.editing.confirmDelete(room) }
 
     func cardBoxes(_ owner: UUID) -> [UUID: PaneBox]? { container.cardBoxes(owner) }
     func findAction(_ action: TerminalAction, terminal: TerminalSurface) { container.findAction(action, terminal: terminal) }

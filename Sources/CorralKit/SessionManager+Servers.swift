@@ -788,7 +788,7 @@ extension SessionManager {
                     self?.emit(.hosts)
                     return
                 }
-                self.ui?.confirm(title: "Couldn't update \(server.name)", message: ServersPane.describe(f), button: "OK") { _ in }
+                Presenter.tell("Couldn't update \(server.name)", ServersPane.describe(f), on: self.ui?.window)
             }
         }
     }

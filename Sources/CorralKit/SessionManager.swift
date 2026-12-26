@@ -737,7 +737,7 @@ final class SessionManager: TerminalActionHandler {
             guard let self, answer == 0 else { return }
             let errors = self.installHooks(agents)
             if !errors.isEmpty {
-                self.ui?.confirm(title: "Couldn't update the hooks", message: errors.joined(separator: "\n"), button: "OK") { _ in }
+                Presenter.tell("Couldn't update the hooks", errors.joined(separator: "\n"), on: self.ui?.window)
             }
         }
     }

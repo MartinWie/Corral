@@ -33,7 +33,8 @@ def elf(header, arch):
 
 
 def fresh_inputs(arch):
-    files = [Path(p) for p in ('Package.swift', 'Package.resolved', 'scripts/build-linux.sh',
+    # Not Package.resolved: Linux resolves no packages, and the Mac build beside it may rewrite the file.
+    files = [Path(p) for p in ('Package.swift', 'scripts/build-linux.sh',
                                'patches/ghostty-corral.patch', f'vendor/ghostty-out-linux-{arch}/lib/libghostty-vt.a')]
     roots = [Path('Sources') / t for t in (*PROGRAMS, 'CorralServer', 'CorralCore', 'CorralWire', 'CorralSys', 'CorralNative')]
     roots.append(Path('vendor/ghostty/include/ghostty'))

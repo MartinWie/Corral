@@ -357,7 +357,7 @@ import Testing
             (alert.accessoryView as? BotPicturePicker)?.plainTile.onClick?()
             done(.alertFirstButtonReturn)
         }
-        settings.chooseMyPicture(nil)
+        settings.bots.choosePicture(nil)
         #expect(bots.store.state.me == nil)
     }
 
@@ -450,14 +450,33 @@ import Testing
         #expect(s.string == "a b c\n•  d")
     }
 
+    @Test(.ownsGlobals) func settingsListBotsAndChannels() async throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let pane = SettingsWindowController(manager: f.manager).bots!
+        func titles() -> [String] { pane.list.rows.compactMap { ($0 as? SettingsRow)?.titleLabel.stringValue } }
+        #expect(titles() == ["No bots yet"] && pane.newChannelButton.isHidden)
+        let c = try Self.populate(f), bots = f.manager.bots
+        #expect(titles() == bots.bots.map(\.name) + bots.channels.map { "#\($0.name)" } && !pane.newChannelButton.isHidden)
+        let old = Presenter.alert
+        defer { Presenter.alert = old }
+        Presenter.alert = { alert, _, done in
+            (alert.accessoryView as? BotChannelEditor)?.name.stringValue = "renamed"
+            done(.alertFirstButtonReturn)
+        }
+        let row = try #require(pane.list.rows[bots.bots.count] as? SettingsRow)
+        pane.editClicked(try #require(row.accessory as? NSButton))
+        #expect(bots.channel(c.id)?.name == "renamed" && titles().contains("#renamed"))
+    }
+
     @Test func theSettingChangesTheDefault() {
         let f = Fixture()
         defer { f.cleanup() }
         let s = SettingsWindowController(manager: f.manager)
         s.refresh()
-        #expect(s.botAccessPopup.titleOfSelectedItem == "Full access")
-        s.botAccessPopup.selectItem(at: 1)
-        s.botAccessChanged(s.botAccessPopup)
+        #expect(s.bots.accessPopup.titleOfSelectedItem == "Full access")
+        s.bots.accessPopup.selectItem(at: 1)
+        s.bots.accessChanged(s.bots.accessPopup)
         #expect(f.manager.workspace.settings.botAccess == .ask)
     }
 }

@@ -35,7 +35,7 @@ struct SettingsPagesTests {
         #expect(w.card.frame.maxX == window.contentView!.bounds.maxX - SettingsWindowController.cardInset)
         #expect(w.nav.items.map(\.pane) == SettingsPane.allCases)
         #expect(w.nav.items.allSatisfy { !$0.isHidden })
-        #expect(w.pages.count == 10 && w.pane == .general)
+        #expect(w.pages.count == 11 && w.pane == .general)
         #expect(w.pages[.general]?.isHidden == false)
         #expect(w.pages.filter { !$0.value.isHidden }.count == 1)
         #expect(w.nav.items.first?.selected == true && w.nav.items.first?.accessibilityValue() as? String == "selected")
@@ -63,7 +63,7 @@ struct SettingsPagesTests {
             #expect(w.pages.filter { !$0.value.isHidden }.count == 1)
             #expect(item.selected && w.nav.items.filter(\.selected).count == 1)
         }
-        #expect(w.nav.items.map(\.pane.title) == ["General", "Agents", "Applications", "Mobile", "Notifications", "Servers", "Sessions", "Shortcuts", "Skills", "Terminal"])
+        #expect(w.nav.items.map(\.pane.title) == ["General", "Agents", "Applications", "Bots", "Mobile", "Notifications", "Servers", "Sessions", "Shortcuts", "Skills", "Terminal"])
         _ = w.nav.items[1].accessibilityPerformPress()
         #expect(w.pane == .agents)
         let view = try #require(w.shortcutsView)

@@ -118,6 +118,23 @@ struct SnapshotTests {
         }
     }
 
+    /// Settings › Bots with a few bots and a channel, at its smallest.
+    @Test(.ownsGlobals, .enabled(if: dir != nil)) func botSettings() throws {
+        let out = URL(fileURLWithPath: Self.dir!)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        _ = try BotsPageTests.populate(f)
+        let c = SettingsWindowController(manager: f.manager), window = try #require(c.window)
+        c.show(.bots, animated: false)
+        window.setContentSize(SettingsWindowController.minSize)
+        let v = try #require(window.contentView)
+        v.layoutSubtreeIfNeeded()
+        let rep = try #require(v.bitmapImageRepForCachingDisplay(in: v.bounds))
+        v.cacheDisplay(in: v.bounds, to: rep)
+        try rep.representation(using: .png, properties: [:])?.write(to: out.appendingPathComponent("settings-bots.png"))
+    }
+
     /// A session per shipped application, each with its icon in the sidebar.
     @Test(.ownsGlobals, .enabled(if: dir != nil)) func applicationIcons() throws {
         let out = URL(fileURLWithPath: Self.dir!)

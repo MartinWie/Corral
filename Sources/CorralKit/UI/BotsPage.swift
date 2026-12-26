@@ -294,60 +294,13 @@ final class BotsPage: NSView {
 
     // MARK: Editing
 
-    @objc func newBot(_ sender: Any?) {
-        guard !bots.places.isEmpty else {
-            return Presenter.tell("No agent installed", "Bots run on Claude Code, Codex, OpenCode or PI. Install one first.", on: window)
-        }
-        edit(BotEditor(bots, bot: nil), title: "New bot", exists: false)
-    }
+    private(set) lazy var editing: BotEditing = {
+        let e = BotEditing(bots) { [weak self] in self?.window }
+        e.onCreated = { [weak self] in self?.bots.manager.ui?.showBots(BotPlace(room: $0), focus: true) }
+        return e
+    }()
 
-    @objc func newChannel(_ sender: Any?) {
-        guard !bots.bots.isEmpty else { return newBot(sender) }
-        edit(BotChannelEditor(bots, channel: nil), title: "New channel", exists: false)
-    }
-
-    @objc func editRoom(_ sender: Any?) { if let room = bots.shown?.place.room { edit(room: room) } }
-
-    func edit(room: UUID) {
-        if let bot = bots.bot(room) {
-            edit(BotEditor(bots, bot: bot), title: "Edit \(bot.name)", exists: true)
-        } else if let channel = bots.channel(room) {
-            edit(BotChannelEditor(bots, channel: channel), title: "Edit #\(channel.name)", exists: true)
-        }
-    }
-
-    private func edit(_ form: BotForm, title: String, note: String = "", exists: Bool) {
-        let alert = NSAlert(title, note, buttons: [exists ? "Save" : "Create", "Cancel"] + (exists ? ["Delete…"] : []))
-        alert.accessoryView = form
-        alert.window.initialFirstResponder = (form as? BotEditor)?.name ?? (form as? BotChannelEditor)?.name
-        Presenter.alert(alert, window) { [weak self] answer in
-            guard let self, let id = (form as? BotEditor)?.bot.id ?? (form as? BotChannelEditor)?.channel.id else { return }
-            switch answer {
-            case .alertFirstButtonReturn:
-                let problem = (form as? BotEditor)?.save() ?? (form as? BotChannelEditor)?.save()
-                if let problem {
-                    // Again with what was typed, once this sheet is gone.
-                    form.removeFromSuperview()
-                    return DispatchQueue.main.async { self.edit(form, title: title, note: problem, exists: exists) }
-                }
-                if !exists { self.bots.manager.ui?.showBots(BotPlace(room: id), focus: true) }
-            case .alertThirdButtonReturn:
-                DispatchQueue.main.async { self.confirmDelete(id) }
-            default: break
-            }
-        }
-    }
-
-    func confirmDelete(_ room: UUID) {
-        let kept = "Its files and messages move to bots/removed in Corral's folder."
-        if let bot = bots.bot(room) {
-            Presenter.confirm("Delete \(bot.name)?", "Its sessions end. \(kept)", button: "Delete", destructive: true, on: window) { [bots] in
-                bots.delete(bot: bot.id)
-            }
-        } else if let channel = bots.channel(room) {
-            Presenter.confirm("Delete #\(channel.name)?", "The bots stay. \(kept)", button: "Delete", destructive: true, on: window) { [bots] in
-                bots.delete(channel: channel.id)
-            }
-        }
-    }
+    @objc func newBot(_ sender: Any?) { editing.newBot() }
+    @objc func newChannel(_ sender: Any?) { editing.newChannel() }
+    @objc func editRoom(_ sender: Any?) { if let room = bots.shown?.place.room { editing.edit(room: room) } }
 }
