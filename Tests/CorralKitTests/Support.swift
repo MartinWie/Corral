@@ -87,10 +87,11 @@ final class FakeUI: SessionUI {
         completion(confirmAnswer)
     }
 
-    var choices: [String] = []
+    var choices: [String] = [], messages: [String] = []
     var chooseAnswer: Int?
     func choose(title: String, message: String, buttons: [String], completion: @escaping (Int?) -> Void) {
         choices.append(title)
+        messages.append(message)
         completion(chooseAnswer)
     }
 

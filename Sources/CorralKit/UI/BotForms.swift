@@ -216,9 +216,7 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         // One that can't run it now (a removed server) stays named until another is chosen.
         places = offered.contains { $0.host == host } ? offered : offered + [(host, host.map(bots.manager.serverName) ?? "This Mac")]
         folder = BotFolderField(self.bot.directory, empty: "Its own folder")
-        // A new bot starts with a creature no other has.
-        let taken = Set(bots.bots.compactMap(\.picture))
-        picture = BotPicturePicker(bots.store, picture: bot == nil ? BotPictures.shipped.first { !taken.contains($0) } ?? BotPictures.picture(self.bot)
+        picture = BotPicturePicker(bots.store, picture: bot == nil ? BotPictures.free(bots.bots) ?? BotPictures.picture(self.bot)
                                        : BotPictures.picture(self.bot))
         let id = self.bot.id, soulBox: NSScrollView, memoryBox: NSScrollView
         (soulBox, soul) = Self.textBox(height: 280)
@@ -404,7 +402,7 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         let rule = Self.rules[max(0, soulRule.indexOfSelectedItem)].0
         bot.soulRule = rule == .asked ? nil : rule
         let text = soul.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        let written = text.isEmpty ? "You are \(clean). Help with whatever you are asked." : soul.string == opened["SOUL.md"] ? nil : text
+        let written = text.isEmpty ? Bot.plainSoul(clean) : soul.string == opened["SOUL.md"] ? nil : text
         do {
             bot.picture = try picture.save()
             try bots.save(bot, soul: written, memory: memory.string == opened["MEMORY.md"] ? nil : memory.string)
@@ -473,7 +471,7 @@ final class BotChannelEditor: BotForm {
     @objc func refreshLead() { fillLead(chosenLead) }
 
     func save() -> String? {
-        let clean = Bot.cleanName(name.stringValue.replacingOccurrences(of: "#", with: ""))
+        let clean = BotChannel.cleanName(name.stringValue)
         guard !clean.isEmpty else { return "Give the channel a name." }
         guard !members.isEmpty else { return "A channel needs at least one bot." }
         channel.name = clean

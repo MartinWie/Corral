@@ -219,6 +219,11 @@ extension SessionManager {
 
     func mayAct(_ caller: UUID?, on target: UUID) -> Bool {
         guard let caller, !workspace.settings.controlAll else { return true }
+        return descends(target, from: caller)
+    }
+
+    /// It was started from that one, or from one started there.
+    func descends(_ target: UUID, from caller: UUID) -> Bool {
         var current = workspace.sessions[target]?.parent
         var seen: Set<UUID> = [target]
         while let parent = current, seen.insert(parent).inserted {
@@ -700,6 +705,8 @@ extension SessionManager {
             if let caller, isBots(caller) { return fail("Bots can't set off triggers. In a channel, mention the other bot with @.") }
             if let why = bots.call(request["bot"] as? String ?? "", request["name"] as? String ?? "", input: request["input"] as? String) { return fail(why) }
             reply(["ok": true, "note": "Told \(bots.bots.first { $0.name.caseInsensitiveCompare(request["bot"] as? String ?? "") == .orderedSame }?.name ?? "the bot")."])
+        case "bot", "channel":
+            return BotControl(manager: self, request: request, caller: caller, origin: originHost, reply: reply).run()
         case "folder":
             return folderRequest(request, reply: reply)
         case "events":
@@ -745,9 +752,9 @@ extension SessionManager {
         return nil
     }
 
-    /// What a `corral` on a server may ask: its own sessions only (no folders, hosts, triggers, stats or debug).
+    /// What a `corral` on a server may ask: its own sessions only (no folders, hosts, channels, stats or debug; triggers are its server's).
     static let serverCommands: Set<String> = ["spawn", "list", "status", "wait", "approve", "deny", "send", "output",
-                                              "events", "report", "close", "rename"]
+                                              "events", "report", "close", "rename", "bot"]
 
     static func names(_ host: RemoteHost, _ raw: String) -> Bool {
         host.name.caseInsensitiveCompare(raw) == .orderedSame || host.target == raw
@@ -1182,20 +1189,21 @@ extension SessionManager {
     }
 
     /// `asks` (empty: nothing to ask about) per Settings › Agents › Commands and agent arguments: Ask shows
-    /// them to the user (Return denies), Allow lets them through, Off never gets here.
-    func authorizeSpawn(_ asks: [String], caller: UUID?, host: RemoteHost?, completion: @escaping (Bool) -> Void) {
-        guard !asks.isEmpty, workspace.settings.unrestrictedSpawn != .allow else { return completion(true) }
-        guard workspace.settings.unrestrictedSpawn == .ask, let ui else { return completion(false) }
+    /// them to the user (Return denies), Allow lets them through, Off never gets here. `always`: shown whatever is set.
+    func authorizeSpawn(_ asks: [String], always: [String] = [], caller: UUID?, host: RemoteHost?, completion: @escaping (Bool) -> Void) {
+        let gate = workspace.settings.unrestrictedSpawn, lines = always + (gate == .allow ? [] : asks)
+        guard !lines.isEmpty else { return completion(true) }
+        guard asks.isEmpty || gate != .off, let ui else { return completion(false) }
         let who = caller.flatMap { id in workspace.sessions[id].map { (id, $0) } }
             .map { "A session (\(Self.shown($0.1.displayTitle, limit: 60)), \($0.0.uuidString.prefix(8).lowercased()))" }
             ?? "A script or program"
         let place = host.map { "\n\nOn \(Self.shown($0.name, limit: 60))." } ?? ""
         control.spawnAsking = true
-        ui.choose(title: "Allow this?", message: "\(who) wants to:\n\n" + asks.map { "• " + $0 }.joined(separator: "\n\n") + place,
+        ui.choose(title: "Allow this?", message: "\(who) wants to:\n\n" + lines.map { "• " + $0 }.joined(separator: "\n\n") + place,
                   buttons: ["Don't Allow", "Allow"]) { [weak self] answer in
             self?.control.spawnAsking = false
             // Turned off while the dialog was up: Off wins.
-            completion(answer == 1 && self?.workspace.settings.unrestrictedSpawn != .off)
+            completion(answer == 1 && (asks.isEmpty || self?.workspace.settings.unrestrictedSpawn != .off))
         }
     }
 

@@ -128,7 +128,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     let gatePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     static let gateChoices: [(SpawnGate, String)] = [(.off, "Off"), (.ask, "Ask each time"), (.allow, "Allow")]
     static let gateCaption = "corral spawn --command, --env, your own applications and unchecked agent arguments "
-        + "can run code outside an agent's permission prompts. Ask shows each one to you first."
+        + "can run code outside an agent's permission prompts, and so can what corral tells a bot that doesn't ask. Ask shows each one to you first."
     let quietSwitch = NSSwitch()
     static let tidyChoices: [(title: String, minutes: Int)] = [("Never", 0), ("After 5 minutes", 5), ("After 30 minutes", 30),
                                                                ("After 2 hours", 120)]

@@ -410,6 +410,7 @@ import Testing
         let file = try AgentSkill.install(into: AgentSkill.Target.claudeCode.skillsFolder(home: home), home: home, executable: exe)
         #expect(file.path.hasSuffix(".claude/skills/corral/SKILL.md"))
         #expect(try String(contentsOf: file, encoding: .utf8) == AgentSkill.markdown)
+        #expect(try String(contentsOf: file.deletingLastPathComponent().appendingPathComponent("bots.md"), encoding: .utf8) == AgentSkill.bots)
         #expect(AgentSkill.isInstalled(.claudeCode, home: home) && !AgentSkill.isInstalled(.openCode, home: home))
         let link = CommandLineLink.url(home: home)
         #expect(URL(fileURLWithPath: try fm.destinationOfSymbolicLink(atPath: link.path)).resolvingSymlinksInPath().path == exe.path)
@@ -505,6 +506,7 @@ import Testing
         try Data(AgentSkill.marker.utf8).write(to: installed)
         AgentSkill.refreshInstalled(home: home, claudeDir: cfg, piDir: pi)
         #expect(try String(contentsOf: installed, encoding: .utf8) == AgentSkill.markdown)
+        #expect(FileManager.default.fileExists(atPath: installed.deletingLastPathComponent().appendingPathComponent("bots.md").path), "new with an update")
         try folders.set(agent: "pi", name: "corral", enabled: false)
         try Data("foreign".utf8).write(to: parked)
         #expect(throws: SkillFolders.Failure.self) { try install("pi", env) }

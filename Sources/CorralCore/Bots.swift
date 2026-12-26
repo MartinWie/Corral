@@ -43,6 +43,8 @@ public struct Bot: Codable, Identifiable, Equatable, Sendable {
     public var unsent: Unsent?
     /// Its folder's name below `bots/`.
     public var folder: String
+    /// The session that made it with `corral`; nil: the user.
+    public var madeBy: UUID?
 
     public enum Unsent: Codable, Equatable, Sendable {
         /// These files were changed here.
@@ -64,6 +66,9 @@ public struct Bot: Codable, Identifiable, Equatable, Sendable {
         self.directory = directory
         self.folder = folder
     }
+
+    /// The soul of a bot nobody wrote one for.
+    public static func plainSoul(_ name: String) -> String { "You are \(name). Help with whatever you are asked." }
 
     /// PI has no permission prompts: it always has full access.
     public static func asks(_ agent: AgentKind) -> Bool { agent != .pi && agent != .shell }
@@ -105,6 +110,10 @@ public struct BotChannel: Codable, Identifiable, Equatable, Sendable {
     public var lead: UUID?
     /// Where its bots on this Mac work; nil: each bot's own place.
     public var directory: String?
+    /// The session that made it with `corral`; nil: the user.
+    public var madeBy: UUID?
+
+    public static func cleanName(_ raw: String) -> String { Bot.cleanName(raw.replacingOccurrences(of: "#", with: "")) }
 
     public init(id: UUID = UUID(), name: String, members: [UUID], lead: UUID? = nil, directory: String? = nil) {
         self.id = id
@@ -129,7 +138,7 @@ public struct BotPlace: Codable, Hashable, Sendable {
 
 public struct BotMessage: Codable, Identifiable, Equatable, Sendable {
     public var id: UUID
-    /// The bot that said it; nil: the user.
+    /// The bot that said it; nil: the user, or `from` for them.
     public var bot: UUID?
     /// The bot's name then: it stays readable once the bot is gone.
     public var name: String?
@@ -140,10 +149,13 @@ public struct BotMessage: Codable, Identifiable, Equatable, Sendable {
     public var notice: Bool?
     /// A trigger said it for the user.
     public var trigger: BotTrigger.Mark?
+    /// The session (its title) or script that wrote it with `corral`.
+    public var from: String?
     public var isQuiet: Bool { trigger?.quiet == true }
 
     public init(id: UUID = UUID(), bot: UUID? = nil, name: String? = nil, text: String, date: Date = Date(),
-                thread: UUID? = nil, notice: Bool? = nil, trigger: BotTrigger.Mark? = nil) {
+                thread: UUID? = nil, notice: Bool? = nil, trigger: BotTrigger.Mark? = nil, from: String? = nil) {
+        self.from = from
         self.trigger = trigger
         self.id = id
         self.bot = bot
@@ -360,7 +372,8 @@ public enum BotTalk {
         }
         if corral {
             out += "\n\nFor larger code changes start a worker with ~/.local/bin/corral (see `corral help`), in a git worktree of "
-                + "its own, and report what it did."
+                + "its own, and report what it did. When the user asks for something to happen regularly or when something changes, "
+                + "offer a trigger: `~/.local/bin/corral bot trigger add` (see `corral help`); the user is asked before it is added."
         }
         out += "\n\n# SOUL.md\n\n" + clip(soul, maxMemory)
         let memory = memory.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -378,7 +391,7 @@ public enum BotTalk {
         if !history.isEmpty {
             var said: [String] = [], left = maxHistoryText
             for m in history.suffix(maxHistory).reversed() {
-                let one = (m.trigger.map { "The trigger “\($0.name)”" } ?? (m.bot == nil ? "The user" : "\(m.name ?? "Bot") (bot)")) + ":\n" + quoted(clip(m.text, 4_000))
+                let one = (m.trigger.map { "The trigger “\($0.name)”" } ?? (m.bot == nil ? m.from.map(program) ?? "The user" : "\(m.name ?? "Bot") (bot)")) + ":\n" + quoted(clip(m.text, 4_000))
                 guard one.count <= left else { break }
                 left -= one.count
                 said.append(one)
@@ -394,13 +407,18 @@ public enum BotTalk {
         }
         if let channel {
             if let sender { return out + "\(sender) (another bot) in #\(channel.name) mentioned you:\n" + quoted(text) }
-            out += "The user in #\(channel.name):\n"
+            out += "\(message.from.map(program) ?? "The user") in #\(channel.name):\n"
+        } else if let from = message.from {
+            out += "\(program(from)), for the user:\n"
         } else if !out.isEmpty || ["!", "/", "#"].contains(where: text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix) {
             // Bare, these would be commands of the agent's (Claude runs "!…" in a shell without asking).
             out += "The user:\n"
         }
         return out + text
     }
+
+    /// Who wrote with `corral`: not the user, and it says so.
+    private static func program(_ name: String) -> String { "The program “\(clip(TypedMessage.clean(name), 80))”" }
 
     /// Every line behind "> ". "@path" would attach that file unasked, so such an @ gets a space.
     static func quoted(_ text: String) -> String {

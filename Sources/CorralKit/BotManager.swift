@@ -90,6 +90,7 @@ final class BotManager {
     private func changed() {
         manager.listBots(!bots.isEmpty)
         servers.changed()
+        checkWaiting()
         observers.forEach { $0() }
     }
 
@@ -551,11 +552,42 @@ final class BotManager {
         changed()
     }
 
-    /// The user says `text`: posted, and handed to whoever answers there.
-    func post(_ text: String, in place: BotPlace) {
+    /// `corral bot say --wait`: who hears of the answers to a message.
+    private struct Waiting {
+        let message: UUID, place: BotPlace
+        let done: ([BotMessage]) -> Void
+    }
+    private var waiting: [UUID: Waiting] = [:]
+
+    /// `done` gets each bot's last word (or why there is none) once nobody is at `message` any more. Returns how to stop that.
+    func waitForAnswer(to message: UUID, in place: BotPlace, _ done: @escaping ([BotMessage]) -> Void) -> () -> Void {
+        let id = UUID()
+        waiting[id] = Waiting(message: message, place: place, done: done)
+        checkWaiting()
+        return { [weak self] in self?.waiting[id] = nil }
+    }
+
+    private func checkWaiting() {
+        guard !waiting.isEmpty else { return }
+        // Not inside the change: a reply may still be handed on.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let atWork = Set(self.store.state.seats.flatMap { ($0.queue + [$0.running].compactMap { $0 }).map(\.root) })
+            for (id, w) in self.waiting where !atWork.contains(w.message) {
+                self.waiting[id] = nil
+                let all = self.messages(w.place)
+                let later = all.firstIndex { $0.id == w.message }.map { all[($0 + 1)...].filter { $0.bot != nil || $0.notice == true } } ?? []
+                w.done(later.enumerated().filter { i, m in !later[(i + 1)...].contains { $0.bot == m.bot } }.map(\.element))
+            }
+        }
+    }
+
+    /// The user says `text`, or `from` for them: posted, and handed to whoever answers there.
+    @discardableResult
+    func post(_ text: String, in place: BotPlace, from: String? = nil) -> UUID? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        let message = BotMessage(text: text, thread: place.thread)
+        guard !text.isEmpty else { return nil }
+        let message = BotMessage(text: text, thread: place.thread, from: from)
         forgetHandoffs()
         let before = store.messages(place)
         store.append(message, to: place.room)
@@ -568,6 +600,7 @@ final class BotManager {
         }
         for id in to { enqueue(id, place, .init(message: message.id)) }
         changed()
+        return message.id
     }
 
     private func forgetHandoffs() {

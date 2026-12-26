@@ -219,7 +219,7 @@ launch). It asks the running app over `control.sock` (0600, same user only) and 
 when Corral isn't running it starts it with `open -g`.
 
 - Off until **Settings › Agents › Command line** turns it on (`AppSettings.control`); installing the
-  Corral skill in an agent's settings turns it on too. The skill (`AgentSkill.markdown`, one static text)
+  Corral skill in an agent's settings turns it on too. The skill (`AgentSkill.files`, static texts)
   goes to the selected agent's skills folder (Claude Code, OpenCode, PI or Codex). Corral refreshes
   installed copies at launch when an update changes the text.
 - `spawn` starts an agent session with a model, a first prompt and extra agent arguments on its
@@ -250,6 +250,16 @@ when Corral isn't running it starts it with `open -g`.
   `--done` returns only at a session's end and leaves its prompts to the user or another waiter. A
   started session hands back a value with `corral report [--fail] TEXT` (kept for the turn, shown as
   `report`). While someone waits for a session's next event the user gets no notification for it.
+- `bot` and `channel` (`BotCLI.swift`, `BotControl`) make, change, read and write to bots, their triggers and channels.
+  Reading is free. What could run code past permission prompts follows **Commands and agent arguments** like a spawn: making a
+  bot with full access or giving it to one, telling one what to do (message, soul, trigger, folder), and the command
+  of an output trigger; not for a full-access bot the session made, since the user agreed to that. Changing or deleting a bot the session (or one it started)
+  didn't make (`Bot.madeBy`) asks the user unless sessions may steer any; from a bot's own session every change
+  asks, and it can't write to bots. The dialog quotes what the bot will follow, and all is checked again after it. New bots
+  get their access written down, so a changed default gives them no more. A message says who wrote it
+  (`BotMessage.from`), to the bot too. `say --wait` answers once nobody is at that message any more, handoffs included
+  (`waitForAnswer`). From a server: `bot` for that server's bots, no channels; `trigger` is answered by the server itself.
+  The skill's `bots.md` describes it all, next to SKILL.md, so agents read it only when they need it.
 - `folder list|create|move|collapse|expand|rename|delete` and `spawn --folder` work on sidebar
   folders by path ("Monitoring/Disk": names from the top, matched without case, missing ones made by
   `move`, `create` and `spawn`). Deleting a folder keeps its sessions. The sidebar follows a collapse
@@ -265,7 +275,7 @@ when Corral isn't running it starts it with `open -g`.
 - `corral` on a server: Corral's skill there links `~/.local/bin/corral` to the server binary, which
   asks the server's `server-control.sock`; the server relays each request to the app connected to it
   and the answers back. From there only that server's sessions are visible and steerable, spawns run
-  there, and `hosts`, `folder`, `stats` and `debug` are refused. No app connected: it says so.
+  there, and `hosts`, `folder`, `channel`, `stats` and `debug` are refused. No app connected: it says so.
 - Skills (Settings › Skills): per device (this Mac, each server through its `skills` requests) and per
   agent (Claude Code, Codex, OpenCode, PI). Off moves a skill to Corral's `skills-off/<agent>/` folder, on moves
   it back; nothing is deleted except by Uninstall. Sources (a GitHub repository or folder, an archive, a

@@ -191,8 +191,9 @@ the repo.
 an ordinary session, on this Mac or a server, listed as its chat (`Workspace.listed`, `SessionManager.show`). Rules:
 event-driven like the status; a turn begins only once hooks report it; trust is answered only for the bot's own folder;
 bot text and what a trigger saw are data (web links only, no `!`/`/` commands typed bare); triggers run on one timer for
-the next one due, never a poll; a conversation that moves is copied, never taken away; after changing how bots start or end turns run
-`LiveBotTests` (fake terminals passed while real Claude ended every first turn).
+the next one due, never a poll, and where the bot runs (`TriggerRunner`: `BotTriggers` here, `BotDesk` on a server, which
+takes new orders only after the Mac took what happened); a conversation that moves is copied, never taken away; after
+changing how bots start or end turns run `LiveBotTests` (fake terminals passed while real Claude ended every first turn).
 
 ## Session server
 
@@ -232,7 +233,9 @@ and printing in CorralCore (`CorralCLI`), the app's side in `SessionControl.swif
 - Spawn folders (`spawnFolder`, `resolveFolder(on:)`) are made on the device where the session runs: a Mac caller
   spawning `--host` gets its "· agents" or "Automated" folder on that server, never an empty one here. `auto` folders
   go with their last session (`pruneAutoFolders`).
-- From a server (`handleControl(from: host)`): `serverCommands` only, that host's sessions only, spawns forced there.
+- From a server (`handleControl(from: host)`): `serverCommands` only, that host's sessions and bots only, spawns forced there.
+- `corral bot`/`channel` (`BotControl`): full-access bots and output commands follow `unrestrictedSpawn`; what the caller didn't
+  make (`madeBy`), and every change from a bot's own session, asks the user. New commands go into the skill's `bots.md` too.
 
 ## iPhone
 

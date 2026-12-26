@@ -62,7 +62,7 @@ extension SessionManager {
             o["activity"] = bots.activity(id) == .needsInput ? "needsInput" : bots.activity(id) == .working ? "working" : "idle"
             if let last = bots.store.last(id) {
                 o["last"] = ["text": String(last.text.prefix(200)), "ts": last.date.timeIntervalSince1970,
-                             "name": last.bot == nil ? "You" : bots.bot(last.bot)?.name ?? last.name ?? ""]
+                             "name": last.bot == nil ? last.from ?? "You" : bots.bot(last.bot)?.name ?? last.name ?? ""]
             }
             return o
         }
@@ -101,7 +101,8 @@ extension SessionManager {
                 o["name"] = bots.bot(bot)?.name ?? m.name ?? "Deleted bot"
             }
             if m.notice == true { o["notice"] = true }
-            if let t = m.trigger { o["trigger"] = t.name }
+            // Neither is the user: shown alike.
+            if let name = m.trigger?.name ?? m.from { o["trigger"] = name }
             if let n = replies[m.id] { o["replies"] = n }
             messages.append(o)
         }
