@@ -184,6 +184,36 @@ struct ObserveTests {
         #expect(answer(declined, review, allow: false) == "answered")
     }
 
+    /// A Claude background job's scripts run in Claude's daemon: the app says when, for as long as it is there.
+    @Test func whatTheAppSeesWorkingIsAtWork() throws {
+        let s = try base.hookServer()
+        defer { s.stop() }
+        let hooks = try #require(s.hookPath)
+        let app = try TestClient(path: s.path), phone = try TestClient(path: s.path)
+        let id = try base.spawnShell(app)
+        _ = app.waitReply(app.request(["t": "subscribe"]))
+        _ = phone.waitReply(phone.request(["t": "observe"]))
+        func says(_ activity: String) -> Bool { phone.until { _ in statuses(phone, id).last?["activity"] as? String == activity } }
+        func tell(_ value: String) { _ = app.waitReply(app.request(["t": "meta", "sessions": [["session": id.uuidString, "atWork": value]]])) }
+        #expect(EventClient.send(SessionServerTests.hookLine(id, "UserPromptSubmit"), to: hooks))
+        #expect(EventClient.send(SessionServerTests.hookLine(id, "Stop"), to: hooks))
+        #expect(says("done"))
+        tell("1")
+        #expect(says("working"))
+        // A prompt still shows.
+        #expect(EventClient.send(SessionServerTests.hookLine(id, "PermissionRequest"), to: hooks))
+        #expect(says("needsInput"))
+        #expect(EventClient.send(SessionServerTests.hookLine(id, "Stop"), to: hooks))
+        #expect(says("working"))
+        tell("")
+        #expect(says("done"))
+        // The app goes: nobody would say when the job ends.
+        tell("1")
+        #expect(says("working"))
+        _ = app.waitReply(app.request(["t": "unsubscribe"]))
+        #expect(says("done"))
+    }
+
     /// A Claude turn that ends with a command still running in the background: at work for a phone too,
     /// done once the command ended and Claude stayed quiet, or as soon as it goes on by itself.
     @Test func aBackgroundCommandKeepsTheSessionAtWork() throws {

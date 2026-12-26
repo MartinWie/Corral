@@ -38,7 +38,8 @@ final class StatusBoard {
     private var changed: Set<UUID> = []
     /// `hidden`: closed in the app but held for Undo Close.
     /// `order`: the session's place in the app's sidebar.
-    static let metaKeys: Set<String> = ["title", "name", "folder", "agent", "conversation", "hidden", "order"]
+    /// `atWork`: its Claude background job works on, in Claude's daemon where only the app sees it.
+    static let metaKeys: Set<String> = ["title", "name", "folder", "agent", "conversation", "hidden", "order", "atWork"]
     static let maxMetaValue = 1024
 
     func open(_ id: UUID) {
@@ -125,6 +126,14 @@ final class StatusBoard {
         return true
     }
 
+    /// No app is left to say when the jobs end.
+    func appLeft() {
+        for id in metas.keys where metas[id]?["atWork"] != nil {
+            metas[id]?["atWork"] = nil
+            changed.insert(id)
+        }
+    }
+
     func takeChanged() -> [UUID] {
         defer { changed.removeAll() }
         return changed.filter { statuses[$0] != nil }
@@ -173,10 +182,11 @@ final class StatusBoard {
 
     func entry(_ id: UUID) -> [String: Any]? {
         guard let s = statuses[id] else { return nil }
-        var e: [String: Any] = ["session": id.uuidString, "agent": s.agent.rawValue, "activity": s.activity.rawValue,
+        let atWork = metas[id]?["atWork"] != nil && (s.activity == .idle || s.activity == .done)
+        var e: [String: Any] = ["session": id.uuidString, "agent": s.agent.rawValue, "activity": (atWork ? .working : s.activity).rawValue,
                                 "since": s.since.timeIntervalSince1970]
         if s.activity == .needsInput { e["need"] = s.need == .permission ? "permission" : "input" }
-        if let d = s.detail { e["detail"] = d }
+        if !atWork, let d = s.detail { e["detail"] = d }
         if let t = s.title { e["title"] = t }
         if let c = s.cwd { e["cwd"] = c }
         if let p = prompt(id) {

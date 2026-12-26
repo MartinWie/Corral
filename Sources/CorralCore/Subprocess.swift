@@ -70,6 +70,8 @@ enum Subprocess {
         return withExtendedLifetime(pipes) {
             var fds = pipes.map { pollfd(fd: $0.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0) }
             var buffer = [UInt8](repeating: 0, count: 64 << 10)
+            // Its output closes just before it can be reaped: looked at again soon, then less often.
+            var pause: Int32 = 1
             while child != nil || feeder != nil {
                 if stop.requested || DispatchTime.now() >= deadline {
                     result.timedOut = !stop.requested
@@ -91,7 +93,8 @@ enum Subprocess {
                 let open = fds.contains { $0.fd >= 0 }
                 let now = DispatchTime.now().uptimeNanoseconds, end = deadline.uptimeNanoseconds
                 let left = Int32(clamping: end > now ? (end - now) / 1_000_000 : 0)
-                let count = poll(&fds, nfds_t(fds.count), max(1, min(open ? 100 : 20, left)))
+                let count = poll(&fds, nfds_t(fds.count), max(1, min(open ? 100 : pause, left)))
+                if !open { pause = min(20, pause * 2) }
                 if count < 0 && errno != EINTR { result.status = -1; break }
                 guard count > 0 else { continue }
                 for i in fds.indices where fds[i].revents != 0 {

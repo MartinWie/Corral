@@ -483,6 +483,8 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   attached to a Claude background job (`bgJobId`) runs its scripts in Claude's daemon: after a turn's end its job
   file's `inFlight` gives "Background command" (`applyBackground`), and the job's later state ends it. On a server the
   same goes through its `foreground` (`background`), `watch` and `gone`, asked again after a reconnect.
+  For the phones the server holds turn ends itself (`holdEnd`); a job's work, which only the app sees, comes with the
+  session's meta (`atWork`) and counts while an app is subscribed.
 - Typed messages (`typeText`: `corral send`, bots; the phone's `Remote.send`) go in one after another per session: text,
   Return after `submitDelay`, then the next. A Return that would answer a prompt that came up since it was sent is
   withheld (`TypedText.Outcome`), and what waits behind it fails.

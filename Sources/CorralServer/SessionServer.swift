@@ -290,6 +290,7 @@ public final class SessionServer {
             if !client.unsentHooks.isEmpty, !self.clients.values.contains(where: \.subscribed) {
                 self.requeue(client.unsentHooks)
             }
+            if client.subscribed { self.appLeft() }
             self.scheduleIdleCheck()
         }
         clients[ObjectIdentifier(client)] = client
@@ -466,6 +467,7 @@ public final class SessionServer {
             scheduleIdleCheck()
         case "unsubscribe":
             client.subscribed = false
+            appLeft()
             remoteIO.disconnected(client.remoteIOID)
             client.remoteIOID = UUID()
             dropControls(of: client)
@@ -952,6 +954,12 @@ public final class SessionServer {
                 clients[ask.asker]?.send(ServerWire.json(["t": "error", "id": ask.id, "error": "Corral on your Mac disconnected."]))
             }
         }
+    }
+
+    private func appLeft() {
+        guard !clients.values.contains(where: \.subscribed) else { return }
+        board.appLeft()
+        flushBoardSoon()
     }
 
     /// The app that had them went: their commands end.

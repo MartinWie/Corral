@@ -221,11 +221,14 @@ struct BackgroundCommandTests {
         job.inFlight = 1
         f.manager.applyBackground([job])
         #expect(f.manager.live[id]?.status.activity == .working && f.manager.live[id]?.status.inBackground == true)
+        // The server can't see that: told, for the phones.
+        func told() throws -> String? { f.manager.phoneMeta(id, try #require(f.manager.workspace.sessions[id]))["atWork"] }
+        #expect(try told() == "1")
         // The script ends without another turn: done.
         job.inFlight = 0
         job.state = "done"
         f.manager.applyBackground([job])
-        #expect(f.manager.live[id]?.status.activity == .done)
+        #expect(try f.manager.live[id]?.status.activity == .done && told() == nil)
         // Hooks keep the say over a job between turns otherwise.
         hook(f, id, "UserPromptSubmit")
         f.manager.applyBackground([job])

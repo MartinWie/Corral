@@ -223,6 +223,7 @@ extension SessionManager {
         if let p = workspace.parent(of: id), let parent = p { m["folder"] = folderPath(parent) }
         if let conversation = r.agentSessionId { m["conversation"] = conversation }
         if isHeld(id) { m["hidden"] = "1" }
+        if r.bgJobId != nil, live[id]?.status.activity == .working { m["atWork"] = "1" }
         return m
     }
 
