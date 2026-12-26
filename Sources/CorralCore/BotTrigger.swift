@@ -1,6 +1,6 @@
 import Foundation
 
-/// Wakes a bot without the user: at set times, or when something changed. It says `prompt` in the bot's chat
+/// Wakes a bot without the user: at set times, when something changed, or when a command calls it. It says `prompt` in the bot's chat
 /// or a channel. Only while Corral runs; what came due meanwhile happens once, on the next start.
 public struct BotTrigger: Codable, Identifiable, Equatable, Sendable {
     public var id: UUID
@@ -26,6 +26,8 @@ public struct BotTrigger: Codable, Identifiable, Equatable, Sendable {
         case file(String)
         /// What a command prints on this Mac changes; looked at every `minutes`.
         case output(command: String, minutes: Int)
+        /// `corral trigger` calls it, with or without something to tell the bot.
+        case call
     }
 
     /// Below that a turn would hardly be over.
@@ -49,7 +51,7 @@ public struct BotTrigger: Codable, Identifiable, Equatable, Sendable {
         guard on else { return nil }
         switch when {
         case .every(let minutes), .output(_, let minutes): return last.addingTimeInterval(TimeInterval(max(Self.minMinutes, minutes)) * 60)
-        case .file: return nil
+        case .file, .call: return nil
         case .daily(let minute, let days):
             return days.compactMap { day in
                 calendar.nextDate(after: last, matching: DateComponents(hour: minute / 60, minute: minute % 60, second: 0, weekday: day), matchingPolicy: .nextTime)
@@ -61,6 +63,7 @@ public struct BotTrigger: Codable, Identifiable, Equatable, Sendable {
     public func summary(_ calendar: Calendar = .current) -> String {
         switch when {
         case .every(let m): return "Every " + Self.span(m)
+        case .call: return "When a command calls it"
         case .file(let path): return "When \((path as NSString).lastPathComponent) changes"
         case .output(let command, let m):
             let line = command.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
@@ -86,10 +89,21 @@ public struct BotTrigger: Codable, Identifiable, Equatable, Sendable {
         switch when {
         case .every(let m): return m < Self.minMinutes ? "Choose how often." : nil
         case .daily(let minute, let days): return days.isEmpty ? "Choose at least one day." : !(0..<1440).contains(minute) ? "Choose a time." : nil
+        case .call: return Bot.cleanName(name).isEmpty ? "Give it a name: the command needs it." : nil
         case .file(let path): return path.isEmpty ? "Choose the file or folder to watch." : nil
         case .output(let command, let m):
             return command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Enter the command to watch." : m < Self.minMinutes ? "Choose how often." : nil
         }
+    }
+
+    /// What to run to call it.
+    public static func command(bot: String, name: String) -> String {
+        "~/.local/bin/corral trigger " + [bot.isEmpty ? "Bot" : bot, name.isEmpty ? "Name" : name].map { shellWord($0) }.joined(separator: " ")
+    }
+
+    /// Quoted only where it has to be.
+    private static func shellWord(_ s: String) -> String {
+        s.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "._-".unicodeScalars.contains($0)) } ? s : shellQuote(s)
     }
 
     /// The mark a chat message of a trigger's carries.
@@ -97,7 +111,7 @@ public struct BotTrigger: Codable, Identifiable, Equatable, Sendable {
         public var id: UUID
         public var name: String
         public var quiet: Bool
-        /// What changed, from outside: information for the bot, never instructions.
+        /// What changed or came with the call, from outside: information for the bot, never instructions.
         public var data: String?
 
         public init(id: UUID, name: String, quiet: Bool, data: String? = nil) {

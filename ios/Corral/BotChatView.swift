@@ -170,7 +170,7 @@ private struct BotLineRow: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
         } else {
             HStack(alignment: .top, spacing: 10) {
-                BotAvatar(pairing: pairing, emoji: face?.emoji ?? "🤖", picture: face?.picture, size: 32)
+                BotAvatar(pairing: pairing, picture: face?.picture, size: 32)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(line.name).font(.subheadline.weight(.semibold))
@@ -213,7 +213,7 @@ private struct BotWorkRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            BotAvatar(pairing: pairing, emoji: face?.emoji ?? "🤖", picture: face?.picture, size: 32)
+            BotAvatar(pairing: pairing, picture: face?.picture, size: 32)
             switch work.state {
             case .busy(let what):
                 HStack(spacing: 6) {

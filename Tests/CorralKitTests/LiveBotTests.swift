@@ -216,6 +216,32 @@ struct LiveBotTests {
         #expect(Date().timeIntervalSince(from) < 35 && bots.messages(p).last?.text.lowercased().contains("started") == true)
     }
 
+    /// Left alone: it notes what it learned, compacts and closes; then still knows.
+    @Test func anIdleBotNotesAndCompacts() async throws {
+        defer { end() }
+        let b = try bot("Lea", .ask, "You are terse."), p = BotPlace(room: b.id)
+        bots.post("My train leaves at 07:42 every day. Answer only: ok", in: p)
+        #expect(await quiet(p))
+        bots.post("Name three trees, one line.", in: p)
+        #expect(await quiet(p))
+        let id = try #require(bots.seats(p).first?.session), said = bots.messages(p).count
+        bots.idleClose = 0.1
+        bots.scheduleIdle(id)
+        var steps: [String] = []
+        let closed = await eventually(150) {
+            let now = "\(bots.seat(session: id)?.phase as Any)"
+            if steps.last != now { steps.append(now) }
+            return m.live[id] == nil
+        }
+        print("LIVE steps", steps, m.live[id]?.terminal.screenText().suffix(900) ?? "")
+        #expect(closed && bots.seat(session: id)?.tidied != nil && bots.messages(p).count == said)
+        #expect(bots.store.read("MEMORY.md", of: b).contains("07:42"))
+        bots.idleClose = 600
+        bots.post("When does my train leave? Only the time.", in: p)
+        #expect(await quiet(p))
+        #expect(bots.messages(p).last?.text.contains("07:42") == true)
+    }
+
     @Test func botsHandOver() async throws {
         defer { end() }
         let a = try bot("Ada", .full, "You never do sums yourself: you ask Bob."), b = try bot("Bob", .full, "You do sums. You never mention anyone.")

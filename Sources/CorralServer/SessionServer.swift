@@ -46,7 +46,7 @@ import Foundation
 ///   phones-seen → phones-seen {seen: {id: time}}: when each last did (`PhoneSeen`, kept beside the socket)
 ///   attach {viewport: true}: snapshots of the screen only, a smaller backlog (phones) · ping → pong
 ///   media {session} → media {files: [{path, size, modified, kind}], truncated, incomplete, note?}: images and videos
-///   changed in the session's folder since it started (`SessionMedia`; `note` instead for `/`, home and above) ·
+///   its conversation names, changed in its folder since it started (`SessionMedia`; `note` instead for `/`, home and above) ·
 ///   media-read {session, path, offset, length} → media-read {data (base64), size, modified}: part of one ·
 ///   media-thumb {session, path, pixels} → media-thumb {data (base64 JPEG), modified} (macOS); full connections only
 ///   machines-set {lists: [{phone, code, known}]} (the app, never a phone) · machines → machines {code?, known}: the
@@ -688,8 +688,11 @@ public final class SessionServer {
                 guard mediaWalks[walk, default: 0] < 2 else { return fail("Still looking through the session’s folder. Try again in a moment.") }
                 mediaWalks[walk, default: 0] += 1
             }
+            let talk = conversation(session), earlier = board.earlier[session] ?? [], env = agentEnvironment
             mediaQueue.async { [weak self, weak client] in
-                var o = Self.mediaReply(m, root: root, home: home, since: since)
+                let of: SessionMedia.Of = walk == nil || !["claude", "codex", "pi"].contains(talk.agent) ? .folder
+                    : .conversations(session, Conversation.all(agent: talk.agent, path: talk.path, id: talk.id, earlier: earlier, roots: .standard(env)))
+                var o = Self.mediaReply(m, root: root, home: home, since: since, of: of)
                 o["id"] = id
                 self?.queue.async {
                     if let walk, let self {
@@ -703,9 +706,8 @@ public final class SessionServer {
         case "conversation":
             // What the terminal shows over time, as messages: watching, so approve-only phones may too.
             guard let (session, s) = running("This session has ended.") else { return }
-            let status = board.statuses[session], meta = board.metas[session] ?? [:]
-            let agent = status.flatMap { $0.agent == .shell ? nil : $0.agent.rawValue } ?? meta["agent"] ?? ""
-            let conversationId = status?.agentSessionId ?? meta["conversation"], path = board.transcripts[session]
+            let status = board.statuses[session]
+            let (agent, conversationId, path) = conversation(session)
             // `before`: an earlier page, ending where the phone's first message starts.
             let since = (m["since"] as? NSNumber)?.int64Value, before = (m["before"] as? NSNumber)?.int64Value
             var env = agentEnvironment
@@ -786,10 +788,17 @@ public final class SessionServer {
         }
     }
 
+    /// A session's agent ("" for a shell), and what tells where its transcript is.
+    private func conversation(_ session: UUID) -> (agent: String, id: String?, path: String?) {
+        let status = board.statuses[session], meta = board.metas[session] ?? [:]
+        return (status.flatMap { $0.agent == .shell ? nil : $0.agent.rawValue } ?? meta["agent"] ?? "",
+                status?.agentSessionId ?? meta["conversation"], board.transcripts[session])
+    }
+
     /// Off the terminals' queue.
-    static func mediaReply(_ m: [String: Any], root: String, home: String, since: Date) -> [String: Any] {
+    static func mediaReply(_ m: [String: Any], root: String, home: String, since: Date, of: SessionMedia.Of = .folder) -> [String: Any] {
         if m["t"] as? String == "media" {
-            switch SessionMedia.list(root: root, home: home, since: since) {
+            switch SessionMedia.list(root: root, home: home, since: since, of: of) {
             case .success(let r):
                 return ["t": "media", "files": r.entries.map(\.wire), "truncated": r.truncated, "incomplete": r.incomplete]
             case .failure(.tooBroad):

@@ -2,8 +2,8 @@ import AppKit
 import CorralCore
 import ImageIO
 
-/// Bots' round profile pictures: the sea creatures Corral ships (drawn and as pixel art), an image the
-/// user picked, or an emoji.
+/// Bots' round profile pictures: the sea creatures Corral ships (drawn and as pixel art) or an image the
+/// user picked.
 @MainActor
 enum BotPictures {
     static let creatures = ["octopus", "shark", "crab", "pufferfish", "jellyfish", "seahorse", "whale", "turtle", "anglerfish", "manta", "lobster", "walrus"]
@@ -21,14 +21,20 @@ enum BotPictures {
         return name.hasSuffix("-pixel") ? "\(name.dropLast(6).capitalized), pixel art" : name.capitalized
     }
 
-    /// What shows without a picture: a bot's emoji, a plain figure for the user.
-    enum Plain: Equatable { case emoji(String), person }
+    /// Its own, or the creature it has until it gets one: always the same.
+    static func picture(_ bot: Bot) -> String { bot.picture ?? standIn(bot.id) }
 
-    static func image(_ bot: Bot?, _ store: BotStore, size: CGFloat) -> NSImage {
-        image(bot?.picture, .emoji(bot?.emoji ?? "🤖"), store, size: size)
+    private static func standIn(_ id: UUID) -> String {
+        let b = id.uuid
+        return shipped[(Int(b.0) << 8 | Int(b.15)) % shipped.count]
     }
 
-    static func me(_ store: BotStore, size: CGFloat) -> NSImage { image(store.state.me, .person, store, size: size) }
+    /// nil: a bot that is gone.
+    static func image(_ bot: Bot?, _ store: BotStore, size: CGFloat) -> NSImage {
+        image(bot.map(picture), else: bot.map { standIn($0.id) }, store, size: size)
+    }
+
+    static func me(_ store: BotStore, size: CGFloat) -> NSImage { image(store.state.me, store, size: size) }
 
     private static func file(_ picture: String, _ store: BotStore) -> URL? {
         picture.hasPrefix("art:") ? folder?.appendingPathComponent("\(picture.dropFirst(4)).png") : store.pictureFile(picture)
@@ -37,12 +43,13 @@ enum BotPictures {
     /// For the phone.
     static func png(_ picture: String, _ store: BotStore, side: Int) -> Data? { file(picture, store).flatMap { square($0, side: side) } }
 
-    /// The picture, or `plain` when there is none (or its file is gone).
-    static func image(_ picture: String?, _ plain: Plain, _ store: BotStore, size: CGFloat) -> NSImage {
-        let key = "\(picture ?? "")|\(plain)@\(size)"
+    /// The picture; `other` once its file is gone; else a plain figure.
+    static func image(_ picture: String?, else other: String? = nil, _ store: BotStore, size: CGFloat) -> NSImage {
+        let key = "\(picture ?? "")|\(other ?? "")@\(size)"
         if let hit = cache[key] { return hit }
-        let made = picture.flatMap { file($0, store) }.flatMap(NSImage.init(contentsOf:)).map { round($0, size: size, pixels: picture?.hasSuffix("-pixel") == true) }
-            ?? image(plain, size: size)
+        let made = [picture, other].lazy.compactMap { $0 }.compactMap { p in
+            file(p, store).flatMap(NSImage.init(contentsOf:)).map { round($0, size: size, pixels: p.hasSuffix("-pixel")) }
+        }.first ?? person(size: size)
         if cache.count >= cacheCap { cache.removeAll() }
         cache[key] = made
         return made
@@ -58,13 +65,6 @@ enum BotPictures {
         }
     }
 
-    static func image(_ plain: Plain, size: CGFloat) -> NSImage {
-        switch plain {
-        case .emoji(let e): text(e, size: size)
-        case .person: person(size: size)
-        }
-    }
-
     /// Head and shoulders in gray, readable on light and dark.
     static func person(size: CGFloat) -> NSImage {
         NSImage(size: NSSize(width: size, height: size), flipped: false) { r in
@@ -75,15 +75,6 @@ enum BotPictures {
             let w = r.width
             NSBezierPath(ovalIn: NSRect(x: w * 0.33, y: w * 0.45, width: w * 0.34, height: w * 0.36)).fill()
             NSBezierPath(ovalIn: NSRect(x: w * 0.17, y: -w * 0.29, width: w * 0.66, height: w * 0.66)).fill()
-            return true
-        }
-    }
-
-    static func text(_ s: String, size: CGFloat) -> NSImage {
-        NSImage(size: NSSize(width: size, height: size), flipped: false) { r in
-            let str = NSAttributedString(string: s, attributes: [.font: NSFont.systemFont(ofSize: size * 0.72), .foregroundColor: NSColor.labelColor])
-            let b = str.size()
-            str.draw(at: NSPoint(x: (r.width - b.width) / 2, y: (r.height - b.height) / 2))
             return true
         }
     }
@@ -112,7 +103,7 @@ enum BotPictures {
 @MainActor
 enum MyPicture {
     static func choose(_ bots: BotManager, on window: NSWindow?) {
-        let picker = BotPicturePicker(bots.store, picture: bots.store.state.me, plain: .person)
+        let picker = BotPicturePicker(bots.store, picture: bots.store.state.me, optional: true)
         picker.translatesAutoresizingMaskIntoConstraints = true
         picker.setFrameSize(picker.fittingSize)
         let alert = NSAlert("Your picture", "Shown next to your messages.", buttons: ["Save", "Cancel"])
@@ -126,22 +117,19 @@ enum MyPicture {
     }
 }
 
-/// The form's picture choice: the shipped creatures, going without one, and an image of the user's.
+/// The form's picture choice: the shipped creatures, an image of the user's and, when `optional`, none.
 final class BotPicturePicker: NSView {
     private(set) var picture: String?
     /// Picked in this form, kept only when it is saved.
     private(set) var picked: Data?
-    var plain: BotPictures.Plain { didSet { refresh() } }
-    var onPlain: (() -> Void)?
     private let store: BotStore
     private(set) var tiles: [BotPictureTile] = []
     let plainTile = BotPictureTile(), ownTile = BotPictureTile()
     static let tile: CGFloat = 34, gap: CGFloat = 5, perRow = 8
 
-    init(_ store: BotStore, picture: String?, plain: BotPictures.Plain) {
+    init(_ store: BotStore, picture: String?, optional: Bool = false) {
         self.store = store
         self.picture = picture
-        self.plain = plain
         super.init(frame: .zero)
         let grid = NSStackView()
         grid.orientation = .vertical
@@ -152,22 +140,20 @@ final class BotPicturePicker: NSView {
         for p in BotPictures.shipped {
             let t = BotPictureTile()
             t.picture = p
-            t.image = BotPictures.image(p, plain, store, size: Self.tile - 6)
+            t.image = BotPictures.image(p, store, size: Self.tile - 6)
             t.setAccessibilityLabel(BotPictures.name(p))
             t.toolTip = BotPictures.name(p)
             t.onClick = { [weak self] in self?.choose(p) }
             tiles.append(t)
         }
-        plainTile.toolTip = plain == .person ? "No picture" : "Emoji"
+        plainTile.toolTip = "No picture"
         plainTile.setAccessibilityLabel(plainTile.toolTip)
-        plainTile.onClick = { [weak self] in
-            self?.choose(nil)
-            self?.onPlain?()
-        }
+        plainTile.image = BotPictures.person(size: Self.tile - 6)
+        plainTile.onClick = { [weak self] in self?.choose(nil) }
         ownTile.toolTip = "Choose an image…"
         ownTile.setAccessibilityLabel("Choose an image")
         ownTile.onClick = { [weak self] in self?.pick() }
-        let all = tiles + [plainTile, ownTile]
+        let all = tiles + (optional ? [plainTile] : []) + [ownTile]
         for start in stride(from: 0, to: all.count, by: Self.perRow) {
             let row = NSStackView(views: Array(all[start..<min(start + Self.perRow, all.count)]))
             row.spacing = Self.gap
@@ -205,9 +191,8 @@ final class BotPicturePicker: NSView {
 
     private func refresh() {
         for t in tiles { t.selected = picked == nil && t.picture == picture }
-        plainTile.image = BotPictures.image(plain, size: Self.tile - 6)
         plainTile.selected = picked == nil && picture == nil
-        let own = picture?.hasPrefix("file:") == true ? BotPictures.image(picture, plain, store, size: Self.tile - 6)
+        let own = picture?.hasPrefix("file:") == true ? BotPictures.image(picture, store, size: Self.tile - 6)
             : picked.flatMap(NSImage.init(data:)).map { BotPictures.round($0, size: Self.tile - 6) }
         ownTile.image = own ?? NSImage(systemSymbolName: "photo.badge.plus", accessibilityDescription: nil)
         ownTile.selected = own != nil

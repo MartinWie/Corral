@@ -21,7 +21,7 @@ final class BotsPane: NSObject {
         var id: UUID
         var title: String, caption: String
         /// Nil: a channel.
-        var picture: String?, emoji: String?
+        var picture: String?
         /// Where it runs, and where it could; empty: only one place there is.
         var host: UUID?
         var places: [Place] = []
@@ -90,7 +90,7 @@ final class BotsPane: NSObject {
             var at = places.map { Place(host: $0.host, name: $0.name, fits: bots.agents(on: $0.host).contains(b.agent)) }
             // One it can't run on now stays named until another is chosen.
             if !at.contains(where: { $0.host == b.host }) { at.append(Place(host: b.host, name: b.host.map(manager.serverName) ?? "This Mac", fits: true)) }
-            return Item(id: b.id, title: b.name, caption: bots.describe(b), picture: b.picture, emoji: b.emoji, host: b.host, places: at.count > 1 ? at : [])
+            return Item(id: b.id, title: b.name, caption: bots.describe(b), picture: BotPictures.picture(b), host: b.host, places: at.count > 1 ? at : [])
         }
             + bots.channels.map { c in
                 let names = bots.bots.filter { c.members.contains($0.id) }.map(\.name)
@@ -105,7 +105,7 @@ final class BotsPane: NSObject {
         let edit = QuietButton(title: "Edit", target: self, action: #selector(editClicked(_:)))
         edit.identifier = NSUserInterfaceItemIdentifier(item.id.uuidString)
         edit.setAccessibilityLabel("Edit \(item.title)")
-        let image = item.emoji.map { BotPictures.image(item.picture, .emoji($0), bots.store, size: Self.iconSize) }
+        let image = item.picture.map { _ in BotPictures.image(bots.bot(item.id), bots.store, size: Self.iconSize) }
             ?? NSImage(systemSymbolName: "number", accessibilityDescription: nil)
         guard !item.places.isEmpty else { return SettingsRow(title: item.title, caption: item.caption, leading: Self.icon(image), accessory: edit) }
         let place = NSPopUpButton(frame: .zero, pullsDown: false)

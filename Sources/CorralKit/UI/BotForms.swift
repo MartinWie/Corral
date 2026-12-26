@@ -184,7 +184,7 @@ final class BotFolderField: NSView {
 final class BotEditor: BotForm, NSTextFieldDelegate {
     let bots: BotManager
     private(set) var bot: Bot
-    let name = NSTextField(string: ""), emoji = NSTextField(string: "")
+    let name = NSTextField(string: "")
     let model = ModelField()
     let soul: NSTextView, memory: NSTextView
     let soulRule = NSPopUpButton(), versions = NSPopUpButton(frame: .zero, pullsDown: true)
@@ -218,18 +218,17 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         folder = BotFolderField(self.bot.directory, empty: "Its own folder")
         // A new bot starts with a creature no other has.
         let taken = Set(bots.bots.compactMap(\.picture))
-        picture = BotPicturePicker(bots.store, picture: bot == nil ? BotPictures.shipped.first { !taken.contains($0) } : self.bot.picture,
-                                   plain: .emoji(self.bot.emoji))
+        picture = BotPicturePicker(bots.store, picture: bot == nil ? BotPictures.shipped.first { !taken.contains($0) } ?? BotPictures.picture(self.bot)
+                                       : BotPictures.picture(self.bot))
         let id = self.bot.id, soulBox: NSScrollView, memoryBox: NSScrollView
         (soulBox, soul) = Self.textBox(height: 280)
         (memoryBox, memory) = Self.textBox(height: 320)
-        triggers = BotTriggersForm(bot: id, bots.triggers(of: id), channels: bots.channels.filter { $0.members.contains(id) })
+        triggers = BotTriggersForm(bot: id, bots.triggers(of: id), channels: bots.channels.filter { $0.members.contains(id) },
+                                   botName: self.bot.name, control: bots.manager.workspace.settings.control)
         super.init()
         name.stringValue = self.bot.name
         name.placeholderString = "Scout"
-        emoji.stringValue = self.bot.emoji
-        emoji.delegate = self
-        picture.onPlain = { [weak self] in self.map { _ = $0.window?.makeFirstResponder($0.emoji) } }
+        name.delegate = self
         model.model = self.bot.model
         // Items, not titles: a popup drops doubled titles.
         for p in places { place.menu?.addItem(NSMenuItem(title: p.name, action: nil, keyEquivalent: "")) }
@@ -256,7 +255,6 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         page("Profile")
         row("Name", name)
         row("Picture", picture)
-        row("Emoji", emoji)
         if places.count > 1 {
             row("Runs on", place)
             if bot != nil { caption(NSTextField(wrappingLabelWithString: Self.moveNote)) }
@@ -314,14 +312,8 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         placeChanged()
     }
 
-    private var chosenEmoji: String { emoji.stringValue.trimmingCharacters(in: .whitespaces).first.map(String.init) ?? "🤖" }
-
-    /// Typing an emoji picks it.
-    func controlTextDidChange(_ note: Notification) {
-        guard note.object as? NSTextField === emoji else { return }
-        picture.choose(nil)
-        picture.plain = .emoji(chosenEmoji)
-    }
+    /// A trigger's command names the bot.
+    func controlTextDidChange(_ note: Notification) { triggers.botName = Bot.cleanName(name.stringValue) }
 
     private var chosenHost: UUID? { places.indices.contains(place.indexOfSelectedItem) ? places[place.indexOfSelectedItem].host : bot.host }
 
@@ -402,7 +394,6 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
             return why
         }
         bot.name = clean
-        bot.emoji = chosenEmoji
         bot.agent = chosenAgent
         bot.model = model.model
         bot.access = chosenAccess

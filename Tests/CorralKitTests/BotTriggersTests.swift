@@ -61,6 +61,44 @@ import Testing
         #expect(texts(place) == ["Report.", "All well.", "Report."])
     }
 
+    @Test func aCommandCallsOne() async throws {
+        defer { f.cleanup() }
+        let (b, place) = try bot()
+        bots.save(triggers: [BotTrigger(bot: b.id, name: "Review it", prompt: "Review the file.", when: .call),
+                             BotTrigger(bot: b.id, name: "Report", prompt: "Report.")], of: b.id)
+        func call(_ args: String...) -> [String: Any] {
+            guard case .request(let r)? = try? CorralCLI.parse(["trigger"] + args, env: [:], cwd: "/", stdin: { "from a pipe\n" }) else { return [:] }
+            var answer: [String: Any] = [:]
+            _ = m.handleControl(r.request) { answer = $0 }
+            return answer
+        }
+        #expect((call("Scout", "Review it")["error"] as? String)?.contains("control is off") == true)
+        m.setControl(true)
+        #expect(call("scout", "review it", "a.txt", "b.txt")["note"] as? String == "Told Scout.")
+        // Every call counts, also while it is at the last one.
+        #expect(call("Scout", "Review it", "-")["ok"] as? Bool == true && call("Scout", "Review it")["ok"] as? Bool == true)
+        #expect(bots.messages(place).map { $0.trigger?.data } == ["a.txt b.txt", "from a pipe", nil])
+        let id = try #require(bots.seats(place).first?.session)
+        #expect(f.terminal(id)?.launch.command?.contains("> a.txt b.txt") == true && bots.triggers(of: b.id)[0].due() == nil)
+        // Only one made for it, that is there and on.
+        #expect((call("Scout", "Report")["error"] as? String)?.hasSuffix("It has: Review it.") == true)
+        #expect((call("Max", "Report")["error"] as? String)?.contains("No bot") == true)
+        #expect((call("Scout", "Review it", String(repeating: "x", count: BotTalk.maxMessage + 1))["error"] as? String)?.contains("too much") == true)
+        for _ in 3..<BotManager.maxCalls { _ = call("Scout", "Review it") }
+        #expect((call("Scout", "Review it")["error"] as? String)?.contains("still has") == true)
+        var off = bots.triggers(of: b.id)
+        off[0].on = false
+        bots.save(triggers: off, of: b.id)
+        #expect((call("Scout", "Review it")["error"] as? String)?.contains("is off") == true)
+        // Not by a bot: it could wake itself for ever.
+        var own: [String: Any] = [:]
+        _ = m.handleControl(["cmd": "trigger", "bot": "Scout", "name": "Review it", "caller": id.uuidString]) { own = $0 }
+        #expect((own["error"] as? String)?.contains("Bots can't") == true)
+        #expect(call("Scout").isEmpty && CorralCLI.commands.isSuperset(of: ["trigger", "hosts"]))
+        #expect(BotTrigger.command(bot: "Scout", name: "Review it") == "~/.local/bin/corral trigger Scout 'Review it'")
+        #expect(BotTrigger(bot: b.id, prompt: "x", when: .call).problem != nil)
+    }
+
     @Test func aQuietOneShowsOnlyWhatIsWorthTelling() async throws {
         defer { f.cleanup() }
         let (b, place) = try bot()
@@ -239,6 +277,16 @@ import Testing
         #expect(again.problem()?.hasPrefix("PRs: Choose the file") == true)
         again.path.path = "/tmp"
         #expect(again.problem() == nil && again.triggers[1].when == .file("/tmp"))
+        // The command to run follows both names as they are typed.
+        again.kind.selectItem(at: 4)
+        again.kindChanged()
+        again.name.stringValue = "Look here"
+        again.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: again.name))
+        again.botName = "Max"
+        #expect(again.call.stringValue == "~/.local/bin/corral trigger Max 'Look here'")
+        #expect(again.problem() == nil && again.triggers[1].when == .call)
+        again.name.stringValue = ""
+        #expect(again.problem()?.hasPrefix("Give it a name") == true)
         again.removeOne()
         again.removeOne()
         #expect(again.triggers.isEmpty && !again.remove.isEnabled && again.problem() == nil)

@@ -37,7 +37,7 @@ struct MediaGrid: View {
                     .containerRelativeFrame(.vertical)
                 } else if store.files.isEmpty {
                     ContentUnavailableView("No Images or Videos", systemImage: "photo.on.rectangle.angled",
-                                           description: Text("What the agent makes in this session’s folder shows up here."))
+                                           description: Text("The images and videos this session works on show up here."))
                         .containerRelativeFrame(.vertical)
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 2)], spacing: 2) {
@@ -188,6 +188,7 @@ private struct MediaPager<Page: View>: UIViewControllerRepresentable {
         pager.dataSource = context.coordinator
         pager.delegate = context.coordinator
         pager.view.backgroundColor = .clear
+        context.coordinator.keepOpen(pager.view)
         pager.setViewControllers([context.coordinator.host(selection)], direction: .forward, animated: false)
         return pager
     }
@@ -212,7 +213,7 @@ private struct MediaPager<Page: View>: UIViewControllerRepresentable {
         required init?(coder: NSCoder) { fatalError("not used") }
     }
 
-    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
+    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate, UIGestureRecognizerDelegate {
         var parent: MediaPager
         /// The page shown and its neighbours.
         private(set) var hosts: [String: Host] = [:]
@@ -224,6 +225,28 @@ private struct MediaPager<Page: View>: UIViewControllerRepresentable {
             let h = Host(id, parent.page(id))
             hosts[id] = h
             return h
+        }
+
+        /// The zoom transition closes the viewer on a swipe to the right the pager doesn't take, also when it only
+        /// has no page there yet (a quick second swipe). Only the first page's may: this pan takes the others.
+        func keepOpen(_ view: UIView) {
+            let pan = UIPanGestureRecognizer()
+            pan.cancelsTouchesInView = false
+            pan.delegate = self
+            view.addGestureRecognizer(pan)
+        }
+
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            guard let v = (g as? UIPanGestureRecognizer)?.velocity(in: g.view) else { return true }
+            return abs(v.x) > abs(v.y) && (v.x < 0 || parent.selection != parent.ids.first)
+        }
+
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+        /// Those around the pager wait for it.
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            guard let pager = g.view, let view = other.view else { return false }
+            return !view.isDescendant(of: pager)
         }
 
         private func neighbour(_ of: UIViewController, _ step: Int) -> UIViewController? {

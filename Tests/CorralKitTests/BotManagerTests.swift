@@ -82,6 +82,138 @@ extension Fixture {
         #expect(f.factory.made.count { $0.sessionId == id } == 1)
     }
 
+    /// Left alone: its memory first, then the conversation, then its session closes. Nothing of it shows in the chat.
+    @Test func anIdleBotIsPutInOrder() async throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        bots.idleClose = 0.05
+        bots.post("one", in: place)
+        try await answer(b, place, "first")
+        let id = try #require(bots.seats(place).first?.session)
+        func step() -> BotSeat.Tidy? { bots.seat(session: id)?.tidying }
+        func typed(_ s: String) -> Bool { f.terminal(id)?.bindings.contains { $0.contains(s) } == true }
+        await waitUntil { typed("bring your MEMORY.md up to date") }
+        await sent(id)
+        #expect(bots.isAtWork(b.id) && bots.seats(place).first.map { bots.work($0) == nil } == true && bots.activity(b.id) == .idle)
+        #expect(bots.mutes(.finished, session: id) && !bots.mutes(.permission, session: id))
+        hook(id, "UserPromptSubmit")
+        #expect(!typed("/compact"))
+        // It may have to ask: that shows.
+        hook(id, "PermissionRequest", text: "x")
+        #expect(bots.seats(place).first.map { if case .waiting = bots.work($0) { true } else { false } } == true)
+        hook(id, "PostToolUse")
+        hook(id, "Stop", text: BotTalk.silent)
+        await waitUntil { typed("text:/compact") }
+        await sent(id)
+        #expect(step() == .compacting(began: false))
+        compact(id, "PreCompact")
+        #expect(step() == .compacting(began: true) && m.live[id] != nil)
+        compact(id, "SessionStart")
+        await waitUntil { m.live[id] == nil }
+        #expect(texts(place) == ["one", "first"] && bots.seat(session: id)?.phase == .idle && m.workspace.sessions[id] != nil)
+
+        // Opened again without a word: nothing new to put in order.
+        m.reopen(id)
+        m.launchReady(id)
+        hook(id, "SessionStart")
+        m.select(f.selected ?? id)
+        let before = f.terminal(id)?.bindings.count
+        bots.scheduleIdle(id)
+        m.select(nil)
+        await waitUntil { m.live[id] == nil }
+        #expect(f.terminal(id)?.bindings.count == before)
+    }
+
+    /// Claude's events around `/compact`.
+    func compact(_ id: UUID, _ event: String) {
+        var e = HookEvent(agent: .claude, event: event)
+        e.sessionId = m.workspace.sessions[id]?.agentSessionId
+        if event == "PreCompact" { e.trigger = "manual" } else { e.source = "compact" }
+        m.handleHook(HookWire.Message(surface: id, event: e))
+    }
+
+    @Test func aMessageGoesBeforeTheRestOfTheTidying() async throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        bots.idleClose = 0.05
+        bots.post("one", in: place)
+        try await answer(b, place, "first")
+        let id = try #require(bots.seats(place).first?.session)
+        await waitUntil { bots.seat(session: id)?.tidying != nil }
+        await sent(id)
+        bots.idleClose = 60
+        hook(id, "UserPromptSubmit")
+        bots.post("two", in: place)
+        #expect(bots.seats(place).first.map { bots.work($0) == .queued } == true && f.terminal(id)?.bindings.contains("text:two") == false)
+        hook(id, "Stop", text: BotTalk.silent)
+        await waitUntil { f.terminal(id)?.bindings.contains("text:two") == true }
+        try await answer(b, place, "second")
+        #expect(texts(place) == ["one", "first", "two", "second"] && f.terminal(id)?.bindings.contains("text:/compact") == false)
+        #expect(bots.seat(session: id)?.tidied == nil)
+    }
+
+    /// Written while the memory was brought up to date, then Corral quit: no agent got it, so it goes on the next start.
+    @Test func aMessageDuringTidyingOutlivesAQuit() async throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        bots.idleClose = 0.05
+        bots.post("one", in: place)
+        try await answer(b, place, "first")
+        let id = try #require(bots.seats(place).first?.session)
+        await waitUntil { bots.seat(session: id)?.tidying != nil }
+        await sent(id)
+        hook(id, "UserPromptSubmit")
+        bots.post("two", in: place)
+        m.prepareForTermination()
+        f.makeManager()
+        m.bots.restartDelay = 0
+        m.start()
+        #expect(bots.seats(place).first?.tidying == nil)
+        await waitUntil { bots.seats(place).first?.running != nil }
+        try await answer(b, place, "second")
+        #expect(texts(place) == ["one", "first", "two", "second"])
+    }
+
+    /// The user opened its terminal meanwhile: nothing more is typed there.
+    @Test func tidyingLeavesAnOpenTerminalAlone() async throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        bots.idleClose = 0.05
+        bots.post("one", in: place)
+        try await answer(b, place, "first")
+        let id = try #require(bots.seats(place).first?.session)
+        await waitUntil { bots.seat(session: id)?.tidying != nil }
+        await sent(id)
+        bots.idleClose = 60
+        hook(id, "UserPromptSubmit")
+        m.select(id)
+        hook(id, "Stop", text: BotTalk.silent)
+        await waitUntil { bots.seat(session: id)?.phase == .idle }
+        #expect(m.live[id] != nil && f.terminal(id)?.bindings.contains("text:/compact") == false)
+    }
+
+    /// An agent that never begins to compact, or a session closed meanwhile, holds nothing up.
+    @Test func tidyingEndsByItself() async throws {
+        defer { f.cleanup() }
+        let b = try bot("Scout"), place = BotPlace(room: b.id)
+        (bots.idleClose, bots.compactStart) = (0.05, 0.05)
+        bots.post("one", in: place)
+        try await answer(b, place, "first")
+        let id = try #require(bots.seats(place).first?.session)
+        await waitUntil { bots.seat(session: id)?.tidying != nil }
+        await sent(id)
+        hook(id, "UserPromptSubmit")
+        hook(id, "Stop", text: BotTalk.silent)
+        await waitUntil { m.live[id] == nil }
+        #expect(bots.seat(session: id)?.phase == .idle)
+        bots.post("two", in: place)
+        try await answer(b, place, "second")
+        await waitUntil { bots.seat(session: id)?.tidying != nil }
+        m.close(id)
+        await waitUntil { bots.seat(session: id)?.phase == .idle }
+        #expect(bots.seat(session: id)?.phase == .idle && texts(place) == ["one", "first", "two", "second"])
+    }
+
     /// Its folder can't be read yet after a start: a message waits for its session instead of starting another.
     @Test func aMessageWaitsForABlockedFolder() async throws {
         defer { f.cleanup() }

@@ -113,6 +113,7 @@ public enum AgentSkill {
     $c folder list | move PATH ID… | collapse PATH | expand PATH | rename PATH NAME | delete PATH
     $c events [ID…] [--mine] [--json]      # every state change as a line, until interrupted (one watcher for many sessions)
     $c stats [ID]                          # tokens and flagged waste, if the user turned measuring on
+    $c trigger BOT NAME ["input"]          # wake one of the user's bots through a trigger made for it
     $c report [--fail] "one-line result"   # when another session started you: once, before your final answer
     ```
 
@@ -123,7 +124,7 @@ public enum AgentSkill {
     - Events: `needs_permission` shows `request:` (tool and input); `needs_input` is a question (read it with `output ID --screen`); `done` has `result:` and the child's `report:`. From scripts `spawn --wait --done` blocks; exit status 0 done, 3 reported failed, 10 permission, 11 input, 12 error, 13 gone, 124 timeout. An `error` whose detail names a rate or usage limit isn't a failed task: the session stays open, Claude Code usually continues it itself at the reset; if it is still idle after the reset, `send ID "continue"`.
     - You may approve, type into and close only sessions you started. Approve what you would run yourself for the task you gave; deny or leave the rest for the user.
     - Without `--folder` what you start goes in a folder of yours below you; collapse what the user needn't see. Close sessions you are done with; don't spawn what you can do faster yourself.
-    - On a server Corral connects to, the same commands reach Corral on the user's Mac: you see and steer that server's sessions only, what you spawn runs there, and `--cwd` is a path there. `hosts`, `folder`, `stats` and `debug` work only on the Mac.
+    - On a server Corral connects to, the same commands reach Corral on the user's Mac: you see and steer that server's sessions only, what you spawn runs there, and `--cwd` is a path there. `hosts`, `folder`, `trigger`, `stats` and `debug` work only on the Mac.
     """
 }
 

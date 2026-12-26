@@ -5,7 +5,7 @@ import Foundation
 public enum CorralCLI {
     public static let commands: Set<String> = [
         "spawn", "list", "status", "wait", "approve", "deny", "send", "output", "capture", "close", "rename", "report", "stats", "folder", "events",
-        "debug", "skill", "cp", "forward", "help",
+        "hosts", "trigger", "debug", "skill", "cp", "forward", "help",
     ]
     /// Exit status of `wait` and `spawn --wait`, by what the session did, so a script can branch on it.
     public static func exitStatus(state: String?, failed: Bool) -> Int32 {
@@ -78,6 +78,7 @@ public enum CorralCLI {
       corral rename ID NAME
       corral report [--fail] TEXT          from a started session: hand its result to whoever waits for it
       corral stats [ID]                    token use and flagged inefficiencies (Settings › Agents)
+      corral trigger BOT NAME [INPUT]      wake a bot: calls its trigger NAME, with something to tell it (- reads stdin)
       corral events [ID…] [--mine]         every state change as it happens, one line each, until interrupted
       corral folder list | create PATH | move PATH ID… | collapse PATH | expand PATH
                     | rename PATH NAME | delete PATH
@@ -254,6 +255,13 @@ public enum CorralCLI {
                 request["ids"] = Array(rest.dropFirst())
             default: throw usage
             }
+        case "trigger":
+            guard positional.count >= 2 else { throw UsageError("corral trigger BOT NAME [INPUT | -]") }
+            request["bot"] = positional[0]
+            request["name"] = positional[1]
+            let words = positional.dropFirst(2)
+            let input = (words.count == 1 && words.first == "-" ? stdin() : words.joined(separator: " ")).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !input.isEmpty { request["input"] = input }
         case "events":
             if !positional.isEmpty { request["ids"] = positional }
             if flags.contains("mine") { request["mine"] = true }

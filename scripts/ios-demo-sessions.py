@@ -130,7 +130,7 @@ def hook(session, event, payload=None):
     h.sendall(line.encode())
     h.close()
 
-def conversation(sid, messages=600):
+def conversation(sid, shots, messages=600):
     """A long Claude transcript for the session, several pages of it: the last one is what was just said."""
     folder = os.path.join(os.path.dirname(sock_path), "home", ".claude", "projects", "-work-ios-app")
     os.makedirs(folder, exist_ok=True)
@@ -145,6 +145,8 @@ def conversation(sid, messages=600):
                 f.write(line("assistant", [{"type": "tool_use", "id": f"t{i}", "name": "Bash", "input": {"command": f"rg -n Color Settings/Screen{i}.swift"}}], i))
                 f.write(line("user", [{"type": "tool_result", "tool_use_id": f"t{i}", "content": "Color(.white)\n" * 900}], i))
             else: f.write(line("assistant", [{"type": "text", "text": f"Step {i}: this screen uses fixed colors.\n\n" + "Replacing them with semantic ones, so it follows light and dark mode. " * (1 + i % 7)}], i))
+        # The media view lists what the conversation names.
+        f.write(line("user", [{"type": "tool_result", "tool_use_id": "shots", "content": "\n".join("screenshots/" + s for s in shots)}], messages))
         f.write(line("assistant", [{"type": "text", "text": "The profile screen is done. Next is the about screen."}], messages))
     return path
 
@@ -175,7 +177,7 @@ for key, name, folder, state in PLANS[profile]:
     agent = "" if state == "shell" else "claude"
     metas.append({"session": sid, "name": name, "folder": folder, "agent": agent})
     if state != "shell":
-        about = {"session_id": sid.lower(), "transcript_path": conversation(sid)} if key == "dark" else {}
+        about = {"session_id": sid.lower(), "transcript_path": conversation(sid, sorted(os.listdir(media)) if media else [])} if key == "dark" else {}
         hook(sid, "UserPromptSubmit", about)
     if state == "permission":
         hook(sid, "PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "npm test -- auth"}})
@@ -190,7 +192,7 @@ def bots_app():
     scout, helper, team, root = (str(uuid.uuid5(uuid.NAMESPACE_DNS, n)).upper() for n in ("scout", "helper", "team", "root"))
     art = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Resources", "app", "avatars")
     now = time.time()
-    faces = [{"id": scout, "name": "Scout", "emoji": "🐙", "picture": "art:octopus"}, {"id": helper, "name": "Harbor", "emoji": "🦀"}]
+    faces = [{"id": scout, "name": "Scout", "picture": "art:octopus"}, {"id": helper, "name": "Harbor", "picture": "art:crab"}]
     def say(i, text, ago, **more): return dict({"id": i, "text": text, "ts": now - ago}, **more)
     def new(): return str(uuid.uuid4()).upper()
     rooms = {
@@ -218,8 +220,8 @@ def bots_app():
                              "activity": "idle" if not busy else "needsInput" if busy[0]["state"] == "waiting" else "working",
                              "last": {"text": last["text"], "ts": last["ts"], "name": last.get("name", "You")}}, **more)
             return {"ok": True, "sessions": [], "rooms": [
-                row(scout, "bot", "Scout", "Claude · Full access", emoji="🐙", picture="art:octopus"),
-                row(helper, "bot", "Harbor", "Claude · Asks first", emoji="🦀"), row(team, "channel", "team", "Scout, Harbor")]}
+                row(scout, "bot", "Scout", "Claude · Full access", picture="art:octopus"),
+                row(helper, "bot", "Harbor", "Claude · Asks first", picture="art:crab"), row(team, "channel", "team", "Scout, Harbor")]}
         if cmd == "bot-picture":
             with open(os.path.join(art, q["picture"][4:] + ".png"), "rb") as f: return {"ok": True, "png": base64.b64encode(f.read()).decode()}
         if cmd == "bot-chat":

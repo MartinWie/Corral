@@ -155,6 +155,20 @@ final class GestureTests: XCTestCase {
         drag(from: 0.85, to: 0.15, .fast); check("next after zoom")
         drag(from: 0.15, to: 0.85, .fast); check("back after zoom")
         XCTAssertTrue(bad.isEmpty, bad.joined(separator: "\n"))
+        // It closes with a swipe down on any page, and to the right only on the first.
+        let close = app.buttons["Close"]
+        func closed() -> Bool { tiles.firstMatch.waitForExistence(timeout: 3) && tiles.firstMatch.isHittable }
+        XCTAssertFalse(tiles.firstMatch.isHittable)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+            .press(forDuration: 0.02, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)), withVelocity: .fast, thenHoldForDuration: 0)
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(closed(), "a swipe down")
+        tiles.firstMatch.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1.5)
+        drag(from: 0.15, to: 0.85, .fast)
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(closed(), "a swipe to the right on the first")
     }
 
     /// The Mac's bots: their chats, an answer, a permission, a channel's thread.

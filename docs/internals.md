@@ -598,7 +598,7 @@ this Mac or on a server, and need Corral running to pass messages on.
   (`Workspace.listed`), and what would select such a session opens its chat
   (`SessionManager.show`). A message
   goes on the command line of a new or resumed session, else is typed once the running one is idle. A seat's session
-  closes after `idleClose` and resumes with the next message, as does one whose setup changed since (access, model, job:
+  closes after `idleClose` (30 min; put in order first, below) and resumes with the next message, as does one whose setup changed since (access, model, job:
   `setup`), `restartDelay` after a close so the old process's exit report can't reach it.
 - `BotsPage` covers the main card: the room's chat and a thread beside it. `BotHeader` sits above it and above a bot's
   terminal; its right button swaps the two. `BotManager.shown` reads which is up (what is on screen is read and doesn't
@@ -623,8 +623,15 @@ this Mac or on a server, and need Corral running to pass messages on.
   kept as a new version and said in the chat, or undone when it may never (the bot's text goes to `bots/removed`, the held one to its server at
   once: `sendSoul`). Saving the form or moving the bot isn't a yes to a soul the user didn't write. An edited
   memory (`memoryEdited`) restarts its sessions, one the bot wrote doesn't.
+- Putting a chat in order (`BotManager.tidy`, `BotSeat.Tidy`): before a session quiet for `idleClose` closes, it gets a turn
+  to bring MEMORY.md up to date (`BotTalk.tidy`, its answer isn't posted), then `/compact`. Only when something was said
+  since the last time (`BotSeat.tidied`), so a quiet trigger with nothing to tell costs no extra turn. A message meanwhile
+  waits for the step under way and skips the rest; so does opening its terminal. Each step has a time limit (`tidyLimit`; `compactStart` for an agent that
+  never begins, `compactUnseen` for Codex, which doesn't report it); then it closes as before, and a waiting message resumes it. A prompt shows in the chat.
 - Triggers (`BotTrigger`, `BotTriggers`; the form's last page) say a prompt to one bot, in its chat or a channel: every N
-  minutes, at a time on chosen weekdays, when a file or folder on this Mac changes (`FSWatcher`), or when a command's
+  minutes, at a time on chosen weekdays, when a file or folder on this Mac changes (`FSWatcher`), when `corral trigger BOT
+  NAME [INPUT]` calls it (`.call` only, so an agent can't set off the others; the input is quoted as data; every call counts,
+  up to `maxCalls` waiting; never from a bot's own session, which could wake itself for ever), or when a command's
   output changes (zsh in the home folder, 60 s, compared by digest; the first look only learns it). One wall-clock timer for the
   next one due, so what came due while the Mac slept or Corral was closed happens once. One still unanswered isn't said
   again. A file that never rests sets it off every `gap`; one not there yet is awaited through the nearest folder above it.
@@ -649,7 +656,7 @@ this Mac or on a server, and need Corral running to pass messages on.
   names (it has no list). Any other name can be typed.
 - Pictures (`Bot.picture`, `BotPictures`): `art:<name>` from `Resources/app/avatars` (sea creatures, drawn and as pixel art;
   made with `scripts/make-avatars.swift`, which drops the generator's metadata), `file:<name>` in `bots/pictures` (the user's
-  image as a 256 px square), else the emoji. The user's (`BotStore.State.me`, set in Settings › Bots or by clicking it in a
+  image as a 256 px square), else a creature by the bot's id. The user's (`BotStore.State.me`, set in Settings › Bots or by clicking it in a
   chat) is a gray figure until chosen.
 - Live check: `CORRAL_LIVE_BOTS=1 CORRAL_LIVE_HOOK=$PWD/.build/debug/corral-hook scripts/test.sh --filter LiveBotTests`
   (real Claude, the user's login, smallest model).
@@ -820,7 +827,11 @@ question counts only sessions that end with the app (`endsWithApp`).
   per session, reused for 3 s, 10 s while it works, never past a state change; its newest 1 MB of text); `since` answers
   `unchanged` or the last 80 messages, which the phone merges; else pages of 250, `before` pages back (5000 at most), stepping over up to 16 windows without messages (a tool result can be longer than one).
 - Media (full connections only): `SessionMedia` lists images and videos changed in the session's folder (never `/`,
-  home or above) since it started; regular files, one link, no hidden or skipped folders, 200 MB, opened component by
+  home or above) since it started, and only those its conversation names (`MediaMentions`: a full path, or a name along with
+  its folder; a name whose folder came up only elsewhere counts unless the session has a file of that name), as several
+  sessions often share a folder. That covers the transcripts before a `/clear` (`StatusBoard.earlier`) and Claude's
+  subagents', read on from the last look (4 s at a time, then `incomplete`). Shells and OpenCode have no transcript
+  file: they list the whole folder; regular files, one link, no hidden or skipped folders, 200 MB, opened component by
   component (`Beneath`). Walks stop after 1 s or 20k entries; parts are 256 KB in the bulk lane. Previews from
   `media-thumb` (ImageIO, up to 64 MB / 100 MP) or images up to 8 MB.
 - App (`ios/`): `xcodegen` project from `ios/project.yml` (not committed; team in ignored `ios/Local.xcconfig`;

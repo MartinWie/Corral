@@ -9,7 +9,7 @@ import Testing
     static func populate(_ f: Fixture) throws -> BotChannel {
         let bots = f.manager.bots
         Self.useShippedPictures()
-        var a = Bot(name: "Scout", emoji: "🔎"), b = Bot(name: "Max", emoji: "🛠️", access: .ask)
+        var a = Bot(name: "Scout"), b = Bot(name: "Max", access: .ask)
         a.picture = "art:octopus"
         b.picture = "art:shark-pixel"
         try bots.save(a, soul: "You look into bugs.")
@@ -86,23 +86,33 @@ import Testing
         let image = try #require(NSBitmapImageRep(data: Data(contentsOf: kept)))
         #expect(image.pixelsWide == 256 && image.pixelsHigh == 256)
 
-        // Typing an emoji picks it; the image leaves with it, not for good.
+        // Another one chosen: the image leaves, not for good. A bot always has a picture.
         let again = BotEditor(bots, bot: bots.bots[0])
-        again.emoji.stringValue = "🐙"
-        again.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: again.emoji))
+        #expect(again.picture.plainTile.superview == nil)
+        again.picture.choose("art:crab")
         #expect(again.save() == nil)
-        #expect(bots.bots[0].picture == nil && bots.bots[0].emoji == "🐙")
+        #expect(bots.bots[0].picture == "art:crab")
+        let bare = Bot(name: "Bare")
+        // The phone can load that one too, and no other.
+        try bots.save(bare, soul: "x")
+        func loads(_ picture: String) -> Bool {
+            f.manager.phoneBots(["cmd": "bot-picture", "picture": picture], from: nil)?["png"] != nil
+        }
+        #expect(bots.bots[1].picture == nil && loads(BotPictures.picture(bare)))
+        #expect(!loads(BotPictures.shipped.first { s in !bots.bots.contains { BotPictures.picture($0) == s } }!))
+        #expect(BotPictures.shipped.contains(BotPictures.picture(bare)) && BotPictures.picture(bare) == BotPictures.picture(bare))
         #expect(!FileManager.default.fileExists(atPath: kept.path))
         #expect(FileManager.default.fileExists(atPath: bots.store.root.appendingPathComponent("removed/\(kept.lastPathComponent)").path))
         #expect(bots.store.pictureFile("file:../x") == nil && BotPictures.square(f.dir.appendingPathComponent("none.png")) == nil)
     }
 
-    private static func page(_ i: Int, _ f: Fixture) -> BotEditor {
+    private static func page(_ i: Int, _ f: Fixture, kind: Int = 3) -> BotEditor {
         let form = BotEditor(f.manager.bots, bot: f.manager.bots.bots[0])
         if i == 3 {
             form.triggers.addOne()
             form.triggers.name.stringValue = "Open pull requests"
-            form.triggers.kind.selectItem(at: 3)
+            form.triggers.botName = form.bot.name
+            form.triggers.kind.selectItem(at: kind)
             form.triggers.kindChanged()
             form.triggers.prompt.string = "Review the new ones and tell me what needs me."
         }
@@ -148,7 +158,7 @@ import Testing
         Self.snapshot(w, "bots-thread")
         if let dir = SnapshotTests.dir {
             for (name, form) in [("bot-form", BotEditor(f.manager.bots, bot: f.manager.bots.bots[0])),
-                                 ("bot-form-soul", Self.page(1, f)), ("bot-form-memory", Self.page(2, f)), ("bot-form-trigger", Self.page(3, f)),
+                                 ("bot-form-soul", Self.page(1, f)), ("bot-form-memory", Self.page(2, f)), ("bot-form-trigger", Self.page(3, f)), ("bot-form-call", Self.page(3, f, kind: 4)),
                                  ("channel-form", BotChannelEditor(f.manager.bots, channel: c))] as [(String, BotForm)] {
                 form.appearance = NSAppearance(named: .aqua)
                 form.wantsLayer = true
@@ -365,7 +375,7 @@ import Testing
         // A bot's picture isn't the user's to change there.
         #expect(page.chat.rows[1].onPicture == nil)
         page.chat.rows[0].pictureClicked()
-        #expect(picker?.plain == .person && bots.store.state.me == "art:crab")
+        #expect(picker?.plainTile.superview != nil && bots.store.state.me == "art:crab")
         let settings = SettingsWindowController(manager: f.manager)
         Presenter.alert = { alert, _, done in
             (alert.accessoryView as? BotPicturePicker)?.plainTile.onClick?()
@@ -487,7 +497,7 @@ import Testing
         let f = Fixture.withHooks()
         defer { f.cleanup() }
         let bots = f.manager.bots
-        try bots.save(Bot(name: "Ada", emoji: "🔎"), soul: "x")
+        try bots.save(Bot(name: "Ada"), soul: "x")
         let room = bots.bots[0].id, mark = BotTrigger.Mark(id: UUID(), name: "Open pull requests", quiet: false, data: "#12 Fix the login\n#13 Dark icons")
         var quiet = mark
         quiet.quiet = true

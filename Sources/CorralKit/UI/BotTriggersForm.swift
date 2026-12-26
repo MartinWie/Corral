@@ -79,14 +79,20 @@ final class BotTriggersForm: BotForm, NSTextFieldDelegate {
     let kind = NSPopUpButton(), channel = NSPopUpButton()
     let every = SpanField(), lookEvery = SpanField()
     let time = NSDatePicker(), days = NSSegmentedControl()
+    let call = NSTextField(labelWithString: ""), copy = NSButton(title: "Copy", target: nil, action: nil)
+    /// As typed in the form: the command names the bot.
+    var botName: String { didSet { refreshCall() } }
     let prompt: NSTextView
     private let detail = BotForm(), when = OneOf(), all = OneOf()
-    static let kinds = ["At an interval", "At a time of day", "When a file changes", "When a command’s output changes"]
-    static let intro = "A trigger wakes the bot without you: at set times, or when a file or a command’s output changes."
+    static let kinds = ["At an interval", "At a time of day", "When a file changes", "When a command’s output changes", "When a command calls it"]
+    static let intro = "A trigger wakes the bot without you: at set times, when a file or a command’s output changes, or when a script calls it."
+    static let callNote = "Text after it goes to the bot too, for example a file name. - reads it from a pipe."
+    static let controlNote = "Needs the corral command: turn on command line control in Settings › Agents."
     static let note = "Works while Corral is open. A time missed meanwhile is made up for once."
 
-    init(bot: UUID, _ triggers: [BotTrigger], channels: [BotChannel]) {
+    init(bot: UUID, _ triggers: [BotTrigger], channels: [BotChannel], botName: String, control: Bool) {
         self.bot = bot
+        self.botName = botName
         self.triggers = triggers
         self.channels = channels
         let (box, text) = Self.textBox(height: 74)
@@ -96,7 +102,7 @@ final class BotTriggersForm: BotForm, NSTextFieldDelegate {
         list.spacing = 6
         picker.setContentHuggingPriority(.defaultLow, for: .horizontal)
         picker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for (c, action) in [(picker, #selector(picked)), (add, #selector(addOne)), (remove, #selector(removeOne)), (kind, #selector(kindChanged))] as [(NSControl, Selector)] {
+        for (c, action) in [(picker, #selector(picked)), (add, #selector(addOne)), (remove, #selector(removeOne)), (kind, #selector(kindChanged)), (copy, #selector(copyCall))] as [(NSControl, Selector)] {
             c.target = self
             c.action = action
         }
@@ -129,7 +135,25 @@ final class BotTriggersForm: BotForm, NSTextFieldDelegate {
         watch.orientation = .vertical
         watch.alignment = .leading
         watch.spacing = 6
-        [every, at, path, watch].forEach(when.add)
+        call.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        call.isSelectable = true
+        call.lineBreakMode = .byCharWrapping
+        call.maximumNumberOfLines = 3
+        call.preferredMaxLayoutWidth = Self.fieldWidth - 60
+        call.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        call.setAccessibilityLabel("Command to call it with")
+        copy.controlSize = .small
+        let line = NSStackView(views: [call, copy])
+        let callNote = NSTextField(wrappingLabelWithString: control ? Self.callNote : Self.controlNote)
+        callNote.font = Fonts.caption
+        callNote.textColor = .secondaryLabelColor
+        callNote.isSelectable = false
+        let called = NSStackView(views: [line, callNote])
+        called.orientation = .vertical
+        called.alignment = .leading
+        called.spacing = 6
+        for v in [line, callNote] { v.widthAnchor.constraint(lessThanOrEqualToConstant: Self.fieldWidth).isActive = true }
+        [every, at, path, watch, called].forEach(when.add)
         detail.row("", when)
         channel.addItem(withTitle: "Its chat")
         for c in channels { channel.menu?.addItem(NSMenuItem(title: "#\(c.name)", action: nil, keyEquivalent: "")) }
@@ -179,13 +203,22 @@ final class BotTriggersForm: BotForm, NSTextFieldDelegate {
         case .every(let m): every.minutes = m
         case .daily(let m, let d): (minute, on) = (m, d)
         case .file(let p): path.path = p.isEmpty ? nil : p
+        case .call: break
         case .output(let c, let m): (command.stringValue, lookEvery.minutes) = (c, m)
         }
         time.dateValue = calendar.date(bySettingHour: minute / 60, minute: minute % 60, second: 0, of: Date()) ?? Date()
         for s in 0..<7 { days.setSelected(on.contains(weekday(s)), forSegment: s) }
-        let chosen = switch t.when { case .every: 0; case .daily: 1; case .file: 2; case .output: 3 }
+        let chosen = switch t.when { case .every: 0; case .daily: 1; case .file: 2; case .output: 3; case .call: 4 }
         kind.selectItem(at: chosen)
         when.shown = kind.indexOfSelectedItem
+        refreshCall()
+    }
+
+    private func refreshCall() { call.stringValue = BotTrigger.command(bot: botName, name: Bot.cleanName(name.stringValue)) }
+
+    @objc func copyCall() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(call.stringValue, forType: .string)
     }
 
     /// What the fields say goes into the one shown.
@@ -201,6 +234,7 @@ final class BotTriggersForm: BotForm, NSTextFieldDelegate {
         case 1: .daily(minute: (at.hour ?? 0) * 60 + (at.minute ?? 0), days: Set((0..<7).filter { days.isSelected(forSegment: $0) }.map(weekday)))
         case 2: .file(path.path ?? "")
         case 3: .output(command: command.stringValue.trimmingCharacters(in: .whitespacesAndNewlines), minutes: lookEvery.minutes)
+        case 4: .call
         default: .every(minutes: every.minutes)
         }
     }
@@ -210,6 +244,7 @@ final class BotTriggersForm: BotForm, NSTextFieldDelegate {
         guard let i = index else { return }
         triggers[i].name = Bot.cleanName(name.stringValue)
         picker.selectedItem?.title = title(triggers[i])
+        refreshCall()
     }
 
     @objc func kindChanged() { when.shown = kind.indexOfSelectedItem }
@@ -240,6 +275,10 @@ final class BotTriggersForm: BotForm, NSTextFieldDelegate {
             if let why = t.problem {
                 show(i)
                 return t.name.isEmpty ? why : "\(t.name): \(why)"
+            }
+            if t.when == .call, triggers[..<i].contains(where: { $0.when == .call && $0.name.caseInsensitiveCompare(t.name) == .orderedSame }) {
+                show(i)
+                return "Two triggers for a command are named “\(t.name)”."
             }
             if t.name.isEmpty { triggers[i].name = t.summary() }
         }

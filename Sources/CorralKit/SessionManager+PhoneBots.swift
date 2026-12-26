@@ -21,8 +21,10 @@ extension SessionManager {
         case "bots":
             return phoneRooms()
         case "bot-picture":
-            guard let picture = request["picture"] as? String, picture == bots.store.state.me || bots.bots.contains(where: { $0.picture == picture }),
-                  let png = MainActor.assumeIsolated({ BotPictures.png(picture, bots.store, side: Self.phonePictureSide) }) else { return fail("That picture is gone.") }
+            guard let picture = request["picture"] as? String, let png = MainActor.assumeIsolated({
+                picture == bots.store.state.me || bots.bots.contains { BotPictures.picture($0) == picture }
+                    ? BotPictures.png(picture, bots.store, side: Self.phonePictureSide) : nil
+            }) else { return fail("That picture is gone.") }
             return ["ok": true, "png": png.base64EncodedString()]
         default: break
         }
@@ -75,9 +77,7 @@ extension SessionManager {
     }
 
     private func phoneBot(_ b: Bot) -> [String: Any] {
-        var o: [String: Any] = ["id": b.id.uuidString, "name": b.name, "emoji": b.emoji]
-        o["picture"] = b.picture
-        return o
+        ["id": b.id.uuidString, "name": b.name, "picture": MainActor.assumeIsolated { BotPictures.picture(b) }]
     }
 
     /// The newest messages, who is at work, and `version`: the same one again answers `unchanged`.

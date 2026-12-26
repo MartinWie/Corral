@@ -207,6 +207,16 @@ extension SessionManager {
     /// A session may act on (approve, type into, close) the sessions it started, and theirs. Commands
     /// from outside any session (the user's scripts) and, when the user allows it, every session may
     /// act on all. The caller comes from the environment: a guard rail against mix-ups, not a lock.
+    /// A bot's session, or one started from there.
+    private func isBots(_ id: UUID) -> Bool {
+        var current: UUID? = id, seen: Set<UUID> = []
+        while let id = current, seen.insert(id).inserted {
+            if workspace.sessions[id]?.bot != nil { return true }
+            current = workspace.sessions[id]?.parent
+        }
+        return false
+    }
+
     func mayAct(_ caller: UUID?, on target: UUID) -> Bool {
         guard let caller, !workspace.settings.controlAll else { return true }
         var current = workspace.sessions[target]?.parent
@@ -685,6 +695,11 @@ extension SessionManager {
             } else {
                 reply(["ok": true, "text": Self.tail(ls.terminal.screenText(), lines: lines)])
             }
+        case "trigger":
+            // It could wake itself for ever, or one with more access than its own.
+            if let caller, isBots(caller) { return fail("Bots can't set off triggers. In a channel, mention the other bot with @.") }
+            if let why = bots.call(request["bot"] as? String ?? "", request["name"] as? String ?? "", input: request["input"] as? String) { return fail(why) }
+            reply(["ok": true, "note": "Told \(bots.bots.first { $0.name.caseInsensitiveCompare(request["bot"] as? String ?? "") == .orderedSame }?.name ?? "the bot")."])
         case "folder":
             return folderRequest(request, reply: reply)
         case "events":
@@ -730,7 +745,7 @@ extension SessionManager {
         return nil
     }
 
-    /// What a `corral` on a server may ask: its own sessions only (no folders, hosts, stats or debug).
+    /// What a `corral` on a server may ask: its own sessions only (no folders, hosts, triggers, stats or debug).
     static let serverCommands: Set<String> = ["spawn", "list", "status", "wait", "approve", "deny", "send", "output",
                                               "events", "report", "close", "rename"]
 

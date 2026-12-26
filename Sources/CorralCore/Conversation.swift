@@ -113,6 +113,17 @@ public enum Conversation {
         }
     }
 
+    /// Everything a session said: its transcript, those it had before and Claude's subagents' (in a folder next to theirs).
+    public static func all(agent: String, path: String?, id: String?, earlier: [String], roots: Roots) -> [Place] {
+        let main = earlier.compactMap { locate(agent: agent, path: $0, id: nil, roots: roots) } + [locate(agent: agent, path: path, id: id, roots: roots)].compactMap { $0 }
+        guard agent == "claude" else { return main }
+        return main.flatMap { place -> [Place] in
+            let folder = place.parts.dropLast() + [String(place.parts.last!.dropLast(".jsonl".count)), "subagents"]
+            let files = (try? FileManager.default.contentsOfDirectory(atPath: ([place.root] + folder).joined(separator: "/"))) ?? []
+            return [place] + files.filter { $0.hasSuffix(".jsonl") && !$0.hasPrefix(".") }.sorted().map { Place(root: place.root, parts: folder + [$0]) }
+        }
+    }
+
     /// Codex keeps `YYYY/MM/DD/rollout-<time>-<id>.jsonl`: newest days first, the last 60 days.
     static func newestCodex(id: String, root: String) -> Place? {
         let fm = FileManager.default

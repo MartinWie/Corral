@@ -7,7 +7,6 @@ struct BotRoom: Identifiable, Equatable {
     let pairing: UUID
     let channel: Bool
     let name: String
-    let emoji: String
     let picture: String?
     let about: String
     let unread: Int
@@ -26,7 +25,6 @@ struct BotRoom: Identifiable, Equatable {
         self.pairing = pairing
         self.name = name
         channel = m["kind"] as? String == "channel"
-        emoji = m["emoji"] as? String ?? "🤖"
         picture = m["picture"] as? String
         about = m["about"] as? String ?? ""
         unread = m["unread"] as? Int ?? 0
@@ -59,14 +57,12 @@ struct BotLink: Hashable {
 struct BotFace: Identifiable, Equatable {
     let id: UUID
     let name: String
-    let emoji: String
     let picture: String?
 
     init?(_ m: [String: Any]) {
         guard let id = (m["id"] as? String).flatMap(UUID.init(uuidString:)), let name = m["name"] as? String else { return nil }
         self.id = id
         self.name = name
-        emoji = m["emoji"] as? String ?? "🤖"
         picture = m["picture"] as? String
     }
 }
@@ -241,11 +237,10 @@ extension AppModel {
     }
 }
 
-/// A bot's picture, else its emoji; a channel's sign.
+/// A bot's picture, a plain figure until it is here; a channel's sign.
 struct BotAvatar: View {
     @Environment(AppModel.self) private var model
     let pairing: UUID
-    let emoji: String
     let picture: String?
     var channel = false
     var size: CGFloat = 40
@@ -258,7 +253,7 @@ struct BotAvatar: View {
             } else if let image = model.bots.picture(picture, pairing) {
                 Image(uiImage: image).resizable().interpolation(.high).scaledToFill().transition(.opacity)
             } else {
-                Text(emoji).font(.system(size: size * 0.55))
+                Image(systemName: "person.fill").font(.system(size: size * 0.45)).foregroundStyle(.secondary)
             }
         }
         .frame(width: size, height: size)
@@ -279,7 +274,7 @@ struct BotRoomRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            BotAvatar(pairing: room.pairing, emoji: room.emoji, picture: room.picture, channel: room.channel)
+            BotAvatar(pairing: room.pairing, picture: room.picture, channel: room.channel)
             VStack(alignment: .leading, spacing: 2) {
                 Text(room.name).font(.body.weight(room.unread > 0 ? .semibold : .medium)).lineLimit(1)
                 Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
