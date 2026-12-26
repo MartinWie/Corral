@@ -558,6 +558,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var allowRemoteIO = false
     /// What bots may do without asking, unless a bot has its own setting.
     public var botAccess = BotAccess.full
+    /// The server new bots run on; nil: this Mac.
+    public var botHost: UUID?
     /// Models per agent (`AgentKind.rawValue`); agents without an entry use `AgentModels.defaults`.
     public var models: [String: AgentModels] = [:]
     /// Text added to the prompt of every session `corral spawn` starts, while `spawnNoteOn`.
@@ -619,7 +621,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.notifications = notifications
     }
 
-    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, botAccess, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, sidebarOnRight, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, applicationDefaultsVersion, resumePrograms, mirrorLimitGB, phones, phoneRemovals, phonesPerServer }
+    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, botAccess, botHost, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, sidebarOnRight, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, applicationDefaultsVersion, resumePrograms, mirrorLimitGB, phones, phoneRemovals, phonesPerServer }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -630,6 +632,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         control = (try? c.decodeIfPresent(Bool.self, forKey: .control)) ?? false
         allowRemoteIO = (try? c.decode(Bool.self, forKey: .allowRemoteIO)) ?? false
         botAccess = (try? c.decodeIfPresent(BotAccess.self, forKey: .botAccess)) ?? .full
+        botHost = (try? c.decodeIfPresent(UUID.self, forKey: .botHost)) ?? nil
         controlAll = (try? c.decodeIfPresent(Bool.self, forKey: .controlAll)) ?? false
         unrestrictedSpawn = (try? c.decodeIfPresent(SpawnGate.self, forKey: .unrestrictedSpawn)) ?? .off
         models = (try? c.decodeIfPresent([String: AgentModels].self, forKey: .models)) ?? [:]

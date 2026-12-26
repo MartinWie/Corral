@@ -448,6 +448,7 @@ extension SessionManager {
     func setUndoCloseMinutes(_ minutes: Int) { update(\.undoCloseMinutes, minutes) { if minutes == 0 { endHeldCloses(Array(heldCloses.keys)) } } }
 
     func setBotAccess(_ access: BotAccess) { update(\.botAccess, access) }
+    func setBotHost(_ host: UUID?) { update(\.botHost, host) }
 
     func setAskOnQuit(_ on: Bool) { update(\.askOnQuit, on) }
 

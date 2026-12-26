@@ -20,7 +20,14 @@ public struct BotHomes: Sendable {
     }
 
     /// Writes `put`, then answers with both files as they are and the folder's path.
-    public func reply(_ m: [String: Any], home: String, hooks: (AgentKind) -> Bool) -> [String: Any] {
+    /// `conversation`: instead, a part of one that moves (`ConversationFiles`).
+    public func reply(_ m: [String: Any], home: String, conversations: Conversation.Roots, hooks: (AgentKind) -> Bool) -> [String: Any] {
+        if let c = m["conversation"] as? [String: Any] {
+            do {
+                let files = ConversationFiles(roots: conversations, aside: root.appendingPathComponent(".removed", isDirectory: true))
+                return try files.reply(c).merging(["t": "bot-home"]) { $1 }
+            } catch { return ["t": "error", "error": error.localizedDescription] }
+        }
         guard let name = m["name"] as? String, Self.isName(name) else { return ["t": "error", "error": "bad bot folder"] }
         let dir = root.appendingPathComponent(name, isDirectory: true), fm = FileManager.default
         do {

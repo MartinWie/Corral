@@ -55,6 +55,7 @@ final class BotManager {
     /// A message the agent hasn't taken up by then: said so, as its terminal may wait for the user (a login).
     var startNotice: TimeInterval = 60
     static let folderName = "Bots"
+    private(set) lazy var triggers = BotTriggers(self)
 
     init(manager: SessionManager, store: BotStore) {
         self.manager = manager
@@ -179,18 +180,26 @@ final class BotManager {
 
     // MARK: Bots and channels
 
-    /// Adds or updates a bot and its SOUL.md. Its sessions take changes with their next message (`setup`).
-    func save(_ bot: Bot, soul: String) throws {
+    /// Adds or updates a bot, its SOUL.md and, when the user changed it, its MEMORY.md. Its sessions take changes
+    /// with their next message (`setup`).
+    func save(_ bot: Bot, soul: String, memory: String? = nil) throws {
         var bot = bot
         bot.name = Bot.cleanName(bot.name)
         if bot.folder.isEmpty { bot.folder = store.freeFolder(for: bot.name) }
         let old = self.bot(bot.id)
-        bot.unsent = Self.unsent(bot, before: old, soulChanged: store.read("SOUL.md", of: bot) != soul)
+        let memory = memory == store.read("MEMORY.md", of: bot) ? nil : memory
+        bot.unsent = Self.unsent(bot, before: old, soulChanged: store.read("SOUL.md", of: bot) != soul, memoryChanged: memory != nil)
         try store.writeSoul(soul, of: bot)
+        if let memory {
+            try store.writeMemory(memory, of: bot)
+            bot.memoryEdited = Date()
+        }
         files[bot.id] = nil
         let before = old?.picture
         store.change { s in
             if let i = s.bots.firstIndex(where: { $0.id == bot.id }) { s.bots[i] = bot } else { s.bots.append(bot) }
+            // Copied for where, and what, it ran until now.
+            if old?.host != bot.host || old?.agent != bot.agent || old?.directory != bot.directory { for i in s.seats.indices where s.seats[i].bot == bot.id { s.seats[i].carried = nil } }
         }
         if before != bot.picture { store.retire(picture: before) }
         changed()
@@ -198,13 +207,29 @@ final class BotManager {
         DispatchQueue.main.async { [weak self] in self?.pumpWaiting(bot.id) }
     }
 
+    /// Runs it elsewhere from its next message on, with its files and conversations.
+    func move(_ id: UUID, to host: UUID?) throws {
+        guard var bot = bot(id), bot.host != host else { return }
+        bot.host = host
+        try save(bot, soul: store.read("SOUL.md", of: bot))
+    }
+
     /// What the place it runs in has to get before its next start.
-    static func unsent(_ bot: Bot, before: Bot?, soulChanged: Bool) -> Bot.Unsent? {
+    static func unsent(_ bot: Bot, before: Bot?, soulChanged: Bool, memoryChanged: Bool = false) -> Bot.Unsent? {
         guard let before else { return bot.host == nil ? nil : .moved(from: nil) }
-        guard before.host != bot.host else { return bot.host != nil && soulChanged ? before.unsent ?? .soul : before.unsent }
-        // Moved again before it ever ran there: its files are still at the first place.
-        let from: UUID? = if case .moved(let first)? = before.unsent { first } else { before.host }
-        return from != bot.host ? .moved(from: from) : from == nil ? nil : .soul
+        var from = before.host, moved = false, edited = Set((soulChanged ? ["SOUL.md"] : []) + (memoryChanged ? ["MEMORY.md"] : []))
+        switch before.unsent {
+        // Moved before it ever ran there: its files are still at the first place.
+        case .moved(let first, let memory)?:
+            (from, moved) = (first, true)
+            if memory { edited.insert("MEMORY.md") }
+        case .edited(let files)?: edited.formUnion(files)
+        case nil: break
+        }
+        if from != bot.host || (moved && before.host == bot.host) { return .moved(from: from, memoryEdited: edited.contains("MEMORY.md")) }
+        // Back where it was: that has all but what changed here, at least the job in the form.
+        if moved { edited.insert("SOUL.md") }
+        return bot.host == nil || edited.isEmpty ? nil : .edited(BotHomes.files.filter(edited.contains))
     }
 
     /// `name` is free: mentions need to tell bots apart.
@@ -228,10 +253,11 @@ final class BotManager {
         dropSeats { $0.bot == id }
         files[id] = nil
         // Also where it ran before, when it hasn't moved yet.
-        if case .moved(let from?)? = bot.unsent { retire(BotHomes.name(bot), on: from) }
+        if case .moved(let from?, _)? = bot.unsent { retire(BotHomes.name(bot), on: from) }
         if let host = bot.host { retire(BotHomes.name(bot), on: host) }
         store.change { s in
             s.bots.removeAll { $0.id == id }
+            s.triggers.removeAll { $0.bot == id }
             s.unread[id.uuidString] = nil
             for i in s.channels.indices {
                 s.channels[i].members.removeAll { $0 == id }
@@ -240,7 +266,82 @@ final class BotManager {
         }
         store.retire(folder: bot, room: id)
         store.retire(picture: bot.picture)
+        triggers.refresh()
         changed()
+    }
+
+    // MARK: Triggers
+
+    func triggers(of bot: UUID) -> [BotTrigger] { store.state.triggers.filter { $0.bot == bot } }
+
+    /// The bot's triggers are `new` from now on. One set otherwise counts from now.
+    func save(triggers new: [BotTrigger], of bot: UUID) {
+        let old = triggers(of: bot)
+        guard new != old else { return }
+        let next = new.map { t in
+            var t = t
+            t.bot = bot
+            guard let was = old.first(where: { $0.id == t.id }) else { return t }
+            // It may have gone off while the form was open.
+            (t.last, t.seen) = (was.last, was.seen)
+            if was.when != t.when || (t.on && !was.on) { (t.last, t.seen) = (Date(), nil) }
+            return t
+        }
+        store.change { s in
+            s.triggers.removeAll { $0.bot == bot }
+            s.triggers += next
+        }
+        triggers.refresh()
+        changed()
+    }
+
+    /// Where a trigger speaks: its channel while the bot is in it, else the bot's own chat.
+    private func place(_ t: BotTrigger) -> BotPlace {
+        BotPlace(room: t.channel.flatMap { channel($0)?.members.contains(t.bot) == true ? $0 : nil } ?? t.bot)
+    }
+
+    func isAtWork(_ bot: UUID) -> Bool { store.state.seats.contains { $0.bot == bot && $0.running != nil } }
+
+    /// Its last message is still waiting or being answered.
+    func isPending(_ t: BotTrigger) -> Bool {
+        store.state.seats.contains { seat in
+            guard seat.bot == t.bot else { return false }
+            let all = store.messages(seat.place.room)
+            return (seat.queue + [seat.running].compactMap { $0 }).contains { turn in all.contains { $0.id == turn.message && $0.trigger?.id == t.id } }
+        }
+    }
+
+    /// Says the trigger's prompt to its bot, unless it is still at the last one.
+    func setOff(_ t: BotTrigger, data: String? = nil) {
+        guard bot(t.bot) != nil, !isPending(t) else { return }
+        let place = place(t)
+        let message = BotMessage(text: t.prompt, trigger: .init(id: t.id, name: t.name, quiet: t.quiet, data: data))
+        forgetHandoffs()
+        // A quiet one is no part of the chat: gone once it is answered.
+        store.append(message, to: place.room, saved: !t.quiet)
+        enqueue(t.bot, place, .init(message: message.id))
+        changed()
+    }
+
+    func say(_ text: String, for t: BotTrigger) {
+        let place = place(t)
+        notice(text, in: place, bot: t.bot)
+        if !isShown(place) { store.change { $0.unread[place.room.uuidString, default: 0] += 1 } }
+        changed()
+    }
+
+    /// What a seat has seen after `turn`: a quiet trigger's message isn't kept, so the one before it.
+    private func seen(_ turn: BotSeat.Turn, _ seat: BotSeat) -> UUID? {
+        let place = seat.place, all = store.messages(place)
+        // Gone with a restart: a quiet one too.
+        guard let at = all.firstIndex(where: { $0.id == turn.message }) else { return seat.seen }
+        guard all[at].trigger?.quiet == true else { return turn.message }
+        store.drop(turn.message, from: place.room)
+        return all[..<at].last { $0.trigger?.quiet != true }?.id
+    }
+
+    private func isQuiet(_ turn: BotSeat.Turn, _ place: BotPlace) -> Bool {
+        store.messages(place.room).contains { $0.id == turn.message && $0.trigger?.quiet == true }
     }
 
     func delete(channel id: UUID) {
@@ -297,8 +398,7 @@ final class BotManager {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let message = BotMessage(text: text, thread: place.thread)
-        let roots = Set(store.state.seats.flatMap { ($0.queue + [$0.current].compactMap { $0 }).map(\.root) })
-        handed = handed.filter { roots.contains($0.key) }
+        forgetHandoffs()
         let before = store.messages(place)
         store.append(message, to: place.room)
         let to: [UUID]
@@ -312,7 +412,14 @@ final class BotManager {
         changed()
     }
 
+    private func forgetHandoffs() {
+        let roots = Set(store.state.seats.flatMap { ($0.queue + [$0.current].compactMap { $0 }).map(\.root) })
+        handed = handed.filter { roots.contains($0.key) }
+    }
+
     private func notice(_ text: String, in place: BotPlace, bot: UUID? = nil) {
+        // A trigger that fails again and again says so once.
+        if let last = store.messages(place).last, last.notice == true, last.bot == bot, last.text == text { return }
         store.append(BotMessage(bot: bot, name: self.bot(bot)?.name, text: text, thread: place.thread, notice: true), to: place.room)
     }
 
@@ -324,7 +431,9 @@ final class BotManager {
     /// Interrupts every bot at work there and drops what waits.
     func stop(_ place: BotPlace) {
         for seat in seats(place) where seat.running != nil || !seat.queue.isEmpty {
-            edit(seat.bot, place) { $0.queue = []; $0.phase = .idle; $0.seen = seat.running?.message ?? $0.seen }
+            let seen = seat.running.map { self.seen($0, seat) } ?? seat.seen
+            for t in seat.queue where isQuiet(t, place) { store.drop(t.message, from: place.room) }
+            edit(seat.bot, place) { $0.queue = []; $0.phase = .idle; $0.seen = seen }
             if seat.running != nil { notice("Stopped.", in: place, bot: seat.bot) }
             guard seat.running != nil, let id = seat.session, let ls = manager.live[id] else { continue }
             forget(id)
@@ -390,7 +499,8 @@ final class BotManager {
                 manager.forget(id)
                 forget(id)
                 session = nil
-                edit(botId, place) { $0.session = nil; $0.seen = nil }
+                // With its conversation it still knows what it saw.
+                edit(botId, place) { $0.session = nil; if $0.carried == nil { $0.seen = nil } }
             }
         }
         if let id = session, manager.isPendingRestore(id) { manager.restore(id) }
@@ -435,6 +545,14 @@ final class BotManager {
             if own { manager.control.trusted.insert(id) }
             return begin(botId, place, id, setup)
         }
+        if let conversation = index(botId, place).flatMap({ store.state.seats[$0].carried }), session == nil,
+           let input = bot.agent.resumeCommand(sessionId: conversation, model: model, extra: start.extra,
+                                               prompt: start.changed + self.text(all, at: at, seat: seat, bot: bot, fresh: false)) {
+            let id = manager.newSession(agent: bot.agent, cwd: directory, folder: .some(folder), input: input, agentSessionId: conversation, extra: start.extra,
+                                        name: title(bot, place), select: false, host: .some(bot.host), vars: start.env, bot: bot.id)
+            if own { manager.control.trusted.insert(id) }
+            return begin(botId, place, id, setup)
+        }
         session = manager.newSession(agent: bot.agent, cwd: directory, folder: .some(folder), model: model,
                                      prompt: start.preamble + self.text(all, at: at, seat: seat, bot: bot, fresh: true), extra: start.extra,
                                      name: title(bot, place), select: false, host: .some(bot.host), vars: start.env, bot: bot.id)
@@ -475,13 +593,22 @@ final class BotManager {
             guard let self else { return }
             switch result {
             case .success(let home):
-                self.files[bot.id] = home.map { .ready($0) }
-                self.store.change { s in
-                    if let i = s.bots.firstIndex(where: { $0.id == bot.id }) { s.bots[i].unsent = nil }
+                self.carry(bot, home, ask) { arrived in
+                    guard arrived else {
+                        self.files[bot.id] = nil
+                        return self.changed()
+                    }
+                    self.files[bot.id] = home.map { .ready($0) }
+                    self.store.change { s in
+                        if let i = s.bots.firstIndex(where: { $0.id == bot.id }) { s.bots[i].unsent = nil }
+                    }
+                    if case .moved(let from?, _)? = bot.unsent, from != bot.host { self.retire(BotHomes.name(bot), on: from) }
+                    if bot.unsent == nil { self.reviewSoul(bot.id, BotPlace(room: bot.id)) }
+                    // A soul undone has to go there first: asked for anew.
+                    let undone = self.bot(bot.id)?.unsent != nil
+                    self.pumpWaiting(bot.id)
+                    if !undone { self.files[bot.id] = nil }
                 }
-                if case .moved(let from?)? = bot.unsent, from != bot.host { self.retire(BotHomes.name(bot), on: from) }
-                self.pumpWaiting(bot.id)
-                self.files[bot.id] = nil
             case .failure(.away):
                 // The message waits for it (`hostsChanged`).
                 self.files[bot.id] = nil
@@ -499,7 +626,7 @@ final class BotManager {
     /// A server its next start needs that isn't connected: the one it runs on, or the one its files are on.
     private func missing(_ bot: Bot) -> UUID? {
         var needed = [bot.host]
-        if case .moved(let from)? = bot.unsent { needed.insert(from, at: 0) }
+        if case .moved(let from, _)? = bot.unsent { needed.insert(from, at: 0) }
         return needed.compactMap { $0 }.first { isSaved($0) && !manager.hosts.state($0).isConnected }
     }
 
@@ -521,12 +648,12 @@ final class BotManager {
     /// here follows. No home: it runs here now. Ends without an answer once `id` isn't what is being asked
     /// (the bot was changed or deleted meanwhile).
     private func fetch(_ bot: Bot, _ id: UUID, _ done: @escaping (Result<Home?, Problem>) -> Void) {
-        if case .moved(let from?)? = bot.unsent, isSaved(from) {
+        if case .moved(let from?, let memoryEdited)? = bot.unsent, isSaved(from) {
             return ask(from, bot, id, [:]) { [weak self] result in
                 switch result {
                 case .success(let reply):
-                    // Its job is what the form had.
-                    self?.store.keep((reply["files"] as? [String: String] ?? [:]).filter { $0.key == "MEMORY.md" }, of: bot)
+                    // Its job is what the form had, and so is a memory changed there.
+                    if !memoryEdited { self?.store.keep((reply["files"] as? [String: String] ?? [:]).filter { $0.key == "MEMORY.md" }, of: bot) }
                     var bot = bot
                     bot.unsent = .moved(from: nil)
                     self?.fetch(bot, id, done)
@@ -536,7 +663,7 @@ final class BotManager {
             }
         }
         guard let host = bot.host else { return done(.success(nil)) }
-        let sent = bot.unsent == nil ? [] : bot.unsent == .soul ? ["SOUL.md"] : BotHomes.files
+        let sent = switch bot.unsent { case nil: [String](); case .edited(let files)?: files; case .moved?: BotHomes.files }
         ask(host, bot, id, Dictionary(uniqueKeysWithValues: sent.map { ($0, store.read($0, of: bot)) })) { [weak self] result in
             done(result.map { reply in
                 self?.store.keep(reply["files"] as? [String: String] ?? [:], of: bot)
@@ -578,6 +705,132 @@ final class BotManager {
         }
     }
 
+    // MARK: Conversations that move
+
+    private var conversations: ConversationFiles {
+        ConversationFiles(roots: localRoots, aside: store.root.appendingPathComponent("removed", isDirectory: true))
+    }
+
+    private var localRoots: Conversation.Roots {
+        let r = manager.env.roots
+        return Conversation.Roots(claude: r.claudeProjects.path, codex: Conversation.Roots.standard().codex, pi: r.piSessions.path)
+    }
+
+    private enum Copied {
+        case there(String)
+        case refused
+        /// No answer: the connection, most likely.
+        case lost
+    }
+
+    /// Copies the conversations the bot had elsewhere to where it runs now, one after the other (`BotSeat.carried`).
+    /// One that can't be copied goes on from the chat's last messages. `done(false)`: a server went away meanwhile.
+    private func carry(_ bot: Bot, _ home: Home?, _ ask: UUID, _ done: @escaping (Bool) -> Void) {
+        guard ConversationFiles.travels(bot.agent) else { return done(true) }
+        let moving = store.state.seats.filter { seat in
+            guard seat.bot == bot.id, seat.carried == nil, let r = seat.session.flatMap({ manager.workspace.sessions[$0] }) else { return false }
+            return r.host != bot.host && r.agent == bot.agent && r.agentSessionId != nil
+        }
+        func next(_ i: Int, again: Bool = true) {
+            guard i < moving.count else { return done(true) }
+            let seat = moving[i], record = seat.session.flatMap { manager.workspace.sessions[$0] }
+            let folder = bot.host == nil ? workFolder(bot, seat.place) ?? store.home(bot).path : home?.directory
+            guard let record, let id = record.agentSessionId, let folder else { return next(i + 1) }
+            copy(bot, ask, id, from: record.host, folder: folder) { [weak self] copied in
+                guard let self else { return }
+                switch copied {
+                case .there(let id):
+                    self.edit(bot.id, seat.place) { $0.carried = id }
+                    return next(i + 1)
+                case .lost where again || self.missing(bot) != nil:
+                    // The connection's new state comes after this.
+                    return DispatchQueue.main.asyncAfter(deadline: .now() + Self.askAgain) { [weak self] in
+                        guard let self, self.isAsking(bot.id, ask) else { return }
+                        if self.missing(bot) != nil { done(false) } else { next(i, again: false) }
+                    }
+                case .lost, .refused:
+                    self.notice("Its conversation couldn't be brought along: it goes on from the last messages here.", in: seat.place, bot: bot.id)
+                    next(i + 1)
+                }
+            }
+        }
+        next(0)
+    }
+
+    /// Part by part. Ends without an answer once `ask` isn't what is being asked.
+    private func copy(_ bot: Bot, _ ask: UUID, _ id: String, from: UUID?, folder: String, _ done: @escaping (Copied) -> Void) {
+        let agent = bot.agent
+        if let from, !isSaved(from) { return done(.refused) }
+        func request(_ host: UUID, _ m: [String: Any], _ reply: @escaping ([String: Any]) -> Void) {
+            manager.hosts.request(host, ["t": "bot-home", "conversation": m], timeout: 30) { [weak self] r in
+                guard let self, self.isAsking(bot.id, ask) else { return }
+                guard let r else { return done(.lost) }
+                if r["t"] as? String == "bot-home" { reply(r) } else { done(.refused) }
+            }
+        }
+        func read(_ offset: Int64, _ got: @escaping (ConversationFiles.Part) -> Void) {
+            guard let from else {
+                if let part = conversations.read(agent, id: id, offset: offset) { got(part) } else { done(.refused) }
+                return
+            }
+            request(from, ["agent": agent.rawValue, "id": id, "offset": offset]) { r in
+                guard let data = (r["data"] as? String).flatMap({ Data(base64Encoded: $0) }), let name = r["name"] as? String,
+                      let size = (r["size"] as? NSNumber)?.int64Value else { return done(.refused) }
+                got(.init(data: data, size: size, name: name))
+            }
+        }
+        /// `there`: its id once the last part is written.
+        func write(_ part: ConversationFiles.Part, _ offset: Int64, last: Bool, _ then: @escaping (_ there: String?) -> Void) {
+            guard let host = bot.host else {
+                do { then(try conversations.write(agent, name: part.name, cwd: folder, offset: offset, data: part.data, last: last)) } catch { done(.refused) }
+                return
+            }
+            request(host, ["agent": agent.rawValue, "name": part.name, "cwd": folder, "offset": offset, "data": part.data.base64EncodedString(), "last": last]) { r in
+                then(r["conversation"] as? String)
+            }
+        }
+        /// `size`: as of the first part.
+        func step(_ offset: Int64, _ size: Int64?) {
+            read(offset) { part in
+                var part = part
+                guard !part.data.isEmpty else { return done(.refused) }
+                let size = size ?? part.size
+                part.data = part.data.prefix(Int(min(Int64(part.data.count), size - offset)))
+                let end = offset + Int64(part.data.count)
+                write(part, offset, last: end >= size) { there in
+                    if end < size { step(end, size) } else { done(there.map(Copied.there) ?? .refused) }
+                }
+            }
+        }
+        step(0, nil)
+    }
+
+    // MARK: Soul
+
+    /// After a turn: a soul the bot changed is kept as its newest version, or undone when only the user may.
+    private func reviewSoul(_ id: UUID, _ place: BotPlace) {
+        guard let bot = bot(id) else { return }
+        let now = store.read("SOUL.md", of: bot)
+        guard let held = store.heldSoul(bot) else { return store.keepSoul(now, of: bot) }
+        guard now != held else { return }
+        if bot.soulRule == .never {
+            store.setAside(now, "\(bot.folder)-SOUL.md")
+            guard (try? store.writeSoul(held, of: bot)) != nil else { return }
+            if bot.host != nil {
+                files[id] = nil
+                store.change { s in
+                    guard let i = s.bots.firstIndex(where: { $0.id == id }) else { return }
+                    s.bots[i].unsent = Self.unsent(bot, before: bot, soulChanged: true)
+                }
+            }
+            notice("Its soul was changed, which its settings don't allow: undone.", in: place, bot: id)
+        } else {
+            store.keepSoul(now, of: bot)
+            notice("Its soul changed. The earlier one is in its settings.", in: place, bot: id)
+        }
+        changed()
+    }
+
     private func isAsking(_ bot: UUID, _ id: UUID) -> Bool { if case .asking(id)? = files[bot] { true } else { false } }
 
     /// Puts a bot's folder on `host` aside, now or once it connects.
@@ -602,11 +855,13 @@ final class BotManager {
     }
 
     /// After a turn on a server: what the bot noted there, for its form and in case it moves.
-    private func copyBack(_ id: UUID) {
-        guard let bot = bot(id), let host = bot.host, bot.unsent == nil else { return }
+    private func copyBack(_ id: UUID, _ place: BotPlace) {
+        guard let bot = bot(id), bot.unsent == nil else { return }
+        guard let host = bot.host else { return reviewSoul(id, place) }
         manager.hosts.request(host, ["t": "bot-home", "name": BotHomes.name(bot)]) { [weak self] reply in
             guard let self, let now = self.bot(id), now.host == host, now.unsent == nil else { return }
             self.store.keep(reply?["files"] as? [String: String] ?? [:], of: now)
+            self.reviewSoul(id, place)
         }
     }
 
@@ -629,9 +884,11 @@ final class BotManager {
     /// Everything a session gets at its start except the memory: a change means it starts anew.
     private func setup(_ bot: Bot, _ place: BotPlace) -> String {
         let channel = channel(place.room)
-        let parts = [bot.agent.rawValue, access(bot).rawValue, bot.model, bot.name, bot.host?.uuidString ?? "", workFolder(bot, place) ?? "", store.read("SOUL.md", of: bot),
-                     channel?.name ?? "", channel.map { members($0).map(\.name).joined(separator: "\n") } ?? "",
-                     "\(manager.workspace.settings.control)"]
+        var parts: [String] = [bot.agent.rawValue, access(bot).rawValue, bot.model, bot.name, bot.host?.uuidString ?? ""]
+        parts += [workFolder(bot, place) ?? "", store.read("SOUL.md", of: bot), bot.soulRule?.rawValue ?? ""]
+        parts.append(bot.memoryEdited.map { "\($0.timeIntervalSince1970)" } ?? "")
+        parts += [channel?.name ?? "", channel.map { members($0).map(\.name).joined(separator: "\n") } ?? ""]
+        parts.append("\(manager.workspace.settings.control)")
         return SHA256.hash(data: Data(parts.joined(separator: "\0").utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -641,6 +898,7 @@ final class BotManager {
         edit(bot, place) {
             $0.session = session
             $0.setup = setup
+            $0.carried = nil
             $0.phase = .starting($0.queue.removeFirst(), turns: turns)
         }
         changed()
@@ -676,7 +934,7 @@ final class BotManager {
     /// `fresh`: a new conversation gets what was said before, its own words too.
     private func text(_ all: [BotMessage], at: Int, seat: BotSeat, bot: Bot, fresh: Bool) -> String {
         let message = all[at]
-        var history = all[..<at].filter { $0.notice != true }
+        var history = all[..<at].filter { $0.notice != true && $0.trigger?.quiet != true }
         if !fresh {
             if let seen = seat.seen, let from = all.firstIndex(where: { $0.id == seen }) {
                 let later = Set(all[(from + 1)...].map(\.id))
@@ -692,7 +950,7 @@ final class BotManager {
     }
 
     private func launch(_ bot: Bot, _ place: BotPlace, home: String) -> (extra: [String], env: [String: String], preamble: String, changed: String) {
-        var (extra, env) = Bot.launch(bot.agent, access: access(bot), home: home)
+        var (extra, env) = Bot.launch(bot.agent, access: access(bot), home: home, soul: bot.soulRule ?? .asked)
         let channel = channel(place.room)
         let rules = BotTalk.instructions(bot, home: home, soul: store.read("SOUL.md", of: bot), memory: store.read("MEMORY.md", of: bot),
                                          channel: channel, members: channel.map(members) ?? [], corral: manager.workspace.settings.control)
@@ -816,17 +1074,16 @@ final class BotManager {
                 done(last(await Conversation.openCode(id: sid, home: NSHomeDirectory(), environment: env)))
             }
         default:
-            let r = manager.env.roots
-            let roots = Conversation.Roots(claude: r.claudeProjects.path, codex: Conversation.Roots.standard().codex, pi: r.piSessions.path)
-            let place = Conversation.locate(agent: record.agent.rawValue, path: nil, id: sid, roots: roots)
+            let place = Conversation.locate(agent: record.agent.rawValue, path: nil, id: sid, roots: localRoots)
             done(last(place.flatMap { Conversation.read(agent: record.agent.rawValue, $0)?.messages }))
         }
     }
 
     private func deliver(_ id: UUID, _ seat: BotSeat, _ turn: BotSeat.Turn, _ raw: String, then next: BotSeat.Phase = .idle) {
-        edit(seat.bot, seat.place) { $0.phase = next; $0.seen = turn.message }
+        let quiet = isQuiet(turn, seat.place), seen = seen(turn, seat)
+        edit(seat.bot, seat.place) { $0.phase = next; $0.seen = seen }
         if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            notice("Finished without a message.", in: seat.place, bot: seat.bot)
+            if !quiet { notice("Finished without a message.", in: seat.place, bot: seat.bot) }
         } else {
             say(raw, seat, turn)
         }
@@ -862,9 +1119,10 @@ final class BotManager {
         guard let i = index(bot, place) else { return }
         let seat = store.state.seats[i]
         if let id = seat.session { forget(id) }
+        // One it may not have got stays unseen: the next message brings it along.
+        let failed = seat.running ?? seat.queue.first, seen = failed.map { self.seen($0, seat) }
         edit(bot, place) {
-            // One it may not have got stays unseen: the next message brings it along.
-            if $0.hasStarted { $0.seen = $0.running?.message }
+            if $0.hasStarted, let seen { $0.seen = seen }
             if $0.running != nil { $0.phase = .idle } else if !$0.queue.isEmpty { $0.queue.removeFirst() }
         }
         notice(why, in: place, bot: bot)
@@ -876,7 +1134,8 @@ final class BotManager {
     /// After a turn: the next message, or closing once nobody writes for a while.
     private func settle(_ id: UUID, _ seat: BotSeat) {
         changed()
-        copyBack(seat.bot)
+        copyBack(seat.bot, seat.place)
+        triggers.turnEnded(seat.bot)
         // Not inside the status change that ended the turn. Its other places may have waited for this one (a move).
         DispatchQueue.main.async { [weak self] in self?.pumpWaiting(seat.bot) }
         scheduleIdle(id)
@@ -927,6 +1186,7 @@ final class BotManager {
             edit(seat.bot, seat.place) { $0.phase = .idle; $0.queue = [] }
             notice("Interrupted when Corral quit. Send it again to go on.", in: seat.place, bot: seat.bot)
         }
+        triggers.start()
         // Once they are attached: a turn may have ended as Corral quit, and open ones close when nobody writes.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }

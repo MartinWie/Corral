@@ -97,6 +97,19 @@ import Testing
         #expect(bots.store.pictureFile("file:../x") == nil && BotPictures.square(f.dir.appendingPathComponent("none.png")) == nil)
     }
 
+    private static func page(_ i: Int, _ f: Fixture) -> BotEditor {
+        let form = BotEditor(f.manager.bots, bot: f.manager.bots.bots[0])
+        if i == 3 {
+            form.triggers.addOne()
+            form.triggers.name.stringValue = "Open pull requests"
+            form.triggers.kind.selectItem(at: 3)
+            form.triggers.kindChanged()
+            form.triggers.prompt.string = "Review the new ones and tell me what needs me."
+        }
+        form.show(page: i)
+        return form
+    }
+
     /// The main window, never on screen.
     static func window(_ f: Fixture) -> MainWindowController {
         let w = MainWindowController(manager: f.manager)
@@ -135,6 +148,7 @@ import Testing
         Self.snapshot(w, "bots-thread")
         if let dir = SnapshotTests.dir {
             for (name, form) in [("bot-form", BotEditor(f.manager.bots, bot: f.manager.bots.bots[0])),
+                                 ("bot-form-soul", Self.page(1, f)), ("bot-form-memory", Self.page(2, f)), ("bot-form-trigger", Self.page(3, f)),
                                  ("channel-form", BotChannelEditor(f.manager.bots, channel: c))] as [(String, BotForm)] {
                 form.appearance = NSAppearance(named: .aqua)
                 form.wantsLayer = true
@@ -467,6 +481,61 @@ import Testing
         let row = try #require(pane.list.rows[bots.bots.count] as? SettingsRow)
         pane.editClicked(try #require(row.accessory as? NSButton))
         #expect(bots.channel(c.id)?.name == "renamed" && titles().contains("#renamed"))
+    }
+
+    @Test(.ownsGlobals) func aTriggersMessageShowsAsTheTriggers() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let bots = f.manager.bots
+        try bots.save(Bot(name: "Ada", emoji: "🔎"), soul: "x")
+        let room = bots.bots[0].id, mark = BotTrigger.Mark(id: UUID(), name: "Open pull requests", quiet: false, data: "#12 Fix the login\n#13 Dark icons")
+        var quiet = mark
+        quiet.quiet = true
+        bots.store.append(BotMessage(text: "Review the new ones and tell me what needs me.", trigger: mark), to: room)
+        bots.store.append(BotMessage(bot: room, name: "Ada", text: "#12 is fine. #13 needs your look at the colours."), to: room)
+        bots.store.append(BotMessage(text: "Hidden", trigger: quiet), to: room, saved: false)
+        let w = Self.window(f), page = w.container.bots
+        w.showBots(BotPlace(room: room), focus: true)
+        #expect(page.chat.rows.count == 2 && page.chat.rows[0].body.stringValue.hasSuffix("#12 Fix the login\n#13 Dark icons"))
+        #expect(page.chat.rows[0].onPicture == nil && page.chat.rows[0].picture != nil)
+        Self.snapshot(w, "bots-trigger")
+    }
+
+    @Test(.ownsGlobals) func settingsMoveABot() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let bots = f.manager.bots, box = RemoteHost(name: "box", target: "box")
+        try bots.save(Bot(name: "Ada"), soul: "x")
+        var bob = Bot(name: "Bob")
+        bob.directory = f.dir.path
+        try bots.save(bob, soul: "x")
+        let pane = SettingsWindowController(manager: f.manager).bots!
+        #expect((pane.list.rows.first as? SettingsRow)?.accessory is NSButton)
+        f.manager.setHosts([box])
+        pane.refresh()
+        func place(_ i: Int) throws -> NSPopUpButton {
+            try #require(((pane.list.rows[i] as? SettingsRow)?.accessory as? NSStackView)?.arrangedSubviews.first as? NSPopUpButton)
+        }
+        let ada = try place(0)
+        #expect(ada.itemTitles == ["This Mac", "box"] && ada.indexOfSelectedItem == 0)
+        ada.selectItem(at: 1)
+        pane.placeChanged(ada)
+        #expect(bots.bots[0].host == box.id && bots.bots[0].unsent == .moved(from: nil))
+        #expect(try place(0).titleOfSelectedItem == "box")
+        // One with a folder of the user's gets the form, with the place chosen.
+        let old = Presenter.alert
+        defer { Presenter.alert = old }
+        var form: BotEditor?
+        Presenter.alert = { alert, _, done in form = alert.accessoryView as? BotEditor; done(.alertSecondButtonReturn) }
+        let other = try place(1)
+        other.selectItem(at: 1)
+        pane.placeChanged(other)
+        #expect(form?.place.titleOfSelectedItem == "box" && form?.folder.onServer == true && bots.bots[1].host == nil)
+        #expect(try place(1).titleOfSelectedItem == "This Mac")
+        // New bots.
+        pane.hostPopup.selectItem(at: 1)
+        pane.hostChanged(pane.hostPopup)
+        #expect(BotEditor(bots, bot: nil).place.titleOfSelectedItem == "box")
     }
 
     @Test func theSettingChangesTheDefault() {

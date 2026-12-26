@@ -34,7 +34,7 @@ final class BotMessageRow: NSView {
         let notice = message.notice == true
         avatar.image = picture
         avatar.setAccessibilityElement(false)
-        name.stringValue = message.bot == nil ? (notice ? "" : "You") : bot?.name ?? message.name ?? "Bot"
+        name.stringValue = message.trigger?.name ?? (message.bot == nil ? (notice ? "" : "You") : bot?.name ?? message.name ?? "Bot")
         name.font = Fonts.rowTitleStrong
         time.stringValue = Self.clock.string(from: message.date)
         time.font = Fonts.rowTime
@@ -101,6 +101,14 @@ final class BotMessageRow: NSView {
         body.attributedStringValue = message.notice == true
             ? NSAttributedString(string: message.text, attributes: [.font: Fonts.compact, .foregroundColor: r.secondary])
             : BotText.render(message.text, r)
+        if let data = message.trigger?.data, !data.isEmpty {
+            let all = NSMutableAttributedString(attributedString: body.attributedStringValue)
+            let lines = data.split(whereSeparator: \.isNewline).prefix(6).joined(separator: "\n")
+            all.append(NSAttributedString(string: "\n" + (lines.count > 400 ? lines.prefix(400) + "…" : lines),
+                                          attributes: [.font: Fonts.compact, .foregroundColor: r.secondary]))
+            body.attributedStringValue = all
+        }
+        if message.trigger != nil { avatar.contentTintColor = r.secondary }
         threadButton?.attributedTitle = NSAttributedString(
             string: replies == 0 ? "Reply in thread" : replies == 1 ? "1 reply" : "\(replies) replies",
             attributes: [.font: Fonts.captionMedium, .foregroundColor: replies == 0 ? r.secondary : Theme.tokens.accent])
@@ -184,6 +192,8 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private var activityKey: [String] = []
     /// Newest messages shown; the rest stay in the room's file.
     static let shown = 200
+    private static let triggerIcon = NSImage(systemSymbolName: "clock.badge", accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(pointSize: 18, weight: .regular))
     var onThread: ((UUID) -> Void)?
     var onTerminal: ((UUID) -> Void)?
     var onMe: (() -> Void)?
@@ -302,20 +312,21 @@ final class BotChatView: NSView, NSTextViewDelegate {
         let atEnd = isAtEnd
         let threads = place.thread == nil && bots.channel(place.room) != nil
         var replies: [UUID: Int] = [:]
-        if threads { for m in bots.messages(BotPlace(room: place.room)).suffix(Self.shown) { replies[m.id] = 0 } }
+        // A quiet trigger's question shows only through what the bot has to say.
+        let messages = Array(bots.messages(place).filter { $0.trigger?.quiet != true }.suffix(Self.shown))
+        if threads { for m in messages { replies[m.id] = 0 } }
         if threads { for m in bots.store.messages(place.room) { if let t = m.thread, replies[t] != nil { replies[t]! += 1 } } }
-        let messages = Array(bots.messages(place).suffix(Self.shown))
         // Rows are kept while their message and reply count stay the same.
         var known: [UUID: BotMessageRow] = [:]
         rows.forEach { known[$0.message.id] = $0 }
         let next = messages.map { m -> BotMessageRow in
             // Cached images: the same one until the bot's picture changes.
-            let picture = m.notice == true ? nil : m.bot == nil ? BotPictures.me(bots.store, size: BotMessageRow.pictureSize)
+            let picture = m.notice == true ? nil : m.trigger != nil ? Self.triggerIcon : m.bot == nil ? BotPictures.me(bots.store, size: BotMessageRow.pictureSize)
                 : BotPictures.image(bots.bot(m.bot), bots.store, size: BotMessageRow.pictureSize)
             if let row = known[m.id], row.replies == replies[m.id] ?? 0, row.picture === picture { return row }
             let row = BotMessageRow(m, bot: bots.bot(m.bot), picture: picture, replies: replies[m.id] ?? 0, threads: threads)
             row.onThread = { [weak self] in self?.onThread?(m.id) }
-            if m.bot == nil, m.notice != true { row.onPicture = { [weak self] in self?.onMe?() } }
+            if m.bot == nil, m.notice != true, m.trigger == nil { row.onPicture = { [weak self] in self?.onMe?() } }
             return row
         }
         if next.count != rows.count || !zip(next, rows).allSatisfy({ $0 === $1 }) {

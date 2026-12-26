@@ -667,11 +667,11 @@ public final class SessionServer {
                 later(Self.skillReply(m, self.skills, executable: executable))
             }
         case "bot-home":
-            let homes = botHomes, home = self.home
+            let homes = botHomes, home = self.home, conversations = Conversation.Roots.standard(agentEnvironment)
             // Behind the login shell's look for the agents' folders.
             skillQueue.async { [weak self] in
                 guard let self else { return }
-                later(homes.reply(m, home: home) { Integrations.hostHooks($0, self.skills) })
+                later(homes.reply(m, home: home, conversations: conversations) { Integrations.hostHooks($0, self.skills) })
             }
         case "media", "media-read", "media-thumb":
             // The agent's folder (its hooks report it), else where the session started.

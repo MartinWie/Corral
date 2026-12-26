@@ -5,7 +5,7 @@ import Testing
 @Suite struct BotHomesTests {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("bh-\(UUID().uuidString)")
 
-    func ask(_ m: [String: Any]) -> [String: Any] { BotHomes(root: root).reply(m, home: root.path) { $0 == .claude } }
+    func ask(_ m: [String: Any]) -> [String: Any] { BotHomes(root: root).reply(m, home: root.path, conversations: .init(claude: root.appendingPathComponent("claude").path, codex: "/none", pi: root.appendingPathComponent("pi").path)) { $0 == .claude } }
 
     @Test func keepsWhatItReplaces() throws {
         defer { try? FileManager.default.removeItem(at: root) }

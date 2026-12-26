@@ -144,7 +144,7 @@ import Testing
         #expect(store.read("SOUL.md", of: b) == "soul")
         store.retire(folder: b, room: b.id)
         let kept = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("removed").path)
-        #expect(kept.count == 1 && kept[0].hasSuffix("-scout"))
+        #expect(kept.count == 2 && kept.contains { $0.hasSuffix("-scout") } && kept.contains { $0.hasSuffix("-scout-souls") })
         #expect(Bot.cleanName(" @Big\n  Bot ") == "Big Bot")
     }
 

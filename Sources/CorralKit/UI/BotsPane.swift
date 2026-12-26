@@ -8,6 +8,8 @@ final class BotsPane: NSObject {
     private var bots: BotManager { manager.bots }
     let page = SettingsPage(title: SettingsPane.bots.title, subtitle: SettingsPane.bots.subtitle)
     let accessPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let hostPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private var hostRow: SettingsRow!
     let pictureView = BotsPane.icon(nil)
     let list = SettingsList([])
     private let emptyRow = SettingsRow(title: "No bots yet")
@@ -20,10 +22,20 @@ final class BotsPane: NSObject {
         var title: String, caption: String
         /// Nil: a channel.
         var picture: String?, emoji: String?
+        /// Where it runs, and where it could; empty: only one place there is.
+        var host: UUID?
+        var places: [Place] = []
+    }
+    private struct Place: Equatable {
+        var host: UUID?
+        var name: String
+        /// Its agent is there.
+        var fits: Bool
     }
     private var shown: [Item]?
     static let accessCaption = "What bots may do unless one has its own setting. Full access runs commands and edits "
         + "files without asking; Ask first shows each permission prompt in the chat."
+    static let hostCaption = "Each bot can run somewhere else, below. It moves with its soul, its memory and, with Claude Code or PI, its conversations."
     private static let iconSize: CGFloat = 24
 
     init(manager: SessionManager) {
@@ -39,8 +51,15 @@ final class BotsPane: NSObject {
         accessPopup.setContentCompressionResistancePriority(.required, for: .horizontal)
         let choose = QuietButton(title: "Choose…", target: self, action: #selector(choosePicture(_:)))
         choose.setAccessibilityLabel("Choose your picture")
+        hostPopup.target = self
+        hostPopup.action = #selector(hostChanged(_:))
+        hostPopup.controlSize = .small
+        hostPopup.font = small
+        hostPopup.setAccessibilityLabel("New bots run on")
+        hostRow = SettingsRow(title: "New bots run on", caption: Self.hostCaption, accessory: hostPopup)
         page.addSection(nil, SettingsList([
             SettingsRow(title: "Bot access", caption: Self.accessCaption, accessory: accessPopup),
+            hostRow,
             SettingsRow(title: "Your picture", caption: "Shown next to your messages in the chats.", leading: pictureView, accessory: choose),
         ]))
         page.addSection("Bots and channels", list)
@@ -62,7 +81,17 @@ final class BotsPane: NSObject {
         if accessPopup.indexOfSelectedItem != access { accessPopup.selectItem(at: access) }
         pictureView.image = BotPictures.me(bots.store, size: Self.iconSize)
         newChannelButton.isHidden = bots.bots.isEmpty
-        let items = bots.bots.map { Item(id: $0.id, title: $0.name, caption: bots.describe($0), picture: $0.picture, emoji: $0.emoji) }
+        let places = bots.places
+        hostRow.isHidden = places.count < 2
+        hostPopup.removeAllItems()
+        for p in places { hostPopup.menu?.addItem(Self.item(p.name, p.host)) }
+        hostPopup.selectItem(at: places.firstIndex { $0.host == manager.workspace.settings.botHost } ?? 0)
+        let items = bots.bots.map { b in
+            var at = places.map { Place(host: $0.host, name: $0.name, fits: bots.agents(on: $0.host).contains(b.agent)) }
+            // One it can't run on now stays named until another is chosen.
+            if !at.contains(where: { $0.host == b.host }) { at.append(Place(host: b.host, name: b.host.map(manager.serverName) ?? "This Mac", fits: true)) }
+            return Item(id: b.id, title: b.name, caption: bots.describe(b), picture: b.picture, emoji: b.emoji, host: b.host, places: at.count > 1 ? at : [])
+        }
             + bots.channels.map { c in
                 let names = bots.bots.filter { c.members.contains($0.id) }.map(\.name)
                 return Item(id: c.id, title: "#\(c.name)", caption: names.isEmpty ? "No bots" : names.joined(separator: ", "))
@@ -78,7 +107,30 @@ final class BotsPane: NSObject {
         edit.setAccessibilityLabel("Edit \(item.title)")
         let image = item.emoji.map { BotPictures.image(item.picture, .emoji($0), bots.store, size: Self.iconSize) }
             ?? NSImage(systemSymbolName: "number", accessibilityDescription: nil)
-        return SettingsRow(title: item.title, caption: item.caption, leading: Self.icon(image), accessory: edit)
+        guard !item.places.isEmpty else { return SettingsRow(title: item.title, caption: item.caption, leading: Self.icon(image), accessory: edit) }
+        let place = NSPopUpButton(frame: .zero, pullsDown: false)
+        place.autoenablesItems = false
+        for p in item.places {
+            let i = Self.item(p.name, p.host)
+            i.isEnabled = p.fits || p.host == item.host
+            place.menu?.addItem(i)
+        }
+        place.selectItem(at: item.places.firstIndex { $0.host == item.host } ?? 0)
+        place.identifier = edit.identifier
+        place.target = self
+        place.action = #selector(placeChanged(_:))
+        place.controlSize = .small
+        place.font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .small))
+        place.setAccessibilityLabel("\(item.title) runs on")
+        let both = NSStackView(views: [place, edit])
+        both.spacing = 8
+        return SettingsRow(title: item.title, caption: item.caption, leading: Self.icon(image), accessory: both)
+    }
+
+    private static func item(_ title: String, _ host: UUID?) -> NSMenuItem {
+        let i = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        i.representedObject = host
+        return i
     }
 
     private static func icon(_ image: NSImage?) -> NSImageView {
@@ -92,6 +144,25 @@ final class BotsPane: NSObject {
     // MARK: Actions
 
     @objc func accessChanged(_ sender: NSPopUpButton) { manager.setBotAccess(BotAccess.allCases[max(0, sender.indexOfSelectedItem)]) }
+    @objc func hostChanged(_ sender: NSPopUpButton) { manager.setBotHost(sender.selectedItem?.representedObject as? UUID) }
+
+    @objc func placeChanged(_ sender: NSPopUpButton) {
+        guard let id = (sender.identifier?.rawValue).flatMap(UUID.init), let bot = bots.bot(id) else { return }
+        let host = sender.selectedItem?.representedObject as? UUID
+        guard host != bot.host else { return }
+        // A folder of the user's is a different one there: chosen in the form.
+        if bot.directory != nil {
+            shown = nil
+            refresh()
+            return editing.edit(room: id, place: .some(host))
+        }
+        do { try bots.move(id, to: host) } catch {
+            shown = nil
+            refresh()
+            Presenter.tell("Couldn’t move \(bot.name)", error.localizedDescription, on: page.sheetWindow)
+        }
+    }
+
     @objc func choosePicture(_ sender: Any?) { MyPicture.choose(bots, on: page.sheetWindow) }
     @objc func newBot(_ sender: Any?) { editing.newBot() }
     @objc func newChannel(_ sender: Any?) { editing.newChannel() }

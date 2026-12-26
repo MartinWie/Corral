@@ -26,9 +26,12 @@ final class BotEditing {
         edit(BotChannelEditor(bots, channel: nil), title: "New channel", exists: false)
     }
 
-    func edit(room: UUID) {
+    /// `place`: where the bot is to run, chosen already.
+    func edit(room: UUID, place: UUID?? = nil) {
         if let bot = bots.bot(room) {
-            edit(BotEditor(bots, bot: bot), title: "Edit \(bot.name)", exists: true)
+            let form = BotEditor(bots, bot: bot)
+            if let place { form.choose(place: place) }
+            edit(form, title: "Edit \(bot.name)", exists: true)
         } else if let channel = bots.channel(room) {
             edit(BotChannelEditor(bots, channel: channel), title: "Edit #\(channel.name)", exists: true)
         }

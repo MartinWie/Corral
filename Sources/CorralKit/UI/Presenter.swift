@@ -52,11 +52,11 @@ enum Presenter {
         openPanel(panel, window, done)
     }
 
-    static func chooseDirectory(start: String?, prompt: String, message: String? = nil,
+    static func chooseDirectory(start: String?, prompt: String, message: String? = nil, files: Bool = false,
                                 accessory: NSView? = nil, window: NSWindow?, done: @escaping (URL?) -> Void) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
-        panel.canChooseFiles = false
+        panel.canChooseFiles = files
         panel.prompt = prompt
         if let message { panel.message = message }
         panel.directoryURL = start.map { URL(fileURLWithPath: $0) }

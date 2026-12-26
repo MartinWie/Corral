@@ -93,6 +93,86 @@ import Testing
         #expect(bots.bots[0].unsent == nil)
     }
 
+    /// There and back: the agent goes on with the same conversation.
+    @Test func itsConversationMovesAlong() async throws {
+        let b = try box()
+        defer { b.stop() }
+        await connect(b)
+        let m = b.f.manager!, bots = b.bots
+        try bots.save(Bot(name: "Ada"), soul: "x")
+        let ada = bots.bots[0], place = BotPlace(room: ada.id)
+        func projects(_ root: URL, _ cwd: String) -> URL {
+            root.appendingPathComponent(ConversationFiles.folder(.claude, cwd: PiPaths.canonical(cwd))!)
+        }
+        func run(_ text: String) async throws -> UUID {
+            let before = bots.seats(place).first?.session
+            bots.post(text, in: place)
+            await waitUntil(timeout: 15) { bots.seats(place).first?.session.map { $0 != before } ?? false }
+            let id = try #require(bots.seats(place).first?.session)
+            m.launchReady(id)
+            hook(m, id, "UserPromptSubmit")
+            hook(m, id, "Stop", text: "did \(text)")
+            await waitUntil(timeout: 10) { bots.messages(place).last?.text == "did \(text)" }
+            return id
+        }
+        let first = try await run("one"), sid = try #require(m.workspace.sessions[first]?.agentSessionId)
+        let here = projects(b.f.env.roots.claudeProjects, bots.store.home(ada).path).appendingPathComponent("\(sid).jsonl")
+        try FileManager.default.createDirectory(at: here.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // More than one part.
+        let said = String(repeating: "{\"type\":\"user\"}\n", count: 40_000)
+        try Data(said.utf8).write(to: here)
+
+        try bots.move(ada.id, to: b.host.id)
+        let second = try await run("two"), there = try #require(m.workspace.sessions[second])
+        #expect(there.host == b.host.id && there.agentSessionId == sid)
+        let command = try #require(b.f.terminal(second)?.launch.command)
+        #expect(command.contains("--resume") && command.contains(sid) && command.contains("two") && !command.contains("did one"))
+        let copy = projects(b.home.appendingPathComponent(".claude/projects"), there.cwd).appendingPathComponent("\(sid).jsonl")
+        #expect(try String(contentsOf: copy, encoding: .utf8) == said)
+        #expect(bots.seats(place).first?.carried == nil)
+
+        try Data((said + "more\n").utf8).write(to: copy)
+        try bots.move(ada.id, to: nil)
+        let third = try await run("three")
+        #expect(m.workspace.sessions[third]?.host == nil && m.workspace.sessions[third]?.agentSessionId == sid)
+        #expect(try String(contentsOf: here, encoding: .utf8) == said + "more\n")
+        #expect(bots.messages(place).map(\.text) == ["one", "did one", "two", "did two", "three", "did three"])
+
+        // Nothing to bring: said, and it goes on from the chat.
+        try FileManager.default.removeItem(at: here)
+        try bots.move(ada.id, to: b.host.id)
+        let fourth = try await run("four")
+        #expect(m.workspace.sessions[fourth]?.agentSessionId != sid)
+        #expect(bots.messages(place).contains { $0.notice == true && $0.text.contains("couldn't be brought along") })
+    }
+
+    /// A soul changed there against its rule is put back there before the next message.
+    @Test func aSoulIsUndoneThere() async throws {
+        let b = try box()
+        defer { b.stop() }
+        await connect(b)
+        let m = b.f.manager!, bots = b.bots
+        var new = Bot(name: "Ada", host: b.host.id)
+        new.soulRule = .never
+        try bots.save(new, soul: "mine")
+        let ada = bots.bots[0]
+        let place = BotPlace(room: ada.id)
+        bots.post("hi", in: place)
+        await waitUntil(timeout: 15) { bots.seats(place).first?.session != nil }
+        let id = try #require(bots.seats(place).first?.session)
+        try "its own".write(to: b.folder(ada).appendingPathComponent("SOUL.md"), atomically: true, encoding: .utf8)
+        m.launchReady(id)
+        hook(m, id, "UserPromptSubmit")
+        hook(m, id, "Stop", text: "hello")
+        await waitUntil(timeout: 10) { bots.messages(place).last?.notice == true }
+        #expect(bots.messages(place).last?.text.contains("undone") == true && bots.store.read("SOUL.md", of: ada) == "mine")
+        #expect(bots.bots[0].unsent == .edited(["SOUL.md"]))
+        m.close(id)
+        bots.post("again", in: place)
+        await waitUntil(timeout: 15) { bots.seats(place).first?.running != nil }
+        #expect(b.text("SOUL.md", ada) == "mine" && bots.bots[0].unsent == nil && bots.seats(place).first?.running != nil)
+    }
+
     @Test func whatIsMissingThereIsSaid() async throws {
         let b = try box(hooks: false)
         defer { b.stop() }
@@ -284,10 +364,13 @@ import Testing
             b.host = to
             return BotManager.unsent(b, before: from, soulChanged: soul)
         }
-        #expect(unsent(bot(nil), nil, soul: true) == nil && unsent(bot(a), a) == nil && unsent(bot(a), a, soul: true) == .soul)
+        #expect(unsent(bot(nil), nil, soul: true) == nil && unsent(bot(a), a) == nil && unsent(bot(a), a, soul: true) == .edited(["SOUL.md"]))
         #expect(unsent(bot(nil), a) == .moved(from: nil) && unsent(bot(a), c) == .moved(from: a) && unsent(bot(a), nil) == .moved(from: a))
         // Changed again before it ran there.
-        #expect(unsent(bot(c, .moved(from: a)), nil) == .moved(from: a) && unsent(bot(c, .moved(from: a)), a) == .soul)
+        #expect(unsent(bot(c, .moved(from: a)), nil) == .moved(from: a) && unsent(bot(c, .moved(from: a)), a) == .edited(["SOUL.md"]))
+        // A memory changed here isn't replaced by the one there.
+        #expect(BotManager.unsent(bot(c), before: bot(a), soulChanged: false, memoryChanged: true) == .moved(from: a, memoryEdited: true))
+        #expect(BotManager.unsent(bot(a), before: bot(a, .edited(["SOUL.md"])), soulChanged: false, memoryChanged: true) == .edited(["SOUL.md", "MEMORY.md"]))
         #expect(unsent(bot(a, .moved(from: nil)), nil) == nil && unsent(bot(c, .moved(from: a)), c, soul: true) == .moved(from: a))
     }
 }

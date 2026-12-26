@@ -3,15 +3,18 @@ import CorralCore
 
 /// Labeled rows as an alert's accessory view.
 class BotForm: NSView {
-    static let width: CGFloat = 400
+    static let width: CGFloat = 440
     static let labelWidth: CGFloat = 76
-    let stack = NSStackView()
+    static var fieldWidth: CGFloat { width - labelWidth - 8 }
+    let stack = BotForm.column()
+    /// Rows go here: the form, or the page made last.
+    private var target: NSStackView
+    let tabs = NSSegmentedControl()
+    private let pages = OneOf()
 
     init() {
+        target = stack
         super.init(frame: .zero)
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
@@ -23,6 +26,61 @@ class BotForm: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    private static func column() -> NSStackView {
+        let s = NSStackView()
+        s.orientation = .vertical
+        s.alignment = .leading
+        s.spacing = 8
+        return s
+    }
+
+    /// The rows from here on are on a page of their own, chosen at the top.
+    func page(_ title: String) {
+        if pages.superview == nil {
+            tabs.target = self
+            tabs.action = #selector(tabChanged)
+            stack.spacing = 14
+            for v in [tabs, pages] as [NSView] {
+                stack.addArrangedSubview(v)
+                v.widthAnchor.constraint(equalToConstant: Self.width).isActive = true
+            }
+            tabs.segmentDistribution = .fillEqually
+        }
+        target = Self.column()
+        pages.add(target)
+        tabs.segmentCount += 1
+        tabs.setLabel(title, forSegment: tabs.segmentCount - 1)
+        tabs.selectedSegment = 0
+    }
+
+    func show(page: Int) {
+        tabs.selectedSegment = page
+        pages.shown = page
+    }
+
+    @objc func tabChanged() { pages.shown = tabs.selectedSegment }
+
+    /// Across the form, without a label.
+    func wide(_ view: NSView) {
+        view.widthAnchor.constraint(equalToConstant: Self.width).isActive = true
+        target.addArrangedSubview(view)
+    }
+
+    static func textBox(height: CGFloat) -> (box: NSScrollView, text: NSTextView) {
+        let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: height))
+        text.isRichText = false
+        text.font = .systemFont(ofSize: 12)
+        text.isVerticallyResizable = true
+        text.autoresizingMask = [.width]
+        text.allowsUndo = true
+        let box = NSScrollView(frame: text.frame)
+        box.documentView = text
+        box.hasVerticalScroller = true
+        box.borderType = .bezelBorder
+        box.heightAnchor.constraint(equalToConstant: height).isActive = true
+        return (box, text)
+    }
+
     func row(_ title: String, _ control: NSView) {
         let label = NSTextField(labelWithString: title)
         label.alignment = .right
@@ -30,9 +88,9 @@ class BotForm: NSView {
         let row = NSStackView(views: [label, control])
         row.alignment = control is NSControl ? .firstBaseline : .top
         row.spacing = 8
-        control.widthAnchor.constraint(equalToConstant: Self.width - Self.labelWidth - 8).isActive = true
-        control.setAccessibilityLabel(title)
-        stack.addArrangedSubview(row)
+        control.widthAnchor.constraint(equalToConstant: Self.fieldWidth).isActive = true
+        if !title.isEmpty { control.setAccessibilityLabel(title) }
+        target.addArrangedSubview(row)
     }
 
     func caption(_ field: NSTextField) {
@@ -40,6 +98,15 @@ class BotForm: NSView {
         field.textColor = .secondaryLabelColor
         field.isSelectable = false
         row("", field)
+    }
+
+    /// A caption across the form.
+    func intro(_ text: String) {
+        let field = NSTextField(wrappingLabelWithString: text)
+        field.font = Fonts.caption
+        field.textColor = .secondaryLabelColor
+        field.isSelectable = false
+        wide(field)
     }
 
     /// Sized for `NSAlert`, which places its accessory by frame.
@@ -56,12 +123,15 @@ final class BotFolderField: NSView {
     let typed = NSTextField(string: "")
     private let choose = NSButton(title: "Choose…", target: nil, action: nil)
     private let empty: String
+    /// Files too.
+    private let files: Bool
     private let label = NSTextField(labelWithString: "")
     private let clear = NSButton(title: "Clear", target: nil, action: nil)
 
-    init(_ path: String?, empty: String) {
+    init(_ path: String?, empty: String, files: Bool = false) {
         self.path = path
         self.empty = empty
+        self.files = files
         super.init(frame: .zero)
         choose.target = self
         choose.action = #selector(pick)
@@ -105,7 +175,7 @@ final class BotFolderField: NSView {
     @objc private func reset() { path = nil }
     @objc private func pick() {
         // On top of the form's sheet: no window to attach to.
-        Presenter.chooseDirectory(start: path ?? NSHomeDirectory(), prompt: "Choose", window: nil) { [weak self] url in
+        Presenter.chooseDirectory(start: path ?? NSHomeDirectory(), prompt: "Choose", files: files, window: nil) { [weak self] url in
             if let url { self?.path = url.path }
         }
     }
@@ -116,7 +186,12 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
     private(set) var bot: Bot
     let name = NSTextField(string: ""), emoji = NSTextField(string: "")
     let model = ModelField()
-    let soul = NSTextView(frame: NSRect(x: 0, y: 0, width: 316, height: 110))
+    let soul: NSTextView, memory: NSTextView
+    let soulRule = NSPopUpButton(), versions = NSPopUpButton(frame: .zero, pullsDown: true)
+    let triggers: BotTriggersForm
+    /// The files as last read here: the bot may write them meanwhile.
+    private var opened: [String: String] = [:]
+    private var earlier: [BotStore.Soul] = []
     let agent = NSPopUpButton(), access = NSPopUpButton(), place = NSPopUpButton()
     let accessNote = NSTextField(wrappingLabelWithString: "")
     let folder: BotFolderField
@@ -126,12 +201,17 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
     static let accessNames: [BotAccess: String] = [.full: "Full access", .ask: "Ask first"]
     static let fullNote = "Runs commands and edits files without asking, and skips the agent's own warning about that."
     static let askNote = "The agent's permission prompts show in the chat."
+    static let rules: [(SoulRule, String)] = [(.asked, "Only when you ask"), (.own, "Whenever it finds a better way"), (.never, "Never")]
+    static let soulIntro = "Who it is and what its job is. It is part of every conversation."
+    static let soulNote = "The chat says when it changed. “Never” undoes a change of the bot’s."
+    static let memoryIntro = "What the bot noted about you and its work. It writes this itself and reads it at every start."
+    static let moveNote = "Moving it takes its soul and memory along, and with Claude Code or PI its conversations too."
     static let piNote = "PI has no permission prompts: it always runs without asking."
 
     init(_ bots: BotManager, bot: Bot?) {
         self.bots = bots
-        let offered = bots.places
-        self.bot = bot ?? Bot(name: "", host: offered.first?.host)
+        let offered = bots.places, standard = bots.manager.workspace.settings.botHost
+        self.bot = bot ?? Bot(name: "", host: offered.contains { $0.host == standard } ? standard : offered.first?.host)
         let host = self.bot.host
         // One that can't run it now (a removed server) stays named until another is chosen.
         places = offered.contains { $0.host == host } ? offered : offered + [(host, host.map(bots.manager.serverName) ?? "This Mac")]
@@ -140,6 +220,10 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         let taken = Set(bots.bots.compactMap(\.picture))
         picture = BotPicturePicker(bots.store, picture: bot == nil ? BotPictures.shipped.first { !taken.contains($0) } : self.bot.picture,
                                    plain: .emoji(self.bot.emoji))
+        let id = self.bot.id, soulBox: NSScrollView, memoryBox: NSScrollView
+        (soulBox, soul) = Self.textBox(height: 280)
+        (memoryBox, memory) = Self.textBox(height: 320)
+        triggers = BotTriggersForm(bot: id, bots.triggers(of: id), channels: bots.channels.filter { $0.members.contains(id) })
         super.init()
         name.stringValue = self.bot.name
         name.placeholderString = "Scout"
@@ -156,27 +240,49 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         agent.action = #selector(agentChanged)
         access.target = self
         access.action = #selector(refreshNote)
-        soul.isRichText = false
-        soul.font = .systemFont(ofSize: 12)
-        soul.string = bot.map { bots.store.read("SOUL.md", of: $0) } ?? ""
-        soul.isVerticallyResizable = true
-        soul.autoresizingMask = [.width]
-        soul.allowsUndo = true
-        let box = NSScrollView()
-        box.documentView = soul
-        box.hasVerticalScroller = true
-        box.borderType = .bezelBorder
-        box.heightAnchor.constraint(equalToConstant: 110).isActive = true
+        if let bot {
+            for file in BotHomes.files { opened[file] = bots.store.read(file, of: bot) }
+            earlier = Array(bots.store.soulVersions(bot).dropFirst())
+        }
+        soul.string = opened["SOUL.md"] ?? ""
+        memory.string = opened["MEMORY.md"] ?? ""
+        soulRule.addItems(withTitles: Self.rules.map(\.1))
+        soulRule.selectItem(at: Self.rules.firstIndex { $0.0 == self.bot.soulRule ?? .asked } ?? 0)
+        versions.addItem(withTitle: "Earlier versions")
+        for v in earlier { versions.menu?.addItem(NSMenuItem(title: Self.date.string(from: v.date), action: nil, keyEquivalent: "")) }
+        versions.target = self
+        versions.action = #selector(versionPicked)
+        versions.isHidden = earlier.isEmpty
+        page("Profile")
         row("Name", name)
         row("Picture", picture)
         row("Emoji", emoji)
-        row("Job", box)
-        if places.count > 1 { row("Runs on", place) }
+        if places.count > 1 {
+            row("Runs on", place)
+            if bot != nil { caption(NSTextField(wrappingLabelWithString: Self.moveNote)) }
+        }
         row("Agent", agent)
         row("Model", model)
         row("Access", access)
         caption(accessNote)
         row("Works in", folder)
+        page("Soul")
+        intro(Self.soulIntro)
+        soulBox.setAccessibilityLabel("Soul")
+        wide(soulBox)
+        let rule = NSStackView(views: [NSTextField(labelWithString: "The bot may change it"), soulRule])
+        let space = NSView()
+        space.setContentHuggingPriority(.init(1), for: .horizontal)
+        for v in [space, versions] { rule.addArrangedSubview(v) }
+        soulRule.setAccessibilityLabel("The bot may change it")
+        wide(rule)
+        intro(Self.soulNote)
+        page("Memory")
+        intro(Self.memoryIntro)
+        memoryBox.setAccessibilityLabel("Memory")
+        wide(memoryBox)
+        page("Triggers")
+        wide(triggers)
         fillAgents(self.bot.agent)
         folder.onServer = host != nil
         fillAccess(self.bot.access)
@@ -185,6 +291,28 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    private static let date: DateFormatter = {
+        let f = DateFormatter()
+        (f.dateStyle, f.timeStyle) = (.medium, .medium)
+        return f
+    }()
+
+    /// An earlier soul goes into the editor, to be saved or undone.
+    @objc func versionPicked() {
+        let i = versions.indexOfSelectedItem - 1
+        guard earlier.indices.contains(i) else { return }
+        let all = NSRange(location: 0, length: (soul.string as NSString).length)
+        guard soul.shouldChangeText(in: all, replacementString: earlier[i].text) else { return }
+        soul.replaceCharacters(in: all, with: earlier[i].text)
+        soul.didChangeText()
+    }
+
+    func choose(place host: UUID?) {
+        guard let i = places.firstIndex(where: { $0.host == host }) else { return }
+        place.selectItem(at: i)
+        placeChanged()
+    }
 
     private var chosenEmoji: String { emoji.stringValue.trimmingCharacters(in: .whitespaces).first.map(String.init) ?? "🤖" }
 
@@ -257,6 +385,22 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         let clean = Bot.cleanName(name.stringValue)
         guard !clean.isEmpty else { return "Give the bot a name." }
         guard !bots.nameTaken(clean, except: bot.id) else { return "“\(clean)” is taken. Mentions need different names." }
+        // Written by the bot while the form was open: its version, unless this one was edited too.
+        for (file, text, page) in [("SOUL.md", soul, 1), ("MEMORY.md", memory, 2)] where opened[file] != nil {
+            let now = bots.store.read(file, of: bot)
+            guard now != opened[file] else { continue }
+            let edited = text.string != opened[file]
+            opened[file] = now
+            if edited {
+                show(page: page)
+                return "\(clean) changed its \(page == 1 ? "soul" : "memory") while this was open. Save again to replace that with yours."
+            }
+            text.string = now
+        }
+        if let why = triggers.problem() {
+            show(page: 3)
+            return why
+        }
         bot.name = clean
         bot.emoji = chosenEmoji
         bot.agent = chosenAgent
@@ -264,10 +408,13 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         bot.access = chosenAccess
         bot.directory = folder.chosen
         bot.host = chosenHost
+        let rule = Self.rules[max(0, soulRule.indexOfSelectedItem)].0
+        bot.soulRule = rule == .asked ? nil : rule
         let text = soul.string.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             bot.picture = try picture.save()
-            try bots.save(bot, soul: text.isEmpty ? "You are \(clean). Help with whatever you are asked." : text)
+            try bots.save(bot, soul: text.isEmpty ? "You are \(clean). Help with whatever you are asked." : text, memory: memory.string)
+            bots.save(triggers: triggers.triggers, of: bot.id)
         } catch {
             return "Couldn't save: \(error.localizedDescription)"
         }

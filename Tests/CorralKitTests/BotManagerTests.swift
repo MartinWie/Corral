@@ -432,6 +432,6 @@ extension Fixture {
         bots.delete(bot: b.id)
         #expect(m.live[id] == nil && bots.bots == [other])
         #expect(bots.channels.first?.members == [other.id] && bots.channels.first?.lead == nil)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: bots.store.root.appendingPathComponent("removed").path).count == 2)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: bots.store.root.appendingPathComponent("removed").path).count == 3)
     }
 }
