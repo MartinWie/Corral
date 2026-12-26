@@ -684,6 +684,18 @@ this Mac or on a server, and need Corral running to pass messages on.
   chat) is a gray figure until chosen.
 - Live check: `CORRAL_LIVE_BOTS=1 CORRAL_LIVE_HOOK=$PWD/.build/debug/corral-hook scripts/test.sh --filter LiveBotTests`
   (real Claude, the user's login, smallest model).
+- Connected agents (`Bot.connection`, `BotConnection`): a Hermes or OpenClaw that runs on its own, on this Mac or a saved
+  server, in a Docker container or not. `BotConnection.find` looks for them (a read-only script; in containers whose name
+  or image says so) with the user who owns their files. Corral starts `<program> acp` there over ssh and talks the Agent
+  Client Protocol (`ACPClient`: JSON-RPC, a line each, `LineProcess`), offering no files and no terminal. `BotLinks` keeps
+  one connection per bot, opened with a message and closed after `idleClose`; each chat, channel and thread is a
+  conversation of the agent's (`BotSeat.conversation`), loaded again on the next connection. A new one starts only when
+  the agent says the old one is gone, and is then told what was said. The seat is `.talking` meanwhile; quitting Corral
+  ends that turn. Soul, memory, tools and access are the agent's own, so it counts as full access here; its permission
+  questions show in the chat, and Allow is offered only for "just this once" and when the whole input is shown. Settings:
+  `ConnectedBotEditor`, with a page of the options the agent reports (`configOptions`); chosen ones are set for each
+  conversation it opens, and one it refuses fails the message. Triggers go off on this Mac, while Corral is open. The icon
+  behind a bot's name is `BotMark`; the phone gets its symbol.
 
 ## Session server
 

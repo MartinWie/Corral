@@ -61,6 +61,16 @@ public struct BotConnection: Codable, Equatable, Sendable {
         }
     }
 
+    #if canImport(Darwin)
+    /// Runs `find`; nil: the machine couldn't be asked. Answers on the main queue.
+    public static func search(_ argv: [String], environment: [String: String], askpass: UUID?, _ done: @escaping ([BotConnection]?) -> Void) {
+        Task { @MainActor in
+            let r = await Subprocess.run(argv, environment: environment, timeout: 30, askpass: askpass)
+            done(r.status == 0 && !r.timedOut ? found(String(decoding: r.out, as: UTF8.self)) : nil)
+        }
+    }
+    #endif
+
     /// A setting the agent offers, as it describes it.
     public struct Option: Equatable, Sendable {
         public struct Choice: Equatable, Sendable {

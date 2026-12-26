@@ -10,6 +10,12 @@ public final class ACPClient {
         case ended(String)
     }
 
+    public struct Opened: Equatable, Sendable {
+        public var session: String
+        /// It knows nothing yet.
+        public var isNew: Bool
+    }
+
     public struct Ask: Equatable, Sendable {
         public var session: String
         public var text: String
@@ -50,6 +56,8 @@ public final class ACPClient {
         public var text: String
         /// It doesn't have the conversation (any more).
         public var isGone = false
+
+        public init(text: String, isGone: Bool = false) { (self.text, self.isGone) = (text, isGone) }
     }
     /// Its last connection may still be letting go of the conversation: asked again after this long.
     static var openAgain: TimeInterval = 2
@@ -114,20 +122,20 @@ public final class ACPClient {
     // MARK: Conversations
 
     /// `known`: goes on with that conversation, or with a new one only if the agent says it no longer has it. Answers which it is.
-    public func open(_ known: String?, folder: String, choices: [String: String], tries: Int = 3, _ done: @escaping (Result<String, Problem>) -> Void) {
+    public func open(_ known: String?, folder: String, choices: [String: String], tries: Int = 3, _ done: @escaping (Result<Opened, Problem>) -> Void) {
         // What it can do comes with its first answer.
         if state == .starting { return unready.append { [weak self] in self?.open(known, folder: folder, choices: choices, tries: tries, done) } }
         let place: [String: Any] = ["cwd": folder, "mcpServers": [Any]()]
-        func set(_ session: String, _ r: [String: Any]) {
+        func set(_ session: String, new: Bool, _ r: [String: Any]) {
             options = BotConnection.Option.list(r["configOptions"])
             onChange()
-            choose(options.compactMap { o in choices[o.id].flatMap { v in v != o.current && o.choices.contains { $0.value == v } ? (o.id, v) : nil } }, session) { done($0.map { session }) }
+            choose(options.compactMap { o in choices[o.id].flatMap { v in v != o.current && o.choices.contains { $0.value == v } ? (o.id, v) : nil } }, session) { done($0.map { Opened(session: session, isNew: new) }) }
         }
         func new() {
             request("session/new", place) { r in
                 switch r {
                 case .failure(let p): done(.failure(p))
-                case .success(let r): (r["sessionId"] as? String).map { set($0, r) } ?? done(.failure(Problem(text: "It didn't start a conversation.")))
+                case .success(let r): (r["sessionId"] as? String).map { set($0, new: true, r) } ?? done(.failure(Problem(text: "It didn't start a conversation.")))
                 }
             }
         }
@@ -136,7 +144,7 @@ public final class ACPClient {
         request(canLoad ? "session/load" : "session/resume", place.merging(["sessionId": known]) { $1 }) { [weak self] r in
             guard let self else { return }
             switch r {
-            case .success(let r): set(known, r)
+            case .success(let r): set(known, new: false, r)
             case .failure(let p) where p.isGone: new()
             case .failure(let p):
                 guard self.state == .ready, tries > 1 else { return done(.failure(p)) }
@@ -188,6 +196,7 @@ public final class ACPClient {
         send(["method": "session/cancel", "params": ["sessionId": session]])
     }
 
+    public func isAnswering(_ session: String) -> Bool { turns[session] != nil }
     public func ask(in session: String) -> Ask? { asks.first { $0.ask.session == session }?.ask }
 
     /// False: it isn't up any more.

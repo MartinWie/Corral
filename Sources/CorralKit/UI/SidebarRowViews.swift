@@ -772,6 +772,7 @@ struct RoomRowModel: Equatable {
     var title: String
     /// nil: a channel.
     var picture: NSImage?
+    var bot: Bot?
     var server: String?
     var activity: Activity
     var unread: Int
@@ -782,6 +783,7 @@ final class RoomRowView: NSTableCellView, SidebarCell {
     static let picture: CGFloat = 20
     let glyph = NSImageView()
     let title = label(Fonts.rowTitle)
+    let mark = NSImageView()
     let trailing = label(Fonts.section)
     let badge = BadgeLabel()
     private(set) var hovered = false
@@ -793,7 +795,7 @@ final class RoomRowView: NSTableCellView, SidebarCell {
         textField = title
         title.lineBreakMode = .byTruncatingTail
         title.setContentCompressionResistancePriority(.init(250), for: .horizontal)
-        for v in [glyph, title, trailing, badge] as [NSView] {
+        for v in [glyph, title, mark, trailing, badge] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
             v.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
@@ -804,7 +806,9 @@ final class RoomRowView: NSTableCellView, SidebarCell {
             glyph.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -2),
             glyph.widthAnchor.constraint(equalToConstant: Self.picture), glyph.heightAnchor.constraint(equalToConstant: Self.picture),
             title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 24),
-            title.trailingAnchor.constraint(lessThanOrEqualTo: trailing.leadingAnchor, constant: -6),
+            mark.leadingAnchor.constraint(equalTo: title.trailingAnchor, constant: 5),
+            mark.widthAnchor.constraint(equalToConstant: 12), mark.heightAnchor.constraint(equalToConstant: 12),
+            mark.trailingAnchor.constraint(lessThanOrEqualTo: trailing.leadingAnchor, constant: -6),
             trailingEnd,
             badge.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
@@ -819,6 +823,7 @@ final class RoomRowView: NSTableCellView, SidebarCell {
         title.setIfChanged(font: m.unread > 0 || m.activity == .needsInput ? Fonts.rowTitleStrong : Fonts.rowTitle)
         title.setIfChanged(color: r.primary)
         glyph.image = m.picture ?? GlyphCache.image("number", size: 12, weight: .semibold, colors: [r.tertiary])
+        BotMark.show(m.bot, in: mark, size: 9, color: r.tertiary)
         let state: (String, NSColor) = switch m.activity {
         case .needsInput: ("needs you", t.status.needsInput.text)
         case .working: ("working", t.status.working.text)
@@ -828,7 +833,7 @@ final class RoomRowView: NSTableCellView, SidebarCell {
         trailing.setIfChanged(color: state.1)
         badge.show(m.unread)
         trailingEnd.constant = m.unread > 0 ? -badge.fittingSize.width - 6 : 0
-        setAccessibilityLabel([m.title, m.server, m.activity == .idle ? nil : state.0, m.unread > 0 ? "\(m.unread) unread" : nil]
+        setAccessibilityLabel([m.title, m.bot?.kindName, m.server, m.activity == .idle ? nil : state.0, m.unread > 0 ? "\(m.unread) unread" : nil]
             .compactMap { $0 }.joined(separator: ", "))
     }
 

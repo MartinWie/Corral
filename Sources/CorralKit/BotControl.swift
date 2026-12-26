@@ -122,7 +122,7 @@ struct BotControl {
 
     private func wire(_ bot: Bot) -> [String: Any] {
         let state = switch bots.activity(bot.id) { case .idle: "idle"; case .working: "working"; case .needsInput: "needs_input"; default: "idle" }
-        var out: [String: Any] = ["name": bot.name, "id": bot.id.uuidString.lowercased(), "agent": bot.agent.rawValue, "state": state,
+        var out: [String: Any] = ["name": bot.name, "id": bot.id.uuidString.lowercased(), "agent": bot.connection?.kind.rawValue ?? bot.agent.rawValue, "state": state,
                                   "access": bots.access(bot).rawValue, "triggers": bots.triggers(of: bot.id).count, "unread": bots.unread(bot.id)]
         if !bot.model.isEmpty { out["model"] = bot.model }
         if let dir = bot.directory { out["cwd"] = dir }
@@ -201,6 +201,9 @@ struct BotControl {
         if let name = old == nil ? string("name") : string("newName") {
             b.name = Bot.cleanName(name)
             guard !b.name.isEmpty else { throw refuse("Give the bot a name.") }
+        }
+        if let c = b.connection, let what = ["host", "agent", "model", "access", "soulRule", "cwd", "soul", "memory"].first(where: { request[$0] != nil }) {
+            throw refuse("\(b.name) is a \(c.kind.displayName) with settings of its own: \(what) is changed there, or in its settings in Corral.")
         }
         guard !bots.nameTaken(b.name, except: b.id) else { throw refuse("“\(b.name)” is taken. Mentions need different names.") }
         if let raw = string("host") {

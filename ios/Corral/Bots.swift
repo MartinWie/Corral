@@ -12,6 +12,7 @@ struct BotRoom: Identifiable, Equatable {
     let unread: Int
     let activity: String
     let last: Last?
+    let mark: BotMark?
 
     struct Last: Equatable {
         let name: String
@@ -29,6 +30,7 @@ struct BotRoom: Identifiable, Equatable {
         about = m["about"] as? String ?? ""
         unread = m["unread"] as? Int ?? 0
         activity = m["activity"] as? String ?? "idle"
+        mark = BotMark(m)
         last = (m["last"] as? [String: Any]).flatMap { l in
             guard let text = l["text"] as? String, let ts = l["ts"] as? Double else { return nil }
             return Last(name: l["name"] as? String ?? "", text: text, date: Date(timeIntervalSince1970: ts))
@@ -47,6 +49,25 @@ struct BotRoom: Identifiable, Equatable {
     }
 }
 
+/// Which agent a bot is, as the Mac draws it: a system symbol and its name.
+struct BotMark: Equatable {
+    let symbol: String
+    let name: String
+
+    init?(_ m: [String: Any]) {
+        guard let symbol = m["mark"] as? String, let name = m["kindName"] as? String else { return nil }
+        (self.symbol, self.name) = (symbol, name)
+    }
+
+    /// Behind the bot's name.
+    struct Icon: View {
+        let mark: BotMark?
+        var body: some View {
+            if let mark { Image(systemName: mark.symbol).font(.caption2).foregroundStyle(.secondary).accessibilityLabel(mark.name) }
+        }
+    }
+}
+
 struct BotLink: Hashable {
     let pairing: UUID
     let room: UUID
@@ -58,8 +79,10 @@ struct BotFace: Identifiable, Equatable {
     let id: UUID
     let name: String
     let picture: String?
+    let mark: BotMark?
 
     init?(_ m: [String: Any]) {
+        mark = BotMark(m)
         guard let id = (m["id"] as? String).flatMap(UUID.init(uuidString:)), let name = m["name"] as? String else { return nil }
         self.id = id
         self.name = name
@@ -276,7 +299,10 @@ struct BotRoomRow: View {
         HStack(spacing: 12) {
             BotAvatar(pairing: room.pairing, picture: room.picture, channel: room.channel)
             VStack(alignment: .leading, spacing: 2) {
-                Text(room.name).font(.body.weight(room.unread > 0 ? .semibold : .medium)).lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(room.name).font(.body.weight(room.unread > 0 ? .semibold : .medium)).lineLimit(1)
+                    BotMark.Icon(mark: room.mark)
+                }
                 Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)

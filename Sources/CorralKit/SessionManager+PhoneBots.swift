@@ -77,7 +77,8 @@ extension SessionManager {
     }
 
     private func phoneBot(_ b: Bot) -> [String: Any] {
-        ["id": b.id.uuidString, "name": b.name, "picture": MainActor.assumeIsolated { BotPictures.picture(b) }]
+        ["id": b.id.uuidString, "name": b.name, "picture": MainActor.assumeIsolated { BotPictures.picture(b) },
+         "mark": BotMark.symbol(b), "kindName": b.kindName]
     }
 
     /// The newest messages, who is at work, and `version`: the same one again answers `unchanged`.
@@ -150,7 +151,7 @@ extension SessionManager {
 
     /// Names what the phone showed: an answer to anything else is refused.
     static func phoneId(_ p: BotPrompt, _ seat: BotSeat) -> String {
-        digest(Data([seat.session?.uuidString ?? "", p.token ?? "", p.canAllow ? "1" : "0", p.text].joined(separator: "\u{0}").utf8))
+        digest(Data([seat.session?.uuidString ?? seat.bot.uuidString, p.token ?? "", p.canAllow ? "1" : "0", p.text].joined(separator: "\u{0}").utf8))
     }
 
     private static func digest(_ data: Data) -> String { SHA256.hash(data: data).prefix(12).map { String(format: "%02x", $0) }.joined() }

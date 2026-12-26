@@ -174,6 +174,7 @@ private struct BotLineRow: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(line.name).font(.subheadline.weight(.semibold))
+                        BotMark.Icon(mark: face?.mark)
                         Text(line.date, format: Calendar.current.isDateInToday(line.date) ? .dateTime.hour().minute() : .dateTime.day().month().hour().minute())
                             .font(.caption)
                             .foregroundStyle(.secondary)

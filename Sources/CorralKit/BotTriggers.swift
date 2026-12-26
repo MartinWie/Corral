@@ -1,7 +1,7 @@
 import AppKit
 import CorralCore
 
-/// The triggers of the bots on this Mac, while Corral runs. A server sets off those of its bots (`BotServers`).
+/// The triggers of the bots on this Mac and of connected agents, while Corral runs. A server sets off those of its bots (`BotServers`).
 final class BotTriggers: TriggerOwner {
     unowned let bots: BotManager
     private var store: BotStore { bots.store }
@@ -28,7 +28,7 @@ final class BotTriggers: TriggerOwner {
     func turnEnded(_ bot: UUID) { runner.turnEnded(bot) }
 
     var triggers: [BotTrigger] {
-        let here = Set(bots.bots.filter { $0.host == nil }.map(\.id))
+        let here = Set(bots.bots.filter { $0.host == nil || $0.connection != nil }.map(\.id))
         return store.state.triggers.filter { here.contains($0.bot) }
     }
 

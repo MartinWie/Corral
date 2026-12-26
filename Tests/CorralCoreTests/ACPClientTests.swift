@@ -63,7 +63,7 @@ import Testing
     func client() -> ACPClient {
         ACPClient(["/usr/bin/python3", dir.appendingPathComponent("agent.py").path, log.path], environment: ["PATH": "/usr/bin:/bin"])
     }
-    func open(_ c: ACPClient, _ known: String? = nil, _ choices: [String: String] = [:]) async -> Result<String, ACPClient.Problem> {
+    func open(_ c: ACPClient, _ known: String? = nil, _ choices: [String: String] = [:]) async -> Result<ACPClient.Opened, ACPClient.Problem> {
         await withCheckedContinuation { k in c.open(known, folder: "/w", choices: choices) { k.resume(returning: $0) } }
     }
     func say(_ c: ACPClient, _ text: String) async -> ACPClient.End { await withCheckedContinuation { k in c.say(text, in: "s1") { k.resume(returning: $0) } } }
@@ -75,21 +75,21 @@ import Testing
     @Test func itTalksAndTakesSettings() async throws {
         let c = client()
         defer { c.stop(); try? FileManager.default.removeItem(at: dir) }
-        #expect(await open(c, nil, ["model": "b", "odd": "x", "unknown": "y"]) == .success("s1") && c.state == .ready)
+        #expect(await open(c, nil, ["model": "b", "odd": "x", "unknown": "y"]) == .success(.init(session: "s1", isNew: true)) && c.state == .ready)
         #expect(c.options == [.init(id: "model", name: "Model", current: "b", choices: [.init(value: "a", name: "A"), .init(value: "b", name: "B")])])
         // The answer alone: no thought, nothing said on the way.
         #expect(await say(c, "hällo\nyou") == .answered("You said: hällo\nyou"))
-        #expect(await open(c, "s1") == .success("s1"))
+        #expect(await open(c, "s1") == .success(.init(session: "s1", isNew: false)))
         // Asked for before a new connection is up.
         let next = client()
-        #expect(await open(next, "old") == .success("old"))
+        #expect(await open(next, "old") == .success(.init(session: "old", isNew: false)))
         next.stop()
-        for gone in ["gone", "null"] { #expect(await open(c, gone) == .success("s1"), "a new conversation, as that one is gone") }
+        for gone in ["gone", "null"] { #expect(await open(c, gone) == .success(.init(session: "s1", isNew: true)), "a new conversation, as that one is gone") }
         // Any other trouble doesn't cost the conversation.
         let again = ACPClient.openAgain
         ACPClient.openAgain = 0.05
         defer { ACPClient.openAgain = again }
-        #expect(await open(c, "busy") == .success("busy"))
+        #expect(await open(c, "busy") == .success(.init(session: "busy", isNew: false)))
 
         async let stopped = say(c, "wait")
         #expect(await until { (try? String(contentsOf: log, encoding: .utf8))?.contains("wait") == true })
@@ -157,14 +157,14 @@ import Testing
         func client() -> ACPClient { ACPClient(["/bin/sh", "-c", env["CORRAL_LIVE_ACP"]!], environment: env) }
         func say(_ c: ACPClient, _ s: String, _ t: String) async -> ACPClient.End { await withCheckedContinuation { k in c.say(t, in: s) { k.resume(returning: $0) } } }
         let first = client(), folder = env["CORRAL_LIVE_ACP_FOLDER"] ?? "/tmp"
-        let session = try await withCheckedContinuation { k in first.open(nil, folder: folder, choices: [:]) { k.resume(returning: $0) } }.get()
+        let session = try await withCheckedContinuation { k in first.open(nil, folder: folder, choices: [:]) { k.resume(returning: $0) } }.get().session
         #expect(!first.options.isEmpty)
         print("OPTIONS", first.options.map { "\($0.id)=\($0.current) of \($0.choices.count)" })
         print("FIRST", await say(first, session, "Connection test: use no tools and save nothing to memory. The code word is Birne. Answer only: ok"))
         first.stop()
         // A new connection goes on with the same conversation.
         let second = client()
-        let again = try await withCheckedContinuation { k in second.open(session, folder: folder, choices: [:]) { k.resume(returning: $0) } }.get()
+        let again = try await withCheckedContinuation { k in second.open(session, folder: folder, choices: [:]) { k.resume(returning: $0) } }.get().session
         print("REOPENED", again == session)
         let end = await say(second, again, "Again without tools or memory: which code word did I give you? Answer with that word only.")
         print("SECOND", again == session, end)

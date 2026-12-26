@@ -972,7 +972,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         case .room(let id):
             guard let cell = view as? RoomRowView else { return }
             let bots = manager.bots, bot = bots.bot(id)
-            cell.configure(RoomRowModel(title: bot?.name ?? bots.channel(id)?.name ?? "", picture: bot.map { BotPictures.image($0, bots.store, size: RoomRowView.picture) },
+            cell.configure(RoomRowModel(title: bot?.name ?? bots.channel(id)?.name ?? "", picture: bot.map { BotPictures.image($0, bots.store, size: RoomRowView.picture) }, bot: bot,
                                         server: bot?.host.map { Self.shortServer(manager.serverName($0)) }, activity: bots.activity(id), unread: bots.unread(id)))
         case .backgroundHeader:
             (view as? SectionHeaderView)?.configure(title: "Background", count: n.children.count, noun: "agent",

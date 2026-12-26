@@ -24,11 +24,14 @@ final class BotMessageRow: NSView {
         }
     }
     private let avatar = NSImageView()
+    let mark = NSImageView()
+    private let bot: Bot?
 
     init(_ message: BotMessage, bot: Bot?, picture: NSImage?, replies: Int, threads: Bool) {
         self.message = message
         self.replies = replies
         self.picture = picture
+        self.bot = message.notice == true ? nil : bot
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         let notice = message.notice == true
@@ -42,7 +45,7 @@ final class BotMessageRow: NSView {
         // Keeps the rendered attributes and makes links clickable.
         body.allowsEditingTextAttributes = true
         body.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for v in [avatar, name, time, body] as [NSView] {
+        for v in [avatar, name, mark, time, body] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
@@ -73,7 +76,9 @@ final class BotMessageRow: NSView {
             bottomAnchor.constraint(greaterThanOrEqualTo: avatar.bottomAnchor, constant: notice ? -100 : 4),
             name.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 52),
             name.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            time.leadingAnchor.constraint(equalTo: name.trailingAnchor, constant: name.stringValue.isEmpty ? 0 : 6),
+            mark.leadingAnchor.constraint(equalTo: name.trailingAnchor, constant: 5), mark.centerYAnchor.constraint(equalTo: name.centerYAnchor),
+            mark.widthAnchor.constraint(equalToConstant: 12), mark.heightAnchor.constraint(equalToConstant: 12),
+            time.leadingAnchor.constraint(equalTo: name.trailingAnchor, constant: name.stringValue.isEmpty ? 0 : self.bot == nil ? 6 : 23),
             time.firstBaselineAnchor.constraint(equalTo: name.firstBaselineAnchor),
             time.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -14),
             body.leadingAnchor.constraint(equalTo: name.leadingAnchor),
@@ -94,10 +99,13 @@ final class BotMessageRow: NSView {
         return f
     }()
 
+    var markName: String? { bot?.kindName }
+
     func applyColors() {
         let r = Theme.ramp(.card)
         name.textColor = r.primary
         time.textColor = r.tertiary
+        BotMark.show(bot, in: mark, size: 9, color: r.tertiary)
         body.attributedStringValue = message.notice == true
             ? NSAttributedString(string: message.text, attributes: [.font: Fonts.compact, .foregroundColor: r.secondary])
             : BotText.render(message.text, r)
@@ -322,7 +330,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
             // Cached images: the same one until the bot's picture changes.
             let picture = m.notice == true ? nil : m.trigger != nil || m.from != nil ? Self.triggerIcon : m.bot == nil ? BotPictures.me(bots.store, size: BotMessageRow.pictureSize)
                 : BotPictures.image(bots.bot(m.bot), bots.store, size: BotMessageRow.pictureSize)
-            if let row = known[m.id], row.replies == replies[m.id] ?? 0, row.picture === picture { return row }
+            if let row = known[m.id], row.replies == replies[m.id] ?? 0, row.picture === picture, row.markName == (m.notice == true ? nil : bots.bot(m.bot)?.kindName) { return row }
             let row = BotMessageRow(m, bot: bots.bot(m.bot), picture: picture, replies: replies[m.id] ?? 0, threads: threads)
             row.onThread = { [weak self] in self?.onThread?(m.id) }
             if m.bot == nil, m.notice != true, m.trigger == nil, m.from == nil { row.onPicture = { [weak self] in self?.onMe?() } }
@@ -379,7 +387,9 @@ final class BotChatView: NSView, NSTextViewDelegate {
                 }
                 if prompt.canAllow { button("Allow", .prominent) { answer(true) } }
                 button("Deny") { answer(false) }
-                button("Open Terminal", prompt.canAllow ? .plain : .prominent) { [weak self] in self?.openTerminal(seat) }
+                if seat.session != nil { button("Open Terminal", prompt.canAllow ? .plain : .prominent) { [weak self] in self?.openTerminal(seat) } }
+                // No terminal to read the rest in.
+                else if !prompt.canAllow { label.stringValue += "\nThis can’t be shown in full, so it can only be denied here." }
             }
             activity.addArrangedSubview(row)
         }
