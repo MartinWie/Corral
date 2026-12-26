@@ -1124,7 +1124,7 @@ import Testing
         // A pointer that never moves: no Return, the user's to answer.
         let (stuck, stuckTerminal) = try spawn(["trust": true])
         await waitUntil { f.manager.controlState(stuck) == "needs_input" }
-        #expect(f.manager.controlState(stuck) == "needs_input" && stuckTerminal.bindings.count == SessionManager.trustDowns
+        #expect(f.manager.controlState(stuck) == "needs_input" && stuckTerminal.bindings.count == TrustPrompt.downs
             && !stuckTerminal.bindings.contains("text:\\r"))
         f.manager.close(stuck)
         // deny says no (Esc); nothing is typed once the question is gone or a hook has come.

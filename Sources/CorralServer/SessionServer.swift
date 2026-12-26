@@ -54,6 +54,8 @@ import Foundation
 ///   app {request} → app {…} (the app's answer): a phone's request for Corral on the Mac, pushed to the subscribed app as
 ///   phone {phone, request, restricted}, answered with phoneReply {phone, reply} · conversation {session, since?} →
 ///   conversation {agent, messages: [{role, text, ts?}] | unchanged, size?, note?}: the transcript's end (`Conversation`)
+///   bots {op: pull | done | set, owner, …} → bots (`BotWire`): the bots that run here for one Mac, pushed as bots when
+///   something happened to them (`BotDesk`)
 ///   restrict: from now on only hello, list, observe, attach, detach, text, answer, ping, machines, app, conversation and restrict (`stdio --approve-only`
 ///   sends it first); input frames are dropped
 /// Pushed: exited {session, code} to every client. Input frames carry keyboard bytes for a session.
@@ -120,7 +122,7 @@ public final class SessionServer {
     /// The login shell's PATH (sessions start there; a server started over ssh may lack rc files' folders).
     private var shellPath: String?
     /// The login shell's PATH ahead of the server's own.
-    private var searchPath: String { [shellPath, environment["PATH"]].compactMap { $0 }.joined(separator: ":") }
+    var searchPath: String { [shellPath, environment["PATH"]].compactMap { $0 }.joined(separator: ":") }
     /// What sessions it sets up start from (the server's own).
     public var environment = ProcessInfo.processInfo.environment
     /// HOME first (a sandboxed server's), as NSHomeDirectory ignores it on macOS.
@@ -159,7 +161,10 @@ public final class SessionServer {
     public var skills = SkillFolders.standard()
     /// Folders of the bots that run here.
     public var botHomes = BotHomes()
-    private let skillQueue = DispatchQueue(label: "corral.server.skills", qos: .utility)
+    /// Where the bots' triggers are kept; nil: only while it runs.
+    public var botOrders: URL?
+    private(set) lazy var desk = BotDesk(self, file: botOrders)
+    let skillQueue = DispatchQueue(label: "corral.server.skills", qos: .utility)
     public var executable: URL?
     static let maxListing = 5000
     /// One listing at a time: a hung mount holds this queue, not a thread per request.
@@ -191,7 +196,7 @@ public final class SessionServer {
     static let agentFolders = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"]
     private var shellFolders: [String: String] = [:]
     /// The server's environment with the login shell's agent folders where it has none itself.
-    private var agentEnvironment: [String: String] { environment.merging(shellFolders) { own, _ in own } }
+    var agentEnvironment: [String: String] { environment.merging(shellFolders) { own, _ in own } }
 
     /// Queue the probe before accepting skill requests so even the first install uses PI's login profile.
     public func learnShellPath(cache: URL) {
@@ -242,7 +247,10 @@ public final class SessionServer {
             do { try control.start() } catch { stop(); throw error }
             controlServer = control
         }
-        queue.async { self.scheduleIdleCheck() }
+        queue.async {
+            self.desk.start()
+            self.scheduleIdleCheck()
+        }
     }
 
     /// Ends every session and stops listening.
@@ -258,6 +266,7 @@ public final class SessionServer {
         for c in controls.values { c.connection.reply(["ok": false, "error": "Corral's server stopped."]) }
         controls.removeAll()
         idleWork?.cancel()
+        desk.stop()
         for s in sessions.values { s.terminate() }
         for s in closing.values { s.terminate() }
         sessions.removeAll()
@@ -291,6 +300,7 @@ public final class SessionServer {
                 self.requeue(client.unsentHooks)
             }
             if client.subscribed { self.appLeft() }
+            if let owner = client.botOwner { self.desk.left(owner) }
             self.scheduleIdleCheck()
         }
         clients[ObjectIdentifier(client)] = client
@@ -303,9 +313,7 @@ public final class SessionServer {
         case .input:
             guard !client.restricted, let (id, bytes) = ServerWire.parseInput(frame.payload), let s = sessions[id] else { return }
             s.input(bytes)
-            board.typed(bytes, into: id)
-            if ClaudeInterrupt.mayStop(bytes) { checkInterrupt(id) }
-            flushBoardSoon()
+            typed(bytes, into: id)
         case .json:
             guard let message = ServerWire.parseJSON(frame.payload) else { return client.close() }
             handle(message, from: client, bytes: frame.payload.count)
@@ -468,6 +476,7 @@ public final class SessionServer {
         case "unsubscribe":
             client.subscribed = false
             appLeft()
+            if let owner = client.botOwner { desk.left(owner) }
             remoteIO.disconnected(client.remoteIOID)
             client.remoteIOID = UUID()
             dropControls(of: client)
@@ -523,7 +532,7 @@ public final class SessionServer {
             }
         case "list":
             reply(["t": "list", "version": ServerWire.version, "instance": instance,
-                   "sessions": sessions.values.sorted { $0.started < $1.started }.map(\.info)])
+                   "sessions": sessions.values.sorted { $0.started < $1.started }.map { $0.info.merging(desk.has($0.id) ? ["bot": true] : [:]) { $1 } }])
         case "spawn":
             let sid = session ?? UUID()
             guard sessions[sid] == nil else {
@@ -539,48 +548,7 @@ public final class SessionServer {
             }
             let cols = UInt16(clamping: m["cols"] as? Int ?? 80), rows = UInt16(clamping: m["rows"] as? Int ?? 24)
             do {
-                let s = try Session(id: sid, path: launch.path, argv0: launch.argv0, args: launch.args, env: launch.env,
-                                    cwd: cwd, cols: cols, rows: rows, queue: queue)
-                s.onOutput = { [weak self, weak s] data, seq in
-                    guard let self, let s else { return }
-                    if self.board.piReviewDue(s.id) != nil { self.reviewPiSoon(s.id) }
-                    // Built once, and only when a client shows the session.
-                    var frame: Data?
-                    for c in self.clients.values where c.attached.contains(s.id) {
-                        // A snapshot waiting for a boundary goes now if this output reached one (it
-                        // holds this output).
-                        if c.waiting.contains(s.id) {
-                            if s.atBoundary { self.sendSnapshot(s, to: c) }
-                        } else {
-                            if frame == nil { frame = ServerWire.output(session: s.id, seq: seq, bytes: data) }
-                            c.send(frame!, output: s.id)
-                        }
-                    }
-                }
-                s.onStatus = { [weak self, weak s] report in
-                    guard let self, let s, self.sessions[s.id] === s,
-                          let line = ProgramStatus.hookLine(session: s.id, report) else { return }
-                    self.hooked([(line, s.id, HookWire.decode(line: line)?.event)])
-                }
-                s.onResume = { [weak self, weak s] command in
-                    guard let self, let s, self.sessions[s.id] === s,
-                          let line = ProgramResume.hookLine(session: s.id, command) else { return }
-                    self.hooked([(line, s.id, HookWire.decode(line: line)?.event)])
-                }
-                s.onExit = { [weak self, weak s] code in
-                    guard let self, let s, self.sessions[s.id] === s else { return }
-                    self.sessions[s.id] = nil
-                    self.holds[s.id] = nil
-                    self.board.remove(s.id)
-                    let note = ServerWire.json(["t": "exited", "session": s.id.uuidString, "code": Int(code)])
-                    for c in self.clients.values { c.forget(s.id); c.send(note, after: s.id) }
-                    self.scheduleIdleCheck()
-                }
-                sessions[sid] = s
-                board.open(sid)
-                flushBoardSoon()
-                idleWork?.cancel()
-                s.start()
+                let s = try open(sid, launch, cwd: cwd, cols: cols, rows: rows)
                 reply(["t": "spawned", "session": sid.uuidString, "pid": Int(s.pid)])
             } catch {
                 fail("spawn failed: \(error)")
@@ -677,6 +645,10 @@ public final class SessionServer {
                 let conversations = Conversation.Roots.standard(self.queue.sync { self.agentEnvironment })
                 later(homes.reply(m, home: home, conversations: conversations) { Integrations.hostHooks($0, self.skills) })
             }
+        case BotWire.feature:
+            guard client.subscribed, !client.isPhone, let owner = m["owner"] as? String, !owner.isEmpty else { return fail("Only the app's connection may change bots") }
+            client.botOwner = owner
+            reply(desk.request(m, owner: owner))
         case "media", "media-read", "media-thumb":
             // The agent's folder (its hooks report it), else where the session started.
             guard let (session, s) = running("This session has ended.") else { return }
@@ -762,6 +734,60 @@ public final class SessionServer {
         }
     }
 
+    private func open(_ id: UUID, _ launch: TerminalEnvironment.Launch, cwd: String, cols: UInt16, rows: UInt16) throws -> Session {
+        let s = try Session(id: id, path: launch.path, argv0: launch.argv0, args: launch.args, env: launch.env,
+                            cwd: cwd, cols: cols, rows: rows, queue: queue)
+        s.onOutput = { [weak self, weak s] data, seq in
+            guard let self, let s else { return }
+            if self.board.piReviewDue(s.id) != nil { self.reviewPiSoon(s.id) }
+            // Built once, and only when a client shows the session.
+            var frame: Data?
+            for c in self.clients.values where c.attached.contains(s.id) {
+                // A snapshot waiting for a boundary goes now if this output reached one (it
+                // holds this output).
+                if c.waiting.contains(s.id) {
+                    if s.atBoundary { self.sendSnapshot(s, to: c) }
+                } else {
+                    if frame == nil { frame = ServerWire.output(session: s.id, seq: seq, bytes: data) }
+                    c.send(frame!, output: s.id)
+                }
+            }
+        }
+        s.onStatus = { [weak self, weak s] report in
+            guard let self, let s, self.sessions[s.id] === s,
+                  let line = ProgramStatus.hookLine(session: s.id, report) else { return }
+            self.hooked([(line, s.id, HookWire.decode(line: line)?.event)])
+        }
+        s.onResume = { [weak self, weak s] command in
+            guard let self, let s, self.sessions[s.id] === s,
+                  let line = ProgramResume.hookLine(session: s.id, command) else { return }
+            self.hooked([(line, s.id, HookWire.decode(line: line)?.event)])
+        }
+        s.onExit = { [weak self, weak s] code in
+            guard let self, let s, self.sessions[s.id] === s else { return }
+            self.sessions[s.id] = nil
+            self.holds[s.id] = nil
+            self.board.remove(s.id)
+            self.desk.gone(s.id)
+            let note = ServerWire.json(["t": "exited", "session": s.id.uuidString, "code": Int(code)])
+            for c in self.clients.values { c.forget(s.id); c.send(note, after: s.id) }
+            self.scheduleIdleCheck()
+        }
+        sessions[id] = s
+        board.open(id)
+        flushBoardSoon()
+        idleWork?.cancel()
+        s.start()
+        return s
+    }
+
+    /// Keys that went into a session, from whoever.
+    func typed(_ bytes: Data, into id: UUID) {
+        board.typed(bytes, into: id)
+        if ClaudeInterrupt.mayStop(bytes) { checkInterrupt(id) }
+        flushBoardSoon()
+    }
+
     /// Off the terminals' queue.
     static func skillReply(_ m: [String: Any], _ skills: SkillFolders, executable: URL?) -> [String: Any] {
         let agent = m["agent"] as? String ?? "", name = m["name"] as? String ?? ""
@@ -789,7 +815,7 @@ public final class SessionServer {
     }
 
     /// A session's agent ("" for a shell), and what tells where its transcript is.
-    private func conversation(_ session: UUID) -> (agent: String, id: String?, path: String?) {
+    func conversation(_ session: UUID) -> (agent: String, id: String?, path: String?) {
         let status = board.statuses[session], meta = board.metas[session] ?? [:]
         return (status.flatMap { $0.agent == .shell ? nil : $0.agent.rawValue } ?? meta["agent"] ?? "",
                 status?.agentSessionId ?? meta["conversation"], board.transcripts[session])
@@ -875,10 +901,11 @@ public final class SessionServer {
     }
 
     /// Gone at once, so the same id can start again (undo close) while its process still ends.
-    private func end(_ s: Session) {
+    func end(_ s: Session) {
         sessions[s.id] = nil
         holds[s.id] = nil
         board.remove(s.id)
+        desk.gone(s.id)
         closing[ObjectIdentifier(s)] = s
         s.onOutput = { _, _ in }
         s.onStatus = { _ in }
@@ -936,6 +963,13 @@ public final class SessionServer {
 
     /// A `corral` request from this machine, for an app connected to it.
     private func relay(_ request: [String: Any], _ connection: ControlServer.Connection, _ ticket: ControlTicket) {
+        // Its bots' triggers are here, also with no app connected.
+        if request["cmd"] as? String == "trigger" {
+            let bot = request["bot"] as? String ?? ""
+            let why = desk.call(bot, request["name"] as? String ?? "", input: request["input"] as? String,
+                                caller: (request["caller"] as? String).flatMap(UUID.init(uuidString:)))
+            return connection.reply(why.map { ["ok": false, "error": $0] } ?? ["ok": true, "note": "Told \(bot)."])
+        }
         guard let app = clients.values.first(where: \.subscribed) else {
             return connection.reply(["ok": false, "error": "Corral isn't connected to this machine. Open Corral on the Mac "
                 + "that has it in Settings › Servers."])
@@ -1014,6 +1048,7 @@ public final class SessionServer {
         let subscribers = clients.values.filter(\.subscribed)
         for (line, surface, event) in hooks where sessions[surface] != nil {
             if let event {
+                desk.note(event, in: surface)
                 if let s = board.statuses[surface], board.nested.covers(event, in: surface, running: s) { continue }
                 if !holdEnd(event, of: surface) {
                     board.apply(.hook(event), to: surface)
@@ -1052,6 +1087,7 @@ public final class SessionServer {
         boardFlush.run(on: queue) { [weak self] in
             guard let self else { return }
             let changed = self.board.takeChanged()
+            changed.forEach(self.desk.changed)
             guard !changed.isEmpty else { return }
             let observers = self.clients.values.filter(\.observing)
             guard !observers.isEmpty else { return }
@@ -1129,11 +1165,52 @@ public final class SessionServer {
         #endif
     }
 
+    // MARK: Bots
+
+    /// The connection of the Mac whose bots these are.
+    func botClient(_ owner: String) -> Client? { clients.values.first { $0.subscribed && $0.botOwner == owner } }
+
+    func botsChanged() { scheduleIdleCheck() }
+
+    /// Shown to someone: an app's pane or a phone.
+    func isWatched(_ session: UUID) -> Bool { clients.values.contains { $0.attached.contains(session) } }
+
+    /// A session of its own, at a size any client changes when it shows it.
+    func open(command: String, env: [String: String], cwd: String) throws -> UUID {
+        let id = UUID()
+        let (launch, dir) = terminalLaunch(["command": command, "env": env], terminal: [:], session: id, cwd: cwd)
+        return try open(id, launch, cwd: dir, cols: 120, rows: 40).id
+    }
+
+    /// The last thing its agent said, from its transcript; nil when that isn't the last thing in it (yet).
+    func lastAnswer(_ session: UUID, _ done: @escaping (String?) -> Void) {
+        let (agent, id, path) = conversation(session)
+        var env = agentEnvironment
+        env["PATH"] = searchPath
+        let queue = queue, home = home
+        func last(_ messages: [Conversation.Message]?) -> String? {
+            guard let m = messages?.last, m.role == "assistant" else { return nil }
+            return m.text.count < Conversation.maxText ? m.text : m.text + "…\n\n(Cut here. The rest is in its terminal.)"
+        }
+        guard agent == "opencode" else {
+            return conversationQueue.async {
+                let place = Conversation.locate(agent: agent, path: path, id: id, roots: .standard(env))
+                let text = last(place.flatMap { Conversation.read(agent: agent, $0)?.messages })
+                queue.async { done(text) }
+            }
+        }
+        guard let id else { return done(nil) }
+        Task {
+            let text = last(await Conversation.openCode(id: id, home: home, environment: env))
+            queue.async { done(text) }
+        }
+    }
+
     // MARK: Idle exit
 
-    /// Nothing to keep: no session, and no client but an app listening for hooks (it reconnects to the
-    /// next server it starts).
-    private var idle: Bool { sessions.isEmpty && closing.isEmpty && clients.values.allSatisfy(\.subscribed) }
+    /// Nothing to keep: no session, no bot's trigger, and no client but an app listening for hooks (it reconnects to
+    /// the next server it starts).
+    private var idle: Bool { !desk.isNeeded && sessions.isEmpty && closing.isEmpty && clients.values.allSatisfy(\.subscribed) }
 
     private func scheduleIdleCheck() {
         idleWork?.cancel()
@@ -1495,6 +1572,8 @@ final class Client {
     var phone: UUID?
     /// Corral's app (hello `client`): phones' `app` requests go to it.
     var isApp = false
+    /// The Mac it is, once it asked about its bots.
+    var botOwner: String?
     /// Sessions whose snapshot waits for a sequence boundary: their live output is left out meanwhile.
     private(set) var waiting: Set<UUID> = []
     var onFrame: (ServerWire.Frame) -> Void = { _ in }

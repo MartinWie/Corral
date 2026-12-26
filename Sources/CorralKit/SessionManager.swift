@@ -1141,11 +1141,6 @@ final class SessionManager: TerminalActionHandler {
     /// Seconds after a Claude start shows: two looks, no more (as bounded as the launch probe).
     static var trustChecks: [TimeInterval] = [1, 3]
 
-    static func isTrustPrompt(_ screen: String) -> Bool {
-        screen.range(of: "trust this folder", options: .caseInsensitive) != nil
-            && screen.range(of: "Enter to confirm", options: .caseInsensitive) != nil
-    }
-
     private func scheduleTrustChecks(_ id: UUID) {
         for delay in Self.trustChecks {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.checkTrustPrompt(id) }
@@ -1156,7 +1151,7 @@ final class SessionManager: TerminalActionHandler {
     /// `corral spawn --trust`, else the session reads "needs input".
     func checkTrustPrompt(_ id: UUID) {
         guard !terminating, let ls = live[id], !ls.status.hooksSeen, ls.status.agent == .claude, ls.status.activity == .idle,
-              Self.isTrustPrompt(ls.terminal.viewportText()) else { return }
+              TrustPrompt.shown(ls.terminal.viewportText()) else { return }
         if control.trusted.contains(id) {
             answerTrust(id, yes: true)
         } else {
@@ -1168,7 +1163,7 @@ final class SessionManager: TerminalActionHandler {
     /// (Claude then exits).
     @discardableResult
     func answerTrust(_ id: UUID, yes: Bool) -> Bool {
-        guard let ls = live[id], Self.isTrustPrompt(ls.terminal.viewportText()) else { return false }
+        guard let ls = live[id], TrustPrompt.shown(ls.terminal.viewportText()) else { return false }
         guard yes else {
             guard ls.terminal.perform(binding: "text:\\x1b") else { return false }
             apply(.userCancelled, to: id)
@@ -1180,31 +1175,21 @@ final class SessionManager: TerminalActionHandler {
         return true
     }
 
-    /// Looks at the pointer, and Downs for it: Claude may miss the first while it starts, and Return on
-    /// "No, exit" ends it.
-    static let trustLooks = 4, trustDowns = 3
-
-    static func trustsAtPointer(_ screen: String) -> Bool {
-        screen.components(separatedBy: "\n").last { $0.contains("❯") }?.range(of: "yes", options: .caseInsensitive) != nil
-    }
-
-    /// Return only once the pointer is seen on Yes. Down again only when a whole round of looks saw nothing
-    /// move: the menu wraps.
     private func confirmTrust(_ ls: LiveSession, look: Int) {
         let screen = ls.terminal.viewportText()
-        guard live[ls.id] === ls, !ls.status.hooksSeen, Self.isTrustPrompt(screen) else { return ls.confirmingTrust = false }
-        if Self.trustsAtPointer(screen) {
+        guard live[ls.id] === ls, !ls.status.hooksSeen, TrustPrompt.shown(screen) else { return ls.confirmingTrust = false }
+        let step = TrustPrompt.step(screen, look: look)
+        if step == .confirm {
             ls.confirmingTrust = false
             ls.terminal.perform(binding: "text:\\r")
             return apply(.userSubmitted, to: ls.id)
         }
-        guard look < Self.trustLooks * Self.trustDowns,
-              look % Self.trustLooks != 0 || ls.terminal.perform(binding: Self.textBinding("\u{1b}[B")) else {
+        guard step != .giveUp, step != .down || ls.terminal.perform(binding: Self.textBinding("\u{1b}[B")) else {
             // The user's to answer.
             ls.confirmingTrust = false
             return apply(.trustPrompt, to: ls.id)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.submitDelay * Double(look % Self.trustLooks + 1)) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.submitDelay * Double(look % TrustPrompt.looks + 1)) { [weak self] in
             self?.confirmTrust(ls, look: look + 1)
         }
     }

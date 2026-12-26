@@ -1,0 +1,247 @@
+import CorralCore
+@testable import CorralServer
+import Foundation
+import Testing
+
+/// A server with bots' triggers, and a `claude` that is a script: it reports its turns through the real hook.
+@Suite(.serialized)
+struct BotDeskTests {
+    final class Box {
+        let home: URL, owner = UUID().uuidString
+        private(set) var server: SessionServer
+        var bot = Bot(name: "Scout", folder: "scout", host: UUID())
+        private let id = UInt32.random(in: 0...UInt32.max)
+
+        init() throws {
+            home = URL(fileURLWithPath: PiPaths.canonical(NSTemporaryDirectory())).appendingPathComponent("bd-\(id)", isDirectory: true)
+            let fm = FileManager.default, claude = home.appendingPathComponent(".local/bin/claude")
+            try fm.createDirectory(at: claude.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.createDirectory(at: home.appendingPathComponent(".claude"), withIntermediateDirectories: true)
+            try Data(ScriptedClaude.script.utf8).write(to: claude)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: claude.path)
+            // A login shell sets its own PATH.
+            try Data("PATH=\"$HOME/.local/bin:/usr/bin:/bin\"; export PATH\n".utf8).write(to: home.appendingPathComponent(".profile"))
+            _ = try Integrations.installClaude(settingsURL: home.appendingPathComponent(".claude/settings.json"))
+            server = try Self.start(home, id)
+            _ = server.botHomes.reply(["name": BotHomes.name(bot), "put": ["SOUL.md": "You are Scout.", "MEMORY.md": ""]], home: home.path,
+                                      conversations: .standard(["HOME": home.path])) { _ in true }
+        }
+
+        private static func start(_ home: URL, _ id: UInt32) throws -> SessionServer {
+            let path = NSTemporaryDirectory() + "bd-\(id).sock"
+            let s = SessionServer(path: path, hookPath: ServerWire.hookPath(forSocket: path), controlPath: ServerWire.controlPath(forSocket: path))
+            s.home = home.path
+            s.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin", "SHELL": "/bin/sh"]
+            s.loginShell = "/bin/sh"
+            s.hookBinary = ServerBinary.path?.deletingLastPathComponent().appendingPathComponent("corral-hook").path
+            s.skills = SkillFolders(home: home.path, off: home.path + "/off")
+            s.botHomes = BotHomes(root: home.appendingPathComponent("homes", isDirectory: true))
+            s.botOrders = home.appendingPathComponent("homes/.triggers.json")
+            s.sync { (s.desk.restartDelay, s.desk.readRetry) = (0.2, 0.1) }
+            try s.start()
+            return s
+        }
+
+        func restart() throws {
+            server.stop()
+            server = try Self.start(home, id)
+        }
+
+        func stop() {
+            server.stop()
+            try? FileManager.default.removeItem(at: home)
+        }
+
+        var log: String { (try? String(contentsOf: home.appendingPathComponent("log"), encoding: .utf8)) ?? "" }
+        func touch(_ name: String) { FileManager.default.createFile(atPath: home.appendingPathComponent(name).path, contents: nil) }
+
+        func trigger(_ prompt: String, _ when: BotTrigger.When = .call, name: String = "Go", quiet: Bool = false, last: Date = Date()) -> BotTrigger {
+            BotTrigger(bot: bot.id, name: name, prompt: prompt, when: when, quiet: quiet, last: last)
+        }
+
+        func order(_ triggers: [BotTrigger], control: Bool = true) -> BotOrder {
+            BotOrder(bot: bot, access: .full, model: nil, control: control, triggers: triggers, places: [
+                .init(room: bot.id, title: "Scout", setup: "s1", history: [BotMessage(text: "Earlier words.")]),
+            ])
+        }
+
+        /// The Mac: subscribed.
+        func mac() throws -> TestClient {
+            let c = try TestClient(path: server.path)
+            _ = c.waitReply(c.request(["t": "subscribe"]))
+            return c
+        }
+
+        func ask(_ c: TestClient, _ op: String, _ fields: [String: Any] = [:]) -> [String: Any] {
+            c.waitReply(c.request(fields.merging(["t": "bots", "op": op, "owner": owner]) { $1 })) ?? [:]
+        }
+
+        func set(_ c: TestClient, _ orders: [BotOrder], kin: [UUID] = []) -> [String: Any] {
+            ask(c, "set", ["orders": BotWire.object(orders)!, "kin": kin.map(\.uuidString), "zone": "Europe/Berlin", "offset": 3600])
+        }
+
+        func pull(_ c: TestClient) -> BotWire.News? { BotWire.value(BotWire.News.self, ask(c, "pull")["news"]) }
+        func call(_ name: String = "Go", _ input: String? = nil, caller: UUID? = nil) -> String? {
+            server.sync { server.desk.call("scout", name, input: input, caller: caller) }
+        }
+
+        /// What it did, without taking it.
+        var runs: [BotRun] { server.sync { server.desk.runs(owner) } }
+    }
+
+    func answered(_ r: BotRun?) -> String? { if case .answered(let a)? = r?.phase { a.text } else { nil } }
+    func failure(_ r: BotRun?) -> String? { if case .failed(let why, _)? = r?.phase { why } else { nil } }
+
+    @Test func aTriggerGoesOffAndIsAnsweredWithNoMacAround() async throws {
+        let b = try Box()
+        defer { b.stop() }
+        var c: TestClient? = try b.mac()
+        // Due long ago, as after a night away.
+        #expect(b.set(c!, [b.order([b.trigger("Report.", .every(minutes: 60), last: Date(timeIntervalSinceNow: -9000)), b.trigger("Look at it.", name: "Look")])])["behind"] == nil)
+        c = nil
+        #expect(await eventually(20) { answered(b.runs.first) != nil })
+        let run = try #require(b.runs.first)
+        #expect(answered(run) == "done with it" && run.trigger.name == "Go" && run.prompt == "Report.")
+        // Who it is, what was said before, and that nobody wrote this.
+        #expect(b.log.contains("> Earlier words.") && b.log.contains("the trigger “Go”") && b.log.contains("Report."))
+
+        // Called there: typed into the session that is still open.
+        #expect(b.call("Look", "a.txt") == nil)
+        #expect(await eventually(20) { b.runs.count == 2 && answered(b.runs.last) != nil })
+        #expect(b.log.contains("typed") && b.log.contains("> a.txt") && b.server.sync { b.server.sessions.count } == 1)
+
+        // The Mac comes back: it hears of both, and only then gives new orders.
+        let back = try b.mac()
+        #expect(b.set(back, [])["behind"] as? Bool == true)
+        let news = try #require(b.pull(back)), place = try #require(news.places.first)
+        #expect(news.runs.map(\.trigger.data) == [nil, "a.txt"] && news.places.count == 1 && place.alive && place.setup == "s1")
+        #expect(place.conversation.flatMap(UUID.init(uuidString:)) != nil && place.cwd?.hasPrefix(b.home.path) == true)
+        _ = b.ask(back, "done", ["runs": news.runs.map(\.id.uuidString), "count": news.count])
+        #expect(b.pull(back) == BotWire.News(runs: [], places: [], count: news.count))
+        #expect(b.set(back, [])["behind"] == nil && !b.server.sync { b.server.desk.isNeeded })
+    }
+
+    @Test func aConnectedMacDoesItUnlessItSleeps() async throws {
+        let b = try Box()
+        defer { b.stop() }
+        let c = try b.mac()
+        _ = b.set(c, [b.order([b.trigger("One.")])])
+        #expect(b.call() == nil)
+        #expect(c.until { _ in !c.pushed("bots").isEmpty })
+        let news = try #require(b.pull(c))
+        #expect(news.runs.map(\.phase) == [.taken] && news.places.isEmpty)
+        _ = b.ask(c, "done", ["runs": news.runs.map(\.id.uuidString), "count": news.count])
+        #expect(b.runs.isEmpty && b.server.sync { b.server.sessions.isEmpty })
+        // It says nothing: done here.
+        b.server.sync { b.server.desk.offerTime = 0.2 }
+        #expect(b.call() == nil)
+        #expect(await eventually(20) { answered(b.runs.first) != nil })
+        // One it took but never kept is done here too once it is gone.
+        let again = try #require(b.pull(c))
+        _ = b.ask(c, "done", ["runs": again.runs.map(\.id.uuidString), "count": again.count])
+        b.server.sync { b.server.desk.offerTime = 30 }
+        #expect(b.call("Go", "again") == nil && b.pull(c)?.runs.first?.phase == .taken)
+        _ = c.waitReply(c.request(["t": "unsubscribe"]))
+        #expect(await eventually(20) { answered(b.runs.first) != nil })
+    }
+
+    @Test func itWaitsForABusyBotAndResumesAClosedOne() async throws {
+        let b = try Box()
+        defer { b.stop() }
+        var c: TestClient? = try b.mac()
+        _ = b.set(c!, [b.order([b.trigger("WAIT here.")])])
+        c = nil
+        #expect(b.call() == nil && b.call("Go", "second") == nil)
+        #expect(await eventually(20) { if case .running(_, _, true)? = b.runs.first?.phase { true } else { false } })
+        #expect(b.runs.last?.phase == .waiting)
+        // Taken over by the Mac: the one at work stays the server's.
+        let mac = try b.mac(), news = try #require(b.pull(mac))
+        #expect(news.runs.map { $0.phase == .taken } == [false, true] && news.places.first?.alive == true)
+        _ = b.ask(mac, "done", ["runs": news.runs.map(\.id.uuidString), "count": news.count])
+        #expect(b.runs.count == 1 && b.set(mac, [])["behind"] as? Bool == true)
+        b.touch("go")
+        #expect(await eventually(20) { answered(b.runs.first) == "done with it" })
+        let session = try #require(b.server.sync { b.server.sessions.values.first })
+        b.server.sync { b.server.end(session) }
+        // A new process, the same conversation; what was said before isn't told again.
+        _ = mac.waitReply(mac.request(["t": "unsubscribe"]))
+        #expect(b.call("Go", "third") == nil)
+        #expect(await eventually(20) { b.runs.count == 2 && answered(b.runs.last) != nil })
+        #expect(b.log.contains("resumed \(news.places[0].conversation ?? "-")"))
+        #expect(b.log.components(separatedBy: "Earlier words.").count == 2)
+    }
+
+    @Test func whatIsRunningEndsWithTheServerAndTheRestStays() async throws {
+        let b = try Box()
+        defer { b.stop() }
+        let c = try b.mac()
+        let file = b.home.appendingPathComponent("watched/deep/notes.txt")
+        _ = b.set(c, [b.order([b.trigger("WAIT."), b.trigger("Read it.", .file("~/watched"), name: "Notes")])])
+        _ = c.waitReply(c.request(["t": "unsubscribe"]))
+        #expect(b.call() == nil)
+        #expect(await eventually(20) { if case .running? = b.runs.first?.phase { true } else { false } })
+        try b.restart()
+        #expect(failure(b.runs.first)?.contains("restarted") == true && b.server.sync { b.server.desk.triggers.count } == 2)
+        b.touch("go")
+        // A folder that wasn't there when it was asked to watch it.
+        let quiet = TriggerRunner.quiet
+        TriggerRunner.quiet = 0.2
+        defer { TriggerRunner.quiet = quiet }
+        b.server.sync { b.server.desk.edit(trigger: b.server.desk.triggers[1].id) { $0.last = .distantPast } }
+        try await Task.sleep(for: .seconds(TriggerRunner.ownChange + 0.5))
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("a".utf8).write(to: file)
+        #expect(await eventually(20) { b.runs.contains { $0.trigger.name == "Notes" && answered($0) != nil } })
+        #expect(b.runs.last?.trigger.data?.contains("/watched") == true)
+    }
+
+    @Test func whatCannotStartSaysWhy() async throws {
+        let b = try Box()
+        defer { b.stop() }
+        var c: TestClient? = try b.mac()
+        b.bot.directory = "/no/such/folder"
+        _ = b.set(c!, [b.order([b.trigger("Go on."), b.trigger("QUIET.", .every(minutes: 1), name: "Quiet", quiet: true)])])
+        c = nil
+        #expect(b.call() == nil)
+        #expect(await eventually { failure(b.runs.first) != nil })
+        #expect(failure(b.runs.first)?.contains("/no/such/folder") == true)
+        // Bots don't wake themselves or each other; names are looked for as typed.
+        let own = UUID(), mac = try b.mac(), news = try #require(b.pull(mac))
+        _ = b.ask(mac, "done", ["runs": news.runs.map(\.id.uuidString), "count": news.count])
+        b.bot.directory = nil
+        var order = b.order([b.trigger("Go on."), b.trigger("QUIET.", .every(minutes: 1), name: "Quiet", quiet: true)])
+        order.places[0].session = own
+        #expect(b.set(mac, [order], kin: [own])["behind"] == nil)
+        #expect(b.call(caller: own)?.contains("Bots can't") == true && b.call("Nope")?.contains("It has: Go.") == true)
+        #expect(b.call("Go", String(repeating: "x", count: BotTalk.maxMessage + 1))?.contains("too much") == true)
+        #expect(b.server.sync { b.server.desk.call("Max", "Go", input: nil, caller: nil) }?.contains("No bot") == true)
+        order.control = false
+        _ = b.set(mac, [order])
+        #expect(b.call()?.contains("control is off") == true)
+        // Nothing to tell: nothing is left of it.
+        _ = mac.waitReply(mac.request(["t": "unsubscribe"]))
+        b.touch("ask-trust")
+        b.server.sync { b.server.desk.tickNow(Date(timeIntervalSinceNow: 120)) }
+        #expect(await eventually(20) { b.log.contains("QUIET.") && b.runs.isEmpty })
+        // Its own folder: Claude's question about it is answered.
+        #expect(b.log.contains("trusted"))
+    }
+
+    @Test func aCommandOnTheServerCallsIt() async throws {
+        let b = try Box()
+        defer { b.stop() }
+        let c = try b.mac(), control = ServerWire.controlPath(forSocket: b.server.path)
+        _ = b.set(c, [b.order([b.trigger("Review.")])])
+        func call(_ name: String) -> [String: Any]? {
+            try? ControlClient.request(["cmd": "trigger", "bot": "Scout", "name": name, "input": "x"], path: control, timeout: 5).get()
+        }
+        // Its answers come from the main queue.
+        let ok = await Task.detached { call("Go")?["ok"] as? Bool }.value, no = await Task.detached { call("Other")?["error"] as? String }.value
+        #expect(ok == true && no?.contains("no trigger “Other”") == true)
+        #expect(b.runs.map(\.trigger.data) == ["x"])
+        // Not for a connection that only watches.
+        let phone = try TestClient(path: b.server.path)
+        _ = phone.waitReply(phone.request(["t": "restrict"]))
+        #expect(b.ask(phone, "pull")["t"] as? String == "error")
+    }
+}

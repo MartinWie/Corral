@@ -122,9 +122,9 @@ import Testing
     }
 
     @Test func aFileThatChangesSetsItOff() async throws {
-        let (quiet, gap) = (BotTriggers.quiet, BotTriggers.gap)
-        (BotTriggers.quiet, BotTriggers.gap) = (0.1, 0)
-        defer { (BotTriggers.quiet, BotTriggers.gap) = (quiet, gap); f.cleanup() }
+        let (quiet, gap) = (TriggerRunner.quiet, TriggerRunner.gap)
+        (TriggerRunner.quiet, TriggerRunner.gap) = (0.1, 0)
+        defer { (TriggerRunner.quiet, TriggerRunner.gap) = (quiet, gap); f.cleanup() }
         let (b, place) = try bot()
         let file = f.dir.appendingPathComponent("watched.txt")
         try "a".write(to: file, atomically: true, encoding: .utf8)
@@ -149,9 +149,9 @@ import Testing
 
     /// A log written all the time, in a folder that isn't there yet.
     @Test func aFileThatNeverRestsSetsItOffToo() async throws {
-        let (quiet, gap) = (BotTriggers.quiet, BotTriggers.gap)
-        (BotTriggers.quiet, BotTriggers.gap) = (5, 2)
-        defer { (BotTriggers.quiet, BotTriggers.gap) = (quiet, gap); f.cleanup() }
+        let (quiet, gap) = (TriggerRunner.quiet, TriggerRunner.gap)
+        (TriggerRunner.quiet, TriggerRunner.gap) = (5, 2)
+        defer { (TriggerRunner.quiet, TriggerRunner.gap) = (quiet, gap); f.cleanup() }
         let (b, place) = try bot()
         let dir = f.dir.appendingPathComponent("later/deep"), file = dir.appendingPathComponent("app.log")
         bots.save(triggers: [BotTrigger(bot: b.id, name: "Log", prompt: "Look.", when: .file(file.path))], of: b.id)
@@ -179,7 +179,7 @@ import Testing
         // The first look only learns what there is.
         look()
         await waitUntil(timeout: 10) { bots.triggers(of: b.id).first?.seen != nil }
-        #expect(bots.triggers(of: b.id).first?.seen == BotTriggers.digest("one") && texts(place).isEmpty)
+        #expect(bots.triggers(of: b.id).first?.seen == TriggerRunner.digest("one") && texts(place).isEmpty)
         try "two".write(to: file, atomically: true, encoding: .utf8)
         look()
         await waitUntil(timeout: 10) { !texts(place).isEmpty }

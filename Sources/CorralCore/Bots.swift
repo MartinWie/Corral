@@ -198,6 +198,8 @@ public struct BotSeat: Codable, Equatable, Sendable {
         /// Handed over in Corral's last run, to a session on a server: it goes on there. `instance`: the server run
         /// it was in; another one on the first connection means it is gone. `started`: the agent had taken it up.
         case resumed(Turn, instance: String?, started: Bool)
+        /// Its server answers it, a trigger's that came while Corral was away; what came of it is told (`BotRun`).
+        case onServer(Turn)
         /// Over: its closing message is being read, for the reader with this id.
         case ending(Turn, UUID)
         /// Answered with a command still running in the background: the agent may add to it once that ends.
@@ -218,7 +220,7 @@ public struct BotSeat: Codable, Equatable, Sendable {
     /// The message being answered.
     public var running: Turn? {
         switch phase {
-        case .starting(let t, _), .working(let t), .resumed(let t, _, _), .ending(let t, _): t
+        case .starting(let t, _), .working(let t), .resumed(let t, _, _), .onServer(let t), .ending(let t, _): t
         case .idle, .open, .tidying: nil
         }
     }
@@ -406,6 +408,30 @@ public enum BotTalk {
             .replacingOccurrences(of: #"@(?=["'~]|\S*/)"#, with: "@ ", options: .regularExpression)
     }
 
+    /// What of a chat its bot is told next: all of it with a new conversation (`fresh`), else what others said since
+    /// `seen`. The last ones of `all` is as far as it goes.
+    public static func history(_ all: ArraySlice<BotMessage>, seen: UUID?, bot: UUID, fresh: Bool) -> [BotMessage] {
+        var out = all.filter { $0.notice != true && !$0.isQuiet }
+        if !fresh {
+            if let seen, let from = all.firstIndex(where: { $0.id == seen }) {
+                let later = Set(all[(from + 1)...].map(\.id))
+                out = out.filter { later.contains($0.id) }
+            }
+            out = out.filter { $0.bot != bot }
+        }
+        return Array(out)
+    }
+
+    /// The part of a history that `turn` quotes, for a server that is to do it.
+    public static func brief(_ history: [BotMessage]) -> [BotMessage] {
+        history.suffix(maxHistory).map { m in
+            var m = m
+            m.text = clip(m.text, 4_000)
+            m.trigger?.data = nil
+            return m
+        }
+    }
+
     public static func clip(_ s: String, _ limit: Int) -> String {
         s.count <= limit ? s : String(s.prefix(limit)) + "\n[cut: \(s.count - limit) more characters]"
     }
@@ -425,6 +451,8 @@ public final class BotStore {
         /// Deleted or moved bots' folders on servers, until those have put them aside.
         public var retired: [Retired] = []
         public var triggers: [BotTrigger] = []
+        /// Whose bots these are, to servers that several Macs share.
+        public var owner: UUID?
         public init() {}
 
         public init(from decoder: Decoder) throws {
@@ -436,6 +464,7 @@ public final class BotStore {
             me = try c.decodeIfPresent(String.self, forKey: .me)
             retired = try c.decodeIfPresent([Retired].self, forKey: .retired) ?? []
             triggers = try c.decodeIfPresent([BotTrigger].self, forKey: .triggers) ?? []
+            owner = try c.decodeIfPresent(UUID.self, forKey: .owner)
         }
     }
 
@@ -477,6 +506,14 @@ public final class BotStore {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try WorkspaceStore.encoder.encode(state).write(to: root.appendingPathComponent("bots.json"), options: .atomic)
         } catch { Diag.log("Corral: saving bots failed") }
+    }
+
+    /// This Mac to its bots' servers: made once, and kept.
+    public var owner: UUID {
+        if let known = state.owner { return known }
+        let new = UUID()
+        change { $0.owner = new }
+        return new
     }
 
     // MARK: Messages

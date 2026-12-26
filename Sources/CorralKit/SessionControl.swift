@@ -208,7 +208,7 @@ extension SessionManager {
     /// from outside any session (the user's scripts) and, when the user allows it, every session may
     /// act on all. The caller comes from the environment: a guard rail against mix-ups, not a lock.
     /// A bot's session, or one started from there.
-    private func isBots(_ id: UUID) -> Bool {
+    func isBots(_ id: UUID) -> Bool {
         var current: UUID? = id, seen: Set<UUID> = []
         while let id = current, seen.insert(id).inserted {
             if workspace.sessions[id]?.bot != nil { return true }
@@ -761,6 +761,7 @@ extension SessionManager {
                 self?.hosts.post(host, ["t": "phoneReply", "phone": n, "reply": reply])
             }
         }
+        if message["t"] as? String == BotWire.feature { return bots.servers.pushed(host) }
         if message["t"] as? String == "gone", let pid = (message["pid"] as? Int).flatMap(pid_t.init(exactly:)) {
             return hostGone(pid, on: host)
         }

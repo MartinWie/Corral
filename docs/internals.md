@@ -628,16 +628,25 @@ this Mac or on a server, and need Corral running to pass messages on.
   since the last time (`BotSeat.tidied`), so a quiet trigger with nothing to tell costs no extra turn. A message meanwhile
   waits for the step under way and skips the rest; so does opening its terminal. Each step has a time limit (`tidyLimit`; `compactStart` for an agent that
   never begins, `compactUnseen` for Codex, which doesn't report it); then it closes as before, and a waiting message resumes it. A prompt shows in the chat.
-- Triggers (`BotTrigger`, `BotTriggers`; the form's last page) say a prompt to one bot, in its chat or a channel: every N
-  minutes, at a time on chosen weekdays, when a file or folder on this Mac changes (`FSWatcher`), when `corral trigger BOT
+- Triggers (`BotTrigger`, `TriggerRunner`; the form's last page) say a prompt to one bot, in its chat or a channel: every N
+  minutes, at a time on chosen weekdays, when a file or folder changes (`FSWatcher`: FSEvents, inotify on Linux), when `corral trigger BOT
   NAME [INPUT]` calls it (`.call` only, so an agent can't set off the others; the input is quoted as data; every call counts,
   up to `maxCalls` waiting; never from a bot's own session, which could wake itself for ever), or when a command's
-  output changes (zsh in the home folder, 60 s, compared by digest; the first look only learns it). One wall-clock timer for the
-  next one due, so what came due while the Mac slept or Corral was closed happens once.
-  All of it happens on this Mac, also for a bot on a server; what is said to one that is away waits until it is back. One still unanswered isn't said
+  output changes (zsh, on Linux sh, in the home folder, 60 s, compared by digest; the first look only learns it). One wall-clock timer for the
+  next one due, so what came due while the machine slept or nothing ran happens once. One still unanswered isn't said
   again. A file that never rests sets it off every `gap`; one not there yet is awaited through the nearest folder above it.
   File changes while the bot works, and 5 s after, don't count: it would wake itself. What changed is quoted as
   data. A quiet one ("Only post when there is something to say") is never saved nor shown, and `NO_REPLY` ends it.
+- Where they run: a bot on this Mac has them here, while Corral is open (`BotTriggers`). A bot on a server has them there, also with
+  the Mac off (`BotDesk`), and files, commands and `corral trigger` are that server's. `BotServers` tells each server what it
+  needs (`BotOrder`: the bot, its triggers that are on, its places with their session, conversation and last messages), over the
+  request `bots`. What goes off is a `BotRun`, offered to its Mac if that is connected; not taken within `offerTime`, or with
+  the Mac away, the server does it: types it into the bot's open session or starts one (`BotStart`, the same as the app's),
+  and keeps the answer. The Mac pulls first, brings runs and new sessions into the chats, says so (`done`), and only then sends new
+  orders; the server refuses them until then (`behind`). A turn going on there shows as `BotSeat.Phase.onServer`. Kept in
+  `bot-homes/.triggers.json`; a server with a trigger doesn't exit when idle. Sessions it started close `idleClose` after their last
+  turn. Not there: @mentions of other bots (passed on once the Mac is back), putting a chat in order, and a start after a reboot, which
+  waits for Corral to connect.
 - A turn (`BotSeat.phase`) starts when the agent's hooks count a new one (`LiveStatus.turn`), not at "working" alone:
   answering the trust question reads as working before the agent is up, and Claude goes on by itself when a background
   command ends. So bots need the status hooks and say so when they're missing; one not started after `startNotice` is said

@@ -354,7 +354,20 @@ import Testing
         form.placeChanged()
         #expect(form.folder.onServer)
         form.folder.typed.stringValue = "~/work"
-        #expect(form.save() == nil)
+        // Its triggers are there too: the path is typed, and the text says so.
+        form.triggers.addOne()
+        form.triggers.name.stringValue = "Notes"
+        form.triggers.prompt.string = "Read it."
+        form.triggers.kind.selectItem(at: 2)
+        form.triggers.kindChanged()
+        #expect(form.triggers.path.onServer && form.triggers.note.stringValue == BotTriggersForm.serverNotes[2])
+        form.triggers.path.typed.stringValue = "~/notes"
+        form.choose(place: nil)
+        #expect(!form.triggers.path.onServer && form.triggers.path.path == "~/notes" && form.triggers.note.stringValue == BotTriggersForm.notes[2])
+        form.choose(place: b.host.id)
+        form.folder.typed.stringValue = "~/work"
+        #expect(form.save() == nil && BotTriggersForm.serverNotes.count == BotTriggersForm.kinds.count)
+        #expect(b.bots.triggers(of: b.bots.bots[0].id).map(\.when) == [.file("~/notes")])
         #expect(b.bots.bots[0].host == b.host.id && b.bots.bots[0].directory == "~/work" && b.bots.bots[0].unsent == .moved(from: nil))
     }
 
@@ -380,5 +393,75 @@ import Testing
         #expect(BotManager.unsent(bot(a), before: bot(a, .edited(soul)), edited: ["MEMORY.md"]) == .edited(["SOUL.md", "MEMORY.md"]))
         #expect(unsent(bot(a, .moved(from: nil)), nil) == nil && unsent(bot(c, .moved(from: a)), c, soul: true) == .moved(from: a, edited: soul))
         #expect(unsent(bot(c, .moved(from: a, edited: soul)), a) == .edited(soul))
+    }
+
+    /// The bots' triggers go off there, also while this Mac is away; what came of it is in the chat once it is back.
+    @Test func itsTriggersGoOffWithoutThisMac() async throws {
+        BotServers.delay = 0.05
+        BotServers.retry = 0.2
+        defer { (BotServers.delay, BotServers.retry) = (1, 2) }
+        let b = try box()
+        defer { b.stop() }
+        try Data(ScriptedClaude.script.utf8).write(to: b.home.appendingPathComponent(".local/bin/claude"))
+        try Data("PATH=\"$HOME/.local/bin:/usr/bin:/bin\"; export PATH\n".utf8).write(to: b.home.appendingPathComponent(".profile"))
+        b.f.manager.setControl(true)
+        await connect(b)
+        let m = b.f.manager!, bots = b.bots, file = b.home.appendingPathComponent("support/bot-homes/.triggers.json")
+        func there() -> String { (try? String(contentsOf: file, encoding: .utf8)) ?? "" }
+        func call(_ name: String, _ input: String) async -> [String: Any]? {
+            let path = ServerWire.controlPath(forSocket: b.socket)
+            return await Task.detached { try? ControlClient.request(["cmd": "trigger", "bot": "Ada", "name": name, "input": input], path: path, timeout: 5).get() }.value
+        }
+        try bots.save(Bot(name: "Ada", host: b.host.id), soul: "You are Ada.")
+        let ada = bots.bots[0], place = BotPlace(room: ada.id)
+        bots.save(triggers: [BotTrigger(bot: ada.id, name: "Go", prompt: "Look at it.", when: .call),
+                             BotTrigger(bot: ada.id, name: "Slow", prompt: "WAIT for it.", when: .call),
+                             BotTrigger(bot: ada.id, name: "Old", prompt: "x", when: .every(minutes: 1), on: false)], of: ada.id)
+        // Its files go there without a first message; nothing goes off here.
+        await waitUntil(timeout: 15) { there().contains("Look at it.") }
+        #expect(there().contains("Look at it.") && !there().contains("\"Old\"") && b.text("SOUL.md", ada) == "You are Ada.")
+        #expect(bots.triggers.triggers.isEmpty && bots.bot(ada.id)?.unsent == nil)
+
+        // This Mac is connected: it answers itself, in the usual way.
+        #expect(await call("Go", "here")?["ok"] as? Bool == true)
+        await waitUntil(timeout: 15) { bots.seats(place).first?.session != nil }
+        let first = try #require(bots.seats(place).first?.session)
+        #expect(bots.messages(place).map { $0.trigger?.data } == ["here"] && m.workspace.sessions[first]?.host == b.host.id)
+        m.launchReady(first)
+        hook(m, first, "UserPromptSubmit")
+        hook(m, first, "Stop", text: "seen")
+        await waitUntil(timeout: 10) { bots.messages(place).last?.text == "seen" }
+        #expect(bots.messages(place).last?.text == "seen")
+        await waitUntil(timeout: 10) { there().contains(first.uuidString) }
+
+        // Away. Its session here was a fake pane: the server starts one of its own.
+        m.hosts.connects = false
+        m.hosts.stopAll()
+        await waitUntil { !m.hosts.state(b.host.id).isConnected }
+        #expect(await call("Go", "away")?["ok"] as? Bool == true)
+        await waitUntil(timeout: 20) { there().contains("done with it") }
+        #expect(await call("Slow", "still")?["ok"] as? Bool == true)
+        await waitUntil(timeout: 20) { there().contains("running") }
+        #expect(bots.messages(place).count == 2)
+
+        await connect(b)
+        await waitUntil(timeout: 15) { if case .onServer? = bots.seats(place).first?.phase { true } else { false } }
+        #expect(bots.messages(place).map(\.text) == ["Look at it.", "seen", "Look at it.", "done with it", "WAIT for it."])
+        let seat = try #require(bots.seats(place).first), session = try #require(seat.session), record = try #require(m.workspace.sessions[session])
+        #expect(session != first && record.bot == ada.id && record.host == b.host.id && m.workspace.sessions[first] == nil && m.live[session] != nil)
+        #expect(m.workspace.sessions.values.count { $0.host == b.host.id } == 1 && bots.unread(ada.id) > 0)
+        // What is written now waits for the end of it.
+        bots.post("and me?", in: place)
+        #expect(bots.seats(place).first?.queue.count == 1)
+        FileManager.default.createFile(atPath: b.home.appendingPathComponent("go").path, contents: nil)
+        await waitUntil(timeout: 15) { bots.messages(place).count { $0.text == "done with it" } == 2 }
+        #expect(bots.messages(place).last?.text == "done with it")
+        await waitUntil(timeout: 15) { bots.seats(place).first?.queue.isEmpty ?? false }
+        #expect(bots.seats(place).first?.session == session && b.f.terminal(session)?.bindings.contains { $0.contains("and me") } == true)
+
+        // Deleted: nothing is left to go off.
+        bots.delete(bot: ada.id)
+        await waitUntil(timeout: 10) { !there().contains("Look at it.") }
+        #expect(!there().contains("Look at it."))
     }
 }

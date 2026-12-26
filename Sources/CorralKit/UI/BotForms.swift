@@ -283,6 +283,7 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         wide(triggers)
         fillAgents(self.bot.agent)
         folder.onServer = host != nil
+        triggers.onServer = host != nil
         fillAccess(self.bot.access)
         fillModels()
         fit()
@@ -330,6 +331,7 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
     @objc func placeChanged() {
         fillAgents(chosenAgent)
         folder.onServer = chosenHost != nil
+        triggers.onServer = chosenHost != nil
         folder.path = chosenHost == bot.host ? bot.directory : nil
         agentChanged()
     }

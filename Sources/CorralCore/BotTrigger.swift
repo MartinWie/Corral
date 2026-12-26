@@ -1,7 +1,8 @@
 import Foundation
 
 /// Wakes a bot without the user: at set times, when something changed, or when a command calls it. It says `prompt` in the bot's chat
-/// or a channel. Only while Corral runs; what came due meanwhile happens once, on the next start.
+/// or a channel. Set off where the bot runs: on the Mac while Corral runs, on a server always. What came due while
+/// that was off happens once, on its next start.
 public struct BotTrigger: Codable, Identifiable, Equatable, Sendable {
     public var id: UUID
     public var bot: UUID
@@ -22,9 +23,9 @@ public struct BotTrigger: Codable, Identifiable, Equatable, Sendable {
         case every(minutes: Int)
         /// `minute` of the day, on `days` (`Calendar`'s weekdays, 1 is Sunday).
         case daily(minute: Int, days: Set<Int>)
-        /// A file or folder on this Mac changes.
+        /// A file or folder changes, where the bot runs.
         case file(String)
-        /// What a command prints on this Mac changes; looked at every `minutes`.
+        /// What a command prints there changes; looked at every `minutes`.
         case output(command: String, minutes: Int)
         /// `corral trigger` calls it, with or without something to tell the bot.
         case call
@@ -123,7 +124,7 @@ public struct BotTrigger: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-/// The command a trigger watches: run by zsh in the home folder, without a terminal.
+/// The command a trigger watches: run by zsh (sh on Linux) in the home folder, without a terminal.
 public enum WatchedCommand {
     public enum Look: Equatable, Sendable {
         case printed(String)
@@ -133,8 +134,14 @@ public enum WatchedCommand {
     /// All of it counts as a change; the bot is told the beginning.
     static let maxOutput = 4 << 20
 
+    #if os(Linux)
+    static let shell = "/bin/sh"
+    #else
+    static let shell = "/bin/zsh"
+    #endif
+
     public static func run(_ command: String, environment: [String: String], timeout: TimeInterval = 60) async -> Look {
-        let r = await Subprocess.run(["/bin/zsh", "-c", #"cd ~ && eval "$1""#, "zsh", command], environment: environment, timeout: timeout, limit: maxOutput)
+        let r = await Subprocess.run([shell, "-c", #"cd ~ && eval "$1""#, "sh", command], environment: environment, timeout: timeout, limit: maxOutput)
         if r.timedOut { return .failed("it took longer than \(Int(timeout)) seconds") }
         let said = String(decoding: r.err, as: UTF8.self).split(whereSeparator: \.isNewline).first.map { ": " + $0.prefix(200) } ?? ""
         return r.status == 0 ? .printed(String(decoding: r.out, as: UTF8.self)) : .failed("it ended with \(r.status)\(said)")

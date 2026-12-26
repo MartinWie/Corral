@@ -88,10 +88,25 @@ final class BotTriggersForm: BotForm, NSTextFieldDelegate {
     static let intro = "A trigger wakes the bot without you: at set times, when a file or a command’s output changes, or when a script calls it."
     static let callNote = "Text after it goes to the bot too, for example a file name. - reads it from a pipe."
     static let controlNote = "Needs the corral command: turn on command line control in Settings › Agents."
-    /// Per kind. Also a bot on a server is woken from here.
+    /// Per kind, for a bot on this Mac and one on a server.
     static let notes = [timed, timed, "Watches this Mac, only while Corral is open.",
                         "The command runs on this Mac, only while Corral is open. If it was due while Corral was closed, it runs once when you open it again.", ""]
     private static let timed = "Goes off only while Corral is open on this Mac. If it was due while Corral was closed, it goes off once when you open it again."
+    static let serverNotes = [serverTimed, serverTimed, "Watches a file or folder on the bot’s server, also while this Mac is off.",
+                              "The command runs on the bot’s server, also while this Mac is off.",
+                              "Call it on the bot’s server, also while this Mac is off, or here while Corral is open."]
+    private static let serverTimed = "Its server sets it off, also while this Mac is off."
+    /// The bot runs on a server, and so do its triggers.
+    var onServer = false {
+        didSet {
+            guard onServer != oldValue else { return }
+            // As it is typed or chosen so far.
+            let shown = path.chosen
+            path.onServer = onServer
+            path.path = shown
+            showNote()
+        }
+    }
     let note = NSTextField(wrappingLabelWithString: "")
 
     init(bot: UUID, _ triggers: [BotTrigger], channels: [BotChannel], botName: String, control: Bool) {
@@ -134,6 +149,8 @@ final class BotTriggersForm: BotForm, NSTextFieldDelegate {
         command.setAccessibilityLabel("Command")
         command.widthAnchor.constraint(equalToConstant: Self.fieldWidth).isActive = true
         path.widthAnchor.constraint(equalToConstant: Self.fieldWidth).isActive = true
+        path.typed.placeholderString = "~/notes"
+        path.typed.setAccessibilityLabel("File or folder")
         let look = NSStackView(views: [NSTextField(labelWithString: "every"), lookEvery])
         let watch = NSStackView(views: [command, look])
         watch.orientation = .vertical
@@ -236,7 +253,7 @@ final class BotTriggersForm: BotForm, NSTextFieldDelegate {
         let at = calendar.dateComponents([.hour, .minute], from: time.dateValue)
         triggers[i].when = switch kind.indexOfSelectedItem {
         case 1: .daily(minute: (at.hour ?? 0) * 60 + (at.minute ?? 0), days: Set((0..<7).filter { days.isSelected(forSegment: $0) }.map(weekday)))
-        case 2: .file(path.path ?? "")
+        case 2: .file(path.chosen ?? "")
         case 3: .output(command: command.stringValue.trimmingCharacters(in: .whitespacesAndNewlines), minutes: lookEvery.minutes)
         case 4: .call
         default: .every(minutes: every.minutes)
@@ -253,7 +270,11 @@ final class BotTriggersForm: BotForm, NSTextFieldDelegate {
 
     @objc func kindChanged() {
         when.shown = kind.indexOfSelectedItem
-        note.stringValue = Self.notes[when.shown]
+        showNote()
+    }
+
+    private func showNote() {
+        note.stringValue = (onServer ? Self.serverNotes : Self.notes)[when.shown]
         note.isHidden = note.stringValue.isEmpty
     }
 

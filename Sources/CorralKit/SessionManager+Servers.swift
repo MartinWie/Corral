@@ -232,7 +232,8 @@ extension SessionManager {
                         self.workspace.sessions[id]?.hostInstance = instance
                         changed = true
                     }
-                } else {
+                } else if s["bot"] as? Bool != true {
+                    // A bot's comes with what its server did (`BotServers`).
                     self.adoptHostSession(id, on: host, cwd: s["cwd"] as? String ?? "", command: s["command"] as? String ?? "")
                     added = true
                 }
