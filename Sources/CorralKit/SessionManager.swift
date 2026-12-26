@@ -561,6 +561,7 @@ final class SessionManager: TerminalActionHandler {
         // A removed host's sessions end there (while it's still connected) and close here: a host added
         // again is a new one, with no way back to them.
         let orphans = workspace.openSessionsInOrder.filter { workspace.sessions[$0]?.host.map { !kept.contains($0) } == true }
+        for h in workspace.settings.hosts where !kept.contains(h.id) { bots.servers.removed(h.id) }
         for id in orphans {
             if let host = workspace.sessions[id]?.host { hosts.request(host, ["t": "close", "session": id.uuidString]) { _ in } }
         }

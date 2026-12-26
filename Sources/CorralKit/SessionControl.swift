@@ -211,7 +211,7 @@ extension SessionManager {
     func isBots(_ id: UUID) -> Bool {
         var current: UUID? = id, seen: Set<UUID> = []
         while let id = current, seen.insert(id).inserted {
-            if workspace.sessions[id]?.bot != nil { return true }
+            if let r = workspace.sessions[id], r.bot != nil || r.fromBot == true { return true }
             current = workspace.sessions[id]?.parent
         }
         return false
@@ -706,7 +706,9 @@ extension SessionManager {
             if let why = bots.call(request["bot"] as? String ?? "", request["name"] as? String ?? "", input: request["input"] as? String) { return fail(why) }
             reply(["ok": true, "note": "Told \(bots.bots.first { $0.name.caseInsensitiveCompare(request["bot"] as? String ?? "") == .orderedSame }?.name ?? "the bot")."])
         case "bot", "channel":
-            return BotControl(manager: self, request: request, caller: caller, origin: originHost, reply: reply).run()
+            // One that isn't open here may be a bot's, started by a server: no script of the user's.
+            let stranger = caller == nil && request["caller"] != nil
+            return BotControl(manager: self, request: request, caller: caller, stranger: stranger, origin: originHost, reply: reply).run()
         case "folder":
             return folderRequest(request, reply: reply)
         case "events":

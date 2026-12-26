@@ -7,7 +7,7 @@ import Glibc
 public final class FSWatcher {
     /// Folders watched below one root: each takes one of the user's inotify watches (often 8192 or more in all).
     static let maxFolders = 4096
-    private static let events = UInt32(IN_CLOSE_WRITE | IN_MODIFY | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_ATTRIB | IN_DONT_FOLLOW)
+    private static let events = UInt32(IN_CLOSE_WRITE | IN_MODIFY | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF | IN_DONT_FOLLOW)
     private let queue: DispatchQueue, latency: TimeInterval, deep: Bool
     private let handler: ([String]) -> Void
     private var fd: SourceFD?
@@ -17,17 +17,25 @@ public final class FSWatcher {
     private var only: Set<String> = []
     private var changed: [String] = []
     private var waiting = false
+    private let paths: [String]
+    /// A root went, maybe replaced, or the kernel dropped events: all is looked at anew.
+    private var stale = false
 
     /// `deep`: folders below the given ones too.
     public init(paths: [String], latency: TimeInterval = 2.0, queue: DispatchQueue = .main, deep: Bool = true,
                 handler: @escaping ([String]) -> Void) {
-        (self.queue, self.latency, self.deep, self.handler) = (queue, latency, deep, handler)
+        (self.queue, self.latency, self.deep, self.handler, self.paths) = (queue, latency, deep, handler, paths)
         let n = inotify_init1(Int32(IN_NONBLOCK) | Int32(IN_CLOEXEC))
         guard n >= 0 else { return }
         let fd = SourceFD(n), source = DispatchSource.makeReadSource(fileDescriptor: n, queue: queue)
         source.setEventHandler { [weak self] in self?.read() }
         fd.watch(source)
         (self.fd, self.source) = (fd, source)
+        addAll()
+        source.resume()
+    }
+
+    private func addAll() {
         for path in paths {
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir) else { continue }
@@ -39,7 +47,14 @@ public final class FSWatcher {
                 watch((path as NSString).deletingLastPathComponent)
             }
         }
-        source.resume()
+    }
+
+    private func renew() {
+        guard stale, let fd else { return }
+        stale = false
+        for wd in folders.keys { inotify_rm_watch(fd.fd, wd) }
+        (folders, only) = ([:], [])
+        addAll()
     }
 
     deinit {
@@ -92,14 +107,24 @@ public final class FSWatcher {
             guard let self else { return }
             let paths = self.changed
             (self.changed, self.waiting) = ([], false)
+            self.renew()
             self.handler(paths)
         }
     }
 
     private func event(_ wd: Int32, _ mask: UInt32, _ name: String) {
+        if mask & UInt32(IN_Q_OVERFLOW) != 0 {
+            stale = true
+            return paths.forEach(note)
+        }
         guard let folder = folders[wd] else { return }
-        // The kernel dropped the watch: its folder is gone.
-        if mask & UInt32(IN_IGNORED) != 0 { folders[wd] = nil; return }
+        // Its folder is gone or elsewhere now. A watch follows that one, not the path.
+        if mask & UInt32(IN_IGNORED | IN_DELETE_SELF | IN_MOVE_SELF) != 0 {
+            folders[wd] = nil
+            let roots = paths.filter { $0 == folder || only.contains($0) && ($0 as NSString).deletingLastPathComponent == folder }
+            if !roots.isEmpty { stale = true }
+            return roots.forEach(note)
+        }
         let path = name.isEmpty ? folder : folder + "/" + name
         if deep, only.isEmpty, mask & UInt32(IN_ISDIR) != 0, mask & UInt32(IN_CREATE | IN_MOVED_TO) != 0 {
             // What was written into it before its watch was there.

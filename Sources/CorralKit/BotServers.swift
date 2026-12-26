@@ -24,6 +24,8 @@ final class BotServers {
     }
 
     private var links: [UUID: Link] = [:]
+    /// Servers whose news of this connection are in.
+    private var heard: Set<UUID> = []
     private let settle = Coalesced()
     /// Changes this close together are told once.
     static var delay: TimeInterval = 1
@@ -45,9 +47,18 @@ final class BotServers {
     /// A server came or went.
     func hostsChanged() {
         let saved = manager.workspace.settings.hosts.map(\.id)
-        for host in links.keys where !saved.contains(host) || !manager.hosts.state(host).isConnected { links[host] = nil }
+        for host in links.keys where !saved.contains(host) || !manager.hosts.state(host).isConnected {
+            links[host] = nil
+            heard.remove(host)
+        }
         for host in saved where links[host] == nil && manager.hosts.state(host).info?.features.contains(BotWire.feature) == true { pull(host) }
     }
+
+    /// What the server did in a bot's session is known: before that, a message could land in the middle of a turn there.
+    func isReady(_ host: UUID) -> Bool { heard.contains(host) || manager.hosts.state(host).info?.features.contains(BotWire.feature) != true }
+
+    /// Removed from Corral: its triggers go, or they would go off there for good.
+    func removed(_ host: UUID) { request(host, "forget") { _ in } }
 
     /// It has news.
     func pushed(_ host: UUID) {
@@ -71,16 +82,19 @@ final class BotServers {
         request(host, "pull") { [weak self] reply in
             guard let self, case .pulling(id, let again)? = self.links[host], !self.manager.terminating else { return }
             guard let news = BotWire.value(BotWire.News.self, reply?["news"]) else {
-                // No answer: with the connection's new state it is asked again.
-                return self.later(host)
+                self.later(host)
+                // What is written there doesn't wait for a server that can't say.
+                return self.ready(host)
             }
             self.bots.take(news, from: host)
-            let running = news.runs.contains { if case .running = $0.phase { true } else { false } }
+            self.ready(host)
+            func isRunning(_ r: BotRun) -> Bool { if case .running = r.phase { true } else { false } }
+            let running = news.runs.contains(where: isRunning)
             guard !news.runs.isEmpty || !news.places.isEmpty else {
                 self.links[host] = .idle(sent: nil)
                 return again ? self.pull(host) : self.tell(host)
             }
-            self.request(host, "done", ["runs": news.runs.map(\.id.uuidString), "count": news.count]) { [weak self] _ in
+            self.request(host, "done", ["runs": news.runs.filter { !isRunning($0) }.map(\.id.uuidString), "count": news.count]) { [weak self] _ in
                 guard let self, case .pulling(id, let again)? = self.links[host] else { return }
                 self.links[host] = .idle(sent: nil)
                 // It says so once that run is over.
@@ -88,6 +102,8 @@ final class BotServers {
             }
         }
     }
+
+    private func ready(_ host: UUID) { if heard.insert(host).inserted { bots.pumpAll(on: host) } }
 
     /// Asked again after a moment, if nothing else did.
     private func later(_ host: UUID) {

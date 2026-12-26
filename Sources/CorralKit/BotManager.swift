@@ -295,6 +295,8 @@ final class BotManager {
 
     func triggers(of bot: UUID) -> [BotTrigger] { store.state.triggers.filter { $0.bot == bot } }
 
+    func hasTriggers(on host: UUID) -> Bool { bots.contains { b in b.host == host && triggers(of: b.id).contains(where: \.on) } }
+
     /// The bot's triggers are `new` from now on. One set otherwise counts from now.
     func save(triggers new: [BotTrigger], of bot: UUID) {
         let old = triggers(of: bot)
@@ -397,31 +399,43 @@ final class BotManager {
                          session: record == nil ? nil : seat?.session, conversation: conversation, setup: setup,
                          renewed: seat?.setup.map { $0 != setup } ?? false,
                          history: BotTalk.brief(BotTalk.history(known[...], seen: seat?.seen, bot: bot.id, fresh: conversation == nil)))
-        })
+        }, sessions: store.state.seats.filter { $0.bot == bot.id }.compactMap(\.session).filter { manager.workspace.sessions[$0]?.host == bot.host && manager.live[$0] != nil })
     }
 
     /// Its files go to its server now, not with its next message.
-    func sendFiles(_ bot: Bot) { _ = home(bot, BotPlace(room: bot.id)) }
+    func sendFiles(_ bot: Bot) { if missing(bot) == nil { _ = home(bot, BotPlace(room: bot.id)) } }
+
+    /// What waited for the news of a server that is back.
+    func pumpAll(on host: UUID) {
+        for seat in store.state.seats where seat.running == nil && !seat.queue.isEmpty && bot(seat.bot)?.host == host { pump(seat.bot, seat.place) }
+    }
 
     /// What its server did with the triggers while Corral was away, or didn't take them.
     func take(_ news: BotWire.News, from host: UUID) {
-        for p in news.places { adopt(p, from: host) }
+        for p in news.places where !adopt(p, from: host) {
+            // Nobody's here: not left running there, unless it is still at something (it is told of again).
+            guard p.alive, let id = p.session, manager.workspace.sessions[id] == nil,
+                  !news.runs.contains(where: { if case .running(id, _, _) = $0.phase { true } else { false } }) else { continue }
+            manager.hosts.request(host, ["t": "close", "session": id.uuidString]) { _ in }
+        }
         for run in news.runs {
             guard let bot = bot(run.bot) else { continue }
             let place = BotPlace(room: run.room == bot.id || channel(run.room)?.members.contains(bot.id) == true ? run.room : bot.id)
             let known = store.messages(place).contains { $0.id == run.id }, turn = BotSeat.Turn(message: run.id)
+            // Taken before, then done there after all.
+            if known, run.phase != .taken, index(bot.id, place) != nil { edit(bot.id, place) { $0.queue.removeAll { $0.message == run.id } } }
             switch run.phase {
             case .offered, .waiting: break
             case .taken:
-                // Still at the last time: only calls are told each.
-                if let t = store.state.triggers.first(where: { $0.id == run.trigger.id }), t.when != .call, isPending(t) { break }
+                // Switched off or removed meanwhile, or still at the last time: only calls are told each.
+                guard let t = store.state.triggers.first(where: { $0.id == run.trigger.id }), t.on, t.when == .call || !isPending(t) else { break }
                 if !known { say(run.message, to: bot.id, in: place) }
             case .running(let session, _, _):
                 if !known { store.append(run.message, to: place.room, saved: !run.trigger.quiet) }
                 // One that is at something else here ends that first.
                 if let i = index(bot.id, place), store.state.seats[i].running == nil, store.state.seats[i].session == session {
                     if store.state.seats[i].tidying != nil { forget(session) }
-                    edit(bot.id, place) { $0.phase = .onServer(turn) }
+                    edit(bot.id, place) { $0.phase = .onServer(turn, host: host) }
                 }
             case .answered(let a): over(run, bot, place, known) { seat in
                 guard !store.messages(place).contains(where: { $0.id == a.id }) else { return }
@@ -436,7 +450,7 @@ final class BotManager {
         // Lost with that server: it says nothing of them any more.
         let told = Set(news.runs.map(\.id))
         for seat in store.state.seats {
-            guard case .onServer(let turn) = seat.phase, bot(seat.bot)?.host == host, !told.contains(turn.message) else { continue }
+            guard case .onServer(let turn, host) = seat.phase, !told.contains(turn.message) else { continue }
             fail(seat.bot, seat.place, "Its server doesn't know what became of this.")
         }
         for id in Set(news.runs.map(\.bot)) {
@@ -449,20 +463,22 @@ final class BotManager {
     private func over(_ run: BotRun, _ bot: Bot, _ place: BotPlace, _ known: Bool, _ say: (BotSeat) -> Void) {
         if !known, !run.trigger.quiet { store.append(run.message, to: place.room) }
         if known, run.trigger.quiet { store.drop(run.id, from: place.room) }
+        let all = store.messages(place), from = seats(place).first { $0.bot == bot.id }?.seen.flatMap { id in all.firstIndex { $0.id == id } }.map { $0 + 1 } ?? 0
+        let later = all[from...].contains { $0.id != run.id && $0.date > run.date && $0.bot != bot.id && $0.notice != true && !$0.isQuiet }
         edit(bot.id, place) {
-            if case .onServer(let t) = $0.phase, t.message == run.id { $0.phase = .idle }
-            // It was told all that was here then.
-            if !run.trigger.quiet, case .answered = run.phase { $0.seen = run.id }
+            if case .onServer(let t, _) = $0.phase, t.message == run.id { $0.phase = .idle }
+            // It was told all that was here then; what came later it still has to hear.
+            if !run.trigger.quiet, case .answered = run.phase, !later { $0.seen = run.id }
         }
         if let i = index(bot.id, place) { say(store.state.seats[i]) }
     }
 
     /// The server went on in this place: in the session there, or in a new one with the same conversation.
-    private func adopt(_ p: BotWire.Moved, from host: UUID) {
-        guard let bot = bot(p.bot), bot.host == host, p.room == bot.id || channel(p.room) != nil else { return }
+    private func adopt(_ p: BotWire.Moved, from host: UUID) -> Bool {
+        guard let bot = bot(p.bot), bot.host == host, p.room == bot.id || channel(p.room) != nil else { return false }
         let place = BotPlace(room: p.room), seat = seats(place).first { $0.bot == bot.id }, before = seat?.session
         // Something here is at it: that goes on as it is.
-        if let seat, before != p.session, seat.running != nil { return }
+        if let seat, before != p.session, seat.running != nil { return false }
         let record = before.flatMap { manager.workspace.sessions[$0] }
         if let id = p.session, p.alive {
             manager.adopt(id, of: bot, on: host, cwd: p.cwd ?? "", conversation: p.conversation, name: title(bot, place), folder: sidebarFolder(on: host))
@@ -471,12 +487,14 @@ final class BotManager {
         } else if let conversation = p.conversation, record?.agentSessionId != conversation {
             edit(bot.id, place) { ($0.session, $0.setup, $0.carried) = (nil, p.setup, .copied(conversation)) }
         } else {
-            return edit(bot.id, place) { $0.setup = p.setup }
+            edit(bot.id, place) { $0.setup = p.setup }
+            return true
         }
-        guard let before, before != p.session else { return }
+        guard let before, before != p.session else { return true }
         forget(before)
         if manager.live[before] != nil || manager.isPendingRestore(before) { manager.close(before) }
         manager.forget(before)
+        return true
     }
 
     func say(_ text: String, for t: BotTrigger) {
@@ -675,8 +693,8 @@ final class BotManager {
                 return fail(botId, place, "Its server was removed. Choose where it runs in its settings, then send it again.")
             }
         }
-        // The message goes once it is back (`hostsChanged`).
-        guard missing(bot) == nil else { return }
+        // The message goes once it is back (`hostsChanged`), and has said what it did meanwhile.
+        guard missing(bot) == nil, bot.host.map(servers.isReady) ?? true else { return }
         // Its folder can't be read yet: the message goes once its session is back.
         if let id = seat.session, manager.awaitsFolder(id) != nil { return }
         let setup = setup(bot, place)
@@ -1091,7 +1109,7 @@ final class BotManager {
     private func hostsChanged() {
         servers.hostsChanged()
         for seat in store.state.seats {
-            guard case .onServer = seat.phase, let host = bot(seat.bot)?.host, !isSaved(host) else { continue }
+            guard case .onServer(_, let host) = seat.phase, !isSaved(host) else { continue }
             fail(seat.bot, seat.place, "Its server was removed.")
         }
         for seat in store.state.seats {

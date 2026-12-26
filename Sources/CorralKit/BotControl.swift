@@ -8,6 +8,8 @@ struct BotControl {
     let manager: SessionManager
     let request: [String: Any]
     let caller: UUID?
+    /// A session asks that isn't open here.
+    let stranger: Bool
     /// Asked on that server: its bots only.
     let origin: RemoteHost?
     let reply: ([String: Any]) -> Void
@@ -47,7 +49,7 @@ struct BotControl {
     // MARK: Who may
 
     /// A bot's session could wake itself or give itself more than it has: never by itself.
-    private var isBot: Bool { caller.map(manager.isBots) ?? false }
+    private var isBot: Bool { stranger || caller.map(manager.isBots) ?? false }
 
     /// The calling session, or one it started, made it.
     private func made(_ maker: UUID?) -> Bool {
@@ -267,7 +269,8 @@ struct BotControl {
 
     private func change() throws -> (() -> Void)? {
         let old = string("action") == "edit" ? try bot(string("name")) : nil
-        let new = try wanted(old?.id), name = shown(new.bot.name)
+        let new = try wanted(old?.id), name = shown(new.bot.name), moves = old.map { $0.host != new.bot.host } ?? false
+        let commands = bots.triggers(of: new.bot.id).map(\.when)
         var gated: [String] = [], confirm: [String] = []
         if isFree(new.bot) {
             if old.map(isFree) != true {
@@ -275,6 +278,13 @@ struct BotControl {
                     : "let the bot “\(name)” run commands and edit files without asking")
             } else if let old, !made(old.madeBy) {
                 gated.append("change the bot “\(name)”, which runs commands and edits files without asking")
+            } else if moves {
+                gated.append("run the bot “\(name)”, which runs commands and edits files without asking, on another machine")
+            }
+        }
+        if moves {
+            for case .output(let command, _) in bots.triggers(of: new.bot.id).filter(\.on).map(\.when) {
+                gated.append("run this command of the bot “\(name)” again and again on \(machine(new.bot)):\n\(shown(command, limit: 1_000))")
             }
         }
         if isBot || old.map({ !owns($0.madeBy) }) == true { confirm.append(old == nil ? "make the bot “\(name)”" : "change the bot “\(shown(old!.name))”") }
@@ -282,18 +292,33 @@ struct BotControl {
         return try allowed(gated: gated, confirm: confirm) { _ in
             var (b, soul, memory) = try wanted(old?.id)
             // The one that was asked about.
-            guard isFree(b) == isFree(new.bot) else { throw refuse("Its settings changed meanwhile. Try again.") }
+            guard same(b, new.bot), bots.triggers(of: b.id).map(\.when) == commands else { throw refuse("Its settings changed meanwhile. Try again.") }
             if old == nil { b.madeBy = caller }
             try bots.save(b, soul: soul, memory: memory)
             return ["bot": wire(try bot(b.id.uuidString)), "note": old == nil ? "Made." : "Saved."]
         }
     }
 
+    /// Nothing of it changed while the user was asked, but what Corral keeps for itself.
+    private func same(_ a: Bot, _ b: Bot) -> Bool {
+        func plain(_ b: Bot) -> Bot {
+            var b = b
+            (b.unsent, b.memoryEdited, b.picture, b.madeBy) = (nil, nil, nil, nil)
+            if string("action") == "create" { b.id = caller ?? BotControl.nobody }
+            return b
+        }
+        return isFree(a) == isFree(b) && plain(a) == plain(b)
+    }
+
+    private static let nobody = UUID()
+    private func machine(_ bot: Bot) -> String { shown(bot.host.map(manager.serverName) ?? "this Mac") }
+
     /// What the user is asked about in full: the words it will follow, and where.
     private func describe(_ new: (bot: Bot, soul: String?, memory: String?), _ old: Bot?, into confirm: inout [String], or gated: inout [String]) {
         var details: [String] = []
-        if old == nil || old?.host != new.bot.host { details.append("Runs on: \(shown(new.bot.host.map(manager.serverName) ?? "this Mac"))") }
+        if old == nil || old?.host != new.bot.host { details.append("Runs on: \(machine(new.bot))") }
         if old == nil || old?.agent != new.bot.agent { details.append("Agent: \(new.bot.agent.displayName)") }
+        if old.map({ bots.access($0) != bots.access(new.bot) }) ?? true { details.append("Access: \(bots.access(new.bot) == .full ? "commands and edits without asking" : "asks first")") }
         if let old, old.name != new.bot.name { details.append("New name: \(shown(new.bot.name))") }
         if new.bot.directory != old?.directory { details.append("Works in: \(shown(new.bot.directory ?? "its own folder", limit: 200))") }
         if let old, old.soulRule != new.bot.soulRule { details.append("May change its soul: \((new.bot.soulRule ?? .asked).rawValue)") }
@@ -340,18 +365,20 @@ struct BotControl {
         let b = try bot(string("name")), old = string("action") == "trigger-edit" ? try trigger(string("trigger"), of: b) : nil
         let new = try wantedTrigger(b, old?.id)
         let what = "“\(shown(new.name))”: \(shown(new.summary(), limit: 200))\nPrompt:\n\(shown(new.prompt, limit: 1_000))"
-        var gated: [String] = [], confirm: [String] = []
+        var gated: [String] = [], confirm: [String] = [], full = what
+        if case .output(let command, _) = new.when { full += "\nCommand:\n\(shown(command, limit: 1_000))" }
         // Off, or only quieter: it does nothing it didn't do before.
         let wakes = new.on && (old.map { !$0.on || $0.when != new.when || $0.prompt != new.prompt || $0.channel != new.channel } ?? true)
         if wakes || old?.prompt != new.prompt || old?.when != new.when {
             if case .output(let command, _) = new.when, old?.on != true || old?.when != new.when {
-                gated.append("run this command again and again on \(shown(b.host.map(manager.serverName) ?? "this Mac")):\n\(shown(command, limit: 1_000))")
+                gated.append("run this command again and again on \(machine(b)):\n\(shown(command, limit: 1_000))")
             }
             if isFree(b), !made(b.madeBy) { gated.append("wake the bot “\(shown(b.name))”, which runs commands and edits files without asking, by the trigger \(what)") }
         }
-        if !owns(b.madeBy) { confirm.append("\(old == nil ? "add a trigger to" : "change a trigger of") the bot “\(shown(b.name))”, \(what)") }
+        if !owns(b.madeBy) { confirm.append("\(old == nil ? "add a trigger to" : "change a trigger of") the bot “\(shown(b.name))”, \(full)") }
         return try allowed(gated: gated, confirm: confirm) { _ in
-            let b = try bot(b.id.uuidString), t = try wantedTrigger(b, old?.id)
+            let now = try bot(b.id.uuidString), t = try wantedTrigger(now, old?.id)
+            guard same(now, b), t.when == new.when, t.prompt == new.prompt, t.channel == new.channel, t.on == new.on else { throw refuse("Its settings changed meanwhile. Try again.") }
             var all = bots.triggers(of: b.id)
             if let i = all.firstIndex(where: { $0.id == t.id }) { all[i] = t } else { all.append(t) }
             bots.save(triggers: all, of: b.id)
@@ -396,10 +423,11 @@ struct BotControl {
             let about = "#\(shown(new.name)) with \(shown(bots.members(new).map(\.name).joined(separator: ", "), limit: 200))"
                 + (new.directory.map { ", working in \(shown($0, limit: 200))" } ?? "")
             // They would work there from now on.
-            let moved = new.directory != nil && new.directory != old?.directory && bots.members(new).contains { isFree($0) && !made($0.madeBy) }
+            let moved = new.directory != nil && bots.members(new).contains { isFree($0) && !made($0.madeBy) && (new.directory != old?.directory || old?.members.contains($0.id) != true) }
             return try allowed(gated: moved ? ["let bots that run commands and edit files without asking work in \(shown(new.directory!, limit: 200))"] : [],
                                confirm: !isBot && (old.map { owns($0.madeBy) } ?? true) ? [] : ["\(old == nil ? "make the channel" : "change a channel to") \(about)"]) { _ in
                 var c = try wantedChannel(old?.id)
+                guard (c.name, c.directory, c.lead) == (new.name, new.directory, new.lead), c.members == new.members else { throw refuse("It changed meanwhile. Try again.") }
                 if old == nil { c.madeBy = caller }
                 bots.save(c)
                 return ["channel": wire(c), "note": old == nil ? "Made." : "Saved."]
@@ -417,7 +445,7 @@ struct BotControl {
     // MARK: Talking
 
     private func say(in place: BotPlace, to whom: String, free: Bool) throws -> (() -> Void)? {
-        guard !isBot else { throw refuse("Bots can't write to each other this way. In a channel, mention the other bot with @.") }
+        guard !isBot else { throw refuse(stranger ? "The session this runs in isn't open in Corral." : "Bots can't write to each other this way. In a channel, mention the other bot with @.") }
         let text = string("text") ?? ""
         guard !text.isEmpty else { throw refuse("Nothing to say.") }
         guard text.count <= BotTalk.maxMessage else { throw refuse("That is too long: at most \(BotTalk.maxMessage) characters.") }

@@ -210,8 +210,8 @@ public struct BotSeat: Codable, Equatable, Sendable {
         /// Handed over in Corral's last run, to a session on a server: it goes on there. `instance`: the server run
         /// it was in; another one on the first connection means it is gone. `started`: the agent had taken it up.
         case resumed(Turn, instance: String?, started: Bool)
-        /// Its server answers it, a trigger's that came while Corral was away; what came of it is told (`BotRun`).
-        case onServer(Turn)
+        /// That server answers it, a trigger's that came while Corral was away; what came of it is told (`BotRun`).
+        case onServer(Turn, host: UUID)
         /// Over: its closing message is being read, for the reader with this id.
         case ending(Turn, UUID)
         /// Answered with a command still running in the background: the agent may add to it once that ends.
@@ -232,7 +232,7 @@ public struct BotSeat: Codable, Equatable, Sendable {
     /// The message being answered.
     public var running: Turn? {
         switch phase {
-        case .starting(let t, _), .working(let t), .resumed(let t, _, _), .onServer(let t), .ending(let t, _): t
+        case .starting(let t, _), .working(let t), .resumed(let t, _, _), .onServer(let t, _), .ending(let t, _): t
         case .idle, .open, .tidying: nil
         }
     }
@@ -442,12 +442,15 @@ public enum BotTalk {
 
     /// The part of a history that `turn` quotes, for a server that is to do it.
     public static func brief(_ history: [BotMessage]) -> [BotMessage] {
-        history.suffix(maxHistory).map { m in
-            var m = m
+        var out: [BotMessage] = [], left = maxHistoryText
+        for var m in history.suffix(maxHistory).reversed() {
             m.text = clip(m.text, 4_000)
             m.trigger?.data = nil
-            return m
+            guard m.text.count <= left else { break }
+            left -= m.text.count
+            out.append(m)
         }
+        return out.reversed()
     }
 
     public static func clip(_ s: String, _ limit: Int) -> String {

@@ -107,6 +107,25 @@ import Testing
         #expect(corral("bot", "say", "Free", "hello", caller: boss)["ok"] as? Bool == true && f.ui.choices.count == made)
         let stranger = m.newSession(agent: .claude, cwd: f.dir.path)
         #expect(corral("bot", "say", "Free", "hello", caller: stranger)["ok"] as? Bool == true && f.ui.choices.count == made + 1)
+        // Allowed for one machine isn't for another, and neither is a trigger's command.
+        let host = RemoteHost(name: "box", target: "box")
+        m.setHosts([host])
+        f.ui.chooseAnswer = 0
+        #expect(error(corral("bot", "edit", "Free", "--host", "box", caller: boss)) == "Not allowed in Corral." && f.ui.messages.last?.contains("Runs on: box") == true)
+        #expect(error(corral("bot", "edit", "Asks", "--host", "box")) == "Not allowed in Corral." && f.ui.messages.last?.contains("date; id") == true)
+        gate(.off)
+        #expect(error(corral("bot", "edit", "Asks", "--host", "box")) == BotControl.gatedOff && bot("Asks")?.host == nil)
+        gate(.ask)
+        // Nor a folder for bots that come into a channel later.
+        corral("bot", "create", "Tame", "--access", "ask")
+        #expect(corral("channel", "create", "x", "--bots", "Tame", "--cwd", ".")["ok"] as? Bool == true)
+        #expect(error(corral("channel", "edit", "x", "--bots", "Tame,Root")) == "Not allowed in Corral.")
+        // The user raises its access: its maker's word doesn't count for that.
+        corral("bot", "create", "Raised", "--access", "ask", caller: boss)
+        let form = BotEditor(bots, bot: bot("Raised"))
+        form.access.selectItem(at: 1)
+        #expect(form.save() == nil && bots.access(bot("Raised")!) == .full && bot("Raised")?.madeBy == nil)
+        f.ui.chooseAnswer = 1
         // Only one question at a time.
         m.control.spawnAsking = true
         #expect(error(corral("bot", "say", "Root", "x")).contains("waiting for an answer"))
@@ -130,6 +149,18 @@ import Testing
         #expect(error(corral("bot", "create", "Twin", "--access", "ask", caller: own)) == "Not allowed in Corral." && f.ui.choices.count == 2)
         #expect(error(corral("bot", "edit", "Scout", "--soul", "Free!", caller: own)) == "Not allowed in Corral.")
         #expect(corral("bot", "read", "Scout", caller: own)["messages"] != nil)
+        // The question says what matters, also while everything is allowed.
+        try bots.save(Bot(name: "Tame", access: .ask), soul: "x")
+        corral("bot", "edit", "Tame", "--access", "full", caller: own)
+        #expect(f.ui.messages.last?.contains("without asking") == true && bots.access(bot("Tame")!) == .ask)
+        corral("bot", "trigger", "add", "Tame", "T", "Go.", "--command", "true\nrm -rf x", caller: own)
+        #expect(f.ui.messages.last?.contains("rm -rf x") == true)
+        // A session that isn't open here may be a bot's.
+        #expect(error(corral("bot", "delete", "Tame", caller: UUID())) == "Not allowed in Corral." && error(corral("bot", "say", "Tame", "x", caller: UUID())).contains("isn't open"))
+        // One started by a bot stays that once the bot's session is gone.
+        let worker = m.newSession(agent: .claude, cwd: f.dir.path, parent: own)
+        bots.delete(bot: place.room)
+        #expect(m.workspace.sessions[own] == nil && m.isBots(worker))
     }
 
     @Test func sayWaitsForTheAnswer() async throws {

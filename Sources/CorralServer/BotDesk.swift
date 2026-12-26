@@ -31,8 +31,9 @@ final class BotDesk: TriggerOwner {
     private var replies: [UUID: String] = [:]
     /// Runs whose start is being prepared, or whose answer is being read.
     private var busy: Set<UUID> = []
-    /// Rooms whose old session is ending: the next one starts after that.
-    private var resting: Set<UUID> = []
+    private struct Seat: Hashable { let bot: UUID, room: UUID }
+    /// Where the old session is ending: the next one starts after that.
+    private var resting: Set<Seat> = []
     /// Sessions started here that no Mac has taken over: closed once nobody needs them.
     private var own: [UUID: DispatchWorkItem?] = [:]
     /// Sessions whose folder question is being answered.
@@ -148,7 +149,7 @@ final class BotDesk: TriggerOwner {
     }
 
     private func bot(at session: UUID) -> UUID? {
-        state.owners.values.lazy.flatMap(\.orders).first { $0.places.contains { $0.session == session } }?.bot.id
+        state.owners.values.lazy.flatMap(\.orders).first { $0.sessions.contains(session) || $0.places.contains { $0.session == session } }?.bot.id
     }
 
     // MARK: Triggers
@@ -171,9 +172,12 @@ final class BotDesk: TriggerOwner {
     func isAtWork(_ bot: UUID) -> Bool {
         state.owners.values.contains { o in
             o.runs.contains { r in if case .running = r.phase { r.bot == bot } else { false } }
-                || o.orders.contains { $0.bot.id == bot && $0.places.contains { $0.session.flatMap { server.board.statuses[$0] }?.activity == .working } }
+                || o.orders.contains { $0.bot.id == bot && ($0.sessions + $0.places.compactMap(\.session)).contains(where: isWorking) }
         }
     }
+
+    /// In a turn: a command it left running in the background is none.
+    private func isWorking(_ session: UUID) -> Bool { server.board.statuses[session].map { $0.activity == .working && !$0.inBackground } ?? false }
 
     func calendar(_ t: BotTrigger) -> Calendar {
         var c = Calendar(identifier: .gregorian)
@@ -261,20 +265,29 @@ final class BotDesk: TriggerOwner {
                 if case .running = r.phase { return false }
                 return r.phase != .waiting
             }
+            // Only kept for where it went on (`set`).
+            defer {
+                state.owners[owner]!.orders.removeAll { $0.triggers.isEmpty && !$0.places.contains { $0.touched != nil } }
+                save()
+                server.botsChanged()
+            }
             for i in state.owners[owner]!.orders.indices {
                 for p in state.owners[owner]!.orders[i].places.indices where (state.owners[owner]!.orders[i].places[p].touched ?? .max) <= count {
                     state.owners[owner]!.orders[i].places[p].touched = nil
                 }
             }
-            save()
             return ["t": BotWire.feature]
         case "set":
             guard let orders = BotWire.value([BotOrder].self, m["orders"]) else { return ["t": "error", "error": "not bots"] }
-            // Its Mac doesn't know yet where they are: it would send them back.
-            if let o = state.owners[owner], o.runs.contains(where: { $0.phase != .offered }) || o.orders.contains(where: { $0.places.contains { $0.touched != nil } }) {
-                return ["t": BotWire.feature, "behind": true]
-            }
-            set(orders, owner, m)
+            return set(orders, owner, m) ? ["t": BotWire.feature, "behind": true] : ["t": BotWire.feature]
+        case "forget":
+            // Its Mac removed this server: nothing goes off here any more, and what it started ends.
+            guard let gone = state.owners.removeValue(forKey: owner) else { return ["t": BotWire.feature] }
+            let rooms = Set(gone.orders.flatMap { $0.places.compactMap(\.session) } + gone.runs.compactMap { if case .running(let s, _, _) = $0.phase { s } else { nil } })
+            for id in rooms where own[id] != nil { close(id) }
+            save()
+            runner.refresh()
+            server.botsChanged()
             return ["t": BotWire.feature]
         default:
             return ["t": "error", "error": "unknown message"]
@@ -291,6 +304,8 @@ final class BotDesk: TriggerOwner {
                 return BotWire.Moved(bot: order.bot.id, room: p.room, session: p.session, conversation: p.conversation, setup: p.setup, alive: s != nil, cwd: s?.cwd)
             }
         }
+        // It waits for their end now, whatever that is.
+        for r in o.runs { if case .running = r.phase { edit(owner, run: r.id) { $0.told = true } } }
         // Its to keep or close from now on.
         for p in places { if let id = p.session { own.removeValue(forKey: id)??.cancel() } }
         save()
@@ -306,7 +321,23 @@ final class BotDesk: TriggerOwner {
         return .init(runs: Array(runs), places: places, count: state.count)
     }
 
-    private func set(_ orders: [BotOrder], _ owner: String, _ m: [String: Any]) {
+    /// True: its Mac doesn't know yet where the server went on. Triggers and access change all the same; those places stay as they are here.
+    private func set(_ orders: [BotOrder], _ owner: String, _ m: [String: Any]) -> Bool {
+        var behind = state.owners[owner]?.runs.contains { $0.phase != .offered } ?? false
+        var orders = orders
+        for was in state.owners[owner]?.orders ?? [] {
+            let runs = state.owners[owner]!.runs.filter { $0.bot == was.bot.id && $0.phase != .offered }
+            let ours = was.places.filter { p in p.touched != nil || runs.contains { $0.room == p.room } }
+            guard !ours.isEmpty else { continue }
+            behind = true
+            if let i = orders.firstIndex(where: { $0.bot.id == was.bot.id }) {
+                orders[i].places = orders[i].places.filter { p in !ours.contains { $0.room == p.room } } + ours
+            } else {
+                var rest = was
+                (rest.triggers, rest.places) = ([], ours)
+                orders.append(rest)
+            }
+        }
         let old = Dictionary((state.owners[owner]?.orders ?? []).flatMap(\.triggers).map { ($0.id, $0) }) { $1 }
         var o = state.owners[owner] ?? Owner()
         o.orders = orders.map { order in
@@ -326,6 +357,7 @@ final class BotDesk: TriggerOwner {
         save()
         runner.refresh()
         server.botsChanged()
+        return behind
     }
 
     private func trim(_ owner: String) {
@@ -348,7 +380,7 @@ final class BotDesk: TriggerOwner {
 
     /// Gives the room its next run once its session can take one.
     private func pump(_ owner: String, _ bot: UUID, _ room: UUID) {
-        guard !resting.contains(room), let runs = state.owners[owner]?.runs.filter({ $0.bot == bot && $0.room == room }),
+        guard !resting.contains(Seat(bot: bot, room: room)), let runs = state.owners[owner]?.runs.filter({ $0.bot == bot && $0.room == room }),
               !runs.contains(where: { if case .running = $0.phase { true } else { busy.contains($0.id) } }),
               let next = runs.first(where: { $0.phase == .waiting }) else { return }
         guard let order = order(owner, bot), let place = order.places.first(where: { $0.room == room }) else {
@@ -358,10 +390,10 @@ final class BotDesk: TriggerOwner {
         // Its agent ended and left a shell, or it is set up otherwise now: it goes on in a new process.
         if status.agent == .shell || place.renewed && takesMessage(status) {
             own.removeValue(forKey: id)??.cancel()
-            resting.insert(room)
+            resting.insert(Seat(bot: bot, room: room))
             server.end(s)
             return after(restartDelay) {
-                $0.resting.remove(room)
+                $0.resting.remove(Seat(bot: bot, room: room))
                 $0.pump(owner, bot, room)
             }
         }
@@ -529,7 +561,8 @@ final class BotDesk: TriggerOwner {
         var session: UUID?
         if case .running(let s, _, _) = run.phase { session = s }
         if case .answered(let a) = phase, run.trigger.quiet, a.text.isEmpty || a.text == BotTalk.silent {
-            state.owners[owner]!.runs.removeAll { $0.id == id }
+            // Its Mac shows it as at work: that has to end there.
+            if run.told == true { edit(owner, run: id) { $0.phase = .answered(.init(id: a.id, text: "", date: a.date)) } } else { state.owners[owner]!.runs.removeAll { $0.id == id } }
         } else {
             edit(owner, run: id) { $0.phase = phase }
             trim(owner)

@@ -813,6 +813,7 @@ extension SessionManager {
         if !extra.isEmpty { record.extra = extra }
         if !vars.isEmpty { record.env = vars }
         record.parent = parent
+        if parent.map(isBots) == true { record.fromBot = true }
         record.host = host
         if spawned { record.spawned = true }
         record.bot = bot

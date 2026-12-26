@@ -134,8 +134,8 @@ public final class TriggerRunner: @unchecked Sendable {
     private func changed(_ id: UUID, _ paths: [String]) {
         guard let w = watches[id], let t = trigger(id) else { return }
         var ours = paths.filter { ($0 == w.path || $0.hasPrefix(w.path + "/")) && !$0.hasSuffix("/.DS_Store") }
-        // There now, or nearer: no need to hear of all that happens above it.
-        if w.root != w.path, Self.nearest(w.path) != w.root {
+        // There now, or nearer (no need to hear of all that happens above it), or gone: awaited from above.
+        if Self.nearest(w.path) != w.root {
             (watches[id]!.root, watches[id]!.watcher) = watch(id, w.path)
             if ours.isEmpty, watches[id]!.root == w.path { ours = [w.path] }
         }

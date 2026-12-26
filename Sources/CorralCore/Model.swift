@@ -186,6 +186,8 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var env: [String: String]?
     /// Session that started this one through `corral spawn`; it hears about this one's prompts and end.
     public var parent: UUID?
+    /// Started by a bot's session, or one started there: it stays so when that session's record goes.
+    public var fromBot: Bool?
     /// Started through `corral spawn` (by a session or a script): what auto-close and quiet notifications apply to.
     public var spawned: Bool?
     /// How the session ended a turn ("done", "error", "exited") while nobody waited for it with

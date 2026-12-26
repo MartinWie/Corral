@@ -13,6 +13,8 @@ public struct BotOrder: Codable, Equatable, Sendable {
     public var triggers: [BotTrigger]
     /// Where they speak: the bot's chat, channels.
     public var places: [Place]
+    /// All its open sessions there: what it writes in any of them is its own doing.
+    public var sessions: [UUID]
 
     public struct Place: Codable, Equatable, Sendable {
         public var room: UUID
@@ -44,7 +46,8 @@ public struct BotOrder: Codable, Equatable, Sendable {
         }
     }
 
-    public init(bot: Bot, access: BotAccess, model: String?, control: Bool, triggers: [BotTrigger], places: [Place]) {
+    public init(bot: Bot, access: BotAccess, model: String?, control: Bool, triggers: [BotTrigger], places: [Place], sessions: [UUID] = []) {
+        self.sessions = sessions
         self.bot = bot
         self.access = access
         self.model = model
@@ -69,6 +72,8 @@ public struct BotRun: Codable, Identifiable, Equatable, Sendable {
     public var prompt: String
     public var date: Date
     public var phase: Phase
+    /// The Mac heard of it while it was running.
+    public var told: Bool?
 
     public enum Phase: Codable, Equatable, Sendable {
         /// Offered to the Mac, which is connected; the server does it itself when that doesn't take it.

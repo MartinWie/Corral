@@ -149,7 +149,8 @@ struct BotDeskTests {
         let b = try Box()
         defer { b.stop() }
         var c: TestClient? = try b.mac()
-        _ = b.set(c!, [b.order([b.trigger("WAIT here.")])])
+        let order = b.order([b.trigger("WAIT here.")])
+        _ = b.set(c!, [order])
         c = nil
         #expect(b.call() == nil && b.call("Go", "second") == nil)
         #expect(await eventually(20) { if case .running(_, _, true)? = b.runs.first?.phase { true } else { false } })
@@ -158,7 +159,7 @@ struct BotDeskTests {
         let mac = try b.mac(), news = try #require(b.pull(mac))
         #expect(news.runs.map { $0.phase == .taken } == [false, true] && news.places.first?.alive == true)
         _ = b.ask(mac, "done", ["runs": news.runs.map(\.id.uuidString), "count": news.count])
-        #expect(b.runs.count == 1 && b.set(mac, [])["behind"] as? Bool == true)
+        #expect(b.runs.count == 1 && b.set(mac, [order])["behind"] as? Bool == true)
         b.touch("go")
         #expect(await eventually(20) { answered(b.runs.first) == "done with it" })
         let session = try #require(b.server.sync { b.server.sessions.values.first })
@@ -184,15 +185,78 @@ struct BotDeskTests {
         #expect(failure(b.runs.first)?.contains("restarted") == true && b.server.sync { b.server.desk.triggers.count } == 2)
         b.touch("go")
         // A folder that wasn't there when it was asked to watch it.
-        let quiet = TriggerRunner.quiet
-        TriggerRunner.quiet = 0.2
-        defer { TriggerRunner.quiet = quiet }
+        let (quiet, gap) = (TriggerRunner.quiet, TriggerRunner.gap)
+        (TriggerRunner.quiet, TriggerRunner.gap) = (0.2, 0.2)
+        defer { (TriggerRunner.quiet, TriggerRunner.gap) = (quiet, gap) }
         b.server.sync { b.server.desk.edit(trigger: b.server.desk.triggers[1].id) { $0.last = .distantPast } }
         try await Task.sleep(for: .seconds(TriggerRunner.ownChange + 0.5))
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("a".utf8).write(to: file)
         #expect(await eventually(20) { b.runs.contains { $0.trigger.name == "Notes" && answered($0) != nil } })
         #expect(b.runs.last?.trigger.data?.contains("/watched") == true)
+        // Replaced, as a deploy does: the path counts, not the folder that was there.
+        let n = b.runs.count, root = b.home.appendingPathComponent("watched")
+        try await Task.sleep(for: .seconds(TriggerRunner.ownChange + 0.5))
+        try FileManager.default.moveItem(at: root, to: b.home.appendingPathComponent("old"))
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        #expect(await eventually(20) { b.runs.count > n && answered(b.runs.last) != nil })
+        try await Task.sleep(for: .seconds(TriggerRunner.ownChange + 0.5))
+        let m = b.runs.count
+        try Data("b".utf8).write(to: root.appendingPathComponent("new.txt"))
+        #expect(await eventually(20) { b.runs.count > m })
+        #expect(b.runs.last?.trigger.data?.contains("/watched/new.txt") == true)
+    }
+
+    /// The Mac hears of a run while it goes on: its end isn't lost, whatever it says and however late the Mac's `done` is.
+    @Test func theEndOfARunItKnowsIsTold() async throws {
+        let b = try Box()
+        defer { b.stop() }
+        let c = try b.mac()
+        _ = b.set(c, [b.order([b.trigger("WAIT."), b.trigger("WAIT, QUIET.", name: "Hush", quiet: true)])])
+        _ = c.waitReply(c.request(["t": "unsubscribe"]))
+        func isRunning(_ r: BotRun?) -> Bool { if case .running(_, _, true)? = r?.phase { true } else { false } }
+        #expect(b.call("Hush") == nil)
+        #expect(await eventually(20) { isRunning(b.runs.first) })
+        let mac = try b.mac(), news = try #require(b.pull(mac))
+        // Switched off meanwhile, and another bot with it: that counts at once, though this one is still at it.
+        #expect(b.set(mac, [])["behind"] as? Bool == true && b.server.sync { b.server.desk.triggers.isEmpty })
+        b.touch("go")
+        #expect(await eventually(20) { answered(b.runs.first) == "" }, "nothing to tell, but its Mac waits for it")
+        _ = b.ask(mac, "done", ["runs": [], "count": news.count])
+        let end = try #require(b.pull(mac))
+        #expect(end.runs.map(\.id) == news.runs.map(\.id) && end.places.first?.alive == true)
+        _ = b.ask(mac, "done", ["runs": end.runs.map(\.id.uuidString), "count": end.count])
+        #expect(b.runs.isEmpty && b.set(mac, [])["behind"] == nil)
+    }
+
+    /// Set up anew in a channel: the bot whose session ends doesn't hold up the other.
+    @Test func botsInAChannelDontWaitForEachOther() async throws {
+        let b = try Box()
+        defer { b.stop() }
+        let max = Bot(name: "Max", folder: "max", host: b.bot.host), room = UUID()
+        _ = b.server.botHomes.reply(["name": BotHomes.name(max), "put": ["SOUL.md": "You are Max.", "MEMORY.md": ""]], home: b.home.path,
+                                    conversations: .standard(["HOME": b.home.path])) { _ in true }
+        func order(_ bot: Bot, renewed: Bool, session: UUID?) -> BotOrder {
+            let t = BotTrigger(bot: bot.id, channel: room, name: "Go", prompt: "Report as \(bot.name).", when: .call)
+            return BotOrder(bot: bot, access: .full, model: nil, control: true, triggers: [t],
+                            places: [.init(room: room, title: bot.name, session: session, setup: "s", renewed: renewed)])
+        }
+        let c = try b.mac()
+        _ = b.set(c, [order(b.bot, renewed: false, session: nil), order(max, renewed: false, session: nil)])
+        _ = c.waitReply(c.request(["t": "unsubscribe"]))
+        #expect(b.call() == nil)
+        #expect(await eventually(20) { answered(b.runs.first) != nil })
+        let mac = try b.mac(), news = try #require(b.pull(mac)), session = news.places.first?.session
+        _ = b.ask(mac, "done", ["runs": news.runs.map(\.id.uuidString), "count": news.count])
+        #expect(session != nil && b.set(mac, [order(b.bot, renewed: true, session: session), order(max, renewed: false, session: nil)])["behind"] == nil)
+        _ = mac.waitReply(mac.request(["t": "unsubscribe"]))
+        #expect(b.call() == nil && b.server.sync { b.server.desk.call("Max", "Go", input: nil, caller: nil) } == nil)
+        #expect(await eventually(20) { b.runs.count == 2 && b.runs.allSatisfy { answered($0) != nil } })
+
+        // This server is removed from Corral: nothing goes off any more, and what it started ends.
+        let gone = try b.mac()
+        _ = b.ask(gone, "forget")
+        #expect(b.server.sync { !b.server.desk.isNeeded && b.server.desk.triggers.isEmpty && b.server.sessions.isEmpty } && b.runs.isEmpty)
     }
 
     @Test func whatCannotStartSaysWhy() async throws {

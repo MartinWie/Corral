@@ -396,7 +396,10 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         bot.name = clean
         bot.agent = chosenAgent
         bot.model = model.model
+        // The user's yes, not the one its session got when it made it.
+        let free = bots.access(bot) == .full
         bot.access = chosenAccess
+        if !free, bots.access(bot) == .full { bot.madeBy = nil }
         bot.directory = folder.chosen
         bot.host = chosenHost
         let rule = Self.rules[max(0, soulRule.indexOfSelectedItem)].0

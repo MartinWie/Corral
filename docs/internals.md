@@ -250,16 +250,17 @@ when Corral isn't running it starts it with `open -g`.
   `--done` returns only at a session's end and leaves its prompts to the user or another waiter. A
   started session hands back a value with `corral report [--fail] TEXT` (kept for the turn, shown as
   `report`). While someone waits for a session's next event the user gets no notification for it.
-- `bot` and `channel` (`BotCLI.swift`, `BotControl`) make, change, read and write to bots, their triggers and channels.
-  Reading is free. What could run code past permission prompts follows **Commands and agent arguments** like a spawn: making a
-  bot with full access or giving it to one, telling one what to do (message, soul, trigger, folder), and the command
-  of an output trigger; not for a full-access bot the session made, since the user agreed to that. Changing or deleting a bot the session (or one it started)
-  didn't make (`Bot.madeBy`) asks the user unless sessions may steer any; from a bot's own session every change
-  asks, and it can't write to bots. The dialog quotes what the bot will follow, and all is checked again after it. New bots
-  get their access written down, so a changed default gives them no more. A message says who wrote it
-  (`BotMessage.from`), to the bot too. `say --wait` answers once nobody is at that message any more, handoffs included
-  (`waitForAnswer`). From a server: `bot` for that server's bots, no channels; `trigger` is answered by the server itself.
-  The skill's `bots.md` describes it all, next to SKILL.md, so agents read it only when they need it.
+- `bot` and `channel` (`BotCLI.swift`, `BotControl`) make, change, read and write to bots, their triggers and
+  channels. Reading is free. What could run code past permission prompts follows **Commands and agent arguments** like
+  a spawn: making a bot with full access or giving it to one, telling one what to do (message, soul, trigger, folder),
+  and the command of an output trigger; not for a full-access bot the session made, since the user agreed to that.
+  Changing or deleting a bot the session (or one it started) didn't make (`Bot.madeBy`) asks the user unless sessions
+  may steer any; from a bot's own session every change asks, and it can't write to bots. The dialog quotes what the
+  bot will follow, and all is checked again after it. New bots get their access written down, so a changed default
+  gives them no more. A message says who wrote it (`BotMessage.from`), to the bot too. `say --wait` answers once
+  nobody is at that message any more, handoffs included (`waitForAnswer`). From a server: `bot` for that server's
+  bots, no channels; `trigger` is answered by the server itself. The skill's `bots.md` describes it all, next to
+  SKILL.md, so agents read it only when they need it.
 - `folder list|create|move|collapse|expand|rename|delete` and `spawn --folder` work on sidebar
   folders by path ("Monitoring/Disk": names from the top, matched without case, missing ones made by
   `move`, `create` and `spawn`). Deleting a folder keeps its sessions. The sidebar follows a collapse
@@ -647,16 +648,19 @@ this Mac or on a server, and need Corral running to pass messages on.
   again. A file that never rests sets it off every `gap`; one not there yet is awaited through the nearest folder above it.
   File changes while the bot works, and 5 s after, don't count: it would wake itself. What changed is quoted as
   data. A quiet one ("Only post when there is something to say") is never saved nor shown, and `NO_REPLY` ends it.
-- Where they run: a bot on this Mac has them here, while Corral is open (`BotTriggers`). A bot on a server has them there, also with
-  the Mac off (`BotDesk`), and files, commands and `corral trigger` are that server's. `BotServers` tells each server what it
-  needs (`BotOrder`: the bot, its triggers that are on, its places with their session, conversation and last messages), over the
-  request `bots`. What goes off is a `BotRun`, offered to its Mac if that is connected; not taken within `offerTime`, or with
-  the Mac away, the server does it: types it into the bot's open session or starts one (`BotStart`, the same as the app's),
-  and keeps the answer. The Mac pulls first, brings runs and new sessions into the chats, says so (`done`), and only then sends new
-  orders; the server refuses them until then (`behind`). A turn going on there shows as `BotSeat.Phase.onServer`. Kept in
-  `bot-homes/.triggers.json`; a server with a trigger doesn't exit when idle. Sessions it started close `idleClose` after their last
-  turn. Not there: @mentions of other bots (passed on once the Mac is back), putting a chat in order, and a start after a reboot, which
-  waits for Corral to connect.
+- Where they run: a bot on this Mac has them here, while Corral is open (`BotTriggers`). A bot on a server has them
+  there, also with the Mac off (`BotDesk`), and files, commands and `corral trigger` are that server's. `BotServers`
+  tells each server what it needs (`BotOrder`: the bot, its triggers that are on, its places with their session,
+  conversation and last messages), over the request `bots`. What goes off is a `BotRun`, offered to its Mac if that is
+  connected; not taken within `offerTime`, or with the Mac away, the server does it: types it into the bot's open
+  session or starts one (`BotStart`, the same as the app's), and keeps the answer. The Mac pulls first, brings runs
+  and new sessions into the chats, says so (`done`), and only then sends new orders. Until then the server takes over
+  triggers and settings, but keeps where it went on itself (`behind`: the Mac pulls again). Messages written here wait
+  for the first pull of a connection (`isReady`), so none lands in a turn there. Removing the server ends it all
+  (`forget`). A turn going on there shows as `BotSeat.Phase.onServer`. Kept in `bot-homes/.triggers.json`; a server
+  with a trigger doesn't exit when idle. Sessions it started close `idleClose` after their last turn. Not there:
+  @mentions of other bots (passed on once the Mac is back), what an agent adds after a background command ends,
+  putting a chat in order, and a start after a reboot, which waits for Corral to connect.
 - A turn (`BotSeat.phase`) starts when the agent's hooks count a new one (`LiveStatus.turn`), not at "working" alone:
   answering the trust question reads as working before the agent is up, and Claude goes on by itself when a background
   command ends. So bots need the status hooks and say so when they're missing; one not started after `startNotice` is said
