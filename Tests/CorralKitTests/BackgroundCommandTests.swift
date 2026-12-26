@@ -55,6 +55,28 @@ struct BackgroundCommandTests {
         #expect(f.manager.backgroundHolds[id] == nil && fake.released >= 1)
     }
 
+    /// Hooks that change nothing (an idle compaction, a prompt's idle notice) neither end the hold nor hide the prompt.
+    @Test func hooksThatChangeNothingKeepTheState() async throws {
+        let fake = Fake()
+        let f = fixture(fake)
+        defer { f.cleanup() }
+        f.manager.newSession(agent: .claude, cwd: f.dir.path)
+        let id = try #require(f.selected)
+        fake.shells = [7]
+        hook(f, id, "Stop")
+        hook(f, id, "PreCompact")
+        #expect(f.manager.backgroundHolds[id] != nil)
+        fake.shells = []
+        fake.exits[7]?()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(f.manager.live[id]?.status.activity == .done)
+
+        fake.shells = [8]
+        hook(f, id, "PermissionRequest")
+        hook(f, id, "Notification", type: "idle_prompt")
+        #expect(f.manager.live[id]?.status.activity == .needsInput && f.manager.backgroundHolds[id] == nil)
+    }
+
     @Test func claudeGoingOnEndsTheHold() async throws {
         let fake = Fake()
         let f = fixture(fake)
@@ -90,13 +112,20 @@ struct BackgroundCommandTests {
     }
 
     @Test func onlyClaudeTurnEndsAreHeld() {
-        #expect(SessionManager.endsTurn(HookEvent(agent: .claude, event: "Stop")))
+        var s = LiveStatus()
+        StatusReducer.reduce(&s, .hook(HookEvent(agent: .claude, event: "UserPromptSubmit", sessionId: "own")), focused: false)
+        #expect(BackgroundHold.applies(to: HookEvent(agent: .claude, event: "Stop", sessionId: "own"), in: s))
+        #expect(!BackgroundHold.applies(to: HookEvent(agent: .claude, event: "Stop", sessionId: "nested"), in: s))
         var idle = HookEvent(agent: .claude, event: "Notification")
         idle.notificationType = "idle_prompt"
-        #expect(SessionManager.endsTurn(idle))
+        #expect(BackgroundHold.applies(to: idle, in: s))
+        // A prompt that is up stays up: the notice doesn't end the turn, commands or not.
+        var asking = s
+        StatusReducer.reduce(&asking, .hook(HookEvent(agent: .claude, event: "PermissionRequest", sessionId: "own")), focused: false)
+        #expect(asking.activity == .needsInput && !BackgroundHold.applies(to: idle, in: asking))
         idle.notificationType = "permission_prompt"
-        #expect(!SessionManager.endsTurn(idle))
-        #expect(!SessionManager.endsTurn(HookEvent(agent: .opencode, event: "session.idle")))
+        #expect(!BackgroundHold.applies(to: idle, in: s))
+        #expect(!BackgroundHold.applies(to: HookEvent(agent: .opencode, event: "session.idle"), in: s))
     }
 
     /// The real lookup: a child started from Claude's shell snapshot counts, other children don't.
@@ -160,7 +189,7 @@ struct BackgroundCommandTests {
         hook(f, id, "Stop")
         #expect(f.manager.live[id]?.status.activity == .done)
         f.manager.backgroundChanged([dir.appendingPathComponent("timeline.jsonl").path])
-        #expect(f.manager.live[id]?.status.activity == .working && f.manager.live[id]?.status.detail == StatusReducer.backgroundDetail)
+        #expect(f.manager.live[id]?.status.activity == .working && f.manager.live[id]?.status.inBackground == true)
     }
 
     /// End Job: attached sessions (also ones still waiting to restore) close at once and the job leaves
@@ -191,7 +220,7 @@ struct BackgroundCommandTests {
         job.tempo = "idle"
         job.inFlight = 1
         f.manager.applyBackground([job])
-        #expect(f.manager.live[id]?.status.activity == .working && f.manager.live[id]?.status.detail == StatusReducer.backgroundDetail)
+        #expect(f.manager.live[id]?.status.activity == .working && f.manager.live[id]?.status.inBackground == true)
         // The script ends without another turn: done.
         job.inFlight = 0
         job.state = "done"

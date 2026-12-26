@@ -572,7 +572,7 @@ struct SessionManagerTests {
         f.manager.attach(f.manager.background[0])
         let attached = f.selected!
         #expect(f.terminal(attached)?.launch.agentInput == "claude attach job1")
-        f.manager.live[attached]?.status.activity = .working
+        f.manager.live[attached]?.status.phase = Phase(.working)
         #expect(f.manager.busyStoppedByQuit == 0)  // the job runs in Claude's daemon, not in this pane
         #expect(f.manager.unattachedBackground.isEmpty)
         f.manager.attach(f.manager.background[0])
@@ -608,10 +608,9 @@ struct SessionManagerTests {
     @Test func notificationRules() {
         func kind(_ b: Activity, _ a: Activity, agent: AgentKind = .claude, need: Need = .input) -> NotificationKind? {
             var before = LiveStatus(), after = LiveStatus()
-            before.activity = b
-            after.activity = a
+            before.phase = Phase(b)
+            after.phase = a == .needsInput ? .needsInput(Prompt(need == .permission ? .permission : .input, nil)) : Phase(a)
             after.agent = agent
-            after.need = need
             return SessionManager.notificationKind(before: before, after: after)
         }
         #expect(kind(.working, .needsInput, need: .permission) == .permission)
@@ -619,9 +618,8 @@ struct SessionManagerTests {
         #expect(kind(.needsInput, .needsInput, need: .permission) == nil)
         #expect(kind(.working, .done) == .finished)
         var compacting = LiveStatus(), restored = LiveStatus()
-        compacting.activity = .working
-        compacting.compactFrom = .done
-        restored.activity = .done
+        compacting.phase = .working(.compacting(.done(nil)))
+        restored.phase = Phase(.done)
         restored.agent = .claude
         #expect(SessionManager.notificationKind(before: compacting, after: restored) == nil)
         #expect(kind(.idle, .done) == nil)
@@ -640,21 +638,20 @@ struct SessionManagerTests {
         record.customName = "Fix the parser"
         var s = LiveStatus()
         s.agent = .claude
-        s.activity = .needsInput
-        s.detail = "Bash: git push"
+        s.phase = Phase(.needsInput, detail: "Bash: git push")
         let note = SessionManager.note(.permission, session: id, record: record, status: s, sound: true)
         #expect(note == CorralNote(id: id.uuidString, title: "Fix the parser", subtitle: "Claude Code needs permission",
                                    body: "Bash: git push", sound: true, session: id))
-        s.detail = nil
+        s.phase = Phase(.needsInput)
         #expect(SessionManager.note(.question, session: id, record: record, status: s, sound: false).subtitle == "Claude Code needs your input")
         #expect(SessionManager.note(.finished, session: id, record: record, status: s, sound: false).body == "/tmp/repo")
-        s.detail = "Bash: export TOKEN=secret"
+        s.phase = Phase(.needsInput, detail: "Bash: export TOKEN=secret")
         #expect(SessionManager.note(.permission, session: id, record: record, status: s, sound: false, details: false).body == "/tmp/repo")
         #expect(SessionManager.note(.failed, session: id, record: record, status: s, sound: false).subtitle == "Claude Code failed")
         s.agent = .shell
-        s.activity = .error
+        s.phase = Phase(.error)
         #expect(SessionManager.note(.command, session: id, record: record, status: s, sound: false).subtitle == "Command failed")
-        s.activity = .done
+        s.phase = Phase(.done)
         #expect(SessionManager.note(.command, session: id, record: record, status: s, sound: false).subtitle == "Command finished")
     }
 

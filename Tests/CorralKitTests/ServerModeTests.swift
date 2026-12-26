@@ -198,7 +198,7 @@ struct ServerModeTests {
         let id = try #require(f.selected)
         f.manager.launchReady(id)
         f.transcripts(try #require(f.manager.workspace.sessions[id]?.agentSessionId))
-        f.manager.live[id]?.status.activity = .working
+        f.manager.live[id]?.status.phase = Phase(.working)
         server.alive = [id]
         let first = try #require(f.terminal(id))
         f.manager.closeRequested(first, processAlive: false)
@@ -314,7 +314,7 @@ struct ServerModeTests {
         f.manager.handleHook(HookWire.Message(surface: held, event: HookEvent(agent: .claude, event: "UserPromptSubmit", message: nil, tool: nil)))
         f.manager.handleHook(HookWire.Message(surface: held, event: HookEvent(agent: .claude, event: "Stop")))
         #expect(f.manager.backgroundHolds[held] != nil && f.manager.live[held]?.status.activity == .working)
-        f.manager.live[quiet]?.status.activity = .working  // from progress reports, no hooks
+        f.manager.live[quiet]?.status.phase = Phase(.working)  // from progress reports, no hooks
         server.alive = [held, quiet]
         f.manager.saveNow(wait: true)
         f.manager.prepareForTermination()
@@ -330,12 +330,12 @@ struct ServerModeTests {
         f.manager.setKeepSessionsRunning(true)
         f.manager.newSession(agent: .claude, cwd: f.dir.path)
         let kept = try #require(f.selected)
-        f.manager.live[kept]?.status.activity = .working
+        f.manager.live[kept]?.status.phase = Phase(.working)
         #expect(f.manager.workspace.sessions[kept]?.serverHosted == true && f.manager.busyStoppedByQuit == 0)
         f.manager.setKeepSessionsRunning(false)
         f.manager.newSession(agent: .claude, cwd: f.dir.path)
         let local = try #require(f.selected)
-        f.manager.live[local]?.status.activity = .needsInput
+        f.manager.live[local]?.status.phase = Phase(.needsInput)
         #expect(f.manager.workspace.sessions[local]?.serverHosted != true && f.manager.busyStoppedByQuit == 1)
     }
 
@@ -596,6 +596,28 @@ struct ServerModeTests {
         f.manager.setKeepSessionsRunning(true)
         w.refreshDiagnostics()
         #expect(w.keepRunningSwitch.isEnabled, "on from before the shell changed: can still be turned off")
+    }
+
+    /// Reopened from Undo Close it still knows which server it runs in, also one started after Corral: its pane
+    /// ending there closes it, as for any session, instead of resuming its agent.
+    @Test func aReopenedHeldSessionClosesWhenItEnds() throws {
+        let server = FakeServer()
+        let f = fixture(server)
+        defer { f.cleanup() }
+        server.down = true
+        f.manager.newSession(agent: .claude, cwd: f.dir.path)
+        let id = try #require(f.selected)
+        #expect(server.instance != f.manager.launchInstance)
+        f.manager.launchReady(id)
+        f.transcripts(try #require(f.manager.workspace.sessions[id]?.agentSessionId))
+        server.alive = [id]
+        f.manager.close(id, undoable: true)
+        #expect(f.manager.isHeld(id))
+        f.manager.reopen(id)
+        #expect(f.manager.live[id]?.run.serverInstance == server.instance && !f.manager.isHeld(id))
+        server.alive = []
+        f.manager.closeRequested(try #require(f.terminal(id)), processAlive: false)
+        #expect(f.manager.live[id] == nil && f.manager.workspace.sessions[id]?.closedAt != nil)
     }
 
     /// Undo Close: a closed agent session stays in the server (interrupted if working) for the set minutes;

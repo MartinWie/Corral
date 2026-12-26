@@ -457,6 +457,40 @@ import Testing
         #expect(ask(f, ["cmd": "approve"])["error"] as? String == "Which session?")
     }
 
+    /// Sent while the last one waits for its Return: typed after it, not into it. One that finds a
+    /// permission prompt up when its turn comes isn't typed (its Return would answer it).
+    @Test func messagesGoInOneAfterAnother() async throws {
+        let (f, boss) = try setup()
+        defer { f.cleanup() }
+        SessionManager.submitDelay = 0.01
+        let id = try spawn(f, from: boss)
+        let terminal = try #require(f.terminal(id))
+        f.manager.apply(.hook(hook("Stop")), to: id)
+        for text in ["one", "two"] { f.manager.typeText(text, into: id, submit: true) }
+        await waitUntil { terminal.bindings.count == 4 }
+        #expect(terminal.bindings == ["text:one", "text:\\r", "text:two", "text:\\r"])
+        await waitUntil { f.manager.live[id]?.typing.isEmpty == true }
+        var first: TypedText.Outcome?, last: TypedText.Outcome?
+        f.manager.typeText("three", into: id, submit: true) { first = $0 }
+        f.manager.typeText("four", into: id, submit: true) { last = $0 }
+        f.manager.apply(.hook(hook("PermissionRequest", message: "Bash: ls", tool: "Bash")), to: id)
+        await waitUntil { last != nil }
+        // Nor does the Return of the one typed just before.
+        #expect(first == .withheld && last == .refused && terminal.bindings.last == "text:three")
+        #expect(state(f, id) == "needs_permission" && f.manager.live[id]?.typing.isEmpty == true)
+
+        // Nor another prompt that came up since (a plan to accept); one it was sent to is answered.
+        f.manager.apply(.hook(hook("Stop")), to: id)
+        first = nil
+        f.manager.typeText("five", into: id, submit: true) { first = $0 }
+        f.manager.apply(.hook(hook("PermissionRequest", message: "Plan", tool: "ExitPlanMode")), to: id)
+        await waitUntil { first != nil }
+        #expect(first == .withheld && terminal.bindings.last == "text:five")
+        f.manager.typeText("six", into: id, submit: true) { last = $0 }
+        await waitUntil { last == .sent }
+        #expect(terminal.bindings.suffix(2) == ["text:six", "text:\\r"])
+    }
+
     @Test func sendTypesAPromptAndSubmitsIt() async throws {
         let (f, boss) = try setup()
         defer { f.cleanup() }
@@ -464,10 +498,11 @@ import Testing
         let id = try spawn(f, from: boss)
         let terminal = try #require(f.terminal(id))
         f.manager.apply(.hook(hook("Stop")), to: id)
-        #expect(ask(f, ["cmd": "send", "id": id.uuidString, "text": "now run: make test"])["ok"] as? Bool == true)
+        var sent: [String: Any] = [:]
+        f.manager.handleControl(["cmd": "send", "id": id.uuidString, "text": "now run: make test"]) { sent = $0 }
         #expect(terminal.bindings == ["text:now run\\x3a make test"])
         await waitUntil { terminal.bindings.count == 2 }
-        #expect(terminal.bindings.last == "text:\\r")
+        #expect(terminal.bindings.last == "text:\\r" && sent["ok"] as? Bool == true)
         // Several lines are pasted as one block.
         _ = ask(f, ["cmd": "send", "id": id.uuidString, "text": "a\nb"])
         #expect(terminal.bindings.last == "text:\\x1b\\x5b200\\x7ea\\x0ab\\x1b\\x5b201\\x7e")
@@ -1056,6 +1091,7 @@ import Testing
         defer { f.cleanup() }
         SessionManager.trustChecks = [0.01]
         SessionManager.submitDelay = 0.01
+        let onYes = "Is this a project you created or one you trust?\n   No, exit\n ❯ Yes, I trust this folder\n Enter to confirm · Esc to cancel"
         let question = "Is this a project you created or one you trust?\n ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm · Esc to cancel"
         func spawn(_ more: [String: Any] = [:]) throws -> (UUID, FakeTerminal) {
             let answer = ask(f, ["cmd": "spawn", "agent": "claude", "cwd": f.dir.path, "caller": boss.uuidString].merging(more) { $1 })
@@ -1071,16 +1107,26 @@ import Testing
         f.manager.handleControl(["cmd": "wait", "ids": [id.uuidString]]) { answers.append($0) }
         await waitUntil { !answers.isEmpty }
         let session = try #require(answers.first?["session"] as? [String: Any])
-        #expect(session["state"] as? String == "needs_input" && session["detail"] as? String == SessionManager.trustDetail)
+        #expect(session["state"] as? String == "needs_input" && session["detail"] as? String == Prompt.trustText)
         #expect(ask(f, ["cmd": "approve", "id": id.uuidString, "caller": boss.uuidString])["ok"] as? Bool == true)
         #expect(terminal.bindings == ["text:\\x1b\\x5bB"])
+        // Return waits for the pointer: on "No, exit" it would end Claude. A missed Down is sent again.
         await waitUntil { terminal.bindings.count == 2 }
+        #expect(terminal.bindings == ["text:\\x1b\\x5bB", "text:\\x1b\\x5bB"])
+        terminal.text = onYes
+        await waitUntil { terminal.bindings.count == 3 }
         #expect(terminal.bindings.last == "text:\\r" && f.manager.controlState(id) == "working")
         // --trust answers by itself; with the pointer already on Yes it only confirms.
         let (auto, autoTerminal) = try spawn(["trust": true])
-        autoTerminal.text = question.replacingOccurrences(of: "❯ No", with: "  No").replacingOccurrences(of: "  Yes", with: "❯ Yes")
+        autoTerminal.text = onYes
         await waitUntil { autoTerminal.bindings.count == 1 }
         #expect(autoTerminal.bindings == ["text:\\r"] && f.manager.controlState(auto) == "working")
+        // A pointer that never moves: no Return, the user's to answer.
+        let (stuck, stuckTerminal) = try spawn(["trust": true])
+        await waitUntil { f.manager.controlState(stuck) == "needs_input" }
+        #expect(f.manager.controlState(stuck) == "needs_input" && stuckTerminal.bindings.count == SessionManager.trustDowns
+            && !stuckTerminal.bindings.contains("text:\\r"))
+        f.manager.close(stuck)
         // deny says no (Esc); nothing is typed once the question is gone or a hook has come.
         let (no, noTerminal) = try spawn()
         await waitUntil { f.manager.controlState(no) == "needs_input" }
@@ -1342,18 +1388,27 @@ import Testing
         #expect(w.controlAllSwitch.state == .off)
     }
 
-    @Test func agentsPageSetsModelsPerAgent() throws {
-        let f = Fixture()
+    @Test func agentsPageSetsModelsPerAgent() async throws {
+        let f = Fixture { $0.agentModels = { ["\($0.rawValue)/a", "\($0.rawValue)/b"] } }
         defer { f.cleanup() }
         let w = SettingsWindowController(manager: f.manager)
         #expect(w.modelFields[.shell] == nil && w.standardModelPopups[.shell] == nil)
         let fields = try #require(w.modelFields[.claude])
-        #expect(fields.map(\.stringValue) == ["haiku", "sonnet", "opus"] && fields.map(\.placeholderString) == ["Easy", "Medium", "High"])
+        #expect(fields.map(\.stringValue) == ["haiku", "sonnet", "opus"])
+        // Listed when the page shows.
+        w.show(.agents, animated: false)
+        await waitUntil { fields[0].numberOfItems == 3 }
+        #expect(fields[0].objectValues as? [String] == [ModelField.standard, "claude/a", "claude/b"] && fields[0].stringValue == "haiku")
         #expect(w.modelFields[.pi]?.map(\.stringValue) == ["", "", ""])
         fields[2].stringValue = "  claude-big-1 "
         w.modelChanged(fields[2])
         #expect(f.manager.workspace.settings.model(for: .claude, named: "high") == "claude-big-1")
         #expect(f.manager.workspace.settings.model(for: .claude, named: "easy") == "haiku")
+        fields[1].stringValue = ModelField.standard
+        w.modelChanged(fields[1])
+        #expect(f.manager.workspace.settings.models(for: .claude).medium.isEmpty)
+        fields[1].stringValue = "sonnet"
+        w.modelChanged(fields[1])
         let popup = try #require(w.standardModelPopups[.claude])
         #expect(popup.itemTitles == ["Agent's default", "Easy", "Medium", "High"] && popup.indexOfSelectedItem == 0)
         popup.selectItem(at: 3)

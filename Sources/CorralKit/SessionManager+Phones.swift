@@ -197,13 +197,7 @@ extension SessionManager {
     func schedulePhoneMeta(_ id: UUID?) {
         guard !workspace.settings.phones.isEmpty else { return }
         if let id { metaDirty?.insert(id) } else { metaDirty = nil }
-        guard !metaQueued else { return }
-        metaQueued = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.metaQueued = false
-            self.syncPhoneMeta()
-        }
+        metaSync.run { [weak self] in self?.syncPhoneMeta() }
     }
 
     /// Every session's place in the sidebar (depth first), so the phone lists them in the same order.
@@ -228,7 +222,7 @@ extension SessionManager {
         if let name = r.givenName { m["name"] = name }
         if let p = workspace.parent(of: id), let parent = p { m["folder"] = folderPath(parent) }
         if let conversation = r.agentSessionId { m["conversation"] = conversation }
-        if heldCloses[id] != nil { m["hidden"] = "1" }
+        if isHeld(id) { m["hidden"] = "1" }
         return m
     }
 
@@ -246,7 +240,7 @@ extension SessionManager {
         let ids = dirty.map { Array($0) } ?? Array(workspace.sessions.keys)
         let order = sidebarOrder()
         for id in ids {
-            guard let r = workspace.sessions[id], r.closedAt == nil || heldCloses[id] != nil,
+            guard let r = workspace.sessions[id], r.closedAt == nil || isHeld(id),
                   r.host != nil || r.serverHosted == true else {
                 metaSent[id] = nil
                 metaRetries[id] = nil
@@ -311,13 +305,7 @@ extension SessionManager {
     /// leaves it. Only this Mac does it: the phone trusts what the Mac it paired with says, over the
     /// connection pinned in person. `known`: every machine the phone may keep, offline servers included.
     func schedulePhoneMachines() {
-        guard !machinesQueued else { return }
-        machinesQueued = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            guard let self else { return }
-            self.machinesQueued = false
-            self.syncPhoneMachines()
-        }
+        machinesSync.run(after: 0.3) { [weak self] in self?.syncPhoneMachines() }
     }
 
     static let noMachines = try? JSONSerialization.data(withJSONObject: [] as [Any], options: .sortedKeys)

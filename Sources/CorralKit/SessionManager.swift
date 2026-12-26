@@ -11,11 +11,64 @@ final class LiveSession {
     var launch: LaunchState?
     /// The PI session file its hooks reported and its canonical path (resolved once per file).
     var piFile: (reported: String, canonical: String)?
+    /// What is typed into it (`typeText`), in order: the first until its Return went in, the rest waiting.
+    var typing: [TypedText] = []
+    /// The folder trust question is being answered with yes (`confirmTrust`).
+    var confirmingTrust = false
+    var run = Run()
+
+    /// What stays when its terminal is replaced (a pane recovered, the agent resumed) and ends with the session.
+    struct Run {
+        /// The instance of this Mac's server it runs in: a pane that ends while another one answers lost its
+        /// session with the server it was in.
+        var serverInstance: String?
+        /// When its pane was recovered lately (`allowRecovery`).
+        var recoveries: [TimeInterval] = []
+        /// Its agent ran when Corral restarted its host's server: that shutdown can look like the agent
+        /// exiting, so recovery resumes it anyway.
+        var resumesAgent = false
+        /// Its turn's end, held back while background commands run (`holdForBackground`).
+        var hold: BackgroundHold?
+        /// Set while a turn's end waits for the server to name the agent.
+        var waitingHooks: WaitingHooks?
+    }
+
+    /// A turn's end waiting for that answer, and the hooks that came meanwhile: handled in order once it comes.
+    /// `request` ties the answer to this wait.
+    struct WaitingHooks {
+        let request = UUID()
+        let end: HookWire.Message
+        let held: Bool
+        var later: [(HookWire.Message, Bool)] = []
+    }
 
     init(id: UUID, terminal: TerminalSurface) {
         self.id = id
         self.terminal = terminal
     }
+}
+
+/// A session without a terminal here that isn't simply closed (`SessionManager.parked`).
+enum Parked: Equatable {
+    /// Open, waiting for its turn to start; `attaches`: this Mac's server still runs it, so nothing resumes.
+    case queued(attaches: Bool)
+    /// Closed, kept running in that `instance` of the server for Undo Close.
+    case held(until: Date, instance: String?)
+    /// Closed because its host's pane kept ending: not opened again until that host reconnects.
+    case gaveUp
+}
+
+/// Text for a session's terminal.
+struct TypedText {
+    /// `withheld`: the text is in the agent's input, its Return isn't (it would have answered a prompt).
+    enum Outcome { case sent, withheld, refused }
+
+    let text: String
+    let submit: Bool
+    /// The prompt up when it was sent: the only one its Return may answer.
+    let asked: Prompt?
+    /// Once, when nothing more of it goes in.
+    let done: (Outcome) -> Void
 }
 
 enum ManagerChange {
@@ -113,6 +166,8 @@ protocol SessionUI: AnyObject {
     func findAction(_ action: TerminalAction, terminal: TerminalSurface)
     /// Puts keyboard focus in `terminal` (moving between split panes).
     func focus(terminal: TerminalSurface?)
+    /// The chat at `place`; nil: the last one shown.
+    func showBots(_ place: BotPlace?, focus: Bool)
     /// Where the terminals on `owner`'s card are on screen (unit square, y down), the ones shown only.
     func cardBoxes(_ owner: UUID) -> [UUID: PaneBox]?
 }
@@ -123,6 +178,7 @@ extension SessionUI {
         confirm(title: title, message: message, button: buttons.first ?? "OK") { completion($0 ? 0 : nil) }
     }
     func focus(terminal: TerminalSurface?) {}
+    func showBots(_ place: BotPlace?, focus: Bool) {}
     func cardBoxes(_ owner: UUID) -> [UUID: PaneBox]? { nil }
 }
 
@@ -209,7 +265,7 @@ public struct ManagerEnvironment {
     public var watchExit: (pid_t, @escaping () -> Void) -> AnyObject = { ExitWatch(pid: $0, queue: .main, handler: $1) }
     /// After the last background command ends, how long Claude gets to pick up before the session
     /// reads as finished.
-    public var backgroundGrace: TimeInterval = 5
+    public var backgroundGrace = BackgroundHold.grace
     /// Keeps the Mac from idle-sleeping (Settings › Keep awake). Tests swap in a fake.
     public var power: PowerAssertion = .system
     /// Seconds since boot (keep-awake re-arm throttle). Tests drive it.
@@ -221,6 +277,8 @@ public struct ManagerEnvironment {
     public var agentInstalled: (AgentKind, Integrations.Paths) -> Bool = { Integrations.installed($0, paths: $1) }
     /// New agent sessions with nowhere to start ask for a folder (`asksForDirectory`); off in test fixtures.
     public var asksForDirectory = true
+    /// The models an agent offers (`AgentModelList`; it runs the agent, so only the app sets it).
+    public var agentModels: (AgentKind) async -> [String] = { _ in [] }
     /// Whether a command is on the login shell's PATH (or a usual install folder).
     public var commandInstalled: (String) -> Bool = {
         BackgroundAgents.command($0, path: ShellEnvironment.value("PATH"), fallbacks: BackgroundAgents.defaultFallbacks) != nil
@@ -252,6 +310,12 @@ public struct ManagerEnvironment {
             notifications: Bundle.main.bundleIdentifier != nil && Bundle.main.bundleURL.pathExtension == "app",
             integrationPaths: .standard)
         env.controlPath = CorralPaths.control.path
+        let codex = env.integrationPaths.codexHooks.deletingLastPathComponent()
+        env.agentModels = { agent in
+            var vars = ProcessInfo.processInfo.environment
+            if let path = ShellEnvironment.value("PATH") { vars["PATH"] = path }
+            return await AgentModelList.load(agent, environment: vars, home: vars["HOME"] ?? NSHomeDirectory(), codex: codex)
+        }
         env.skillHome = FileManager.default.homeDirectoryForCurrentUser
         env.serverBinary = binaryNextToExecutable("corral-server")
         env.serverSocket = CorralPaths.server.path
@@ -304,7 +368,9 @@ final class SessionManager: TerminalActionHandler {
     /// Connections to the saved remote hosts (`AppSettings.hosts`).
     private(set) lazy var hosts: HostManager = {
         let h = HostManager(relayDir: URL(fileURLWithPath: env.socketPath).deletingLastPathComponent().appendingPathComponent("hosts"))
-        h.bundledBuild = env.serverBinary.flatMap { InstallManifest.near(binary: URL(fileURLWithPath: $0))?.build }
+        let bundled = env.serverBinary.flatMap { InstallManifest.near(binary: URL(fileURLWithPath: $0)) }
+        h.bundledBuild = bundled?.build
+        h.bundledVersion = bundled?.version
         h.onNetwork = { [weak self] in self?.schedulePhoneMachines() }
         h.onState = { [weak self] host, state in
             guard let self else { return }
@@ -312,7 +378,7 @@ final class SessionManager: TerminalActionHandler {
             if case .connected = state {} else { self.dropHostControls(host) }
             if case .connected = state {
                 // A new connection may attach what failed before.
-                self.hostGaveUp = self.hostGaveUp.filter { self.workspace.sessions[$0].map { $0.host != host } ?? false }
+                self.retryGivenUp { $0 == host }
                 self.syncHostSessions(host)
                 self.mirrors.sync(host)
                 self.phonesHostConnected(host)
@@ -320,8 +386,8 @@ final class SessionManager: TerminalActionHandler {
                 self.offerServerUpdate(host)
             }
         }
-        h.restoreClosing(Dictionary(uniqueKeysWithValues: workspace.hostCloses.compactMap { key, ids in UUID(uuidString: key).map { ($0, Set(ids)) } }))
-        h.onWaitingCloses = { [weak self] waiting in
+        h.restoreCloses(Dictionary(uniqueKeysWithValues: workspace.hostCloses.compactMap { key, ids in UUID(uuidString: key).map { ($0, Set(ids)) } }))
+        h.onLeaving = { [weak self] waiting in
             // Quitting empties the list without the hosts having answered.
             guard let self, !self.terminating else { return }
             let now = Dictionary(uniqueKeysWithValues: waiting.filter { !$0.value.isEmpty }
@@ -342,19 +408,17 @@ final class SessionManager: TerminalActionHandler {
         }
         return h
     }()
+    /// Bots and their chats.
+    private(set) lazy var bots = BotManager(manager: self, store: BotStore(
+        root: env.store.url.deletingLastPathComponent().appendingPathComponent("bots", isDirectory: true)))
     /// What the `corral` command needs beyond the status (see SessionControl.swift).
     let control = ControlState()
     private var watchers: [String: FSWatcher] = [:]
-    private var backgroundLoading = false
-    private var backgroundDirty = false
+    private enum Load { case idle, running, again }
+    private var backgroundLoad = Load.idle
     private var saveWork: DispatchWorkItem?
     var terminating = false
     private var activationObserver: NSObjectProtocol?
-    /// Host sessions whose pane gave up recovering: not reopened by `syncHostSessions` until their host reconnects.
-    var hostGaveUp: Set<UUID> = []
-    /// Agents running when Corral restarted their host's server: its shutdown can look like the agent
-    /// exiting, so recovery resumes them anyway. Emptied by recovery and close.
-    var restartedAgents: Set<UUID> = []
     /// `corral` commands from a host still running (`wait`, `events`): ended when its link drops.
     var hostControls: [UUID: [Int: () -> Void]] = [:]
     /// Hosts with a hook-triggered `syncHostSessions` waiting for its answer.
@@ -501,7 +565,7 @@ final class SessionManager: TerminalActionHandler {
         workspace.foundUntil = workspace.foundUntil.filter { $0.key == "mac" || UUID(uuidString: $0.key).map(kept.contains) == true }
         workspace.foundHeld = workspace.foundHeld.filter { $0.key == "mac" || UUID(uuidString: $0.key).map(kept.contains) == true }
         workspace.settings.skippedServerBuilds = workspace.settings.skippedServerBuilds.filter { UUID(uuidString: $0.key).map(kept.contains) ?? false }
-        hostGaveUp = hostGaveUp.filter { workspace.sessions[$0]?.host.map(kept.contains) ?? false }
+        retryGivenUp { !kept.contains($0) }
         workspace.keepDevicesApart()
         let shown = Set((workspace.devices ?? []).map(Workspace.deviceKey))
         workspace.settings.collapsedDevices.removeAll { !shown.contains($0) }
@@ -561,7 +625,8 @@ final class SessionManager: TerminalActionHandler {
         guard workspace.settings.unrestrictedSpawn != gate else { return }
         workspace.settings.unrestrictedSpawn = gate
         if gate == .off {
-            for (id, r) in workspace.sessions {
+            // A bot's arguments are Corral's own: without them "Ask first" would be gone.
+            for (id, r) in workspace.sessions where r.bot == nil {
                 if let extra = r.extra, !SessionManager.checkedArguments(extra, agent: r.agent) { workspace.sessions[id]?.extra = nil }
                 if r.env != nil { workspace.sessions[id]?.env = nil }
             }
@@ -598,6 +663,20 @@ final class SessionManager: TerminalActionHandler {
     func setDiagnostics(_ on: Bool) { update(\.diagnostics, on) }
 
     public var diagnostics: Bool { workspace.settings.diagnostics }
+
+    /// `done` gets the models last listed at once, and again when asking the agent anew finds others.
+    func loadModels(_ agent: AgentKind, _ done: @escaping ([String]) -> Void) {
+        if let known = offeredModels[agent] { done(known) }
+        modelLoads[agent, default: []].append(done)
+        guard modelLoads[agent]?.count == 1 else { return }
+        Task { @MainActor [weak self] in
+            guard let list = await self?.env.agentModels(agent), let self else { return }
+            let waiting = self.modelLoads.removeValue(forKey: agent) ?? []
+            guard !list.isEmpty else { return }
+            self.offeredModels[agent] = list
+            waiting.forEach { $0(list) }
+        }
+    }
 
     func setModels(_ models: AgentModels, for agent: AgentKind) {
         guard workspace.settings.models(for: agent) != models else { return }
@@ -701,6 +780,8 @@ final class SessionManager: TerminalActionHandler {
         Set(AgentKind.allCases.filter { $0 == .shell || env.agentInstalled($0, env.integrationPaths) })
     }
 
+    private var offeredModels: [AgentKind: [String]] = [:]
+    private var modelLoads: [AgentKind: [([String]) -> Void]] = [:]
     /// The shipped applications' commands found on this Mac (agents excluded: `installedAgents`).
     private(set) var installedCommands: Set<String> = []
 
@@ -743,7 +824,7 @@ final class SessionManager: TerminalActionHandler {
     func start() {
         syncPhoneKeysAtLaunch()
         let order = workspace.openSessionsInOrder
-        if workspace.selected == nil { workspace.selected = order.first }
+        if workspace.selected == nil { workspace.selected = workspace.listedSessionsInOrder.first }
         // Cards shared by sessions of the last run (only open ones; shells in panes aren't kept).
         for (owner, layout) in workspace.openSplits { setLayout(layout, for: owner) }
         saveSplits()
@@ -770,8 +851,10 @@ final class SessionManager: TerminalActionHandler {
         }
         // The session on screen first (with the sessions sharing its card), the rest a few at a
         // time (see `restoreConcurrency`).
-        pendingRestore = order
-        serverAlive = liveServerSessions()
+        let alive = liveServerSessions()
+        restoreOrder = order
+        for id in order { parked[id] = .queued(attaches: workspace.sessions[id]?.serverHosted == true && alive.contains(id)) }
+        bots.start(alive: alive)
         // Before the restores: host panes attach through relays bound here.
         if !workspace.settings.hosts.isEmpty { hosts.sync(workspace.settings.hosts) }
         if let sel = workspace.selected, order.contains(sel) { restore(sel) }
@@ -922,7 +1005,7 @@ final class SessionManager: TerminalActionHandler {
         // them after a restart (the hold lives here), so a held end counts as done.
         var kept = Self.keptResumed, activity = s.activity
         if workspace.sessions[id]?.serverHosted == true {
-            if backgroundHolds[id] != nil { activity = .done } else if s.hooksSeen { kept = Self.keptAttached }
+            if live[id]?.run.hold != nil { activity = .done } else if s.hooksSeen { kept = Self.keptAttached }
         }
         workspace.sessions[id]?.lastActivity = s.agent != .shell && kept.contains(activity) ? activity : nil
         workspace.sessions[id]?.lastUnread = s.unread ? true : nil
@@ -940,10 +1023,11 @@ final class SessionManager: TerminalActionHandler {
 
     @discardableResult
     func spawn(_ record: SessionRecord, input: String?, resuming: Bool, attachOnly: Bool = false) -> LiveSession {
-        if let old = live[record.id] {
-            old.terminal.destroy()
-            old.terminal.view.removeFromSuperview()
-        }
+        let old = live[record.id]
+        old?.terminal.destroy()
+        old?.terminal.view.removeFromSuperview()
+        parked[record.id] = nil
+        var run = old?.run ?? LiveSession.Run()
         var cwd = record.launchDirectory(resuming: resuming)
         var isDir: ObjCBool = false
         // A host's session: its directory is there; the pane (the attach client) runs here.
@@ -983,11 +1067,11 @@ final class SessionManager: TerminalActionHandler {
             if attachOnly { launch = nil }
         } else if attachOnly {
             serverPane(&spec, session: record.id, command: nil)
-            if serverInstanceOf[record.id] == nil { serverInstanceOf[record.id] = launchInstance }
+            if run.serverInstance == nil { run.serverInstance = launchInstance }
             launch = nil
         } else if usesServer, let binary = env.serverBinary, let socket = env.serverSocket, let instance = startServer(binary, socket) {
             serverPane(&spec, session: record.id, command: spec.command ?? "\(env.loginShell) -l")
-            serverInstanceOf[record.id] = instance
+            run.serverInstance = instance
             workspace.sessions[record.id]?.serverHosted = true
             scheduleSave()
         } else if record.serverHosted == true {
@@ -995,6 +1079,7 @@ final class SessionManager: TerminalActionHandler {
         }
         let terminal = terminals.makeTerminal(sessionId: record.id, launch: spec)
         let ls = LiveSession(id: record.id, terminal: terminal)
+        ls.run = run
         ls.status.cwd = record.host != nil ? record.launchDirectory(resuming: resuming) : cwd
         ls.launch = launch
         if resuming {
@@ -1013,7 +1098,7 @@ final class SessionManager: TerminalActionHandler {
 
     // MARK: Launch reveal
 
-    var launchProbeScheduled = false
+    let launchProbe = Coalesced()
 
     /// What the session's direct launch is doing, nil once the agent shows (or for typed launches).
     func launchKind(_ id: UUID) -> AgentLaunch.Kind? { live[id]?.launch?.kind }
@@ -1027,15 +1112,15 @@ final class SessionManager: TerminalActionHandler {
         emit(.status(id))
         controlPublish(id)
         pumpRestores()
-        if launch.agent == .claude, launch.kind == .starting { scheduleTrustChecks(id) }
+        // A resume may be asked too, when Claude lost its answer: looked at where Corral is to give it.
+        if launch.agent == .claude, launch.kind == .starting || launch.kind == .resuming && control.trusted.contains(id) { scheduleTrustChecks(id) }
     }
 
     // MARK: Folder trust
 
     /// Claude asks whether to trust a folder it hasn't worked in before it runs anything, hooks
     /// included: without a look at the screen the session would sit there unnoticed.
-    static let trustDetail = "Trust this folder?"
-    /// Seconds after a fresh Claude start shows: two looks, no more (as bounded as the launch probe).
+    /// Seconds after a Claude start shows: two looks, no more (as bounded as the launch probe).
     static var trustChecks: [TimeInterval] = [1, 3]
 
     static func isTrustPrompt(_ screen: String) -> Bool {
@@ -1057,7 +1142,7 @@ final class SessionManager: TerminalActionHandler {
         if control.trusted.contains(id) {
             answerTrust(id, yes: true)
         } else {
-            apply(.desktopNotification(title: "", body: Self.trustDetail), to: id)
+            apply(.trustPrompt, to: id)
         }
     }
 
@@ -1065,22 +1150,45 @@ final class SessionManager: TerminalActionHandler {
     /// (Claude then exits).
     @discardableResult
     func answerTrust(_ id: UUID, yes: Bool) -> Bool {
-        guard let ls = live[id] else { return false }
-        let screen = ls.terminal.viewportText()
-        guard Self.isTrustPrompt(screen) else { return false }
+        guard let ls = live[id], Self.isTrustPrompt(ls.terminal.viewportText()) else { return false }
         guard yes else {
             guard ls.terminal.perform(binding: "text:\\x1b") else { return false }
             apply(.userCancelled, to: id)
             return true
         }
-        let onYes = screen.components(separatedBy: "\n").contains { $0.contains("❯") && $0.range(of: "yes", options: .caseInsensitive) != nil }
-        if !onYes, !ls.terminal.perform(binding: Self.textBinding("\u{1b}[B")) { return false }
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.submitDelay) { [weak self] in
-            guard let self, let ls = self.live[id] else { return }
-            ls.terminal.perform(binding: "text:\\r")
-            self.apply(.userSubmitted, to: id)
-        }
+        guard !ls.confirmingTrust else { return true }
+        ls.confirmingTrust = true
+        confirmTrust(ls, look: 0)
         return true
+    }
+
+    /// Looks at the pointer, and Downs for it: Claude may miss the first while it starts, and Return on
+    /// "No, exit" ends it.
+    static let trustLooks = 4, trustDowns = 3
+
+    static func trustsAtPointer(_ screen: String) -> Bool {
+        screen.components(separatedBy: "\n").last { $0.contains("❯") }?.range(of: "yes", options: .caseInsensitive) != nil
+    }
+
+    /// Return only once the pointer is seen on Yes. Down again only when a whole round of looks saw nothing
+    /// move: the menu wraps.
+    private func confirmTrust(_ ls: LiveSession, look: Int) {
+        let screen = ls.terminal.viewportText()
+        guard live[ls.id] === ls, !ls.status.hooksSeen, Self.isTrustPrompt(screen) else { return ls.confirmingTrust = false }
+        if Self.trustsAtPointer(screen) {
+            ls.confirmingTrust = false
+            ls.terminal.perform(binding: "text:\\r")
+            return apply(.userSubmitted, to: ls.id)
+        }
+        guard look < Self.trustLooks * Self.trustDowns,
+              look % Self.trustLooks != 0 || ls.terminal.perform(binding: Self.textBinding("\u{1b}[B")) else {
+            // The user's to answer.
+            ls.confirmingTrust = false
+            return apply(.trustPrompt, to: ls.id)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.submitDelay * Double(look % Self.trustLooks + 1)) { [weak self] in
+            self?.confirmTrust(ls, look: look + 1)
+        }
     }
 
     /// A hint the agent is up (a hook, a title). Enough for a fresh start; a resume or attach is
@@ -1091,36 +1199,24 @@ final class SessionManager: TerminalActionHandler {
 
     // MARK: Restore at start
 
-    /// Open sessions not started yet; they start a few at a time, or right away when selected.
-    var pendingRestore: [UUID] = []
+    /// Sessions without a terminal here that aren't simply closed. One that has a terminal is in `live` only.
+    var parked: [UUID: Parked] = [:]
+    private var restoreOrder: [UUID] = []
 
-    /// A Claude turn's end held back while its background commands run (`holdForBackground`).
-    struct BackgroundHold {
-        var end: HookEvent
-        /// Exit watches of the commands still running; released with the hold.
-        var watches: [AnyObject]
-        /// Those on a server, which says when they end (`gone`).
-        var hostPids: Set<pid_t> = []
-        /// Set once they all ended: the pending "finished" after `backgroundGrace`.
-        var token: UUID?
-        /// A re-check answered late applies only to the hold it was asked for.
-        let generation = UUID()
-    }
-    var backgroundHolds: [UUID: BackgroundHold] = [:]
+    /// Open sessions not started yet; they start a few at a time, or right away when selected.
+    var pendingRestore: [UUID] { restoreOrder.filter(isPendingRestore) }
+
+    /// Claude turns whose end is held back (`holdForBackground`).
+    var backgroundHolds: [UUID: BackgroundHold] { live.compactMapValues(\.run.hold) }
 
     /// The index's title last applied to each session (`applyAgentTitles`).
     var appliedTitles: [UUID: (key: String, title: SearchIndex.AgentTitle)] = [:]
 
-    func isPendingRestore(_ id: UUID) -> Bool { pendingRestore.contains(id) }
+    func isPendingRestore(_ id: UUID) -> Bool { if case .queued? = parked[id] { true } else { false } }
 
     // MARK: Session server (state; the rest in SessionManager+Servers.swift)
 
-    /// Sessions the session server still runs (asked once at launch, taken by `restore`): those
-    /// reattach, not resume.
-    var serverAlive: Set<UUID> = []
-    /// The server instance each session runs in: a pane that ends while another instance answers lost
-    /// its session with the server it was in.
-    var serverInstanceOf: [UUID: String] = [:]
+    /// The server that answered at launch.
     var launchInstance: String?
 
     /// Set when the server wouldn't start: sessions run in the app until the setting changes, instead
@@ -1139,9 +1235,9 @@ final class SessionManager: TerminalActionHandler {
 
     /// Live sessions running in the server.
     var serverSessionsLive: [UUID] { live.keys.filter { workspace.sessions[$0]?.serverHosted == true } }
-    var serverRecoveries: [UUID: [TimeInterval]] = [:]
     /// Closed sessions kept running in the server for Undo Close, until their time is up.
-    var heldCloses: [UUID: Date] = [:]
+    var heldCloses: [UUID: Date] { parked.compactMapValues { if case .held(let until, _) = $0 { until } else { nil } } }
+    func isHeld(_ id: UUID) -> Bool { if case .held? = parked[id] { true } else { false } }
     /// What each server was last told about a session for the paired iPhones (`syncPhoneMeta`).
     var metaSent: [UUID: [String: String]] = [:]
     /// Sessions whose meta may have changed; nil: all of them. Queued once per main-queue turn.
@@ -1153,10 +1249,10 @@ final class SessionManager: TerminalActionHandler {
     var metaRetryScale: TimeInterval = 1
     /// Sessions with a retry timer running: one at a time each.
     var metaRetryPending: Set<UUID> = []
-    var metaQueued = false
+    let metaSync = Coalesced()
     /// The phones' machine lists last handed to this Mac's server (`syncPhoneMachines`); nil: send again.
     var machinesSent: Data?
-    var machinesQueued = false
+    let machinesSync = Coalesced()
     var machinesGeneration = 0
     var heldCloseTimer: DispatchWorkItem?
 
@@ -1290,6 +1386,13 @@ final class SessionManager: TerminalActionHandler {
         move(sel, to: parent, at: target > i ? siblings[target] + 1 : siblings[target])
     }
 
+    /// Whether the sidebar lists bots above the sessions.
+    func listBots(_ any: Bool, quietly: Bool = false) {
+        guard workspace.hasBots != any else { return }
+        workspace.hasBots = any
+        if !quietly { emit(.structure) }
+    }
+
     // MARK: Selection
 
     /// Whether the last selection change should move keyboard focus into the terminal.
@@ -1329,7 +1432,7 @@ final class SessionManager: TerminalActionHandler {
     /// The latest session shown before that is still open.
     func previouslyShown() -> UUID? {
         while let id = shownBefore.popLast() {
-            if let r = workspace.sessions[id], r.closedAt == nil { return id }
+            if let r = workspace.sessions[id], r.closedAt == nil, r.bot == nil { return id }
         }
         return nil
     }
@@ -1342,24 +1445,43 @@ final class SessionManager: TerminalActionHandler {
     }
 
     func selectRelative(_ delta: Int) {
-        let order = workspace.openSessionsInOrder
+        let order = workspace.listedSessionsInOrder
         guard !order.isEmpty else { return }
         let i = workspace.selected.flatMap { order.firstIndex(of: $0) } ?? 0
         select(order[((i + delta) % order.count + order.count) % order.count])
     }
 
+    /// Selects a session; a bot's shows as its chat, which answers for it.
+    func show(_ id: UUID) {
+        guard let place = bots.seat(session: id)?.place, let ui else { return select(id) }
+        ui.showBots(place, focus: true)
+    }
+
+    /// The open sessions, from the one after what is shown round to it. A chat stands for its room's bots, who
+    /// come last.
+    private var othersInOrder: [UUID] {
+        let order = workspace.openSessionsInOrder
+        guard workspace.selected == nil, let shown = bots.shown?.place else {
+            let next = workspace.selected.flatMap { order.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+            return Array(order[next...] + order[..<next])
+        }
+        // Its other threads before the one that is open.
+        let room = order.filter { bots.seat(session: $0)?.place.room == shown.room }
+        let here = room.filter { bots.seat(session: $0)?.place != shown } + room.filter { bots.seat(session: $0)?.place == shown }
+        let next = room.last.flatMap { order.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+        return (order[next...] + order[..<next]).filter { !here.contains($0) } + here
+    }
+
     /// Cycles through sessions that want attention: needs input first, then errors, then unread done.
     func selectNextAttention() {
-        let order = workspace.openSessionsInOrder
-        let start = workspace.selected.flatMap { order.firstIndex(of: $0) } ?? -1
-        let rotated = order.indices.map { order[(start + 1 + $0) % order.count] }
+        let rotated = othersInOrder
         let ranked = rotated.compactMap { id -> (UUID, Int)? in
             guard let s = live[id]?.status else { return nil }
             let rank = s.activity == .needsInput ? 3 : (s.unread ? s.activity.attentionRank : 0)
             return rank > 0 ? (id, rank) : nil
         }
         if let best = ranked.max(by: { $0.1 < $1.1 }) {
-            select(ranked.first { $0.1 == best.1 }?.0)
+            if let id = ranked.first(where: { $0.1 == best.1 })?.0 { show(id) }
         } else if let bg = background.first(where: { $0.activity == .needsInput }) {
             attach(bg)
         }
@@ -1367,20 +1489,16 @@ final class SessionManager: TerminalActionHandler {
 
     /// Bottom-bar segments: cycle through sessions in one state (unread only for done).
     func selectNext(activity: Activity, unreadOnly: Bool = false) {
-        let order = workspace.openSessionsInOrder
-        guard !order.isEmpty else { return }
-        let start = workspace.selected.flatMap { order.firstIndex(of: $0) } ?? -1
-        for i in 0..<order.count {
-            let id = order[(start + 1 + i) % order.count]
+        for id in othersInOrder {
             guard let s = live[id]?.status, s.activity == activity, !unreadOnly || s.unread else { continue }
-            select(id)
+            show(id)
             return
         }
     }
 
-    /// Counts per state for the status line and toolbar.
+    /// Counts per state for the status line and toolbar; `total` as the sidebar lists them.
     var activityCounts: (needsInput: Int, working: Int, doneUnread: Int, error: Int, total: Int) {
-        var c = (0, 0, 0, 0, live.count)
+        var c = (0, 0, 0, 0, live.keys.count { workspace.sessions[$0]?.bot == nil })
         for ls in live.values {
             switch ls.status.activity {
             case .needsInput: c.0 += 1
@@ -1427,7 +1545,7 @@ final class SessionManager: TerminalActionHandler {
         guard ls.status != before else { return }
         controlStatusChanged(id, before: before, after: ls.status)
         syncRecord(id, from: ls.status)
-        if ls.status.activity != before.activity || ls.status.unread != before.unread || ls.status.promptId != before.promptId {
+        if ls.status.activity != before.activity || ls.status.unread != before.unread || ls.status.prompt?.id != before.prompt?.id {
             notifyIfNeeded(id, before: before, after: ls.status)
             updateBadge()
         }
@@ -1480,16 +1598,6 @@ final class SessionManager: TerminalActionHandler {
     private var nestedAgents = NestedAgents()
     func forgetNested(_ id: UUID) { nestedAgents.forget(id) }
 
-    /// A turn's end waiting for the server to name the agent (`holdForBackground`), and the session's
-    /// hooks that came meanwhile: handled in order once it answers. `request` ties the answer to this
-    /// wait (a close drops it; the same id reopened waits anew).
-    struct WaitingHooks {
-        let request = UUID()
-        let end: HookWire.Message
-        let held: Bool
-        var later: [(HookWire.Message, Bool)] = []
-    }
-    var hooksWaiting: [UUID: WaitingHooks] = [:]
     /// Quitting: turn ends apply at once, nothing waits for answers that would come after the save.
     private var flushingHooks = false
 
@@ -1497,18 +1605,19 @@ final class SessionManager: TerminalActionHandler {
     func handleHook(_ msg: HookWire.Message, held: Bool = false) {
         let id = msg.surface
         if msg.event.event == ProgramResume.event { return noteResume(msg.event.resume, session: id) }
-        if hooksWaiting[id] != nil { return hooksWaiting[id]!.later.append((msg, held)) }
+        if live[id]?.run.waitingHooks != nil { live[id]?.run.waitingHooks?.later.append((msg, held)); return }
         if workspace.sessions[id]?.host == nil, let s = live[id]?.status, nestedAgents.covers(msg.event, in: id, running: s) { return }
         onHook?(msg)
         controlNote(msg)
+        bots.note(msg)
         // An agent started in a split pane becomes a session of its own.
         if panes[id] != nil, msg.event.agent != .shell { promotePane(id, agent: msg.event.agent) }
-        guard Self.endsTurn(msg.event), !flushingHooks else { return replaying(held) { hookApplies(msg) } }
-        let wait = WaitingHooks(end: msg, held: held)
-        hooksWaiting[id] = wait
+        guard !flushingHooks, let ls = live[id], BackgroundHold.applies(to: msg.event, in: ls.status) else { return replaying(held) { hookApplies(msg) } }
+        let wait = LiveSession.WaitingHooks(end: msg, held: held)
+        ls.run.waitingHooks = wait
         holdForBackground(id, end: msg.event) { [weak self] result in
-            guard let self, self.hooksWaiting[id]?.request == wait.request,
-                  let done = self.hooksWaiting.removeValue(forKey: id) else { return }
+            guard let self, let run = self.live[id]?.run, let done = run.waitingHooks, done.request == wait.request else { return }
+            self.live[id]?.run.waitingHooks = nil
             self.replaying(held) { if result == true { self.launchHint(id) } else { self.hookApplies(msg) } }
             for (later, held) in done.later { self.handleHook(later, held: held) }
         }
@@ -1524,17 +1633,17 @@ final class SessionManager: TerminalActionHandler {
     /// At quit: what waits for the server applies now (a held end saves as done), in order.
     private func flushWaitingHooks() {
         flushingHooks = true
-        while let (id, wait) = hooksWaiting.first {
-            hooksWaiting[id] = nil
+        while let (ls, wait) = live.values.lazy.compactMap({ ls in ls.run.waitingHooks.map { (ls, $0) } }).first {
+            ls.run.waitingHooks = nil
             replaying(wait.held) { hookApplies(wait.end) }
             for (later, held) in wait.later { handleHook(later, held: held) }
         }
     }
 
     private func hookApplies(_ msg: HookWire.Message) {
-        // Any other sign from the agent: it is back at work (or gone), the hold is over.
-        backgroundHolds[msg.surface] = nil
         apply(.hook(msg.event), to: msg.surface)
+        // Back at work or gone: the hold is over. A hook that changes nothing (a compaction, a nested run's) leaves it.
+        if let ls = live[msg.surface], !ls.status.inBackground { ls.run.hold = nil }
         // The exit report ends any launch; other hooks only a fresh start's.
         if msg.event.event == AgentLaunch.exitEvent { launchReady(msg.surface) } else { launchHint(msg.surface) }
         // Not on SessionEnd: the agent is still alive while its end hook runs.
@@ -1570,7 +1679,7 @@ final class SessionManager: TerminalActionHandler {
 
     static func showsInterrupt(_ screen: String) -> Bool { ClaudeInterrupt.shown(screen) }
 
-    private func scheduleInterruptChecks(_ id: UUID) {
+    func scheduleInterruptChecks(_ id: UUID) {
         guard let ls = live[id], ls.status.agent == .claude, ls.status.hooksSeen, ls.status.activity == .working else { return }
         let turn = ls.status.turn
         for delay in Self.interruptChecks {
@@ -1586,16 +1695,11 @@ final class SessionManager: TerminalActionHandler {
     func checkInterrupt(_ id: UUID) {
         guard !terminating, let ls = live[id], ls.status.agent == .claude, ls.status.activity == .working,
               Self.showsInterrupt(ls.terminal.viewportText()) else { return }
-        backgroundHolds[id] = nil
+        ls.run.hold = nil
         apply(.interrupted, to: id)
     }
 
     // MARK: Background commands
-
-    /// A Claude turn ending ("Stop", or the idle notice a minute later).
-    static func endsTurn(_ e: HookEvent) -> Bool {
-        e.agent == .claude && (e.event == "Stop" || (e.event == "Notification" && e.notificationType == "idle_prompt"))
-    }
 
     /// A Claude turn that ends while commands it started still run in the background isn't finished:
     /// Claude goes on by itself once they end. Until then the session reads as working and nothing is
@@ -1607,17 +1711,17 @@ final class SessionManager: TerminalActionHandler {
         backgroundCommands(id, ls) { [weak self, weak ls] shells in
             guard let self, let ls, self.live[id] === ls else { return done(false) }
             // The hold this re-check was for ended (a hook) or changed meanwhile: nothing to do.
-            if let renewing, self.backgroundHolds[id]?.generation != renewing { return done(nil) }
+            if let renewing, ls.run.hold?.generation != renewing { return done(nil) }
             // The link dropped: a hold stays, the next connection asks again.
             guard let shells else { return done(renewing == nil ? false : nil) }
             // Nothing runs: the caller ends or replaces the hold.
             guard !shells.isEmpty else { return done(false) }
             // Keep the first end: an idle notice later must not replace the Stop.
-            let end = self.backgroundHolds[id]?.end ?? end
+            let end = ls.run.hold?.end ?? end
             let host = self.workspace.sessions[id]?.host
-            self.backgroundHolds[id] = BackgroundHold(end: end, watches: host != nil ? [] : shells.map { pid in
+            ls.run.hold = BackgroundHold(end: end, .running(watches: host != nil ? [] : shells.map { pid in
                 self.env.watchExit(pid) { [weak self] in self?.backgroundExited(id) }
-            }, hostPids: host != nil ? Set(shells) : [])
+            }, remote: host != nil ? Set(shells) : []))
             self.apply(.backgroundCommands, to: id)
             done(true)
         }
@@ -1626,15 +1730,15 @@ final class SessionManager: TerminalActionHandler {
     /// One of the held session's background commands ended. When none is left and Claude stays quiet
     /// for `backgroundGrace`, the turn's end applies after all.
     func backgroundExited(_ id: UUID) {
-        guard let hold = backgroundHolds[id], hold.token == nil else { return }
+        guard let hold = live[id]?.run.hold, hold.isRunning else { return }
         holdForBackground(id, end: hold.end, renewing: hold.generation) { [weak self] held in
             guard let self, held == false else { return }
-            let token = UUID()
-            self.backgroundHolds[id] = BackgroundHold(end: hold.end, watches: [], token: token)
+            let ending = BackgroundHold(end: hold.end, .ending)
+            self.live[id]?.run.hold = ending
             DispatchQueue.main.asyncAfter(deadline: .now() + self.env.backgroundGrace) { [weak self] in
-                guard let self, let hold = self.backgroundHolds[id], hold.token == token else { return }
-                self.backgroundHolds[id] = nil
-                self.apply(.hook(hold.end), to: id)
+                guard let self, self.live[id]?.run.hold?.generation == ending.generation else { return }
+                self.live[id]?.run.hold = nil
+                self.apply(.hook(ending.end), to: id)
             }
         }
     }
@@ -1692,23 +1796,18 @@ final class SessionManager: TerminalActionHandler {
     /// runs after a load that started after it was requested.
     func reloadBackground(completion: (() -> Void)? = nil) {
         if let completion { backgroundCompletions.append(completion) }
-        if backgroundLoading {
-            backgroundDirty = true
-            return
-        }
-        backgroundLoading = true
+        guard backgroundLoad == .idle else { return backgroundLoad = .again }
+        backgroundLoad = .running
         let waiting = backgroundCompletions
         backgroundCompletions = []
         BackgroundAgents.load(binary: env.claudeBinary, jobsDir: env.jobsDir) { [weak self] agents in
             guard let self else { return }
-            self.backgroundLoading = false
+            let again = self.backgroundLoad == .again
+            self.backgroundLoad = .idle
             // Failed (a CLI that timed out): the jobs known so far stay.
             if let agents { self.applyBackground(agents) }
             waiting.forEach { $0() }
-            if self.backgroundDirty {
-                self.backgroundDirty = false
-                self.reloadBackground()
-            }
+            if again { self.reloadBackground() }
         }
     }
 
@@ -1774,14 +1873,14 @@ final class SessionManager: TerminalActionHandler {
         switch after.activity {
         case .needsInput where before.activity != .needsInput:
             return after.need == .permission ? .permission : .question
-        case .needsInput where after.promptId != nil && after.promptId != before.promptId:
+        case .needsInput where after.prompt?.id != nil && after.prompt?.id != before.prompt?.id:
             // Another permission prompt before Corral saw the last one answered.
             return .permission
         case .done where after.agent == .shell && before.activity != .done,
              .error where after.agent == .shell && before.activity != .error:
             // A plain shell reaches done / error only through a command that ran for a while.
             return .command
-        case .done where before.activity == .working && before.compactFrom == nil:
+        case .done where before.activity == .working && !before.isCompacting:
             // A `/compact` ending isn't a finished turn.
             return .finished
         case .error where before.activity != .error:
@@ -1810,11 +1909,10 @@ final class SessionManager: TerminalActionHandler {
                           sound: sound, session: id, prompt: kind == .permission && details ? promptToken(status) : nil)
     }
 
-    /// Identifies the Claude permission prompt up now (`LiveStatus.promptId`, new for every
+    /// Identifies the Claude permission prompt up now (`Prompt.id`, new for every
     /// PermissionRequest); nil when there is none Allow / Deny could answer.
     static func promptToken(_ s: LiveStatus) -> String? {
-        guard s.activity == .needsInput, s.need == .permission, s.agent == .claude else { return nil }
-        return s.promptId?.uuidString
+        s.agent == .claude && s.need == .permission ? s.prompt?.id?.uuidString : nil
     }
 
     enum PromptAnswer { case allow, deny }
@@ -1847,7 +1945,7 @@ final class SessionManager: TerminalActionHandler {
         let prefs = workspace.settings.notifications
         control.quiet.removeValue(forKey: id)?.cancel()
         // Not for what an orchestrator is waiting to handle itself (`corral wait`).
-        if let kind = Self.notificationKind(before: before, after: after), prefs[kind].on, !isFocused(id), !controlWatched(id),
+        if let kind = Self.notificationKind(before: before, after: after), prefs[kind].on, !isFocused(id), !controlWatched(id), !bots.mutes(kind, session: id),
            prefs.whileActive || !env.appIsActive(), let record = workspace.sessions[id] {
             let post = { [env] (status: LiveStatus) in
                 env.notifier.post(Self.note(kind, session: id, record: record, status: status, sound: prefs[kind].sound,
@@ -1891,8 +1989,8 @@ final class SessionManager: TerminalActionHandler {
 
     /// A clicked notification: select its session and bring it into view in the sidebar.
     func reveal(_ id: UUID) {
-        guard let record = workspace.sessions[id], record.closedAt == nil else { return }
-        select(id)
+        guard let record = workspace.sessions[id], record.closedAt == nil || record.bot != nil else { return }
+        show(id)
         emit(.reveal(id))
     }
 

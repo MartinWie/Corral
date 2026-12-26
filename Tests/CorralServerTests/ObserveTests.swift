@@ -184,6 +184,57 @@ struct ObserveTests {
         #expect(answer(declined, review, allow: false) == "answered")
     }
 
+    /// A Claude turn that ends with a command still running in the background: at work for a phone too,
+    /// done once the command ended and Claude stayed quiet, or as soon as it goes on by itself.
+    @Test func aBackgroundCommandKeepsTheSessionAtWork() throws {
+        let s = try base.hookServer()
+        defer { s.stop() }
+        s.backgroundGrace = 0.05
+        let hooks = try #require(s.hookPath)
+        let c = try TestClient(path: s.path)
+        let id = try base.spawnShell(c)
+        let phone = try TestClient(path: s.path)
+        _ = phone.waitReply(phone.request(["t": "observe"]))
+        // This process stands in for Claude: its child looks like one of its Bash tool's shells.
+        func hook(_ event: String, payload: String = "{}") -> Data {
+            var e = try! JSONSerialization.jsonObject(with: SessionServerTests.hookLine(id, event, payload: payload)) as! [String: Any]
+            e["pid"] = Int(getpid())
+            return try! JSONSerialization.data(withJSONObject: e) + Data("\n".utf8)
+        }
+        func command() throws -> Process {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/sh")
+            p.arguments = ["-c", "sleep 30; true # /tmp/x/shell-snapshots/snapshot-zsh-1.sh"]
+            try p.run()
+            return p
+        }
+        let first = try command()
+        defer { first.terminate() }
+        #expect(EventClient.send(hook("UserPromptSubmit"), to: hooks) && EventClient.send(hook("Stop"), to: hooks))
+        #expect(phone.until { _ in statuses(phone, id).last?["detail"] as? String == "Background command" })
+        #expect(statuses(phone, id).last?["activity"] as? String == "working")
+        #expect(!statuses(phone, id).contains { $0["activity"] as? String == "done" })
+        // Claude compacting the idle session changes nothing: the end stays held.
+        #expect(EventClient.send(hook("PreCompact", payload: #"{"trigger":"auto"}"#), to: hooks))
+        Thread.sleep(forTimeInterval: 0.1)
+        #expect(s.sync { s.board.statuses[id]?.inBackground } == true)
+        first.terminate()
+        #expect(phone.until { _ in statuses(phone, id).last?["activity"] as? String == "done" })
+
+        let second = try command()
+        defer { second.terminate() }
+        #expect(EventClient.send(hook("Stop"), to: hooks))
+        #expect(phone.until { _ in statuses(phone, id).last?["detail"] as? String == "Background command" })
+        #expect(EventClient.send(hook("PostToolUse"), to: hooks))
+        #expect(phone.until { _ in statuses(phone, id).last.map { $0["activity"] as? String == "working" && $0["detail"] == nil } == true })
+        second.terminate()
+        // The late exit ends nothing.
+        #expect(EventClient.send(hook("PermissionRequest"), to: hooks))
+        #expect(phone.until { _ in statuses(phone, id).last?["activity"] as? String == "needsInput" })
+        Thread.sleep(forTimeInterval: 0.2)
+        #expect(s.sync { s.board.statuses[id]?.activity } == .needsInput)
+    }
+
     /// Claude's question reaches observers whole; `choose` types its picks one key at a time, once.
     @Test func chooseAnswersTheQuestionUpNow() throws {
         let s = try base.hookServer()
@@ -491,6 +542,18 @@ struct ObserveTests {
         #expect(generation() != nil && generation() != first)
         board.typed(Data("1".utf8), into: id)
         #expect(generation() == nil)
+
+        // A nested run's question doesn't take the place of the prompt that is up.
+        board.apply(.hook(HookEvent(agent: .claude, event: "UserPromptSubmit", sessionId: "own")), to: id)
+        e.toolInput = #"{"command":"git push"}"#
+        board.apply(.hook(e), to: id)
+        let own = generation()
+        var nested = HookEvent(agent: .claude, event: "PermissionRequest", sessionId: "nested")
+        nested.tool = "AskUserQuestion"
+        nested.toolInput = "{}"
+        board.apply(.hook(nested), to: id)
+        #expect(own != nil && generation() == own && board.question(id) == nil)
+        #expect(board.entry(id)?["input"] as? String == e.toolInput)
 
         let pi = UUID()
         board.open(pi)

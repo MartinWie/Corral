@@ -56,7 +56,7 @@ struct ProgramStatusTests {
         StatusReducer.reduce(&s, .hook(try event(.init(state: "working", msg: "Compiling"))), focused: true)
         #expect(s.activity == .working && s.detail == "Compiling" && !s.hooksSeen)
         StatusReducer.reduce(&s, .hook(try event(.init(state: "blocked", kind: "permission"))), focused: false)
-        #expect(s.activity == .needsInput && s.need == .permission && s.detail == "Asks permission" && s.promptId == nil && s.unread)
+        #expect(s.activity == .needsInput && s.need == .permission && s.detail == "Asks permission" && s.prompt?.id == nil && s.unread)
         StatusReducer.reduce(&s, .hook(try event(.init(state: "error", msg: "Failed"))), focused: true)
         #expect(s.activity == .error && s.detail == "Failed")
         StatusReducer.reduce(&s, .hook(try event(nil)), focused: true)

@@ -386,6 +386,45 @@ struct LinkTests {
         _ = try await client.request("close", ["session": id.uuidString])
     }
 
+    /// Sent right after each other: each goes in with its own Return.
+    @Test(.enabled(if: configured)) func messagesGoInOneAfterAnother() async throws {
+        let client = WireClient()
+        try await client.connect(to: Self.machine(), key: try Self.key())
+        defer { client.close() }
+        let script = "while IFS= read -r line; do echo \"got <$line>\"; done"
+        let spawned = try await client.request("spawn", ["path": "/bin/sh", "args": ["-c", script], "env": ["PATH": "/usr/bin:/bin"],
+                                                         "cwd": "/", "cols": 40, "rows": 12])
+        let id = try #require((spawned["session"] as? String).flatMap(UUID.init(uuidString:)))
+        let remote = Remote(machine: Machine(pairing: UUID(), info: Self.machine()))
+        await remote.connect()
+        defer { remote.disconnect() }
+        #expect(remote.state == .ready && remote.canType)
+        let screen = try await remote.attach(id, dark: false)
+        var problems = 0
+        for text in ["one", "two", "three"] {
+            let taken = remote.send(message: text, to: id, screen: screen, failed: { problems += 1 }, withheld: { problems += 1 },
+                                    unsure: { problems += 1 })
+            #expect(taken)
+        }
+        func got() -> [String] {
+            screen.lines.map { String($0.characters).trimmingCharacters(in: .whitespaces) }.filter { $0.hasPrefix("got <") }
+        }
+        #expect(await eventually { got().count == 3 })
+        #expect(got() == ["got <one>", "got <two>", "got <three>"] && problems == 0, "\(got())")
+
+        // The terminal is attached anew meanwhile: neither goes through, and the next one isn't held back.
+        for text in ["four", "five"] {
+            _ = remote.send(message: text, to: id, screen: screen, failed: { problems += 1 }, withheld: { problems += 1 }, unsure: { problems += 1 })
+        }
+        let again = try await remote.attach(id, dark: false)
+        #expect(await eventually { problems == 2 })
+        let taken = remote.send(message: "six", to: id, screen: again, failed: { problems += 1 }, withheld: { problems += 1 })
+        #expect(taken)
+        #expect(await eventually { again.lines.contains { String($0.characters).contains("six>") } })
+        #expect(problems == 2)
+        _ = try await client.request("close", ["session": id.uuidString])
+    }
+
     /// A session makes an image in its folder: the full key lists and reads it in parts, the approve-only one can't.
     @Test(.enabled(if: configured)) func mediaComesInParts() async throws {
         let dir = try #require(Self.env["CORRAL_E2E_MEDIA"])

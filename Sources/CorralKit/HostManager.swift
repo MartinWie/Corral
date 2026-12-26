@@ -20,19 +20,22 @@ final class HostManager {
     var onPush: (UUID, [String: Any]) -> Void = { _, _ in }
     /// Woke, or the network changed (this Mac's addresses may have too).
     var onNetwork: () -> Void = {}
-    /// Sessions closed while their host was out of reach: ended there once it connects.
-    private(set) var closing: [UUID: Set<UUID>] = [:] { didSet { if closing != oldValue { noteWaiting() } } }
-    /// Closes sent and not answered yet: a `list` answered before them still has these sessions.
-    private var ending: [UUID: Set<UUID>] = [:] { didSet { if ending != oldValue { noteWaiting() } } }
-    /// Closes no host has confirmed yet, for the next launch.
-    var onWaitingCloses: ([UUID: Set<UUID>]) -> Void = { _ in }
-    private func noteWaiting() { onWaitingCloses(closing.merging(ending) { $0.union($1) }) }
+    /// A session's close on its way to its host: `waiting` until the host connects, then `sent` until it
+    /// answers. The id ties an answer to its request: one for a close since withdrawn or replaced changes nothing.
+    private enum Close: Equatable { case waiting, sent(UUID) }
+    private var closes: [UUID: [UUID: Close]] = [:] {
+        didSet { if closes.mapValues({ Set($0.keys) }) != oldValue.mapValues({ Set($0.keys) }) { onLeaving(closes.mapValues { Set($0.keys) }) } }
+    }
+    /// The closes no host has confirmed yet changed (kept for the next launch).
+    var onLeaving: ([UUID: Set<UUID>]) -> Void = { _ in }
 
     /// Closes the last run couldn't deliver.
-    func restoreClosing(_ waiting: [UUID: Set<UUID>]) { closing.merge(waiting) { $0.union($1) } }
+    func restoreCloses(_ waiting: [UUID: Set<UUID>]) {
+        for (host, sessions) in waiting { for s in sessions where closes[host]?[s] == nil { closes[host, default: [:]][s] = .waiting } }
+    }
 
-    /// Sessions on `host` that are on their way out (waiting or sent).
-    func leaving(_ host: UUID) -> Set<UUID> { (closing[host] ?? []).union(ending[host] ?? []) }
+    /// Sessions on `host` that are on their way out: a `list` answered before their close still has them.
+    func leaving(_ host: UUID) -> Set<UUID> { Set((closes[host] ?? [:]).keys) }
     /// Off (tests): hosts are kept; nothing connects or looks for hosts to offer.
     var connects = true
     private var wanted: [RemoteHost] = []
@@ -94,22 +97,38 @@ final class HostManager {
 
     /// The server build this app installs (its bundled one); nil without one (tests, a bare build).
     var bundledBuild: Int?
-    /// Hosts whose files were updated while their old server kept running: a restart switches over.
-    private(set) var updated: Set<UUID> = []
+    var bundledVersion: String?
+    /// An install or update of a host's server; `copied`: its new files wait for the running one to restart.
+    enum Update { case copying, copied }
+    private var updates: [UUID: Update] = [:]
     /// Hosts asked about an update this run (opening a session there asks once).
     var askedToUpdate: Set<UUID> = []
 
     /// Connected to a server older than the bundled one (a build-less server counts as older).
     func behind(_ id: UUID) -> Bool {
         guard let bundledBuild, case .connected(let info) = state(id) else { return false }
-        return (info.build ?? 0) < bundledBuild || !Set(RemoteHost.serverFeatures).isSubset(of: info.features)
+        let older = Self.isOlder(info.build, info.app, than: bundledBuild, bundledVersion)
+        return older || !Set(RemoteHost.serverFeatures).isSubset(of: info.features)
+    }
+
+    /// By version, then build: a test build's number (commits on its branch) can be past the next release's.
+    static func isOlder(_ build: Int?, _ version: String?, than bundled: Int, _ bundledVersion: String?) -> Bool {
+        if let version, let bundledVersion {
+            let order = version.compare(bundledVersion, options: .numeric)
+            if order != .orderedSame { return order == .orderedAscending }
+        }
+        return (build ?? 0) < bundled
     }
 
     /// Whether `id`'s new files wait for its server to restart.
-    func awaitsRestart(_ id: UUID) -> Bool { updated.contains(id) && behind(id) }
+    func awaitsRestart(_ id: UUID) -> Bool {
+        guard updates[id] == .copied else { return false }
+        if case .needsUpdate = state(id) { return true }
+        return behind(id)
+    }
 
-    /// Hosts an install or update is copying to (Settings › Servers or a session's question).
-    private(set) var installing: Set<UUID> = []
+    /// Whether an install or update is copying there (Settings › Servers or a session's question).
+    func isCopying(_ id: UUID) -> Bool { updates[id] == .copying }
 
     /// Checks what the host is and copies this app's server there (the running one keeps going).
     @MainActor
@@ -123,24 +142,34 @@ final class HostManager {
 
     @MainActor
     func installServer(on host: RemoteHost, probe: HostInstaller.Probe) async -> Result<Void, HostInstaller.Failure> {
-        guard installing.insert(host.id).inserted else { return .failure(.failed("Corral is already copying its server there")) }
-        defer { installing.remove(host.id) }
         guard let platform = probe.platform else { return .failure(.failed("Unsupported server platform")) }
-        let installer = HostInstaller(host: host, environment: environment(for: host))
-        let result: Result<Void, HostInstaller.Failure>
-        if platform.hasPrefix("linux-") {
-            result = await installer.installLinux(platform: platform)
-        } else if let payload = HostInstaller.Payload.app() {
-            result = await installer.install(payload)
-        } else { return .failure(.failed("This build of Corral runs outside its app, which holds the server to copy")) }
+        return await copyServer(to: host.id) { await self.copy(to: host, platform: platform) }
+    }
+
+    /// Runs `copy` as `id`'s one install or update.
+    @MainActor
+    func copyServer(to id: UUID, _ copy: () async -> Result<Void, HostInstaller.Failure>) async -> Result<Void, HostInstaller.Failure> {
+        guard !isCopying(id) else { return .failure(.failed("Corral is already copying its server there")) }
+        let before = updates.updateValue(.copying, forKey: id)
+        let result = await copy()
         // Until a connection reports the bundled build (the old server may keep running meanwhile).
-        if case .success = result { updated.insert(host.id) }
+        if case .success = result { updates[id] = wanted.contains { $0.id == id } ? .copied : nil } else { updates[id] = before }
         return result
+    }
+
+    @MainActor
+    private func copy(to host: RemoteHost, platform: String) async -> Result<Void, HostInstaller.Failure> {
+        let installer = HostInstaller(host: host, environment: environment(for: host))
+        if platform.hasPrefix("linux-") { return await installer.installLinux(platform: platform) }
+        guard let payload = HostInstaller.Payload.app() else {
+            return .failure(.failed("This build of Corral runs outside its app, which holds the server to copy"))
+        }
+        return await installer.install(payload)
     }
 
     /// Ends the host's server (and its sessions there); the connection starts the installed one.
     func restartServer(_ id: UUID) {
-        request(id, ["t": "quit"]) { _ in }
+        connections[id]?.restartServer()
     }
 
     /// Short: a socket path has room for 104 bytes.
@@ -152,9 +181,9 @@ final class HostManager {
     /// keeps its connection (its notices in panes keep the old name until it reconnects).
     func sync(_ hosts: [RemoteHost]) {
         wanted = hosts
-        closing = closing.filter { id, _ in hosts.contains { $0.id == id } }
+        closes = closes.filter { id, _ in hosts.contains { $0.id == id } }
         let ids = Set(hosts.map(\.id))
-        updated.formIntersection(ids)
+        updates = updates.filter { ids.contains($0.key) }
         askedToUpdate.formIntersection(ids)
         lastInfo = lastInfo.filter { ids.contains($0.key) }
         let byId = Dictionary(hosts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -175,9 +204,9 @@ final class HostManager {
                 guard let self else { return }
                 if case .connected(let info) = s {
                     self.lastInfo[id] = info
-                    self.flushClosing(id)
+                    self.sendCloses(id)
                     // Restarted on the new build.
-                    if !self.behind(id) { self.updated.remove(id) }
+                    if self.updates[id] == .copied, !self.behind(id) { self.updates[id] = nil }
                 }
                 self.onState(id, s)
             }
@@ -200,26 +229,28 @@ final class HostManager {
 
     /// Ends `session` on `host`, now or once it connects (a removed host's are dropped).
     func close(_ session: UUID, on host: UUID) {
-        closing[host, default: []].insert(session)
-        if case .connected = state(host) { flushClosing(host) }
+        closes[host, default: [:]][session] = .waiting
+        if case .connected = state(host) { sendCloses(host) }
     }
 
-    /// Started again (a reopen): a close still waiting would end it.
-    func cancelClose(_ session: UUID, on host: UUID) {
-        closing[host]?.remove(session)
-        if closing[host]?.isEmpty == true { closing[host] = nil }
+    /// Started again (a reopen): its close, waiting or sent, must not go out (again) and end it.
+    func cancelClose(_ session: UUID, on host: UUID) { setClose(session, on: host, nil) }
+
+    private func setClose(_ session: UUID, on host: UUID, _ close: Close?) {
+        var sessions = closes[host] ?? [:]
+        sessions[session] = close
+        closes[host] = sessions.isEmpty ? nil : sessions
     }
 
-    private func flushClosing(_ host: UUID) {
-        guard let sessions = closing.removeValue(forKey: host), let c = connections[host] else { return }
-        for s in sessions {
-            ending[host, default: []].insert(s)
+    private func sendCloses(_ host: UUID) {
+        guard let c = connections[host] else { return }
+        for (s, close) in closes[host] ?? [:] where close == .waiting {
+            let sent = Close.sent(UUID())
+            setClose(s, on: host, sent)
             c.request(["t": "close", "session": s.uuidString]) { [weak self] reply in
-                guard let self else { return }
-                self.ending[host]?.remove(s)
-                if self.ending[host]?.isEmpty == true { self.ending[host] = nil }
+                guard let self, self.closes[host]?[s] == sent else { return }
                 // Lost before it answered: tried again on the next connect.
-                if reply == nil { self.closing[host, default: []].insert(s) }
+                self.setClose(s, on: host, reply == nil ? .waiting : nil)
             }
         }
     }

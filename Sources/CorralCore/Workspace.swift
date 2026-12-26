@@ -26,6 +26,9 @@ public struct Workspace: Codable, Equatable, Sendable {
     public var foundHeld: [String: [String]] = [:]
     /// Per server: sessions closed here that it hasn't confirmed (it was out of reach).
     public var hostCloses: [String: [UUID]] = [:]
+    /// Bots are listed above the sessions, which then sit below device headers even without servers. Not
+    /// saved: `BotManager` sets it.
+    public var hasBots = false
 
     public init() {}
 
@@ -134,6 +137,20 @@ public struct Workspace: Codable, Equatable, Sendable {
         return out
     }
 
+    /// The sidebar's sessions: a bot's shows as its chat, so neither it nor a folder of only such is listed.
+    public func listed(_ items: [TreeItem]) -> [TreeItem] {
+        items.compactMap { item in
+            switch item {
+            case .session(let id): return sessions[id]?.bot == nil ? item : nil
+            case .folder(let id, let children):
+                let kept = listed(children)
+                return kept.isEmpty && !children.isEmpty ? nil : .folder(id, kept)
+            }
+        }
+    }
+
+    public var listedSessionsInOrder: [UUID] { openSessionsInOrder.filter { sessions[$0]?.bot == nil } }
+
     /// Open sessions as the sidebar shows them: sessions inside collapsed folders are skipped.
     /// Cmd+1…9 count these, so the number always matches a visible row.
     public var visibleSessionsInOrder: [UUID] {
@@ -141,7 +158,7 @@ public struct Workspace: Codable, Equatable, Sendable {
         func walk(_ items: [TreeItem]) {
             for item in items {
                 switch item {
-                case .session(let id): out.append(id)
+                case .session(let id): if sessions[id]?.bot == nil { out.append(id) }
                 case .folder(let id, let children): if folders[id]?.expanded ?? true { walk(children) }
                 }
             }
@@ -160,7 +177,8 @@ public struct Workspace: Codable, Equatable, Sendable {
     /// Closed sessions `keep` lets go: past the newest `count`, or closed more than `days` days before `now`.
     public func pastKeeping(_ keep: KeepClosed, now: Date = Date()) -> [UUID] {
         let cutoff = keep.days.map { now.addingTimeInterval(-Double(max(0, $0)) * 86_400) }
-        return closedOrder.enumerated().compactMap { i, id in
+        // A bot's sessions stay with its chat and don't count.
+        return closedOrder.filter { sessions[$0]?.bot == nil }.enumerated().compactMap { i, id in
             let old = cutoff.map { (sessions[id]?.closedAt ?? now) < $0 } ?? false
             let over = keep.count.map { i >= max(0, $0) } ?? false
             return old || over ? id : nil
@@ -188,7 +206,8 @@ public struct Workspace: Codable, Equatable, Sendable {
     public func recentlyClosed(perDevice limit: Int) -> (records: [SessionRecord], counts: [UUID?: Int]) {
         var counts: [UUID?: Int] = [:], out: [SessionRecord] = []
         for id in closedOrder {
-            guard let r = sessions[id] else { continue }
+            // A bot's sessions come back with its chat, not from here.
+            guard let r = sessions[id], r.bot == nil else { continue }
             counts[r.host, default: 0] += 1
             if counts[r.host]! <= limit { out.append(r) }
         }
@@ -537,6 +556,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// `corral spawn --command` and agent arguments that skip permission prompts.
     public var unrestrictedSpawn = SpawnGate.off
     public var allowRemoteIO = false
+    /// What bots may do without asking, unless a bot has its own setting.
+    public var botAccess = BotAccess.full
     /// Models per agent (`AgentKind.rawValue`); agents without an entry use `AgentModels.defaults`.
     public var models: [String: AgentModels] = [:]
     /// Text added to the prompt of every session `corral spawn` starts, while `spawnNoteOn`.
@@ -598,7 +619,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.notifications = notifications
     }
 
-    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, sidebarOnRight, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, applicationDefaultsVersion, resumePrograms, mirrorLimitGB, phones, phoneRemovals, phonesPerServer }
+    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, botAccess, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, sidebarOnRight, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, applicationDefaultsVersion, resumePrograms, mirrorLimitGB, phones, phoneRemovals, phonesPerServer }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -608,6 +629,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         hooksRemoved = (try? c.decodeIfPresent(Set<AgentKind>.self, forKey: .hooksRemoved)) ?? []
         control = (try? c.decodeIfPresent(Bool.self, forKey: .control)) ?? false
         allowRemoteIO = (try? c.decode(Bool.self, forKey: .allowRemoteIO)) ?? false
+        botAccess = (try? c.decodeIfPresent(BotAccess.self, forKey: .botAccess)) ?? .full
         controlAll = (try? c.decodeIfPresent(Bool.self, forKey: .controlAll)) ?? false
         unrestrictedSpawn = (try? c.decodeIfPresent(SpawnGate.self, forKey: .unrestrictedSpawn)) ?? .off
         models = (try? c.decodeIfPresent([String: AgentModels].self, forKey: .models)) ?? [:]
@@ -677,13 +699,13 @@ extension Workspace {
         var gone = Set<UUID>()
         func walk(_ items: [TreeItem]) {
             for item in items {
-                if let h = device(item) { gone.insert(h) }
+                if let h = device(item), !listed([item]).isEmpty { gone.insert(h) }
                 if case .folder(_, let c) = item { walk(c) }
             }
         }
         walk(tree)
         gone.subtract(saved)
-        guard !saved.isEmpty || !gone.isEmpty else { return nil }
+        guard !saved.isEmpty || !gone.isEmpty || hasBots else { return nil }
         return [nil] + saved.map(Optional.some) + gone.sorted { $0.uuidString < $1.uuidString }.map(Optional.some)
     }
 

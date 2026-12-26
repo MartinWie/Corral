@@ -77,7 +77,7 @@ struct LaunchTests {
         #expect(t.launch.agentInput == "opencode")
         #expect(f.manager.launchKind(id) == nil)
         #expect(f.manager.status(id)?.agent == .shell)
-        #expect(!f.manager.launchProbeScheduled)
+        #expect(!f.manager.launchProbe.isWaiting)
     }
 
     @Test func shellsNeverLaunchDirectly() throws {
@@ -87,7 +87,7 @@ struct LaunchTests {
         let t = try #require(f.terminal(f.selected))
         #expect(t.launch.command == nil && t.launch.initialInput == nil && t.launch.agentInput == nil)
         #expect(f.manager.launchingCount == 0)
-        #expect(!f.manager.launchProbeScheduled)
+        #expect(!f.manager.launchProbe.isWaiting)
     }
 
     @Test func kindsForResumeAttachAndReopen() throws {
@@ -125,7 +125,7 @@ struct LaunchTests {
         let id = launching(f)
         var changes: [UUID] = []
         f.manager.observe { if case .status(let s) = $0 { changes.append(s) } }
-        #expect(f.manager.launchProbeScheduled)
+        #expect(f.manager.launchProbe.isWaiting)
         // Blank screen (rows of spaces and newlines) is not the agent yet.
         f.terminal(id)?.text = "   \n\n \t\n"
         try await Task.sleep(for: .milliseconds(60))
@@ -136,7 +136,7 @@ struct LaunchTests {
         #expect(changes.contains(id))
         // Nothing launching: the one-shot chain ends.
         try await Task.sleep(for: .milliseconds(40))
-        #expect(!f.manager.launchProbeScheduled)
+        #expect(!f.manager.launchProbe.isWaiting)
     }
 
     @Test func probeCapCountsAsReady() {
@@ -217,7 +217,7 @@ struct LaunchTests {
         #expect(f.manager.launchKind(id) == nil)
         #expect(f.manager.launchingCount == 0)
         try await Task.sleep(for: .milliseconds(40))
-        #expect(!f.manager.launchProbeScheduled)
+        #expect(!f.manager.launchProbe.isWaiting)
     }
 
     @Test func restoredSessionsAllResolve() async throws {
@@ -246,7 +246,7 @@ struct LaunchTests {
         await waitUntil(timeout: 5) { f.manager.launchingCount == 0 }
         #expect(f.manager.launchingCount == 0)
         f.manager.prepareForTermination()
-        #expect(!f.manager.launchProbeScheduled || f.manager.launchingCount == 0)
+        #expect(!f.manager.launchProbe.isWaiting || f.manager.launchingCount == 0)
     }
 
     /// A resume replays its transcript top to bottom: the cover waits until the screen has stopped
@@ -524,7 +524,7 @@ struct LaunchTests {
         #expect(ready.subtitleIsPath)
         #expect(ready.accessibilityState == "Idle")
         // Real states win over the launch label.
-        s.activity = .needsInput
+        s.phase = Phase(.needsInput)
         let asking = SessionRowModel.make(title: "T", status: s, agent: .claude, cwd: "/tmp/x", launching: .starting)
         #expect(asking.subtitle == "Waiting for your input")
         #expect(asking.accessibilityState == "Needs input")

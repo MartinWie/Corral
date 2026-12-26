@@ -1,0 +1,468 @@
+import AppKit
+import Testing
+@testable import CorralCore
+@testable import CorralKit
+
+@MainActor
+@Suite(.serialized) struct BotsPageTests {
+    /// Two bots, a channel with a thread, one bot at work.
+    static func populate(_ f: Fixture) throws -> BotChannel {
+        let bots = f.manager.bots
+        Self.useShippedPictures()
+        var a = Bot(name: "Scout", emoji: "🔎"), b = Bot(name: "Max", emoji: "🛠️", access: .ask)
+        a.picture = "art:octopus"
+        b.picture = "art:shark-pixel"
+        try bots.save(a, soul: "You look into bugs.")
+        try bots.save(b, soul: "You fix them.")
+        let c = BotChannel(name: "releases", members: [a.id, b.id], lead: a.id)
+        bots.save(c)
+        let ask = BotMessage(text: "Why did last night's build fail?")
+        let reply = BotMessage(bot: a.id, name: "Scout", text: """
+            ## Found it
+            The **signing step** timed out. Two things:
+            - `codesign` waited for the network, see [the log](https://example.com/log)
+            - the retry was off
+
+            ```
+            error: timestamp service unavailable
+            ```
+            @Max can you turn the retry on?
+            """)
+        for m in [ask, reply, BotMessage(bot: b.id, name: "Max", text: "On it."),
+                  BotMessage(text: "Is that safe?", thread: reply.id),
+                  BotMessage(bot: a.id, name: "Scout", text: "Yes, it retries **twice** at most.", thread: reply.id)] {
+            bots.store.append(m, to: c.id)
+        }
+        bots.post("@Max how far are you?", in: BotPlace(room: c.id))
+        let id = bots.seats(BotPlace(room: c.id))[0].session!
+        f.manager.launchReady(id)
+        for event in ["UserPromptSubmit", "PermissionRequest"] {
+            var e = HookEvent(agent: .claude, event: event, message: "Bash: git push origin retry", tool: "Bash")
+            e.sessionId = f.manager.workspace.sessions[id]?.agentSessionId
+            e.toolInput = #"{"command":"git push origin retry","description":"Push the fix"}"#
+            f.manager.handleHook(HookWire.Message(surface: id, event: e))
+        }
+        return c
+    }
+
+    /// The test runner's bundle has none: the repo's.
+    static func useShippedPictures() {
+        BotPictures.folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../Resources/app/avatars").standardizedFileURL
+    }
+
+    @Test func everyShippedPictureIsThere() {
+        Self.useShippedPictures()
+        #expect(BotPictures.shipped.count == 24)
+        for p in BotPictures.shipped {
+            let file = BotPictures.folder!.appendingPathComponent("\(p.dropFirst(4)).png")
+            #expect(NSImage(contentsOf: file) != nil, "\(p)")
+        }
+        #expect(BotPictures.name("art:crab-pixel") == "Crab, pixel art")
+    }
+
+    @Test(.ownsGlobals) func aPickedPictureIsKeptSquareAndRetired() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        Self.useShippedPictures()
+        let bots = f.manager.bots, form = BotEditor(bots, bot: nil)
+        // A new bot has a creature; the next one another.
+        #expect(form.picture.picture == "art:octopus")
+        form.name.stringValue = "Ada"
+        #expect(form.save() == nil)
+        #expect(BotEditor(bots, bot: nil).picture.picture == "art:shark")
+
+        let wide = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 900, pixelsHigh: 300, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                    isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        let file = f.dir.appendingPathComponent("wide.png")
+        try wide.representation(using: .png, properties: [:])!.write(to: file)
+        let old = Presenter.openPanel
+        defer { Presenter.openPanel = old }
+        Presenter.openPanel = { _, _, done in done(file) }
+        let edit = BotEditor(bots, bot: bots.bots[0])
+        edit.picture.pick()
+        #expect(edit.save() == nil)
+        let picture = try #require(bots.bots[0].picture), kept = try #require(bots.store.pictureFile(picture))
+        let image = try #require(NSBitmapImageRep(data: Data(contentsOf: kept)))
+        #expect(image.pixelsWide == 256 && image.pixelsHigh == 256)
+
+        // Typing an emoji picks it; the image leaves with it, not for good.
+        let again = BotEditor(bots, bot: bots.bots[0])
+        again.emoji.stringValue = "🐙"
+        again.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: again.emoji))
+        #expect(again.save() == nil)
+        #expect(bots.bots[0].picture == nil && bots.bots[0].emoji == "🐙")
+        #expect(!FileManager.default.fileExists(atPath: kept.path))
+        #expect(FileManager.default.fileExists(atPath: bots.store.root.appendingPathComponent("removed/\(kept.lastPathComponent)").path))
+        #expect(bots.store.pictureFile("file:../x") == nil && BotPictures.square(f.dir.appendingPathComponent("none.png")) == nil)
+    }
+
+    /// The main window, never on screen.
+    static func window(_ f: Fixture) -> MainWindowController {
+        let w = MainWindowController(manager: f.manager)
+        w.window?.setContentSize(NSSize(width: 1180, height: 720))
+        w.window?.layoutIfNeeded()
+        return w
+    }
+
+    static func snapshot(_ w: MainWindowController, _ name: String) {
+        guard let dir = SnapshotTests.dir, let view = w.window?.contentView else { return }
+        w.window?.layoutIfNeeded()
+        w.container.bots.chat.scrollToEnd()
+        SnapshotTests.render(view, to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+    }
+
+    @Test func showsMessagesAndThreads() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let c = try Self.populate(f)
+        let w = Self.window(f), page = w.container.bots
+        w.showBots(BotPlace(room: c.id), focus: true)
+        #expect(w.container.coveringPage == .bots && f.selected == nil && w.window?.title == "#releases")
+        #expect(page.header.title.stringValue == "# releases" && page.header.subtitle.stringValue == "Scout (lead), Max")
+        #expect(page.chat.rows.count == 4 && page.thread.isHidden)
+        #expect(page.chat.rows[1].threadButton?.title == "2 replies")
+        // The header stays clear of the messages.
+        w.window?.layoutIfNeeded()
+        #expect(page.header.frame.height == BotHeader.height && page.frame.maxY <= page.header.frame.minY + 0.5)
+        // Allow answers the prompt in its terminal.
+        let buttons = (page.chat.activity.arrangedSubviews.last as? NSStackView)?.arrangedSubviews.compactMap { $0 as? BotActionButton } ?? []
+        #expect(buttons.map(\.title) == ["Allow", "Deny", "Open Terminal", "Stop"])
+        Self.snapshot(w, "bots-channel")
+        page.chat.rows[1].onThread?()
+        #expect(!page.thread.isHidden && page.thread.rows.count == 3)
+        #expect(f.manager.bots.shown == .chat(page.thread.place!))
+        Self.snapshot(w, "bots-thread")
+        if let dir = SnapshotTests.dir {
+            for (name, form) in [("bot-form", BotEditor(f.manager.bots, bot: f.manager.bots.bots[0])),
+                                 ("channel-form", BotChannelEditor(f.manager.bots, channel: c))] as [(String, BotForm)] {
+                form.appearance = NSAppearance(named: .aqua)
+                form.wantsLayer = true
+                SnapshotTests.render(form, to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+            }
+        }
+        buttons[0].press()
+        let id = try #require(f.manager.bots.seats(BotPlace(room: c.id)).first?.session)
+        #expect(f.terminal(id)?.bindings.last == "text:1")
+        // ⌘W closes the thread first, then leaves the chat.
+        w.closeSession(nil)
+        #expect(page.thread.isHidden && w.container.coveringPage == .bots)
+        w.closeSession(nil)
+        #expect(w.container.coveringPage != .bots && f.manager.bots.shown == nil)
+    }
+
+    @Test func theHeaderSwitchesBetweenChatAndTerminal() async throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        Self.useShippedPictures()
+        let bots = f.manager.bots
+        f.manager.newSession(agent: .shell, cwd: f.dir.path)
+        let shell = try #require(f.selected)
+        var new = Bot(name: "Octo")
+        new.picture = "art:octopus"
+        try bots.save(new, soul: "x")
+        let octo = bots.bots[0], place = BotPlace(room: octo.id)
+        let w = Self.window(f), header = w.container.bots.header
+        w.showBots(place, focus: true)
+        #expect(header.title.stringValue == "Octo" && header.subtitle.stringValue == "Claude Code · Full access")
+        #expect(!header.toggle.isEnabled, "no terminal before the first message")
+        bots.post("hi", in: place)
+        let id = try #require(bots.seats(place).first?.session)
+        #expect(header.toggle.isEnabled && header.toggle.symbol == BotHeader.terminalSymbol)
+        Self.snapshot(w, "bots-chat")
+
+        header.toggle.fire()
+        #expect(f.selected == id && w.container.coveringPage == nil && bots.shown == .terminal(place))
+        #expect(!header.isHidden && header.toggle.symbol == BotHeader.chatSymbol)
+        // Its terminal starts below the header, and other sessions get the whole card again.
+        w.window?.layoutIfNeeded()
+        let view = try #require(f.terminal(id)?.view), card = w.container.card
+        #expect(card.convert(view.bounds, from: view).maxY <= header.frame.minY)
+        Self.snapshot(w, "bots-terminal")
+        f.manager.select(shell)
+        w.window?.layoutIfNeeded()
+        let other = try #require(f.terminal(shell)?.view)
+        #expect(header.isHidden && card.convert(other.bounds, from: other).maxY > card.bounds.height - 10)
+
+        f.manager.select(id)
+        header.toggle.fire()
+        #expect(f.selected == nil && w.container.coveringPage == .bots && bots.shown == .chat(place))
+        // Whoever reveals the session (a notification) gets the chat; ending it while watched does too.
+        f.manager.select(shell)
+        f.manager.reveal(id)
+        #expect(w.container.coveringPage == .bots)
+        header.toggle.fire()
+        f.manager.close(id)
+        #expect(w.container.coveringPage == .bots && f.selected == nil)
+        // Closed after a quiet while: the switch brings it back.
+        header.toggle.fire()
+        #expect(f.selected == id && f.manager.live[id] != nil)
+        // ⇧⌘B again goes back to the session shown before.
+        w.showBots(nil, focus: true)
+        w.toggleBots(nil)
+        #expect(f.selected == shell)
+    }
+
+    @Test func severalBotsOfAChannelOfferTheirTerminals() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let c = try Self.populate(f), bots = f.manager.bots
+        bots.post("@Scout and you?", in: BotPlace(room: c.id))
+        let w = Self.window(f), page = w.container.bots
+        w.showBots(BotPlace(room: c.id), focus: false)
+        let menu = page.terminalMenu(page.sessions(BotPlace(room: c.id)))
+        #expect(Set(menu.items.map(\.title)) == ["Max’s Terminal", "Scout’s Terminal"])
+        page.pickTerminal(menu.items[0])
+        #expect(f.selected == menu.items[0].representedObject as? UUID)
+        #expect(page.header.subtitle.stringValue == "\(menu.items[0].title.lowercased().hasPrefix("max") ? "Max" : "Scout")’s terminal")
+    }
+
+    @Test func theSidebarListsRoomsNotTheirSessions() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        f.manager.newSession(agent: .shell, cwd: f.dir.path)
+        let shell = try #require(f.selected)
+        let c = try Self.populate(f), bots = f.manager.bots
+        let w = Self.window(f), s = w.sidebar, max = bots.bots[1]
+        let ws = f.manager.workspace
+        #expect(s.roots.map(\.kind) == [.botsHeader, .device(nil)])
+        #expect(s.roots[0].children.map(\.kind) == [.room(bots.bots[0].id), .room(max.id), .room(c.id)])
+        #expect(s.roots[1].children.map(\.kind) == [.session(shell)], "neither the bots' sessions nor their folder")
+        #expect(ws.visibleSessionsInOrder == [shell] && ws.openSessionsInOrder.count == 2)
+
+        let cell = try #require(s.outlineView(s.outline, viewFor: nil, item: s.node(.room(c.id))) as? RoomRowView)
+        #expect(cell.model == RoomRowModel(title: "releases", picture: nil, server: nil, activity: .needsInput, unread: 0))
+        #expect(cell.trailing.stringValue == "NEEDS YOU")
+        // A row opens its chat; the chat and its terminal keep it selected.
+        func selected() -> SidebarNode.Kind? { (s.outline.item(atRow: s.outline.selectedRow) as? SidebarNode)?.kind }
+        s.outline.selectRowIndexes([s.outline.row(forItem: s.node(.room(c.id)))], byExtendingSelection: false)
+        #expect(w.container.coveringPage == .bots && w.container.bots.room == c.id && selected() == .room(c.id))
+        w.container.bots.header.toggle.fire()
+        #expect(f.selected != nil && selected() == .room(c.id))
+        w.showBots(BotPlace(room: max.id), focus: false)
+        #expect(selected() == .room(max.id))
+        f.manager.select(shell)
+        #expect(selected() == .session(shell))
+        Self.snapshot(w, "bots-sidebar")
+
+        for b in bots.bots { bots.delete(bot: b.id) }
+        bots.delete(channel: c.id)
+        #expect(s.roots.map(\.kind) == [.session(shell)])
+    }
+
+    @Test func deletingOrLeavingTheChatOnScreen() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let bots = f.manager.bots
+        for n in ["Ada", "Bob"] { try bots.save(Bot(name: n), soul: "x") }
+        let ada = bots.bots[0], bob = bots.bots[1]
+        let w = Self.window(f), s = w.sidebar
+        func row() -> SidebarNode.Kind? { (s.outline.item(atRow: s.outline.selectedRow) as? SidebarNode)?.kind }
+        w.showBots(BotPlace(room: ada.id), focus: false)
+        bots.delete(bot: ada.id)
+        #expect(bots.shown == .chat(BotPlace(room: bob.id)) && row() == .room(bob.id) && w.window?.title == "Bob")
+        // Left with no session to go to: its row opens it again.
+        w.closeSession(nil)
+        #expect(bots.shown == nil && row() == nil && w.window?.title == "Corral")
+        s.outline.selectRowIndexes([s.outline.row(forItem: s.node(.room(bob.id)))], byExtendingSelection: false)
+        #expect(bots.shown == .chat(BotPlace(room: bob.id)))
+        bots.delete(bot: bob.id)
+        #expect(bots.shown == nil && !w.container.bots.empty.isHidden)
+    }
+
+    /// Edits show in the header above the terminal, whose settings button works there too.
+    @Test(.ownsGlobals) func theTerminalsHeaderFollowsEdits() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let bots = f.manager.bots
+        try bots.save(Bot(name: "Ada"), soul: "x")
+        bots.post("hi", in: BotPlace(room: bots.bots[0].id))
+        let id = try #require(bots.seats(BotPlace(room: bots.bots[0].id)).first?.session)
+        let w = Self.window(f), page = w.container.bots
+        // As after a start with its terminal selected: no chat was shown yet.
+        f.manager.select(id)
+        #expect(page.room == nil && bots.shown != nil)
+        let old = Presenter.alert
+        defer { Presenter.alert = old }
+        Presenter.alert = { alert, _, done in
+            (alert.accessoryView as? BotEditor)?.name.stringValue = "Grace"
+            done(.alertFirstButtonReturn)
+        }
+        page.header.edit.fire()
+        #expect(bots.bots[0].name == "Grace" && page.header.title.stringValue == "Grace")
+    }
+
+    @Test func nextAttentionGoesOnFromTheChat() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let bots = f.manager.bots, w = Self.window(f)
+        var rooms: [UUID] = []
+        for n in ["Ada", "Bob", "Cid"] {
+            let b = Bot(name: n)
+            try bots.save(b, soul: "x")
+            rooms.append(b.id)
+            bots.post("hi", in: BotPlace(room: b.id))
+            let id = try #require(bots.seats(BotPlace(room: b.id)).first?.session)
+            f.manager.launchReady(id)
+            for event in ["UserPromptSubmit", "PermissionRequest"] {
+                var e = HookEvent(agent: .claude, event: event, tool: "Bash")
+                e.sessionId = f.manager.workspace.sessions[id]?.agentSessionId
+                f.manager.handleHook(HookWire.Message(surface: id, event: e))
+            }
+        }
+        var seen: [UUID?] = []
+        for _ in 0..<4 {
+            f.manager.selectNextAttention()
+            seen.append(w.container.bots.room)
+        }
+        #expect(Set(seen.prefix(3).compactMap { $0 }) == Set(rooms) && seen[3] == seen[0])
+    }
+
+    /// A folder of the user's named "Bots" isn't taken for the bots' own.
+    @Test func theUsersBotsFolderStaysTheirs() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let mine = f.manager.newFolder(name: "Bots")
+        f.manager.newSession(agent: .shell, cwd: f.dir.path, folder: mine)
+        let bots = f.manager.bots
+        for n in ["Ada", "Bob"] {
+            let b = Bot(name: n)
+            try bots.save(b, soul: "x")
+            bots.post("hi", in: BotPlace(room: b.id))
+        }
+        let ws = f.manager.workspace
+        #expect(ws.children(of: mine).count == 1 && ws.folders.count == 2)
+    }
+
+    @Test(.ownsGlobals) func theUsersPicture() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let c = try Self.populate(f), bots = f.manager.bots
+        let w = Self.window(f), page = w.container.bots
+        w.showBots(BotPlace(room: c.id), focus: false)
+        var picker: BotPicturePicker?
+        let old = Presenter.alert
+        defer { Presenter.alert = old }
+        Presenter.alert = { alert, _, done in
+            picker = alert.accessoryView as? BotPicturePicker
+            picker?.choose("art:crab")
+            done(.alertFirstButtonReturn)
+        }
+        // A bot's picture isn't the user's to change there.
+        #expect(page.chat.rows[1].onPicture == nil)
+        page.chat.rows[0].pictureClicked()
+        #expect(picker?.plain == .person && bots.store.state.me == "art:crab")
+        let settings = SettingsWindowController(manager: f.manager)
+        Presenter.alert = { alert, _, done in
+            (alert.accessoryView as? BotPicturePicker)?.plainTile.onClick?()
+            done(.alertFirstButtonReturn)
+        }
+        settings.chooseMyPicture(nil)
+        #expect(bots.store.state.me == nil)
+    }
+
+    @Test func sendingAndDrafts() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let c = try Self.populate(f)
+        let w = Self.window(f), page = w.container.bots, scout = f.manager.bots.bots[0]
+        w.showBots(BotPlace(room: scout.id), focus: true)
+        page.chat.composer.string = "half a thought"
+        w.showBots(BotPlace(room: c.id), focus: true)
+        #expect(page.chat.composer.string.isEmpty)
+        w.showBots(BotPlace(room: scout.id), focus: true)
+        #expect(page.chat.composer.string == "half a thought")
+        page.chat.composer.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(page.chat.composer.string.isEmpty)
+        page.refresh()
+        #expect(page.chat.rows.map(\.message.text) == ["half a thought"])
+    }
+
+    @Test(.ownsGlobals) func formsCreateValidateAndDelete() async throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let w = Self.window(f), page = w.container.bots
+        w.showBots(nil, focus: true)
+        #expect(!page.empty.isHidden && page.chat.isHidden && page.header.isHidden)
+        var asked: [NSAlert] = []
+        Presenter.alert = { alert, _, done in
+            asked.append(alert)
+            guard let form = alert.accessoryView as? BotEditor else { return done(.alertFirstButtonReturn) }
+            // Without a name first, then with one.
+            if asked.count == 2 { form.name.stringValue = "Ada"; form.access.selectItem(at: 2) }
+            done(.alertFirstButtonReturn)
+        }
+        w.newBot(nil)
+        await waitUntil { !f.manager.bots.bots.isEmpty }
+        let ada = try #require(f.manager.bots.bots.first)
+        #expect(asked.count == 2 && asked[1].informativeText == "Give the bot a name.")
+        #expect(ada.name == "Ada" && ada.access == .ask && page.room == ada.id)
+        #expect(f.manager.bots.store.read("SOUL.md", of: ada).contains("You are Ada"))
+
+        let channel = BotChannelEditor(f.manager.bots, channel: nil)
+        #expect(channel.save() == "Give the channel a name.")
+        channel.name.stringValue = "#dev"
+        #expect(channel.save() == nil)
+        #expect(f.manager.bots.channels.first.map { $0.name == "dev" && $0.lead == ada.id } == true)
+
+        w.showBots(BotPlace(room: ada.id), focus: true)
+        Presenter.alert = { alert, _, done in done(alert.accessoryView == nil ? .alertFirstButtonReturn : .alertThirdButtonReturn) }
+        page.editRoom(nil)
+        await waitUntil { f.manager.bots.bots.isEmpty }
+        #expect(f.manager.bots.bots.isEmpty)
+    }
+
+    @Test func theModelListFollowsTheAgent() async throws {
+        let f = Fixture.withHooks { $0.agentModels = { $0 == .claude ? ["opus", "haiku"] : ["openai/x"] } }
+        defer { f.cleanup() }
+        let bots = f.manager.bots
+        var b = Bot(name: "Ada", agent: .claude, model: "my-model")
+        try bots.save(b, soul: "x")
+        b = bots.bots[0]
+        let form = BotEditor(bots, bot: b)
+        await waitUntil { form.model.numberOfItems == 3 }
+        #expect(form.model.objectValues as? [String] == [ModelField.standard, "opus", "haiku"])
+        #expect(form.model.stringValue == "my-model")
+        // Claude's model means nothing to another agent; back again it is there.
+        let other = try #require(form.agent.itemTitles.first { $0 != AgentKind.claude.displayName })
+        form.agent.selectItem(withTitle: other)
+        form.agentChanged()
+        #expect(form.model.stringValue.isEmpty)
+        await waitUntil { form.model.numberOfItems == 2 }
+        #expect(form.model.objectValues.last as? String == "openai/x")
+        form.agent.selectItem(withTitle: AgentKind.claude.displayName)
+        form.agentChanged()
+        #expect(form.model.stringValue == "my-model" && form.model.numberOfItems == 3)
+        NotificationCenter.default.post(name: NSComboBox.willPopUpNotification, object: form.model)
+        #expect(form.model.isOpen)
+        NotificationCenter.default.post(name: NSComboBox.willDismissNotification, object: form.model)
+        #expect(!form.model.isOpen)
+        form.model.stringValue = ModelField.standard
+        #expect(form.save() == nil && bots.bots[0].model.isEmpty)
+    }
+
+    @Test func markdownKeepsWebLinksOnly() {
+        let r = Theme.ramp(.card)
+        let s = BotText.render("[a](https://x.example) [b](file:///etc/passwd) **c**\n- d", r)
+        var links: [URL] = []
+        s.enumerateAttribute(.link, in: NSRange(location: 0, length: s.length)) { v, _, _ in if let u = v as? URL { links.append(u) } }
+        #expect(links == [URL(string: "https://x.example")!])
+        #expect(s.string == "a b c\n•  d")
+    }
+
+    @Test func theSettingChangesTheDefault() {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let s = SettingsWindowController(manager: f.manager)
+        s.refresh()
+        #expect(s.botAccessPopup.titleOfSelectedItem == "Full access")
+        s.botAccessPopup.selectItem(at: 1)
+        s.botAccessChanged(s.botAccessPopup)
+        #expect(f.manager.workspace.settings.botAccess == .ask)
+    }
+}
+
+private extension NSButton {
+    /// A click, if it takes one.
+    func fire() { if isEnabled { _ = sendAction(action, to: target) } }
+}

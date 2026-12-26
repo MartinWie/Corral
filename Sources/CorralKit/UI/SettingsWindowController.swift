@@ -107,7 +107,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     /// Each agent's section, greyed out while the agent isn't installed.
     private(set) var agentLists: [AgentKind: SettingsList] = [:]
     /// Model per tier (`ModelTier.allCases` order) and the tier new sessions start on, per agent.
-    private(set) var modelFields: [AgentKind: [NSTextField]] = [:]
+    private(set) var modelFields: [AgentKind: [ModelField]] = [:]
     private(set) var standardModelPopups: [AgentKind: NSPopUpButton] = [:]
     /// Command-line control is global; each agent has its own skill.
     let controlSwitch = NSSwitch()
@@ -123,6 +123,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     /// Sessions started through `corral`: closed some time after they finish, and quiet unless they fail or wait.
     let tidyPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let gatePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let botAccessPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    static let botAccessCaption = "What bots may do unless one has its own setting. Full access runs commands and edits "
+        + "files without asking; Ask first shows each permission prompt in the chat."
     static let gateChoices: [(SpawnGate, String)] = [(.off, "Off"), (.ask, "Ask each time"), (.allow, "Allow")]
     static let gateCaption = "corral spawn --command, --env, your own applications and unchecked agent arguments "
         + "can run code outside an agent's permission prompts. Ask shows each one to you first."
@@ -187,8 +190,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     /// Agents that aren't installed: shown, but greyed out.
     static let unavailableAlpha: CGFloat = 0.45
     static let looseTitle = "Next to selection"
-    static let modelFieldWidth: CGFloat = 118
-    static let agentDefaultModel = "Agent's default"
+    static let modelFieldWidth: CGFloat = 250
+    static let agentDefaultModel = ModelField.standard
     static let controlCaption = "The corral command starts sessions, reads them and answers their permission prompts, "
         + "for any program running as you."
     static let controlAllCaption = "Off: a session can approve, type into and close only the sessions it started. "
@@ -652,31 +655,54 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let remoteIO = SettingsRow(title: "Allow file copies and port forwarding",
                                    caption: "With command line control on, you and any agent or script running as your user on this Mac can use corral cp and forward with connected servers. Commands from servers cannot use either.",
                                    accessory: remoteIOSwitch)
+        botAccessPopup.addItems(withTitles: BotAccess.allCases.map { BotEditor.accessNames[$0]! })
+        botAccessPopup.target = self
+        botAccessPopup.action = #selector(botAccessChanged(_:))
+        botAccessPopup.controlSize = .small
+        botAccessPopup.font = Self.smallFont
+        botAccessPopup.setAccessibilityLabel("Bot access")
+        botAccessPopup.widthAnchor.constraint(equalToConstant: Self.popupWidth).isActive = true
+        let picture = NSButton(title: "Choose…", target: self, action: #selector(chooseMyPicture(_:)))
+        picture.controlSize = .small
+        picture.font = Self.smallFont
+        picture.setAccessibilityLabel("Your picture")
+        page.addSection("Bots", SettingsList([
+            SettingsRow(title: "Bot access", caption: Self.botAccessCaption, accessory: botAccessPopup),
+            SettingsRow(title: "Your picture", caption: "Shown next to your messages in the chats.", accessory: picture),
+        ]))
         page.addSection("Command line", SettingsList([control, remoteIO, all, gate, note, noteText, tidy, quiet, measure]))
         return page
     }
 
     /// "Models": a field per tier; "New sessions": the tier sessions start on without one named.
     private func modelRows(_ agent: AgentKind, index: Int) -> [NSView] {
-        let fields = ModelTier.allCases.enumerated().map { t, tier -> NSTextField in
-            let field = NSTextField(string: "")
-            field.placeholderString = tier.title
+        let fields = ModelTier.allCases.enumerated().map { t, tier -> ModelField in
+            let field = ModelField()
             field.controlSize = .small
             field.font = Self.smallFont
             field.tag = index * ModelTier.allCases.count + t
             field.target = self
             field.action = #selector(modelChanged(_:))
             (field.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = true
-            field.cell?.usesSingleLineMode = true
-            field.cell?.isScrollable = true
             field.toolTip = "\(agent.displayName) model for \(tier.rawValue) work"
             field.setAccessibilityLabel("\(agent.displayName) \(tier.rawValue) model")
             field.widthAnchor.constraint(equalToConstant: Self.modelFieldWidth).isActive = true
             return field
         }
         modelFields[agent] = fields
-        let group = NSStackView(views: fields)
-        group.orientation = .horizontal
+        let group = NSStackView(views: zip(ModelTier.allCases, fields).map { tier, field in
+            let label = NSTextField(labelWithString: tier.title)
+            label.font = Self.smallFont
+            label.textColor = .secondaryLabelColor
+            label.alignment = .right
+            label.widthAnchor.constraint(equalToConstant: 52).isActive = true
+            let line = NSStackView(views: [label, field])
+            line.alignment = .centerY
+            line.spacing = 8
+            return line
+        })
+        group.orientation = .vertical
+        group.alignment = .trailing
         group.spacing = 6
         let models = SettingsRow(title: "Models", accessory: group, titleWidth: Self.titleColumn)
 
@@ -804,6 +830,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         old?.isHidden = true
         next.isHidden = false
         window?.makeFirstResponder(nil)
+        if new == .agents { listModels() }
         if new == .agents { refreshIntegrations() } // The Skills pane can change installed copies.
         if new == .terminal { refreshTerminal() }
         if new == .notifications { notifications.refreshPermission() }
@@ -832,6 +859,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if let pane { show(pane, animated: false) }
         if self.pane == .servers { servers.loadSuggestions() }
         // show() did it when it switched to the page.
+        if self.pane == .agents, before == .agents { listModels() }
         if self.pane == .iphone, before == .iphone { phones.checkRemoteLogin(); manager.refreshPhonesSeen() }
         placeWindow()
         showWindow(nil)
@@ -891,7 +919,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 }
             }
         }
-        walk(ws.tree, depth: 0)
+        walk(ws.listed(ws.tree), depth: 0)
         let signature = entries.map { "\($0.id?.uuidString ?? "-")|\($0.depth)|\($0.title)" }
         let rebuild = signature != folderSignature
         folderSignature = signature
@@ -992,6 +1020,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         spawnNoteField.isEnabled = settings.spawnNoteOn
         remoteIOSwitch.isEnabled = settings.control
         gatePopup.isEnabled = settings.control
+        botAccessPopup.selectItem(at: BotAccess.allCases.firstIndex(of: settings.botAccess) ?? 0)
         let gate = Self.gateChoices.firstIndex { $0.0 == settings.unrestrictedSpawn } ?? 0
         if gatePopup.indexOfSelectedItem != gate { gatePopup.selectItem(at: gate) }
         remoteIOSwitch.state = settings.allowRemoteIO ? .on : .off
@@ -1252,6 +1281,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         manager.setControlAll(sender.state == .on)
     }
 
+    @objc func chooseMyPicture(_ sender: Any?) { MyPicture.choose(manager.bots, on: window) }
+
+    @objc func botAccessChanged(_ sender: NSPopUpButton) { manager.setBotAccess(BotAccess.allCases[max(0, sender.indexOfSelectedItem)]) }
+
     @objc func gateChanged(_ sender: NSPopUpButton) {
         guard Self.gateChoices.indices.contains(sender.indexOfSelectedItem) else { return }
         manager.setUnrestrictedSpawn(Self.gateChoices[sender.indexOfSelectedItem].0)
@@ -1379,11 +1412,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    @objc func modelChanged(_ sender: NSTextField) {
+    private func listModels() {
+        for (agent, fields) in modelFields where manager.installedAgents.contains(agent) {
+            manager.loadModels(agent) { list in fields.forEach { $0.offer(list) } }
+        }
+    }
+
+    @objc func modelChanged(_ sender: ModelField) {
         let tiers = ModelTier.allCases
         let agent = AgentKind.allCases[sender.tag / tiers.count]
         var models = manager.workspace.settings.models(for: agent)
-        models[tiers[sender.tag % tiers.count]] = sender.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        models[tiers[sender.tag % tiers.count]] = sender.model
         manager.setModels(models, for: agent)
     }
 

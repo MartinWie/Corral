@@ -109,6 +109,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
 
         sidebar.delegate = self
         manager.ui = self
+        container.bots.onTerminal = { [weak self] in self?.showBotTerminal($0) }
+        container.bots.onPlace = { [weak self] in self?.botPlaceChanged() }
+        container.bots.header.toggle.target = self
+        container.bots.header.toggle.action = #selector(toggleBotTerminal(_:))
         manager.observe { [weak self] change in
             guard let self else { return }
             switch change {
@@ -174,9 +178,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     /// Native title and subtitle; written only when they change (status events are frequent and each
     /// write can relayout the titlebar).
     private func updateTitle() {
-        guard let window, showsSessions else { return }
+        guard let window, showsSessions || container.coveringPage == .bots else { return }
         let title: String, subtitle: String
-        if let sel = manager.workspace.selected, let r = manager.workspace.sessions[sel] {
+        if !showsSessions {
+            title = container.bots.room.map(container.bots.name) ?? "Bots"
+            subtitle = ""
+        } else if let sel = manager.workspace.selected, let r = manager.workspace.sessions[sel] {
             let s = manager.status(sel) ?? LiveStatus()
             title = sidebar.displayTitle(r, s)
             subtitle = RelativeTime.abbreviatePath(s.cwd ?? r.cwd)
@@ -393,6 +400,51 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     func toggleFullscreen() { window?.toggleFullScreen(nil) }
     var isWindowKey: Bool { window?.isKeyWindow ?? false }
 
+    // MARK: Bots
+
+    func showBots(_ place: BotPlace?, focus: Bool) {
+        container.showBots(place, focus: focus)
+        sidebar.syncSelection()
+        updateTitle()
+    }
+
+    private func botPlaceChanged() {
+        sidebar.syncSelection()
+        updateTitle()
+    }
+
+    /// The header's switch: the chat's terminal, or a terminal's chat.
+    @objc func toggleBotTerminal(_ sender: Any?) {
+        if container.coveringPage == .bots { return container.bots.showTerminal() }
+        guard let seat = manager.workspace.selected.flatMap(manager.bots.seat(session:)) else { return }
+        showBots(seat.place, focus: true)
+    }
+
+    func showBotTerminal(_ id: UUID) {
+        // Closed after a quiet while: it comes back with its terminal, and closes again when left alone.
+        if manager.workspace.sessions[id]?.closedAt != nil { manager.reopen(id) } else { manager.select(id) }
+        manager.bots.scheduleIdle(id)
+    }
+
+    /// Bots (⇧⌘B): the last chat shown, or back to the sessions.
+    @objc func toggleBots(_ sender: Any?) {
+        if container.coveringPage == .bots { leaveBots() } else { showBots(nil, focus: true) }
+    }
+
+    private func leaveBots() {
+        guard let back = manager.previouslyShown() ?? manager.workspace.listedSessionsInOrder.first else {
+            container.leaveBots()
+            sidebar.syncSelection()
+            return updateTitle()
+        }
+        manager.select(back)
+    }
+
+    @objc func newBot(_ sender: Any?) { container.bots.newBot(sender) }
+    @objc func newChannel(_ sender: Any?) { container.bots.newChannel(sender) }
+    func sidebarEditRoom(_ room: UUID) { container.bots.edit(room: room) }
+    func sidebarDeleteRoom(_ room: UUID) { container.bots.confirmDelete(room) }
+
     func cardBoxes(_ owner: UUID) -> [UUID: PaneBox]? { container.cardBoxes(owner) }
     func findAction(_ action: TerminalAction, terminal: TerminalSurface) { container.findAction(action, terminal: terminal) }
 
@@ -422,6 +474,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     func windowDidBecomeKey(_ notification: Notification) {
         // Everything on the shown card is seen again (and leaves Notification Center).
         manager.markSelectedViewed()
+        if let place = manager.bots.shown?.place { manager.bots.seeShown(place) }
         toolbarDelegate.refreshHints() // the main menu is built after the window
     }
 
@@ -603,13 +656,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
         // Never the open session behind a page: a closed one leaves the Closed list, else the page goes.
         if let page = container.coveringPage {
             if case .closed = page, sidebar.forgetSelectedClosed() { return }
-            return manager.select(manager.workspace.selected)
+            if page == .bots {
+                return container.bots.thread.place == nil ? leaveBots() : container.bots.closeThread(nil)
+            }
+            // Opened over a chat: no session is behind it.
+            return manager.workspace.selected == nil ? leaveBots() : manager.select(manager.workspace.selected)
         }
         if let responder = window?.firstResponder as? NSView, let pane = manager.pane(containing: responder) {
             manager.requestClosePane(pane.id)
             return
         }
-        if let sel = manager.workspace.selected { manager.requestClose(sel) }
+        guard let sel = manager.workspace.selected else { return }
+        // A bot's terminal: back to its chat, the session closes by itself.
+        if let seat = manager.bots.seat(session: sel) { return showBots(seat.place, focus: true) }
+        manager.requestClose(sel)
     }
 
     // MARK: Split panes
@@ -777,6 +837,9 @@ final class ToolbarDelegate: NSObject, NSToolbarDelegate {
             nil,
             ("New Session in Directory…", #selector(MainWindowController.newInDirectory(_:))),
             ("New Folder", #selector(MainWindowController.newFolder(_:))),
+            nil,
+            ("New Bot…", #selector(MainWindowController.newBot(_:))),
+            ("New Channel…", #selector(MainWindowController.newChannel(_:))),
         ]
         for e in entries {
             guard let (title, action) = e else {

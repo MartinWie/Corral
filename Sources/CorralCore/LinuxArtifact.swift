@@ -26,14 +26,15 @@ extension HostInstaller {
             try fm.createDirectory(at: temp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             defer { try? fm.removeItem(at: temp) }
             let file = temp.appendingPathComponent(asset)
-            let adjacent = root.deletingLastPathComponent().appendingPathComponent(asset)
-            // A copy beside the app (a local build) only when it is this build's; a stale one is skipped.
-            // Verified once copied: the same immutable, private copy is uploaded.
-            if fm.fileExists(atPath: adjacent.path), (try? LinuxArtifact.copyLocal(adjacent, to: file)) != nil,
-               (try? LinuxArtifact.digest(file)) == pin {
-                return await installArchive(file, timeout: 300)
+            // A test build carries its own (no release has it); else a copy beside the app, only when it is
+            // this build's. Verified once copied: the same immutable, private copy is uploaded.
+            for local in [root.appendingPathComponent("Contents/Resources/linux-servers/\(asset)"),
+                          root.deletingLastPathComponent().appendingPathComponent(asset)] where fm.fileExists(atPath: local.path) {
+                if (try? LinuxArtifact.copyLocal(local, to: file)) != nil, (try? LinuxArtifact.digest(file)) == pin {
+                    return await installArchive(file, timeout: 300)
+                }
+                try? fm.removeItem(at: file)
             }
-            try? fm.removeItem(at: file)
             guard await fetch(url, file) else { return .failure(.failed("Couldn't fetch \(asset) for Corral \(version). Check the release and network connection.")) }
             guard try LinuxArtifact.digest(file) == pin else { return .failure(.failed("Checksum mismatch for \(asset); nothing was sent to the host.")) }
             return await installArchive(file, timeout: 300)

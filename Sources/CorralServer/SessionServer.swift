@@ -101,6 +101,9 @@ public final class SessionServer {
     static let maxText = 512 << 10
     /// How long a snapshot waits for the session's output to reach a sequence boundary.
     public var boundaryWait = 0.25
+    /// See `BackgroundHold`.
+    public var backgroundGrace = BackgroundHold.grace
+    private var holds: [UUID: BackgroundHold] = [:]
     /// Quits once nothing is left (no session, no client) for this long; nil never (tests).
     public var idleExit: TimeInterval?
     private var idleWork: DispatchWorkItem?
@@ -146,7 +149,7 @@ public final class SessionServer {
     let board = StatusBoard()
     lazy var phoneSeen = PhoneSeen(socket: path)
     static let maxMetaBatch = 1000
-    private var boardFlushQueued = false
+    private let boardFlush = Coalesced()
     /// Sessions whose Pi confirmation waits for the screen to be read again.
     private var piReviewsQueued: Set<UUID> = []
     lazy var remoteIO = RemoteIOService(queue: queue)
@@ -154,6 +157,8 @@ public final class SessionServer {
     public var transcripts = TranscriptFiles.standard()
     /// The agents' skills here (`skills`, `skill-*`), and the binary `corral` links to.
     public var skills = SkillFolders.standard()
+    /// Folders of the bots that run here.
+    public var botHomes = BotHomes()
     private let skillQueue = DispatchQueue(label: "corral.server.skills", qos: .utility)
     public var executable: URL?
     static let maxListing = 5000
@@ -563,6 +568,7 @@ public final class SessionServer {
                 s.onExit = { [weak self, weak s] code in
                     guard let self, let s, self.sessions[s.id] === s else { return }
                     self.sessions[s.id] = nil
+                    self.holds[s.id] = nil
                     self.board.remove(s.id)
                     let note = ServerWire.json(["t": "exited", "session": s.id.uuidString, "code": Int(code)])
                     for c in self.clients.values { c.forget(s.id); c.send(note, after: s.id) }
@@ -605,6 +611,7 @@ public final class SessionServer {
             // Ctrl-C, written here: a pane about to go may not get it through.
             guard let (session, s) = running() else { return }
             s.input(Data([0x03]))
+            holds[session] = nil
             board.apply(.interrupted, to: session)
             flushBoardSoon()
             reply(["t": "ok"])
@@ -658,6 +665,13 @@ public final class SessionServer {
             skillQueue.async { [weak self] in
                 guard let self else { return }
                 later(Self.skillReply(m, self.skills, executable: executable))
+            }
+        case "bot-home":
+            let homes = botHomes, home = self.home
+            // Behind the login shell's look for the agents' folders.
+            skillQueue.async { [weak self] in
+                guard let self else { return }
+                later(homes.reply(m, home: home) { Integrations.hostHooks($0, self.skills) })
             }
         case "media", "media-read", "media-thumb":
             // The agent's folder (its hooks report it), else where the session started.
@@ -850,6 +864,7 @@ public final class SessionServer {
     /// Gone at once, so the same id can start again (undo close) while its process still ends.
     private func end(_ s: Session) {
         sessions[s.id] = nil
+        holds[s.id] = nil
         board.remove(s.id)
         closing[ObjectIdentifier(s)] = s
         s.onOutput = { _, _ in }
@@ -874,6 +889,7 @@ public final class SessionServer {
             queue.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, let s = self.sessions[id], let st = self.board.statuses[id],
                       st.agent == .claude, st.activity == .working, st.turn == turn, ClaudeInterrupt.shown(s.screen.text(viewport: true)) else { return }
+                self.holds[id] = nil
                 self.board.apply(.interrupted, to: id)
                 self.flushBoardSoon()
             }
@@ -947,6 +963,32 @@ public final class SessionServer {
 
     // MARK: Hooks
 
+    /// Whether `e` ends a Claude turn that left commands running: held until they are done, so a phone sees the
+    /// session at work meanwhile. The app gets the hook and holds it itself.
+    private func holdEnd(_ e: HookEvent, of id: UUID) -> Bool {
+        guard let s = board.statuses[id], BackgroundHold.applies(to: e, in: s), let pid = e.agentPid ?? s.agentPid else { return false }
+        let shells = ProcessInspector.claudeBackgroundShells(agent: pid)
+        guard !shells.isEmpty else { return false }
+        // The first end stays: an idle notice later must not replace the Stop.
+        holds[id] = BackgroundHold(end: holds[id]?.end ?? e, .running(watches: shells.map { shell in
+            ExitWatch(pid: shell, queue: queue) { [weak self] in self?.backgroundExited(id, agent: pid) }
+        }, remote: []))
+        board.apply(.backgroundCommands, to: id)
+        return true
+    }
+
+    private func backgroundExited(_ id: UUID, agent pid: pid_t) {
+        guard let hold = holds[id], hold.isRunning, ProcessInspector.claudeBackgroundShells(agent: pid).isEmpty else { return }
+        let ending = BackgroundHold(end: hold.end, .ending)
+        holds[id] = ending
+        queue.asyncAfter(deadline: .now() + backgroundGrace) { [weak self] in
+            guard let self, self.holds[id]?.generation == ending.generation else { return }
+            self.holds[id] = nil
+            self.board.apply(.hook(ending.end), to: id)
+            self.flushBoardSoon()
+        }
+    }
+
     /// Only hooks of sessions it runs: a closed session's process, still ending, mustn't reach the app
     /// (its id may already be running again there).
     private func hooked(_ hooks: [(line: Data, surface: UUID, event: HookEvent?)]) {
@@ -954,7 +996,11 @@ public final class SessionServer {
         for (line, surface, event) in hooks where sessions[surface] != nil {
             if let event {
                 if let s = board.statuses[surface], board.nested.covers(event, in: surface, running: s) { continue }
-                board.apply(.hook(event), to: surface)
+                if !holdEnd(event, of: surface) {
+                    board.apply(.hook(event), to: surface)
+                    // A hook that changes nothing (a compaction, a nested run's) leaves the end held.
+                    if board.statuses[surface]?.inBackground != true { holds[surface] = nil }
+                }
                 if board.piReviewDue(surface) != nil { reviewPiSoon(surface) }
             }
             if subscribers.isEmpty {
@@ -984,11 +1030,8 @@ public final class SessionServer {
 
     /// Changed statuses go out once per queue turn, the latest of each.
     private func flushBoardSoon() {
-        guard !boardFlushQueued else { return }
-        boardFlushQueued = true
-        queue.async { [weak self] in
+        boardFlush.run(on: queue) { [weak self] in
             guard let self else { return }
-            self.boardFlushQueued = false
             let changed = self.board.takeChanged()
             guard !changed.isEmpty else { return }
             let observers = self.clients.values.filter(\.observing)

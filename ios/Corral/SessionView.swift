@@ -340,7 +340,7 @@ private struct InputBar: View {
             }
             HStack(spacing: 8) {
                 MessageField(text: $text, placeholder: dictation.phase == .listening ? "Listening…" : "Message",
-                             onSubmit: submit, onEdit: { dictation.cancel() }, onFocus: { typing = $0 })
+                             onSubmit: submit, onEdit: { dictation.cancel(); notice = nil }, onFocus: { typing = $0 })
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .glassEffect(.regular, in: .rect(cornerRadius: 20))
@@ -367,7 +367,6 @@ private struct InputBar: View {
         .sensoryFeedback(.error, trigger: failed)
         .sensoryFeedback(.start, trigger: dictation.phase == .listening) { _, now in now }
         .animation(.easeInOut(duration: 0.2), value: notice)
-        .onChange(of: text) { old, now in if !old.isEmpty, !now.isEmpty { notice = nil } }
         .onDisappear { dictation.cancel() }
         // Not on inactive: the permission sheets make the scene inactive too.
         .onChange(of: scenePhase) { _, now in if now == .background { dictation.stop() } }
@@ -384,6 +383,7 @@ private struct InputBar: View {
 
     /// Only offered while the field is empty; typing during it keeps what's there and ends it.
     private func dictate() {
+        notice = nil
         Task { await dictation.start { [$text] spoken in $text.wrappedValue = spoken } }
     }
 
@@ -402,6 +402,9 @@ private struct InputBar: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
+    /// `message` in the field again, after what is there by now (an earlier one that failed too, a new draft).
+    static func back(_ message: String, in field: String) -> String { field.isEmpty ? message : field + "\n" + message }
+
     /// Kept when it couldn't go out; Return while dictating only stops it (the text is checked first).
     private func submit() {
         guard dictation.phase == .idle else { return dictation.stop() }
@@ -410,13 +413,13 @@ private struct InputBar: View {
         notice = nil
         // Cleared at once; back in the field if it didn't go out after all.
         if remote.send(message: message, to: session, screen: screen, failed: { [$text] in
-            if $text.wrappedValue.isEmpty { $text.wrappedValue = message }
+            $text.wrappedValue = Self.back(message, in: $text.wrappedValue)
             failed += 1
         }, withheld: {
             notice = "Return not sent: the session changed. Check it, then tap return."
             failed += 1
         }, unsure: { [$text, $notice] in
-            if $text.wrappedValue.isEmpty { $text.wrappedValue = message }
+            $text.wrappedValue = Self.back(message, in: $text.wrappedValue)
             $notice.wrappedValue = "The connection dropped. Your message may not have arrived."
             failed += 1
         }) {

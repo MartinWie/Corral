@@ -88,12 +88,16 @@ the repo.
 - Status is event-driven only: hooks over the Unix socket, Ghostty actions, FSEvents, kqueue. No polling timers (the
   30 s sidebar timer only re-renders relative times). The only exceptions are bounded, start- or key-triggered screen
   reads; never widen them into a poll: the launch probe (`scheduleLaunchProbe`, viewport only, every 100 ms while
-  launching, ≤ 4 s fresh / 8 s resume), Claude's folder trust check (`checkTrustPrompt`, twice after a fresh start),
+  launching, ≤ 4 s fresh / 8 s resume), Claude's folder trust check (`checkTrustPrompt`, twice after a start; `confirmTrust` while answering),
   the interrupt check (`checkInterrupt`/`ClaudeInterrupt`, 0.3, 1, 2 s after Esc or Ctrl-C) and the blank-terminal
   check. Details: docs/internals.md › Status details.
-- `StatusReducer` (CorralCore) is the single place that maps signals to `Activity`; keep it pure and unit-tested.
+- `StatusReducer` (CorralCore) is the single place that maps signals to `LiveStatus.phase`; keep it pure and unit-tested.
   Hooks win over terminal heuristics (`hooksSeen`). Never map PreCompact to `.working` unconditionally: Claude compacts
-  idle sessions, and finished ones then spin forever and hold keep-awake (`LiveStatus.compactFrom` restores the state).
+  idle sessions, and finished ones then spin forever and hold keep-awake (`Phase.Work.compacting` knows the way back).
+- State is explicit: an enum whose cases carry their own data (`LiveStatus.phase`, `BotSeat.phase`, `Parked`,
+  `HostManager.Close`/`Update`, `StatusBoard.Asked`), never flags or maps to keep in step, and never told by a display text.
+  What ends with a session's terminal goes on `LiveSession` (`Run`: survives a replaced pane), not in a map by id.
+  "Asked again meanwhile" is `Coalesced`. An answer that comes late is tied to its request by an id in the state.
 - Agent integrations are no-ops outside Corral (check `CORRAL_SURFACE_ID` / `CORRAL_HOOK`) and never block or print
   (Claude hook stdout is interpreted). corral-hook is C on purpose: Claude runs hooks synchronously (`async: true`
   would let PostToolUse race past Stop); keep it parse-free, event name from argv. It adds `pid` (the nearest
@@ -178,6 +182,14 @@ the repo.
   plugin files whose first line is Corral's.
 - Agent names sync from the index (`syncAgentNames`); a rename inside the agent clears `customName` unless another
   conversation already has that name (Claude background jobs pass their name to what they start).
+
+## Bots
+
+`BotManager` (Kit) and `Bots.swift` (Core); behaviour: docs/internals.md › Bots. A bot's chat, channel and thread each are
+an ordinary session, on this Mac or a server, listed as its chat (`Workspace.listed`, `SessionManager.show`). Rules:
+event-driven like the status; a turn begins only once hooks report it; trust is answered only for the bot's own folder;
+bot text is data (web links only, no `!`/`/` commands typed bare); after changing how bots start or end turns run
+`LiveBotTests` (fake terminals passed while real Claude ended every first turn).
 
 ## Session server
 
