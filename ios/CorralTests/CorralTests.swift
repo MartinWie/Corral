@@ -360,11 +360,18 @@ struct ModelTests {
         #expect(try model.hides(session(seat, "working"), pairing) && !model.hides(session(seat, "needsInput"), pairing))
         #expect(try !model.hides(session(UUID(), "working"), pairing) && !model.hides(session(seat, "working"), UUID()))
 
+        // One without a session shows itself when it asks.
+        func asks(_ alone: Bool) -> SessionFilter?? { BotRoom(["id": bot.uuidString, "name": "A", "activity": "needsInput", "alone": alone], pairing: pairing).map(\.state) }
+        #expect(asks(true) == .some(.needsYou) && asks(false) == .some(nil))
+
         let chat = try #require(BotChat(["version": "a", "more": true, "messages": [
             ["id": UUID().uuidString, "text": "go", "ts": 1.0], ["id": UUID().uuidString, "text": "ok", "ts": 2.0, "bot": bot.uuidString, "name": "Scout", "replies": 3]],
             "work": [["bot": bot.uuidString, "state": "waiting", "text": "Bash", "prompt": "p", "canAllow": true, "session": seat.uuidString, "machine": "mac"]]]))
         #expect(chat.lines.map(\.bot) == [nil, bot] && chat.lines[1].replies == 3 && chat.more)
         #expect(chat.work.first?.state == .waiting(text: "Bash", prompt: "p", canAllow: true) && chat.work.first?.session?.session == seat)
+        #expect(BotWork(["bot": bot.uuidString, "state": "waiting", "text": "Which?", "prompt": "p", "canAllow": false, "answers": ["A", "B"]])?.state
+            == .question(text: "Which?", prompt: "p", answers: ["A", "B"]))
+        #expect(BotMark(["mark": "bird.fill", "kindName": "Hermes"])?.name == "Hermes" && BotMark(["kindName": "Hermes"]) == nil)
         #expect(BotChat(["unchanged": true, "version": "a"]) == nil)
     }
 
@@ -621,5 +628,140 @@ struct LinkTests {
             if case SSHLink.LinkError.refused = error { return true }
             return false
         }
+    }
+}
+
+/// The chat as it scrolls, in a window of its own.
+@MainActor
+@Suite struct MessageScrollTests {
+    struct Line: Identifiable, Equatable { let id: Int; var height: CGFloat = 0 }
+    @Observable final class Log {
+        var lines: [Line] = []
+        var working = false
+    }
+    struct Chat: View {
+        let log: Log
+        var body: some View {
+            MessageScroll(messages: log.lines) { EmptyView() } row: { l in
+                Text("Message \(l.id)").frame(height: l.height)
+            } bottom: { if log.working { Color.gray.frame(height: 30) } }
+        }
+    }
+
+    static func height(_ i: Int) -> CGFloat { 40 + CGFloat(abs(i) * 37 % 160) }
+    static func lines(_ r: ClosedRange<Int>) -> [Line] { r.map { Line(id: $0, height: height($0)) } }
+
+    let log = Log(), window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
+    init() async throws {
+        log.lines = Self.lines(1...100)
+        window.windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene
+        window.rootViewController = UIHostingController(rootView: Chat(log: log))
+        window.isHidden = false
+        try await settle()
+    }
+    func settle() async throws { try await Task.sleep(for: .milliseconds(350)) }
+    var scroll: UIScrollView {
+        func find(_ v: UIView) -> UIScrollView? { v as? UIScrollView ?? v.subviews.lazy.compactMap(find).first }
+        return find(window)!
+    }
+    var below: CGFloat { scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.contentOffset.y - scroll.bounds.height }
+    /// Until `by` is left below.
+    func up(_ by: CGFloat) async throws {
+        // As a finger does: anything else counts as the app's own and is taken back.
+        let s = scroll
+        s.delegate?.scrollViewWillBeginDragging?(s)
+        for _ in 0..<300 where by > 0 ? below < by : below > 1 {
+            s.contentOffset.y -= by > 0 ? 100 : -min(100, below)
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        s.delegate?.scrollViewDidEndDragging?(s, willDecelerate: false)
+        try await settle()
+    }
+    /// What is on screen, above the line that shows work and left of the button.
+    func shot() -> Data {
+        let area = CGRect(x: 0, y: 60, width: 300, height: 500), format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: area.size, format: format).image { _ in
+            window.drawHierarchy(in: window.bounds.offsetBy(dx: -area.minX, dy: -area.minY), afterScreenUpdates: false)
+        }
+        return image.pngData()!
+    }
+
+    /// Looks at every frame: also one that is put right with the next would flicker.
+    final class Frames: NSObject {
+        let look: () -> Void
+        init(_ look: @escaping () -> Void) { self.look = look }
+        @objc func tick() { look() }
+    }
+
+    @Test func blocksStayTheSameOnes() {
+        func cut(_ r: ClosedRange<Int>, _ origin: Int?) -> [Int: [Int]] {
+            Dictionary(uniqueKeysWithValues: MessageBlock.cut(Self.lines(r), from: origin).map { ($0.id, $0.messages.map(\.id)) })
+        }
+        #expect(cut(1...45, 1) == [0: Array(1...20), 1: Array(21...40), 2: Array(41...45)])
+        #expect(cut(-24...45, 1) == [-2: Array(-24 ... -20), -1: Array(-19...0), 0: Array(1...20), 1: Array(21...40), 2: Array(41...45)])
+        #expect(cut(30...45, 1) == [0: Array(30...45)] && MessageBlock<Line>.cut([], from: 1).isEmpty)
+    }
+
+    @Test func whatIsReadStaysPut() async throws {
+        defer { window.isHidden = true }
+        #expect(below < 2)
+        // At the end it follows.
+        log.lines += Self.lines(101...103)
+        try await settle()
+        #expect(below < 2, "\(below)")
+        // In the ones laid out at once, then far up in the lazy ones.
+        for (round, way) in [CGFloat(1500), 15000].enumerated() {
+            try await up(way)
+            let before = shot()
+            #expect(below >= way, "round \(round): \(below)")
+            var other = 0, looked = 0
+            let frames = Frames { looked += 1; if shot() != before { other += 1 } }
+            let link = CADisplayLink(target: frames, selector: #selector(Frames.tick))
+            link.add(to: .main, forMode: .common)
+            defer { link.invalidate() }
+            for step in 0..<5 {
+                let n = log.lines.last!.id, start = log.lines[0].id
+                switch step {
+                case 0: log.lines += Self.lines(n + 1...n + 3)
+                case 1: log.working.toggle()
+                case 2: log.lines[log.lines.count - 1].height += 300
+                case 3: log.lines += Self.lines(n + 1...n + 45)
+                // Earlier ones above it, as they load.
+                default: log.lines = Self.lines(start - 50...start - 1) + log.lines
+                }
+                try await settle()
+                #expect(other == 0 && looked > 3, "round \(round) step \(step): \(other) of \(looked) frames moved")
+                (other, looked) = (0, 0)
+            }
+            link.invalidate()
+        }
+        // Back at the end it follows again.
+        try await up(0)
+        log.lines += Self.lines(500...502)
+        try await settle()
+        #expect(below < 2, "\(below)")
+    }
+}
+
+@Suite struct TranscriptTests {
+    func heard(_ parts: [(String, Bool)]) -> String {
+        var t = Transcript()
+        for (text, ended) in parts { t.take(text, ended: ended) }
+        return t.text
+    }
+
+    @Test func aPauseKeepsWhatWasSaid() {
+        #expect(heard([("Fix", false), ("Fix the login", false), ("Fix the login.", true), ("Then", false), ("Then run the tests", false)]) == "Fix the login. Then run the tests")
+        // Speech doesn't always say that a pause came.
+        #expect(heard([("Fix the login page", false), ("Then", false), ("Then test", false), ("Then test it", true), ("And push", false)]) == "Fix the login page Then test it And push")
+        #expect(heard([("Yes", true), ("no", false)]) == "Yes no")
+        // The last result: empty, the last words, or all of it once more.
+        #expect(heard([("One two", true), ("", true)]) == "One two")
+        #expect(heard([("One two", true), ("", true), ("three", false), ("three.", true)]) == "One two three.")
+        #expect(heard([("One two", true), ("three four", false), ("One two, three four.", true)]) == "One two, three four.")
+        // Corrections stay corrections.
+        #expect(heard([("Ice cream is", false), ("I scream is loud", false), ("I scream, it's loud", true)]) == "I scream, it's loud")
+        #expect(heard([("Recognise speech", true), ("Recognise speech.", true)]) == "Recognise speech.")
     }
 }

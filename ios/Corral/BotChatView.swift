@@ -95,8 +95,8 @@ struct BotChatView: View {
                        thread: room?.channel == true && link.thread == nil && !line.notice ? BotLink(pairing: link.pairing, room: link.room, thread: line.id) : nil)
         } bottom: {
             ForEach(chat.work) { w in
-                BotWorkRow(work: w, face: chat.bots.first { $0.id == w.bot }, pairing: link.pairing, session: w.session.flatMap(sessionLink)) { allow, prompt in
-                    try await tell("bot-answer", ["prompt": prompt, "allow": allow])
+                BotWorkRow(work: w, face: chat.bots.first { $0.id == w.bot }, pairing: link.pairing, session: w.session.flatMap(sessionLink)) { allow, prompt, pick in
+                    try await tell("bot-answer", ["prompt": prompt, "allow": allow].merging(pick.map { ["pick": $0] } ?? [:]) { $1 })
                 }
             }
         }
@@ -206,7 +206,8 @@ private struct BotWorkRow: View {
     let face: BotFace?
     let pairing: UUID
     let session: SessionLink?
-    let answer: (_ allow: Bool, _ prompt: String) async throws -> Void
+    /// `pick`: which answer to a question.
+    let answer: (_ allow: Bool, _ prompt: String, _ pick: Int?) async throws -> Void
     @State private var busy = false
     /// The error and the prompt it was for.
     @State private var error: (prompt: String, text: String)?
@@ -227,6 +228,18 @@ private struct BotWorkRow: View {
                 card("Needs an answer") {
                     if !what.isEmpty { Text(what).font(.subheadline) }
                     open("Answer in Session")
+                }
+            case .question(let text, let prompt, let answers):
+                card("Asks") {
+                    Text(text + (answers.isEmpty ? "\n\nSkip it, then write your answer." : "")).font(.subheadline)
+                    if let error, error.prompt == prompt { Text(error.text).font(.footnote).foregroundStyle(Theme.failed) }
+                    ForEach(Array(answers.enumerated()), id: \.offset) { i, title in
+                        Button { tap(true, prompt, pick: i) } label: { Text(title).frame(maxWidth: .infinity) }
+                            .buttonStyle(.glass)
+                            .foregroundStyle(Color.primary)
+                    }
+                    .disabled(busy)
+                    Button("Skip") { tap(false, prompt) }.font(.subheadline).foregroundStyle(.secondary).disabled(busy)
                 }
             case .waiting(let text, let prompt, let canAllow):
                 card("Permission needed") {
@@ -272,13 +285,13 @@ private struct BotWorkRow: View {
         }
     }
 
-    private func tap(_ allow: Bool, _ prompt: String) {
+    private func tap(_ allow: Bool, _ prompt: String, pick: Int? = nil) {
         guard !busy else { return }
         busy = true
         Task {
             defer { busy = false }
             do {
-                try await answer(allow, prompt)
+                try await answer(allow, prompt, pick)
                 error = nil
             } catch {
                 self.error = (prompt, error.localizedDescription)

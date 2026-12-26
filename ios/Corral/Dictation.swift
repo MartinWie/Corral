@@ -2,6 +2,38 @@ import AVFoundation
 import Observation
 import Speech
 
+/// All that was said in a run. After a pause Speech begins its text anew: what it had until then stays.
+struct Transcript: Equatable {
+    private(set) var settled = ""
+    private var current = ""
+    private var paused = false
+
+    var text: String { [settled, current].filter { !$0.isEmpty }.joined(separator: " ") }
+
+    /// `ended`: Speech is done with these words, a pause came.
+    mutating func take(_ new: String, ended: Bool) {
+        let new = new.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The last result can be empty.
+        guard !new.isEmpty else { return paused = paused || ended }
+        let was = Self.words(current), now = Self.words(new), all = Self.words(text)
+        if !settled.isEmpty, now.count >= all.count, now.starts(with: Self.words(settled)) {
+            // All of it once more.
+            settled = ""
+        } else if !was.isEmpty, !now.starts(with: was), paused || Self.isAnew(now, was) {
+            settled = text
+        }
+        current = new
+        paused = ended
+    }
+
+    /// Words get corrected while they come in, but most of them don't go.
+    private static func isAnew(_ now: [String], _ was: [String]) -> Bool { was.count >= 3 && now.count * 2 <= was.count && now.first != was.first }
+
+    private static func words(_ s: String) -> [String] {
+        s.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    }
+}
+
 /// Speech to text for the message field, on device where the phone supports it. The text lands in the
 /// field to check before sending; Speech ends a run itself after a long pause.
 @Observable
@@ -57,9 +89,13 @@ final class Dictation {
             guard try Self.listen(audio, into: Box(request)) else {
                 return fail(Problem(message: "No microphone is available."))
             }
-            task = Self.recognize(recognizer, Box(request)) { [weak self] text, done in
+            var said = Transcript()
+            task = Self.recognize(recognizer, Box(request)) { [weak self] text, paused, done in
                 guard let self, self.run == current else { return }
-                if let text { onText(text) }
+                if let text {
+                    said.take(text, ended: paused)
+                    if !said.text.isEmpty { onText(said.text) }
+                }
                 if done { self.end() }
             }
             // A call, Siri or a new headset stops the engine: end the run with what was heard.
@@ -153,11 +189,13 @@ final class Dictation {
     }
 
     nonisolated private static func recognize(_ recognizer: SFSpeechRecognizer, _ request: Box<SFSpeechAudioBufferRecognitionRequest>,
-                                              update: @escaping @MainActor @Sendable (String?, Bool) -> Void) -> SFSpeechRecognitionTask {
+                                              update: @escaping @MainActor @Sendable (_ text: String?, _ paused: Bool, _ done: Bool) -> Void) -> SFSpeechRecognitionTask {
         recognizer.recognitionTask(with: request.value) { result, error in
             let text = result?.bestTranscription.formattedString
+            // Comes with the last words before a pause.
+            let paused = result?.speechRecognitionMetadata != nil
             let done = error != nil || result?.isFinal == true
-            DispatchQueue.main.async { MainActor.assumeIsolated { update(text, done) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { update(text, paused, done) } }
         }
     }
 }
