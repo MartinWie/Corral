@@ -88,7 +88,11 @@ final class BotTriggersForm: BotForm, NSTextFieldDelegate {
     static let intro = "A trigger wakes the bot without you: at set times, when a file or a command’s output changes, or when a script calls it."
     static let callNote = "Text after it goes to the bot too, for example a file name. - reads it from a pipe."
     static let controlNote = "Needs the corral command: turn on command line control in Settings › Agents."
-    static let note = "Works while Corral is open. A time missed meanwhile is made up for once."
+    /// Per kind. Also a bot on a server is woken from here.
+    static let notes = [timed, timed, "Watches this Mac, only while Corral is open.",
+                        "The command runs on this Mac, only while Corral is open. If it was due while Corral was closed, it runs once when you open it again.", ""]
+    private static let timed = "Goes off only while Corral is open on this Mac. If it was due while Corral was closed, it goes off once when you open it again."
+    let note = NSTextField(wrappingLabelWithString: "")
 
     init(bot: UUID, _ triggers: [BotTrigger], channels: [BotChannel], botName: String, control: Bool) {
         self.bot = bot
@@ -160,7 +164,7 @@ final class BotTriggersForm: BotForm, NSTextFieldDelegate {
         if !channels.isEmpty { detail.row("Says it in", channel) }
         detail.row("Prompt", box)
         detail.row("", quiet)
-        detail.caption(NSTextField(wrappingLabelWithString: Self.note))
+        detail.caption(note)
         let intro = NSTextField(wrappingLabelWithString: Self.intro)
         intro.font = Fonts.caption
         intro.textColor = .secondaryLabelColor
@@ -210,7 +214,7 @@ final class BotTriggersForm: BotForm, NSTextFieldDelegate {
         for s in 0..<7 { days.setSelected(on.contains(weekday(s)), forSegment: s) }
         let chosen = switch t.when { case .every: 0; case .daily: 1; case .file: 2; case .output: 3; case .call: 4 }
         kind.selectItem(at: chosen)
-        when.shown = kind.indexOfSelectedItem
+        kindChanged()
         refreshCall()
     }
 
@@ -247,7 +251,11 @@ final class BotTriggersForm: BotForm, NSTextFieldDelegate {
         refreshCall()
     }
 
-    @objc func kindChanged() { when.shown = kind.indexOfSelectedItem }
+    @objc func kindChanged() {
+        when.shown = kind.indexOfSelectedItem
+        note.stringValue = Self.notes[when.shown]
+        note.isHidden = note.stringValue.isEmpty
+    }
 
     @objc func picked() {
         let i = picker.indexOfSelectedItem

@@ -279,7 +279,10 @@ import Testing
         #expect(again.problem() == nil && again.triggers[1].when == .file("/tmp"))
         // The command to run follows both names as they are typed.
         again.kind.selectItem(at: 4)
+        // What each kind misses while Corral is closed is said; a command calls whenever it does.
+        #expect(!again.note.isHidden && again.note.stringValue.hasPrefix("Watches this Mac"))
         again.kindChanged()
+        #expect(again.note.isHidden && BotTriggersForm.notes.count == BotTriggersForm.kinds.count)
         again.name.stringValue = "Look here"
         again.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: again.name))
         again.botName = "Max"

@@ -633,7 +633,8 @@ this Mac or on a server, and need Corral running to pass messages on.
   NAME [INPUT]` calls it (`.call` only, so an agent can't set off the others; the input is quoted as data; every call counts,
   up to `maxCalls` waiting; never from a bot's own session, which could wake itself for ever), or when a command's
   output changes (zsh in the home folder, 60 s, compared by digest; the first look only learns it). One wall-clock timer for the
-  next one due, so what came due while the Mac slept or Corral was closed happens once. One still unanswered isn't said
+  next one due, so what came due while the Mac slept or Corral was closed happens once.
+  All of it happens on this Mac, also for a bot on a server; what is said to one that is away waits until it is back. One still unanswered isn't said
   again. A file that never rests sets it off every `gap`; one not there yet is awaited through the nearest folder above it.
   File changes while the bot works, and 5 s after, don't count: it would wake itself. What changed is quoted as
   data. A quiet one ("Only post when there is something to say") is never saved nor shown, and `NO_REPLY` ends it.

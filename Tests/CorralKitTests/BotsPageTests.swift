@@ -158,7 +158,7 @@ import Testing
         Self.snapshot(w, "bots-thread")
         if let dir = SnapshotTests.dir {
             for (name, form) in [("bot-form", BotEditor(f.manager.bots, bot: f.manager.bots.bots[0])),
-                                 ("bot-form-soul", Self.page(1, f)), ("bot-form-memory", Self.page(2, f)), ("bot-form-trigger", Self.page(3, f)), ("bot-form-call", Self.page(3, f, kind: 4)),
+                                 ("bot-form-soul", Self.page(1, f)), ("bot-form-memory", Self.page(2, f)), ("bot-form-trigger", Self.page(3, f)), ("bot-form-call", Self.page(3, f, kind: 4)), ("bot-form-time", Self.page(3, f, kind: 1)),
                                  ("channel-form", BotChannelEditor(f.manager.bots, channel: c))] as [(String, BotForm)] {
                 form.appearance = NSAppearance(named: .aqua)
                 form.wantsLayer = true
