@@ -320,6 +320,11 @@ final class TerminalContainerViewController: NSViewController {
         } else if !bots.isHidden {
             placeholder.isHidden = true
             launchCover.dismiss(animated: false)
+        } else if let sel, let folder = manager.awaitsFolder(sel), let record = manager.workspace.sessions[sel] {
+            launchCover.dismiss(animated: false)
+            presentPlaceholder(.waiting(sel)) {
+                placeholder.showWaiting(record, folder: folder) { [weak self] in self?.manager.startAnyway(sel) }
+            }
         } else {
             launchCover.dismiss(animated: false)
             presentPlaceholder(.empty) {

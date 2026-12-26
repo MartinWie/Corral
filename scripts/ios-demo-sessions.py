@@ -130,6 +130,24 @@ def hook(session, event, payload=None):
     h.sendall(line.encode())
     h.close()
 
+def conversation(sid, messages=600):
+    """A long Claude transcript for the session, several pages of it: the last one is what was just said."""
+    folder = os.path.join(os.path.dirname(sock_path), "home", ".claude", "projects", "-work-ios-app")
+    os.makedirs(folder, exist_ok=True)
+    path, now = os.path.join(folder, sid.lower() + ".jsonl"), time.time() - messages * 20
+    def line(role, content, i):
+        ts = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now + i * 20))
+        return json.dumps({"type": role, "timestamp": ts, "message": {"role": role, "content": content}}) + "\n"
+    with open(path, "w") as f:
+        for i in range(1, messages):
+            if i % 12 == 1: f.write(line("user", f"Request {i}: go on with the next settings screen.", i))
+            elif i % 3 == 0:
+                f.write(line("assistant", [{"type": "tool_use", "id": f"t{i}", "name": "Bash", "input": {"command": f"rg -n Color Settings/Screen{i}.swift"}}], i))
+                f.write(line("user", [{"type": "tool_result", "tool_use_id": f"t{i}", "content": "Color(.white)\n" * 900}], i))
+            else: f.write(line("assistant", [{"type": "text", "text": f"Step {i}: this screen uses fixed colors.\n\n" + "Replacing them with semantic ones, so it follows light and dark mode. " * (1 + i % 7)}], i))
+        f.write(line("assistant", [{"type": "text", "text": "The profile screen is done. Next is the about screen."}], messages))
+    return path
+
 client = Client(sock_path)
 # Start over: a tour answers prompts, the next one needs them up again.
 old = [x["session"] for x in client.request({"t": "list"}).get("sessions", [])]
@@ -157,7 +175,8 @@ for key, name, folder, state in PLANS[profile]:
     agent = "" if state == "shell" else "claude"
     metas.append({"session": sid, "name": name, "folder": folder, "agent": agent})
     if state != "shell":
-        hook(sid, "UserPromptSubmit")
+        about = {"session_id": sid.lower(), "transcript_path": conversation(sid)} if key == "dark" else {}
+        hook(sid, "UserPromptSubmit", about)
     if state == "permission":
         hook(sid, "PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "npm test -- auth"}})
     elif state == "input":

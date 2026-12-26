@@ -588,7 +588,7 @@ public enum CorralCLI {
         let exact: Set<String> = ["CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "CLAUDE_JOB_DIR", "OPENCODE", "CODEX_THREAD_ID",
                                   sessionVariable, "CORRAL_SURFACE_ID", "CORRAL_HOOK", "CORRAL_SOCKET", "CORRAL_CONTROL"]
         let prefixes = ["CLAUDE_CODE_SESSION", "CLAUDE_CODE_CHILD", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH",
-                        "CLAUDE_CODE_MESSAGING", "CLAUDE_CODE_SSE", "CLAUDE_CODE_LAUNCHED_BY", "CLAUDE_BG_"]
+                        "CLAUDE_CODE_MESSAGING", "CLAUDE_CODE_STARTER", "CLAUDE_CODE_SSE", "CLAUDE_CODE_LAUNCHED_BY", "CLAUDE_BG_"]
         return env.keys.filter { key in exact.contains(key) || prefixes.contains { key.hasPrefix($0) } }.sorted()
     }
 

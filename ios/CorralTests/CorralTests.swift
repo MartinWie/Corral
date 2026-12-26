@@ -323,6 +323,10 @@ struct ModelTests {
         #expect(shown(gap) == Array(50..<60) && gap.earliest == 50)
         log.take(page(0..<3, size: 3, file: "b"))
         #expect(shown(log) == [0, 1, 2] && !log.hasEarlier)
+        // What opens next time: the last whole lines, with the rest still to load.
+        #expect(gap.tail() == gap)
+        let tail = gap.tail(4)
+        #expect(shown(tail) == [56, 57, 58, 59] && tail.earliest == 56 && tail.size == gap.size && tail.hasEarlier)
         // One that can't go further back ends it.
         gap.prepend(ConversationPage(messages: [], size: 60, start: 50, file: "a"), before: 50)
         #expect(!gap.hasEarlier)
@@ -333,9 +337,13 @@ struct ModelTests {
             try #require(SessionStatus(["session": UUID().uuidString, "agent": "claude", "activity": activity, "need": need, "cwd": "/w"]))
         }
         let all = try [s("working"), s("working"), s("done"), s("needsInput", need: "permission"), s("error"), s("idle")]
-        #expect(SessionFilter.counts(all) == [.all: 6, .working: 2, .done: 1, .needsYou: 1, .error: 1, .idle: 1])
-        #expect(all.filter(SessionFilter.working.matches).count == 2 && all.filter(SessionFilter.all.matches).count == 6)
-        for f in SessionFilter.allCases where f != .all && f != .working { #expect(all.filter(f.matches).count == 1, "\(f)") }
+        #expect(SessionFilter.counts(all) == [.working: 2, .done: 1, .needsYou: 1, .error: 1, .idle: 1])
+        var chosen = SessionFilter.toggled(.working, in: [])
+        chosen = SessionFilter.toggled(.done, in: chosen)
+        #expect(chosen == [.working, .done])
+        #expect(SessionFilter.toggled(.done, in: chosen) == [.working])
+        #expect(SessionFilter.toggled(.working, in: [.working]) == [], "none chosen shows all")
+        #expect(SessionFilter.toggled(.idle, in: [.needsYou, .working, .done, .error]) == [], "all chosen is all")
     }
 
     @Test func terminalHistoryComesInBlocks() {

@@ -61,6 +61,15 @@ struct ConversationLog: Equatable {
         messages = latest
     }
 
+    /// Its last messages (whole lines), to open with next time; what came before loads again.
+    func tail(_ count: Int = 100) -> ConversationLog {
+        guard let messages, messages.count > count, let first = messages[messages.count - count].at else { return self }
+        var out = self
+        out.messages = messages.filter { ($0.at ?? .max) >= first }
+        out.earliest = first
+        return out
+    }
+
     /// The page before `end`. One without messages (long tool output) still moves `earliest` back.
     mutating func prepend(_ r: ConversationPage, before end: Int64) {
         guard let older = r.messages, let current = messages, r.file == file, earliest == end else { return }
@@ -101,10 +110,20 @@ extension Remote {
 struct ConversationView: View {
     let remote: Remote
     let session: UUID
-    @State private var log = ConversationLog()
+    @State private var log: ConversationLog
     @State private var note: String?
     @State private var failure: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Opens with what was read last time, then catches up.
+    init(remote: Remote, session: UUID) {
+        self.remote = remote
+        self.session = session
+        _log = State(initialValue: remote.conversations[session] ?? ConversationLog())
+    }
+
+    /// The last messages are laid out at once: a lazy stack can stay blank until its content changes.
+    static let eager = 40
 
     /// Seconds between the looks after a status change that isn't "working".
     static let settling = [0.5, 1, 2, 4]
@@ -122,14 +141,17 @@ struct ConversationView: View {
                                        description: Text(note ?? "The conversation shows here once the agent writes it."))
             } else if let messages {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        if log.hasEarlier {
-                            ProgressView()
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
-                                .task(id: Earlier(end: log.earliest, file: log.file, connection: remote.connection)) { await loadEarlier() }
+                    VStack(alignment: .leading, spacing: 14) {
+                        LazyVStack(alignment: .leading, spacing: 14) {
+                            if log.hasEarlier {
+                                ProgressView()
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                                    .task(id: Earlier(end: log.earliest, file: log.file, connection: remote.connection)) { await loadEarlier() }
+                            }
+                            ForEach(messages.dropLast(Self.eager)) { MessageRow(message: $0) }
                         }
-                        ForEach(messages) { m in
+                        ForEach(messages.suffix(Self.eager)) { m in
                             MessageRow(message: m, waiting: m.id == messages.last?.id && status?.asksQuestion == true)
                         }
                         if activity == "working" {
@@ -152,7 +174,7 @@ struct ConversationView: View {
                 ProgressView()
             }
         }
-        .animation(reduceMotion ? nil : .snappy, value: messages?.last?.id)
+        .onDisappear { if log.messages?.isEmpty == false { remote.conversations[session] = log.tail() } }
         .task(id: Refresh(connection: remote.connection, activity: activity)) {
             var after = Self.settling[...]
             repeat {
@@ -184,7 +206,10 @@ struct ConversationView: View {
             note = r.note
             var next = log
             next.take(r)
-            if next != log { log = next }
+            guard next != log else { return }
+            // New messages slide in; the first ones are there at once.
+            let slides = !reduceMotion && log.messages?.isEmpty == false && next.messages?.last?.id != log.messages?.last?.id
+            withAnimation(slides ? .snappy : nil) { log = next }
         } catch {
             if !(error is CancellationError) { failure = error.localizedDescription }
         }

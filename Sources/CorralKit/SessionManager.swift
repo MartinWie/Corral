@@ -16,6 +16,11 @@ final class LiveSession {
     /// The folder trust question is being answered with yes (`confirmTrust`).
     var confirmingTrust = false
     var run = Run()
+    /// When its agent was resumed (`ManagerEnvironment.uptime`), for `resumeFailed`.
+    var resumed: TimeInterval?
+    /// The resumed agent ended before it was up (its folder couldn't be read, a broken install): the next
+    /// start resumes it again.
+    var resumeFailed = false
 
     /// What stays when its terminal is replaced (a pane recovered, the agent resumed) and ends with the session.
     struct Run {
@@ -259,6 +264,16 @@ public struct ManagerEnvironment {
     /// Sessions resumed at once at app start (after the selected one). Each `claude --resume` is a
     /// Node process replaying its transcript; all at once starve each other.
     public var restoreConcurrency = 2
+    /// macOS keeps Corral, and what runs in it, out of a folder (Documents, Desktop, a volume) until the user
+    /// allows it: reading it fails at once with EPERM. Called off the main thread.
+    public var folderBlocked: @Sendable (String) -> Bool = { path in
+        guard let dir = opendir(path) else { return errno == EPERM }
+        closedir(dir)
+        return false
+    }
+    /// Seconds between looks at blocked folders after the start, and how many (then only when Corral comes forward).
+    public var folderLookInterval: TimeInterval = 0.5
+    public var folderLooks = 240
     /// Commands Claude still runs in the background under the agent process (tests fake them).
     public var backgroundShells: (pid_t) -> [pid_t] = { ProcessInspector.claudeBackgroundShells(agent: $0) }
     /// Reports a process's exit on main; releasing the returned object stops watching.
@@ -854,6 +869,7 @@ final class SessionManager: TerminalActionHandler {
         let alive = liveServerSessions()
         restoreOrder = order
         for id in order { parked[id] = .queued(attaches: workspace.sessions[id]?.serverHosted == true && alive.contains(id)) }
+        lookAtFolders()
         bots.start(alive: alive)
         // Before the restores: host panes attach through relays bound here.
         if !workspace.settings.hosts.isEmpty { hosts.sync(workspace.settings.hosts) }
@@ -879,6 +895,7 @@ final class SessionManager: TerminalActionHandler {
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
             self?.markSelectedViewed()
+            self?.recheckFolders()
             self?.ensureWatchers()
             self?.ensureSockets()
             // Its one retry after a drop may have met a busy server.
@@ -1090,6 +1107,7 @@ final class SessionManager: TerminalActionHandler {
             // The terminal's process is the agent from the start (no shell prompt to detect it from).
             ls.status.agent = record.agent
         }
+        if resuming, launch != nil, record.host == nil { ls.resumed = env.uptime() }
         wire(ls)
         live[record.id] = ls
         if launch != nil { scheduleLaunchProbe() }
@@ -1211,6 +1229,11 @@ final class SessionManager: TerminalActionHandler {
 
     /// The index's title last applied to each session (`applyAgentTitles`).
     var appliedTitles: [UUID: (key: String, title: SearchIndex.AgentTitle)] = [:]
+
+    /// Folders macOS keeps Corral out of so far: agents don't resume there yet (`awaitsFolder`).
+    var blockedFolders: Set<String> = []
+    let folderLook = Coalesced()
+    var folderLooksLeft = 0
 
     func isPendingRestore(_ id: UUID) -> Bool { if case .queued? = parked[id] { true } else { false } }
 
@@ -1566,6 +1589,7 @@ final class SessionManager: TerminalActionHandler {
             }
             r.agent = s.agent
             r.agentRunning = s.activity != .exited
+            live[id]?.resumeFailed = false
             // PI's is its session file here: one spelling, as the index has it.
             let sid = s.agentSessionId.map { raw -> String in
                 guard s.agent == .pi, r.host == nil else { return raw }
@@ -1582,7 +1606,7 @@ final class SessionManager: TerminalActionHandler {
             }
             if let dir = s.agentCwd { r.agentCwd = dir }
         } else {
-            r.agentRunning = false
+            r.agentRunning = live[id]?.resumeFailed == true
         }
         if let t = s.title, !t.isEmpty, r.takesTerminalTitle(fromAgent: s.titleFromAgent) { r.autoTitle = t }
         if let c = s.cwd, !c.isEmpty { r.cwd = c }
@@ -1640,7 +1664,15 @@ final class SessionManager: TerminalActionHandler {
         }
     }
 
+    /// A resumed agent that ended by itself this soon, without a word, never came up.
+    static let resumeGrace: TimeInterval = 10
+
     private func hookApplies(_ msg: HookWire.Message) {
+        // 130: the user's Ctrl-C.
+        if msg.event.event == AgentLaunch.exitEvent, let ls = live[msg.surface], let since = ls.resumed, let code = msg.event.exitCode,
+           code != 0, code != 130, ls.status.agent != .shell, !ls.status.hooksSeen, env.uptime() - since < Self.resumeGrace {
+            ls.resumeFailed = true
+        }
         apply(.hook(msg.event), to: msg.surface)
         // Back at work or gone: the hold is over. A hook that changes nothing (a compaction, a nested run's) leaves it.
         if let ls = live[msg.surface], !ls.status.inBackground { ls.run.hold = nil }

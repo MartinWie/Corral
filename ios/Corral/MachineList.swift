@@ -4,9 +4,9 @@ import SwiftUI
 struct MachineList: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var zoom
     @State private var search = SearchModel()
-    @State private var filter = SessionFilter.all
+    /// The states shown; none chosen shows all.
+    @State private var filter: Set<SessionFilter> = []
 
     var body: some View {
         @Bindable var search = search
@@ -19,27 +19,27 @@ struct MachineList: View {
             if searching {
                 SearchResults(search: search)
             } else {
-            let counts = SessionFilter.counts(model.remotes.flatMap(\.listed))
-            if counts[.all, default: 0] > 1 || filter != .all {
-                FilterBar(filter: $filter, counts: counts)
+            let listed = model.remotes.flatMap(\.listed)
+            if listed.count > 1 || !filter.isEmpty {
+                FilterBar(filter: $filter, counts: SessionFilter.counts(listed), total: listed.count)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
-            if filter != .all {
+            if !filter.isEmpty {
                 filtered
             } else {
             if !waiting.isEmpty {
                 Section {
                     ForEach(waiting, id: \.link) { item in
-                        SessionItem(remote: item.remote, session: item.session, zoom: zoom, showsMachine: model.remotes.count > 1)
+                        SessionItem(remote: item.remote, session: item.session, showsMachine: model.remotes.count > 1)
                     }
                 } header: {
                     Text("Needs You").font(.headline).foregroundStyle(Color.primary).textCase(nil)
                 }
             }
             ForEach(model.remotes) { remote in
-                MachineSection(remote: remote, zoom: zoom)
+                MachineSection(remote: remote)
             }
             }
             }
@@ -57,7 +57,6 @@ struct MachineList: View {
         .navigationDestination(for: SessionLink.self) { link in
             if let remote = model.remote(link.machine) {
                 SessionView(remote: remote, session: link.session, drafts: model.drafts)
-                    .navigationTransition(.zoom(sourceID: link, in: zoom))
             } else {
                 ContentUnavailableView("Machine Removed", systemImage: "questionmark.circle")
             }
@@ -66,16 +65,16 @@ struct MachineList: View {
 }
 
 extension MachineList {
-    /// The sessions in the chosen state, by machine, without their folders.
+    /// The sessions in the chosen states, by machine, without their folders.
     @ViewBuilder private var filtered: some View {
-        let found = model.remotes.map { r in (remote: r, sessions: r.listed.filter(filter.matches).sorted(by: SessionStatus.order)) }
+        let found = model.remotes.map { r in (remote: r, sessions: r.listed.filter { filter.contains(.of($0)) }.sorted(by: SessionStatus.order)) }
             .filter { !$0.sessions.isEmpty }
         if found.isEmpty {
-            Text(filter.empty).foregroundStyle(.secondary)
+            Text(filter.count == 1 ? filter.first!.empty : "No sessions in these states").foregroundStyle(.secondary)
         }
         ForEach(found, id: \.remote.id) { item in
             Section {
-                ForEach(item.sessions) { SessionItem(remote: item.remote, session: $0, zoom: zoom) }
+                ForEach(item.sessions) { SessionItem(remote: item.remote, session: $0) }
             } header: {
                 Text(item.remote.name).font(.headline).foregroundStyle(Color.primary).textCase(nil)
             }
@@ -90,13 +89,12 @@ extension Remote {
 
 /// The states the list can be narrowed to.
 enum SessionFilter: String, CaseIterable, Identifiable {
-    case all, needsYou, working, done, error, idle
+    case needsYou, working, done, error, idle
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .all: "All"
         case .needsYou: "Needs You"
         case .working: "Working"
         case .done: "Done"
@@ -107,7 +105,6 @@ enum SessionFilter: String, CaseIterable, Identifiable {
 
     var empty: String {
         switch self {
-        case .all: "No sessions"
         case .needsYou: "Nothing needs you right now"
         case .working: "Nothing is working right now"
         case .done: "Nothing finished that you haven’t seen"
@@ -118,7 +115,6 @@ enum SessionFilter: String, CaseIterable, Identifiable {
 
     var tint: Color {
         switch self {
-        case .all: Theme.accent
         case .needsYou: Theme.attention
         case .working: Theme.working
         case .done: Theme.done
@@ -139,49 +135,58 @@ enum SessionFilter: String, CaseIterable, Identifiable {
         }
     }
 
-    func matches(_ s: SessionStatus) -> Bool { self == .all || self == Self.of(s) }
-
     static func counts(_ sessions: [SessionStatus]) -> [SessionFilter: Int] {
-        var out: [SessionFilter: Int] = [.all: sessions.count]
-        for s in sessions { out[of(s), default: 0] += 1 }
-        return out
+        Dictionary(grouping: sessions, by: of).mapValues(\.count)
+    }
+
+    /// A tap on a state adds or removes it. Every one chosen is all of them again.
+    static func toggled(_ f: SessionFilter, in chosen: Set<SessionFilter>) -> Set<SessionFilter> {
+        let next = chosen.symmetricDifference([f])
+        return next.count == allCases.count ? [] : next
     }
 }
 
-/// The states there are sessions in, with how many; the one chosen stays when it empties.
+/// All, and the states there are sessions in, with how many; chosen ones stay when they empty.
 private struct FilterBar: View {
-    @Binding var filter: SessionFilter
+    @Binding var filter: Set<SessionFilter>
     let counts: [SessionFilter: Int]
+    let total: Int
 
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
-                ForEach(SessionFilter.allCases.filter { $0 == .all || $0 == filter || counts[$0, default: 0] > 0 }) { f in
-                    let on = f == filter, count = counts[f, default: 0]
-                    Button {
-                        // A second tap goes back to all.
-                        withAnimation(.snappy) { filter = on ? .all : f }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text(f.title).fontWeight(.medium)
-                            Text("\(count)").monospacedDigit().foregroundStyle(on ? f.tint : Color.secondary)
-                        }
-                        .font(.subheadline)
-                        .foregroundStyle(on ? f.tint : Color.primary)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 36)
-                        .background(on ? f.tint.opacity(0.18) : Color(.secondarySystemGroupedBackground), in: .capsule)
-                        .contentShape(.capsule)
+                chip("All", id: "all", count: total, tint: Theme.accent, on: filter.isEmpty) { [] }
+                ForEach(SessionFilter.allCases.filter { filter.contains($0) || counts[$0, default: 0] > 0 }) { f in
+                    chip(f.title, id: f.rawValue, count: counts[f, default: 0], tint: f.tint, on: filter.contains(f)) {
+                        SessionFilter.toggled(f, in: filter)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(f.title), \(count)")
-                    .accessibilityAddTraits(on ? .isSelected : [])
-                    .accessibilityIdentifier("filter-" + f.rawValue)
                 }
             }
         }
         .scrollIndicators(.hidden)
         .scrollClipDisabled()
+    }
+
+    private func chip(_ title: String, id: String, count: Int, tint: Color, on: Bool,
+                      next: @escaping () -> Set<SessionFilter>) -> some View {
+        Button {
+            withAnimation(.snappy) { filter = next() }
+        } label: {
+            HStack(spacing: 6) {
+                Text(title).fontWeight(.medium)
+                Text("\(count)").monospacedDigit().foregroundStyle(on ? tint : Color.secondary)
+            }
+            .font(.subheadline)
+            .foregroundStyle(on ? tint : Color.primary)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 36)
+            .background(on ? tint.opacity(0.18) : Color(.secondarySystemGroupedBackground), in: .capsule)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title), \(count)")
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityIdentifier("filter-" + id)
     }
 }
 
@@ -190,7 +195,6 @@ private struct SessionItem: View {
     @Environment(AppModel.self) private var model
     let remote: Remote
     let session: SessionStatus
-    let zoom: Namespace.ID
     var showsMachine = false
     var depth = 0
 
@@ -200,7 +204,6 @@ private struct SessionItem: View {
             SessionRow(session: session, machine: showsMachine ? remote.name : nil)
                 .padding(.leading, CGFloat(depth) * FolderRow.indent)
         }
-        .matchedTransitionSource(id: link, in: zoom)
         .opacity(remote.state == .ready ? 1 : 0.5)
         .contextMenu {
             // As closing it on the Mac: an agent's conversation stays in Closed and Search.
@@ -274,7 +277,6 @@ struct SessionLink: Hashable {
 private struct MachineSection: View {
     @Environment(AppModel.self) private var model
     let remote: Remote
-    let zoom: Namespace.ID
     @State private var confirmForget = false
     @State private var rescanning = false
     @State private var renaming = false
@@ -309,7 +311,7 @@ private struct MachineSection: View {
                             withAnimation(.snappy) { model.toggleFold(remote.id + "|" + path) }
                         }
                     case .session(let s, let depth):
-                        SessionItem(remote: remote, session: s, zoom: zoom, depth: depth)
+                        SessionItem(remote: remote, session: s, depth: depth)
                     }
                 }
                 if case .failed(let why) = remote.state {

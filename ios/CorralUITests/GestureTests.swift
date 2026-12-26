@@ -38,6 +38,52 @@ final class GestureTests: XCTestCase {
         XCTAssertEqual(app.textViews["Message"].value as? String, text)
     }
 
+    /// A session at work opens with its latest messages at once, and scrolling back always shows what came before.
+    func testAWorkingSessionOpensWithItsHistory() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORRAL_SWIPES"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
+            throw XCTSkip("no demo environment")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        app.launch()
+        func shot(_ name: String) {
+            guard let dir = env["CORRAL_SHOTS"] else { return }
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+        }
+        let spoken = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Step ' OR label BEGINSWITH 'Request '"))
+        func numbers() -> [Int] {
+            let window = app.windows.firstMatch.frame.insetBy(dx: 0, dy: 100)
+            return spoken.allElementsBoundByIndex.filter { $0.exists && $0.frame.intersects(window) }
+                .compactMap { Int($0.label.split(whereSeparator: { $0 == " " || $0 == ":" })[1]) }
+        }
+        let last = app.staticTexts["The profile screen is done. Next is the about screen."]
+        for round in 1...3 {
+            XCTAssertTrue(app.staticTexts["Dark mode for settings"].firstMatch.waitForExistence(timeout: 20))
+            app.staticTexts["Dark mode for settings"].firstMatch.tap()
+            Thread.sleep(forTimeInterval: 1.5)
+            shot("open-\(round)")
+            XCTAssertTrue(last.exists && last.isHittable, "round \(round): the last message isn't there")
+            guard round < 3 else { break }
+            app.navigationBars.buttons.firstMatch.tap()
+            Thread.sleep(forTimeInterval: 0.6)
+            shot("back-\(round)")
+            XCTAssertTrue(app.staticTexts["Dark mode for settings"].firstMatch.isHittable, "round \(round): its row is blank after going back")
+        }
+        var earliest = 600, blank: [Int] = []
+        for swipe in 1...10 {
+            app.swipeDown(velocity: .fast)
+            Thread.sleep(forTimeInterval: 0.8)
+            let seen = numbers()
+            if seen.isEmpty { blank.append(swipe); shot("blank-\(swipe)") }
+            earliest = min(earliest, seen.min() ?? earliest)
+        }
+        shot("history")
+        XCTAssertTrue(blank.isEmpty, "nothing on screen after swipes \(blank)")
+        XCTAssertLessThan(earliest, 560, "no page before the first one")
+    }
+
     func testEveryStopShowsOneWholeImage() throws {
         let env = ProcessInfo.processInfo.environment
         guard env["CORRAL_SWIPES"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
@@ -123,9 +169,14 @@ final class GestureTests: XCTestCase {
         working.tap()
         XCTAssertTrue(dark.waitForExistence(timeout: 5) && login.waitForNonExistence(timeout: 5))
         shot("list-working")
-        app.buttons["filter-needsYou"].tap()
-        XCTAssertTrue(login.waitForExistence(timeout: 5) && dark.waitForNonExistence(timeout: 5))
-        app.buttons["filter-all"].tap()
-        XCTAssertTrue(login.waitForExistence(timeout: 5))
+        // A second state adds to it, a second tap takes one away.
+        let needsYou = app.buttons["filter-needsYou"], all = app.buttons["filter-all"]
+        needsYou.tap()
+        XCTAssertTrue(login.waitForExistence(timeout: 5) && dark.exists && working.isSelected && needsYou.isSelected && !all.isSelected)
+        shot("list-two")
+        working.tap()
+        XCTAssertTrue(dark.waitForNonExistence(timeout: 5) && login.exists)
+        all.tap()
+        XCTAssertTrue(dark.waitForExistence(timeout: 5) && login.exists && all.isSelected && !needsYou.isSelected)
     }
 }

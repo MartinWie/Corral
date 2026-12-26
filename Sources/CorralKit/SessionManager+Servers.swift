@@ -1,5 +1,6 @@
 import AppKit
 import CorralCore
+import Synchronization
 
 /// The session server here and on remote hosts: launch, recovery, restarts, host sessions in the sidebar.
 extension SessionManager {
@@ -514,15 +515,80 @@ extension SessionManager {
     func pumpRestores() {
         for id in pendingRestore {
             // Started meanwhile, with the session whose card it shares.
-            guard case .queued(let attaches)? = parked[id] else { continue }
+            guard case .queued(let attaches)? = parked[id], awaitsFolder(id) == nil else { continue }
             // One still running in the server only attaches: nothing to replay, nothing to wait for.
             let resumes = !attaches && workspace.sessions[id]?.restoreInput != nil && AgentLaunch.supportsDirect(shell: env.loginShell)
             if !resumes || launchingCount < env.restoreConcurrency { restore(id) }
         }
     }
 
+    /// The folder a queued session's agent can't read yet: started there it would quit at once.
+    func awaitsFolder(_ id: UUID) -> String? {
+        guard !blockedFolders.isEmpty, case .queued(attaches: false)? = parked[id], let r = workspace.sessions[id],
+              r.host == nil, r.restoreInput != nil else { return nil }
+        let dir = r.launchDirectory(resuming: true)
+        return blockedFolders.contains(dir) ? dir : nil
+    }
+
+    /// At the start, before anything resumes: which folders are blocked. Off the main thread, since a read
+    /// may also hang (a volume that is gone); what doesn't answer at once counts as blocked for now.
+    func lookAtFolders() {
+        let dirs = Set(pendingRestore.compactMap { id -> String? in
+            guard case .queued(attaches: false)? = parked[id], let r = workspace.sessions[id], r.host == nil, r.restoreInput != nil else { return nil }
+            return r.launchDirectory(resuming: true)
+        })
+        guard !dirs.isEmpty else { return }
+        let open = Mutex<Set<String>>([]), done = DispatchSemaphore(value: 0), blocked = env.folderBlocked
+        DispatchQueue.global(qos: .userInitiated).async {
+            for dir in dirs where !blocked(dir) { open.withLock { _ = $0.insert(dir) } }
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + 0.25)
+        blockedFolders = dirs.subtracting(open.withLock { $0 })
+        recheckFolders()
+    }
+
+    /// Looks again for a while (macOS doesn't say when the user answered), and whenever Corral comes forward.
+    func recheckFolders() {
+        guard !blockedFolders.isEmpty else { return }
+        folderLooksLeft = env.folderLooks
+        lookAgain()
+    }
+
+    private func lookAgain() {
+        guard !terminating, !blockedFolders.isEmpty, folderLooksLeft > 0 else { return }
+        folderLook.run(after: env.folderLookInterval) { [weak self] in
+            guard let self else { return }
+            let dirs = self.blockedFolders, blocked = self.env.folderBlocked
+            DispatchQueue.global(qos: .userInitiated).async {
+                let still = dirs.filter(blocked)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.terminating else { return }
+                    self.folderLooksLeft -= 1
+                    self.foldersOpened(dirs.subtracting(still))
+                    self.lookAgain()
+                }
+            }
+        }
+    }
+
+    private func foldersOpened(_ dirs: Set<String>) {
+        guard !dirs.isDisjoint(with: blockedFolders) else { return }
+        blockedFolders.subtract(dirs)
+        let shown = workspace.selected.flatMap { isPendingRestore($0) && awaitsFolder($0) == nil ? $0 : nil }
+        if let shown { restore(shown) }
+        pumpRestores()
+        if shown != nil { emit(.selection) }
+    }
+
+    /// The user starts what waits for `id`'s folder although Corral can't read it.
+    func startAnyway(_ id: UUID) {
+        guard let dir = awaitsFolder(id) else { return }
+        foldersOpened([dir])
+    }
+
     func restore(_ id: UUID) {
-        guard case .queued(let attach)? = parked[id] else { return }
+        guard case .queued(let attach)? = parked[id], awaitsFolder(id) == nil else { return }
         parked[id] = nil
         guard live[id] == nil, var record = workspace.sessions[id], record.closedAt == nil else { return }
         let (input, resuming) = attach ? (nil, true) : restartInput(&record)

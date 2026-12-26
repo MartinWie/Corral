@@ -475,6 +475,11 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   transcript, so they reveal once the screen is unchanged for 2 probes; hooks and titles reveal fresh starts only.
   App start restores the selected session first, then agent resumes `restoreConcurrency` (2) at a time; a restored
   terminal is placed in the window at once (a resume at the default size would redraw everything when shown).
+- Resuming waits for the folder: macOS can block Documents, Desktop or a volume until the user allows it (it may ask
+  again after an update), and reads there fail at once with EPERM, so an agent quits as it starts. `lookAtFolders` checks
+  the folders of agents about to resume before the first one; those in a blocked one stay queued (`awaitsFolder`, a page
+  with Start Anyway) until `recheckFolders` can read it. A resumed agent that ends with an error within 10 s, before any
+  hook, keeps `agentRunning` (`LiveSession.resumeFailed`), so the next start resumes it again.
 - Background commands: a Claude turn end (Stop, or the idle notice) while the agent still has children started from
   Claude's shell snapshot (`ProcessInspector.claudeBackgroundShells`) is held: the session reads working
   ("Background command"), nothing is announced, exits are watched with kqueue (`ExitWatch`). Any other hook ends
@@ -834,7 +839,11 @@ question counts only sessions that end with the app (`endsWithApp`).
   setting for the terminal), reloaded on status changes, a few times in the seconds after (agents write their last message
   after reporting done), and every 2 s while working. A shell's earlier output (`text` with `history`, 3000 lines) shows as
   plain text above the live rows, as of the last drag up from the end.
-- List filters (`SessionFilter`): each session is in one state; a filtered list is flat, by machine, without folders.
+  A conversation opens with the last 100 messages read before (`Remote.conversations`), then catches up; its newest 40
+  are laid out at once, since a lazy stack can stay blank until its content changes.
+- List filters (`SessionFilter`): each session is in one state, and several can be chosen (none is All); a filtered list
+  is flat, by machine, without folders. Rows open with the plain push: the zoom transition hides its source row until
+  well after going back.
 - Unsent messages (`Drafts`, `drafts.json`, the newest 100) belong to the app, not to the session's screen: one that
   couldn't go out comes back to its field even after the user left. They go with their machine.
 - Dictation fills the message field, never sends. Settings › Mobile notes when sshd still takes passwords

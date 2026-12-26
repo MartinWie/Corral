@@ -153,6 +153,8 @@ final class Remote: Identifiable {
     @ObservationIgnored private var sendCount = 0
     /// Per session, the newest image or video the user saw (the "new" dot).
     var mediaSeen: [UUID: Double] = [:]
+    /// The end of each conversation read here, so it opens with its messages.
+    @ObservationIgnored var conversations: [UUID: ConversationLog] = [:]
     /// The Mac's current pairing code for this phone and the machine ids it may keep (`machines`).
     @ObservationIgnored var onMachines: (PairingInfo, Set<String>) -> Void = { _, _ in }
     @ObservationIgnored private var ping: Task<Void, Never>?
@@ -305,6 +307,7 @@ final class Remote: Identifiable {
         sessions = (reply["sessions"] as? [[String: Any]] ?? []).compactMap(SessionStatus.init)
         let ids = Set(sessions.map(\.id))
         mediaSeen = mediaSeen.filter { ids.contains($0.key) }
+        conversations = conversations.filter { ids.contains($0.key) }
     }
 
     /// Allow or Deny for the prompt the phone shows; the server checks it's still that one.
@@ -486,6 +489,7 @@ final class Remote: Identifiable {
         screens[id] = nil
         attaches[id] = nil
         mediaSeen[id] = nil
+        conversations[id] = nil
     }
 
     private func dropped() {

@@ -89,7 +89,8 @@ the repo.
   30 s sidebar timer only re-renders relative times). The only exceptions are bounded, start- or key-triggered screen
   reads; never widen them into a poll: the launch probe (`scheduleLaunchProbe`, viewport only, every 100 ms while
   launching, ≤ 4 s fresh / 8 s resume), Claude's folder trust check (`checkTrustPrompt`, twice after a start; `confirmTrust` while answering),
-  the interrupt check (`checkInterrupt`/`ClaudeInterrupt`, 0.3, 1, 2 s after Esc or Ctrl-C) and the blank-terminal
+  blocked folders (`recheckFolders`, every 0.5 s for 2 min after a start or
+  when Corral comes forward, only while a session waits for one), the interrupt check (`checkInterrupt`/`ClaudeInterrupt`, 0.3, 1, 2 s after Esc or Ctrl-C) and the blank-terminal
   check. Details: docs/internals.md › Status details.
 - `StatusReducer` (CorralCore) is the single place that maps signals to `LiveStatus.phase`; keep it pure and unit-tested.
   Hooks win over terminal heuristics (`hooksSeen`). Never map PreCompact to `.working` unconditionally: Claude compacts
