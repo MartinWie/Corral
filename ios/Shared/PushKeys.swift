@@ -43,6 +43,12 @@ nonisolated enum PushKeys {
         return SecItemAdd(q as CFDictionary, nil) == errSecSuccess ? key : nil
     }
 
+    /// Someone else may know the old one.
+    static func renew(_ pairing: UUID) -> Data? {
+        forget(pairing)
+        return key(for: pairing)
+    }
+
     static func forget(_ pairing: UUID) { SecItemDelete(query(pairing) as CFDictionary) }
 }
 
@@ -54,7 +60,7 @@ nonisolated enum PushContent {
         content.title = note.title
         content.subtitle = note.subtitle
         content.body = note.body
-        content.threadIdentifier = note.collapse
+        content.threadIdentifier = note.topic
         var info = ["pairing": pairing.uuidString]
         info["machine"] = note.machine
         info["session"] = note.session?.uuidString

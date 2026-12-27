@@ -129,9 +129,15 @@ public final class PushQueue: @unchecked Sendable {
 
     public init(_ sender: PushSender) { self.sender = sender }
 
+    /// Before the machine sleeps: what is on its way gets this long.
+    public func finish(within limit: TimeInterval) {
+        let end = Date().addingTimeInterval(limit)
+        while pending > 0, Date() < end { usleep(20_000) }
+    }
+
     /// `done` on `queue`, once per phone.
     public func send(_ note: PushNote, to targets: [UUID: PushTarget], relay: URL, sound: Bool, on queue: DispatchQueue,
-                     done: @escaping (UUID, PushSender.Outcome) -> Void) {
+                     done: @escaping (UUID, PushTarget, PushSender.Outcome) -> Void) {
         for (phone, target) in targets {
             let key = phone.uuidString + note.collapse, id = UUID()
             lock.withLock {
@@ -139,7 +145,7 @@ public final class PushQueue: @unchecked Sendable {
                 tasks[key] = (id, Task { [sender, weak self] in
                     let outcome = await sender.send(note, to: target, relay: relay, sound: sound)
                     self?.over(key, id)
-                    if !Task.isCancelled { queue.async { done(phone, outcome) } }
+                    if !Task.isCancelled { queue.async { done(phone, target, outcome) } }
                 })
             }
         }
@@ -159,8 +165,11 @@ public struct PushOrder: Codable, Equatable, Sendable {
         public var target: PushTarget
         /// One that only watches hears nothing of bots.
         public var full: Bool
+        /// Its access ends then, and its notes too.
+        public var expires: Date?
 
-        public init(id: UUID, target: PushTarget, full: Bool) {
+        public init(id: UUID, target: PushTarget, full: Bool, expires: Date? = nil) {
+            self.expires = expires
             self.id = id
             self.target = target
             self.full = full
@@ -181,6 +190,6 @@ public struct PushOrder: Codable, Equatable, Sendable {
     }
 
     public func targets(bots: Bool) -> [UUID: PushTarget] {
-        Dictionary(phones.filter { $0.full || !bots }.map { ($0.id, $0.target) }) { $1 }
+        Dictionary(phones.filter { ($0.full || !bots) && $0.expires.map { $0 > Date() } ?? true }.map { ($0.id, $0.target) }) { $1 }
     }
 }

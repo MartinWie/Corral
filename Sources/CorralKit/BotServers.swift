@@ -37,8 +37,8 @@ final class BotServers {
     /// Something of the bots, their chats or sessions changed.
     func changed() {
         guard !manager.workspace.settings.hosts.isEmpty else { return }
-        settle.run(after: Self.delay) { [weak self] in
-            guard let self else { return }
+        settle.run(after: Self.delay) { [weak self, weak manager = manager] in
+            guard let self, manager != nil else { return }
             self.hostsChanged()
             for host in self.links.keys { self.tell(host) }
         }

@@ -13,7 +13,7 @@ const DAY = 86_400_000
 const JWT_LIFE = 40 * 60_000
 const APPLE = { live: 'https://api.push.apple.com', sandbox: 'https://api.sandbox.push.apple.com' }
 /** The phone took the app off, or never had this token: whoever asked forgets it. */
-const GONE = new Set(['Unregistered', 'BadDeviceToken', 'DeviceTokenNotForTopic', 'ExpiredToken'])
+const GONE = new Set(['Unregistered', 'BadDeviceToken', 'ExpiredToken'])
 
 export function configFrom(env) {
   const port = Number(env.PORT || 8080)
@@ -34,19 +34,32 @@ export function configFrom(env) {
 export class Limit {
   #counts = new Map()
   #window = 0
-  constructor(most, span, now = Date.now) { Object.assign(this, { most, span, now }) }
+  constructor(most, span, now = Date.now, room = 100_000) { Object.assign(this, { most, span, now, room }) }
   get size() { return this.#counts.size }
   /** False once `key` had its share. */
   take(key) {
-    const window = Math.floor(this.now() / this.span)
-    if (window !== this.#window) { this.#counts.clear(); this.#window = window }
+    if (!this.left(key)) return false
     const n = (this.#counts.get(key) ?? 0) + 1
-    if (n > this.most) return false
-    // A flood of made-up keys fills it at most this far.
-    if (n === 1 && this.#counts.size >= 100_000) return false
+    // A flood of keys drops the oldest, and never shuts others out.
+    if (n === 1 && this.#counts.size >= this.room) this.#counts.delete(this.#counts.keys().next().value)
     this.#counts.set(key, n)
     return true
   }
+  /** Whether it has any, without taking it. */
+  left(key) {
+    const window = Math.floor(this.now() / this.span)
+    if (window !== this.#window) { this.#counts.clear(); this.#window = window }
+    return (this.#counts.get(key) ?? 0) < this.most
+  }
+}
+
+/** Who counts as one caller: an IPv6 network is one. */
+export function caller(address) {
+  const a = address.replace(/^::ffff:(?=\d+\.)/i, '').replace(/%.*$/, '')
+  if (!a.includes(':')) return a
+  const [head, tail] = a.split('::'), start = head ? head.split(':') : [], end = tail ? tail.split(':') : []
+  const all = tail === undefined ? start : [...start, ...Array(Math.max(0, 8 - start.length - end.length)).fill('0'), ...end]
+  return all.slice(0, 4).map((p) => (parseInt(p, 16) || 0).toString(16)).join(':')
 }
 
 /** The request, checked; null: not one. */
@@ -108,13 +121,15 @@ class Apple {
 
   #ask(note) {
     return new Promise((resolve, reject) => {
-      const stream = this.#session(note.sandbox ? this.hosts.sandbox : this.hosts.live).request({
+      const session = this.#session(note.sandbox ? this.hosts.sandbox : this.hosts.live)
+      const stream = session.request({
         ':method': 'POST', ':path': `/3/device/${note.token}`, authorization: `bearer ${this.#token()}`,
         'apns-topic': this.config.topic, 'apns-push-type': 'alert', 'apns-priority': '10',
         'apns-expiration': String(Math.floor((Date.now() + DAY) / 1000)), ...(note.collapse && { 'apns-collapse-id': note.collapse }),
       })
       let status = 0, body = ''
-      stream.setTimeout(10_000, () => stream.close(http2.constants.NGHTTP2_CANCEL))
+      // No answer: the connection may be long dead. Two tries fit in what callers wait.
+      stream.setTimeout(this.config.patience ?? 7_000, () => session.destroy(new Error('no answer')))
       stream.setEncoding('utf8')
       stream.on('response', (h) => { status = h[':status'] })
       stream.on('data', (d) => { if (body.length < 4096) body += d })
@@ -156,18 +171,21 @@ class Upstream {
 export function createRelay(config) {
   const out = config.upstream ? new Upstream(config) : new Apple(config)
   const perToken = new Limit(config.perToken ?? 30, 60_000), perDay = new Limit(config.perDay ?? 1000, DAY), perAddress = new Limit(config.perAddress ?? 120, 60_000)
+  /** Addresses Apple doesn't know: someone makes them up. */
+  const bad = new Limit(config.perBad ?? 30, 3_600_000)
 
   function address(req) {
     // The last one is the proxy's own word, those before it the caller's.
     const through = config.trustProxy && req.headers['x-forwarded-for']?.split(',').at(-1).trim()
-    return through || req.socket.remoteAddress || ''
+    return caller(through || req.socket.remoteAddress || '')
   }
 
   async function handle(req) {
     if (req.method === 'GET' && req.url === '/health') return { status: 200, mode: config.upstream ? 'forward' : 'apple' }
     if (req.url !== '/v1/push') return { status: 404, error: 'Nothing here.' }
     if (req.method !== 'POST') return { status: 405, error: 'POST only.' }
-    if (!perAddress.take(address(req))) return { status: 429, error: 'Too many notes.' }
+    const from = address(req)
+    if (!bad.left(from) || !perAddress.take(from)) return { status: 429, error: 'Too many notes.' }
     let body = '', size = 0
     req.setEncoding('utf8')
     for await (const part of req) {
@@ -177,8 +195,11 @@ export function createRelay(config) {
     }
     const note = parseNote(body)
     if (!note) return { status: 400, error: 'Not a note.' }
-    if (!perToken.take(note.token) || !perDay.take(note.token)) return { status: 429, error: 'Too many notes.' }
-    return out.send(note)
+    if (!perDay.left(note.token) || !perToken.take(note.token)) return { status: 429, error: 'Too many notes.' }
+    const answer = await out.send(note)
+    if (answer.status === 200) perDay.take(note.token)
+    if (answer.status === 410) bad.take(from)
+    return answer
   }
 
   const server = http.createServer({ requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 8 << 10 }, (req, res) => {

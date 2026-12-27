@@ -309,7 +309,10 @@ public final class SessionServer {
                 self.requeue(client.unsentHooks)
             }
             if client.subscribed { self.appLeft() }
-            if let owner = client.botOwner { self.desk.left(owner) }
+            if let owner = client.botOwner {
+                self.desk.left(owner)
+                self.pushDesk.left(owner)
+            }
             self.scheduleIdleCheck()
         }
         clients[ObjectIdentifier(client)] = client
@@ -998,8 +1001,9 @@ public final class SessionServer {
             return connection.reply(why.map { ["ok": false, "error": $0] } ?? ["ok": true, "note": "Told \(bot)."])
         }
         let mac = clients.values.first(where: \.subscribed)
-        if mac == nil, request["cmd"] as? String == "bot", request["action"] as? String == "tell" {
-            let why = desk.tell(request["text"] as? String ?? "", caller: (request["caller"] as? String).flatMap(UUID.init(uuidString:)))
+        if request["cmd"] as? String == "bot", request["action"] as? String == "tell",
+           case let caller = (request["caller"] as? String).flatMap(UUID.init(uuidString:)), mac == nil || caller.map(desk.knows) == true {
+            let why = desk.tell(request["text"] as? String ?? "", caller: caller)
             return connection.reply(why.map { ["ok": false, "error": $0] } ?? ["ok": true, "note": "Told."])
         }
         guard let app = mac else {

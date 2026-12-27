@@ -316,7 +316,8 @@ extension SessionManager {
         // A phone's request through this Mac's server; answered on the same connection.
         subscription?.onPush = { [weak self, weak sub = subscription] m in
             guard let self else { return }
-            if m["t"] as? String == "push-offer", let n = m["push"] as? Int { sub?.send(["t": "push-taken", "push": n]) }
+            if m["t"] as? String == "push-offer", let n = m["push"] as? Int, self.push.takes { sub?.send(["t": "push-taken", "push": n]) }
+            if m["t"] as? String == "push-sent", let what = m["collapse"] as? String { self.push.toldElsewhere(what) }
             guard let n = m["phone"] as? Int else { return }
             self.phoneRequest(m["request"] as? [String: Any] ?? [:], from: nil, phone: (m["by"] as? String).flatMap(UUID.init(uuidString:)), restricted: m["restricted"] as? Bool != false) { reply in
                 sub?.send(["t": "phoneReply", "phone": n, "reply": reply])

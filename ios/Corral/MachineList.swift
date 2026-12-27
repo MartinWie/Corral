@@ -439,7 +439,7 @@ private struct MachineSection: View {
             Text("Only on this iPhone. Leave it empty for the Mac’s name.")
         }
         .confirmationDialog("Forget \(remote.name)?", isPresented: $confirmForget, titleVisibility: .visible) {
-            Button("Forget", role: .destructive) { model.forget(remote.machine) }
+            Button("Forget", role: .destructive) { Task { await model.leave(remote) } }
         } message: {
             Text(model.remotes.count == 1
                  ? "Also remove this iPhone in Corral on the Mac. It’s the last machine, so this iPhone makes a new key when you pair again."

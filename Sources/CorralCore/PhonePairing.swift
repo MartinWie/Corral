@@ -24,6 +24,8 @@ public struct PairedPhone: Codable, Equatable, Sendable {
     public var lastSeen: Date?
     /// Where its notifications go; nil: it wants none.
     public var push: PushTarget?
+    /// A server that was removed knows this key: the phone makes a new one when it next connects.
+    public var pushStale: Data?
 
     public static let expiryChoices: [Int?] = [30, 90, 365, nil]
 
@@ -36,7 +38,7 @@ public struct PairedPhone: Codable, Equatable, Sendable {
 
     public var expires: Date? { expiryDays.map { renewed.addingTimeInterval(TimeInterval($0) * 86400) } }
 
-    enum CodingKeys: String, CodingKey { case id, name, key, access, expiryDays, renewed, lan, installed, lastSeen, push }
+    enum CodingKeys: String, CodingKey { case id, name, key, access, expiryDays, renewed, lan, installed, lastSeen, push, pushStale }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -50,6 +52,7 @@ public struct PairedPhone: Codable, Equatable, Sendable {
         installed = (try? c.decodeIfPresent([String].self, forKey: .installed)) ?? []
         lastSeen = (try? c.decodeIfPresent(Date.self, forKey: .lastSeen)) ?? nil
         push = (try? c.decodeIfPresent(PushTarget.self, forKey: .push)) ?? nil
+        pushStale = (try? c.decodeIfPresent(Data.self, forKey: .pushStale)) ?? nil
     }
 
     public var grant: PhoneGrant { PhoneGrant(id: id, key: key, access: access, lan: lan, expires: expires) }

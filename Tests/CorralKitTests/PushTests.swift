@@ -62,32 +62,97 @@ struct PushTests {
         #expect(f.manager.workspace.settings.phones[0].push == nil && !f.manager.push.isOn)
     }
 
+    func ask(_ f: Fixture, _ id: UUID, _ what: String = "Bash: ls") {
+        f.manager.apply(notes.hook("UserPromptSubmit"), to: id)
+        f.manager.apply(notes.hook("PermissionRequest", message: what, tool: "Bash"), to: id)
+    }
+
     @Test(.ownsGlobals) func atTheMacTheyHearOnlyOnceTheUserLeft() async throws {
-        PushDelivery.recheck = 0.15
-        defer { PushDelivery.recheck = 90 }
-        let (f, _) = fixture { $0.details = false }
+        PushDelivery.pause = 0.1
+        defer { PushDelivery.pause = nil }
+        let (f, _) = fixture { $0.details = false; $0.finished = true }
         defer { f.cleanup() }
-        let (a, _) = try notes.twoSessions(f)
-        func ask() {
-            f.manager.apply(notes.hook("UserPromptSubmit"), to: a)
-            f.manager.apply(notes.hook("PermissionRequest", message: "Bash: ls", tool: "Bash"), to: a)
-        }
-        // Still there.
-        ask()
-        try await Task.sleep(nanoseconds: 300_000_000)
+        let (a, b) = try notes.twoSessions(f)
+        // Still there, look after look.
+        ask(f, a)
+        try await Task.sleep(nanoseconds: 1_300_000_000)
         #expect(f.effects.pushes.isEmpty)
         // Answered before leaving.
-        ask()
         f.manager.apply(.userSubmitted, to: a)
         f.effects.away = true
         try await Task.sleep(nanoseconds: 300_000_000)
         #expect(f.effects.pushes.isEmpty)
-        // Left with it open.
-        f.effects.away = false
-        ask()
+        // Left with it open, the one on screen too.
+        for id in [a, b] {
+            f.effects.away = false
+            ask(f, id)
+            f.effects.away = true
+            await waitUntil { !f.effects.pushes.isEmpty }
+            #expect(open(f).map(\.body) == [""] && f.effects.pushes[0]["collapse"] as? String == id.uuidString)
+            f.effects.pushes = []
+            f.manager.apply(.userSubmitted, to: id)
+        }
+        // Finished on screen: read there if someone touched the Mac after it, else not.
+        for (idle, told) in [(0.0, 0), (60.0, 1)] {
+            (f.effects.away, f.effects.idle) = (false, idle)
+            f.manager.apply(notes.hook("UserPromptSubmit"), to: b)
+            f.manager.apply(notes.hook("Stop"), to: b)
+            try await Task.sleep(nanoseconds: 1_100_000_000)
+            #expect(f.effects.pushes.isEmpty)
+            f.effects.idle = 500
+            try await Task.sleep(nanoseconds: 300_000_000)
+            #expect(f.effects.pushes.count == told, "idle \(idle)")
+        }
+    }
+
+    @Test(.ownsGlobals) func aSleepingMacLeavesItToTheServers() async throws {
+        PushDelivery.settle = 0.4
+        defer { PushDelivery.settle = 8 }
+        let (f, _) = fixture()
+        defer { f.cleanup() }
+        let (a, b) = try notes.twoSessions(f), push = f.manager.push
+        // Lid closed on an open prompt: told as it goes to sleep.
+        ask(f, a, "Bash: one")
+        push.willSleep()
+        await waitUntil { f.effects.pushes.count == 1 }
+        #expect(open(f).map(\.body) == ["Bash: one"])
+        #expect(!push.takes)
+        // What comes in around waking up waits; what a server told, or what is answered, isn't told again.
         f.effects.away = true
-        await waitUntil { !f.effects.pushes.isEmpty }
-        #expect(open(f).map(\.body) == [""])
+        ask(f, b, "Bash: two")
+        push.didWake()
+        #expect(push.takes)
+        ask(f, a, "Bash: three")
+        push.toldElsewhere(b.uuidString)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(f.effects.pushes.count == 1)
+        await waitUntil { f.effects.pushes.count == 2 }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(open(f).map(\.body) == ["Bash: one", "Bash: three"])
+    }
+
+    @Test func anExpiredPhoneHearsNothingAndAKnownKeyIsReplaced() async throws {
+        let (f, id) = fixture()
+        defer { f.cleanup() }
+        let host = RemoteHost(name: "box", target: "box", via: "cat")
+        f.manager.setHosts([host])
+        f.manager.setHosts([])
+        #expect(f.manager.workspace.settings.phones[0].pushStale == target.key)
+        #expect(f.manager.phonePush(target.wire, phone: id, from: nil)["state"] as? String == "renew" && f.manager.push.isOn)
+        let new = PushTarget(token: target.token, sandbox: false, key: PushSeal.newKey())
+        #expect(f.manager.phonePush(new.wire, phone: id, from: nil)["state"] as? String == "on" && f.manager.workspace.settings.phones[0].pushStale == nil)
+        // An answer about an address it no longer has takes nothing away.
+        f.effects.pushStatus = 410
+        f.manager.push.test()
+        f.manager.setPush(target, phone: id)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(f.manager.workspace.settings.phones[0].push == target)
+        var p = f.manager.workspace.settings.phones[0]
+        p.renewed = Date(timeIntervalSinceNow: -100 * 86400)
+        f.manager.updatePhone(p)
+        #expect(!f.manager.push.isOn)
+        let order = PushOrder(relay: URL(string: "https://a.b")!, settings: PushSettings(), machine: "m", phones: [.init(id: id, target: target, full: true, expires: p.expires)])
+        #expect(order.targets(bots: false).isEmpty)
     }
 
     @Test func phonesSetItUpOverThisMacsServerOnly() throws {

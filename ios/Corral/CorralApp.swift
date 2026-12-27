@@ -91,7 +91,15 @@ final class AppModel {
         for r in remotes { r.disconnect() }
     }
 
-    func forget(_ machine: Machine) {
+    /// Its Mac is told first that this iPhone wants no more notes.
+    func leave(_ remote: Remote) async {
+        if await !Push.shared.leave(remote) {
+            notice = Notice(text: "\(remote.name) couldn’t be told. Remove this iPhone there too, in Settings › Mobile, or it keeps notifying you.", failed: true)
+        }
+        forget(remote.machine)
+    }
+
+    private func forget(_ machine: Machine) {
         machines.remove(machine.id)
         rebuild()
         // No machine left: the next pairing starts with a new key (a way out for one that stopped working).

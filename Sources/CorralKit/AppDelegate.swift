@@ -133,6 +133,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
             UNUserNotificationCenter.current().setNotificationCategories(Notifier.categories)
         }
         manager.start()
+        manager.push.observe()
         // Installed skill copies follow this version's text, the command's link the app's location.
         if benchOutput == nil, let home = manager.env.skillHome {
             let paths = manager.env.integrationPaths

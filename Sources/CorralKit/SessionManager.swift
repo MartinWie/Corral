@@ -250,8 +250,8 @@ public struct ManagerEnvironment {
         a.runModal()
     }
     public var appIsActive: () -> Bool = { NSApp?.isActive ?? false }
-    /// Nobody at the Mac: iPhones get the notes then.
-    public var userAway: () -> Bool = { Presence.isAway() }
+    /// Seconds nobody touched the Mac: iPhones get the notes once the user is away.
+    public var userIdle: () -> TimeInterval = { Presence.idle() }
     public var pushSender = PushSender()
     public var setBadge: (String?) -> Void = { NSApp?.dockTile.badgeLabel = $0 }
     public var terminate: () -> Void = { NSApp?.terminate(nil) }
@@ -671,6 +671,7 @@ final class SessionManager: TerminalActionHandler {
             var p = p
             p.lastSeen = nil
             p.push = nil
+            p.pushStale = nil
             return p
         } }
         let reachChanged = reach(workspace.settings.phones) != reach(phones)

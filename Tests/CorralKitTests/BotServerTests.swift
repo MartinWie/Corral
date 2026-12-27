@@ -140,7 +140,7 @@ import Testing
         func orders() -> [String: PushOrder] { (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String: PushOrder].self, from: $0) } ?? [:] }
         await waitUntil(timeout: 10) { !orders().isEmpty }
         let order = try #require(orders()[b.bots.store.owner.uuidString], "\((try? FileManager.default.subpathsOfDirectory(atPath: b.home.path))?.prefix(60) ?? [])")
-        #expect(order.machine == b.host.id.uuidString && order.phones == [.init(id: phone.id, target: target, full: true)] && order.relay.host == "push.example.com")
+        #expect(order.machine == b.host.id.uuidString && order.phones == [.init(id: phone.id, target: target, full: true, expires: phone.expires)] && order.relay.host == "push.example.com")
         #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600 && m.push.unable.isEmpty)
         n.push.on = false
         m.setNotifications(n)

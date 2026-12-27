@@ -468,6 +468,7 @@ final class BotManager {
                     if store.state.seats[i].tidying != nil { forget(session) }
                     edit(bot.id, place) { $0.phase = .onServer(turn, host: host) }
                 }
+            case .answered(let a) where run.isTold: told(a.text, by: bot, in: place, id: a.id, date: a.date)
             case .answered(let a): over(run, bot, place, known) { seat in
                 guard !store.messages(place).contains(where: { $0.id == a.id }) else { return }
                 if a.text.isEmpty { if !run.trigger.quiet { notice("Finished without a message.", in: place, bot: bot.id) } } else { say(a.text, seat, turn, id: a.id, date: a.date) }
@@ -903,10 +904,10 @@ final class BotManager {
         guard let bot = self.bot(bot), !text.isEmpty, ask.map({ manager.push.settings.wants($0.kind) }) ?? manager.push.settings.bots else { return }
         let headline = ask.map { $0.kind == .permission ? "Needs permission" : "Asks you" } ?? channel(place.room).map { "#\($0.name)" }
         let key = Self.note(bot.id, place)
-        manager.push.offer(PushNote(title: bot.name, subtitle: headline ?? "", body: text, room: place.room, thread: place.thread), bots: true, sound: true,
-                           seen: isShown(place)) { [weak self] in
+        manager.push.offer(PushNote(title: bot.name, subtitle: headline ?? "", body: text, room: place.room, thread: place.thread,
+                                    about: PushNote.about(bot: bot.id, room: place.room, thread: place.thread)), bots: true, sound: true) { [weak self] untouched in
             guard let self else { return false }
-            return if let ask { self.told[key] == ask.token } else { self.store.state.unread[place.room.uuidString, default: 0] > 0 }
+            return if let ask { self.told[key] == ask.token } else { untouched || self.store.state.unread[place.room.uuidString, default: 0] > 0 }
         }
     }
 
@@ -1511,8 +1512,7 @@ final class BotManager {
         let reply = BotMessage(id: id, bot: seat.bot, name: bot(seat.bot)?.name, text: text, date: date, thread: place.thread)
         store.append(reply, to: place.room)
         if !isShown(place) { store.change { $0.unread[place.room.uuidString, default: 0] += 1 } }
-        // An older one its server has told already.
-        if -date.timeIntervalSinceNow < 60 { tellPhones(seat.bot, place, text) }
+        if Self.isFresh(date) { tellPhones(seat.bot, place, text) }
         guard let channel = channel(place.room) else { return changed() }
         let next = BotTalk.handoffs(text, from: seat.bot, in: channel, bots: bots, left: BotTalk.maxHandoffs - handed[turn.root, default: 0])
         // A bot that asks first can't have one with full access do it unasked.
@@ -1535,13 +1535,21 @@ final class BotManager {
     /// `corral bot tell`: in its chat at once, wakes nobody. False: too often.
     func tell(_ text: String, from id: UUID, in place: BotPlace) -> Bool {
         guard let bot = bot(id), tells.take(id) else { return false }
-        store.append(BotMessage(bot: id, name: bot.name, text: text, thread: place.thread), to: place.room)
-        if !isShown(place) { store.change { $0.unread[place.room.uuidString, default: 0] += 1 } }
-        notify(bot, place, .answered(text))
-        tellPhones(id, place, text)
-        changed()
+        told(text, by: bot, in: place)
         return true
     }
+
+    private func told(_ text: String, by bot: Bot, in place: BotPlace, id: UUID = UUID(), date: Date = Date()) {
+        guard !store.messages(place).contains(where: { $0.id == id }) else { return }
+        store.append(BotMessage(id: id, bot: bot.id, name: bot.name, text: text, date: date, thread: place.thread), to: place.room)
+        if !isShown(place) { store.change { $0.unread[place.room.uuidString, default: 0] += 1 } }
+        notify(bot, place, .answered(text))
+        if Self.isFresh(date) { tellPhones(bot.id, place, text) }
+        changed()
+    }
+
+    /// An older one its server has told already.
+    private static func isFresh(_ date: Date) -> Bool { -date.timeIntervalSinceNow < 60 }
 
     private func fail(_ bot: UUID, _ place: BotPlace, _ why: String) {
         guard let i = index(bot, place) else { return }

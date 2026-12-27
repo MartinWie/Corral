@@ -6,8 +6,18 @@ import CorralCore
 final class PushDelivery {
     unowned let manager: SessionManager
     private let queue: PushQueue
-    /// Seen at the Mac meanwhile, or not: looked at once more after `recheck`. By what they are about.
-    private var waiting: [String: DispatchWorkItem] = [:]
+
+    /// Until the user has left, or it is news no more.
+    private struct Waiting {
+        let id = UUID()
+        var note: PushNote
+        var bots: Bool
+        var sound: Bool
+        let since = Date()
+        /// `untouched`: nobody was at the Mac since, so nobody read it there.
+        var isNews: (_ untouched: Bool) -> Bool
+    }
+    private var waiting: [String: Waiting] = [:]
     enum Last: Equatable { case sent(Date), failed(String) }
     /// How each phone's latest note went.
     private(set) var last: [UUID: Last] = [:]
@@ -17,59 +27,119 @@ final class PushDelivery {
     private(set) var unable: Set<UUID> = []
     private let sync = Coalesced()
 
-    static var recheck: TimeInterval = 90
+    /// While it sleeps servers send, and just after it what they did meanwhile comes in.
+    private enum Power { case awake, asleep, woke(UUID) }
+    private var power = Power.awake
+    private var observers: [NSObjectProtocol] = []
+    static var settle: TimeInterval = 8
 
     init(_ manager: SessionManager) {
         self.manager = manager
         queue = PushQueue(manager.env.pushSender)
     }
 
+    /// Once at startup: the user leaving, and the Mac's sleep.
+    func observe() {
+        guard observers.isEmpty else { return }
+        let nc = NSWorkspace.shared.notificationCenter
+        let on = { [weak self] (center: NotificationCenter, name: Notification.Name, body: @escaping (PushDelivery) -> Void) in
+            self?.observers.append(center.addObserver(forName: name, object: nil, queue: .main) { _ in self.map(body) })
+        }
+        on(DistributedNotificationCenter.default(), Notification.Name("com.apple.screenIsLocked")) { $0.lookAll() }
+        on(nc, NSWorkspace.screensDidSleepNotification) { $0.lookAll() }
+        on(nc, NSWorkspace.willSleepNotification) { $0.willSleep() }
+        on(nc, NSWorkspace.didWakeNotification) { $0.didWake() }
+    }
+
     var settings: PushSettings { manager.workspace.settings.notifications.push }
-    private var phones: [PairedPhone] { manager.workspace.settings.phones }
+    private var phones: [PairedPhone] {
+        manager.workspace.settings.phones.filter { $0.push != nil && $0.expires.map { $0 > Date() } ?? true }
+    }
 
     private func targets(bots: Bool) -> [UUID: PushTarget] {
         Dictionary(phones.compactMap { p in p.push.flatMap { bots && p.access != .full ? nil : (p.id, $0) } }) { $1 }
     }
 
-    var isOn: Bool { settings.on && settings.url != nil && phones.contains { $0.push != nil } }
+    var isOn: Bool { settings.on && settings.url != nil && !phones.isEmpty }
 
-    /// `seen`: on the Mac's screen now. `isNews`: still worth telling a moment later.
-    func offer(_ note: PushNote, bots: Bool = false, sound: Bool, seen: Bool, isNews: @escaping () -> Bool) {
+    /// `isNews`: still worth telling.
+    func offer(_ note: PushNote, bots: Bool = false, sound: Bool, isNews: @escaping (_ untouched: Bool) -> Bool) {
+        waiting[note.collapse] = nil
         guard isOn else { return }
-        waiting.removeValue(forKey: note.collapse)?.cancel()
-        if settings.always || manager.env.userAway() { return send(note, bots: bots, sound: sound) }
-        guard !seen else { return }
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.waiting[note.collapse] = nil
-            guard !self.manager.terminating, isNews(), self.manager.env.userAway() else { return }
-            self.send(note, bots: bots, sound: sound)
+        let w = Waiting(note: note, bots: bots, sound: sound, isNews: isNews)
+        waiting[note.collapse] = w
+        look(note.collapse, w.id)
+    }
+
+    /// A server told the phones already.
+    func toldElsewhere(_ collapse: String) { waiting[collapse] = nil }
+
+    private func lookAll() { for (key, w) in waiting { look(key, w.id) } }
+
+    private func look(_ key: String, _ id: UUID) {
+        guard let w = waiting[key], w.id == id, !manager.terminating else { return }
+        guard case .awake = power else { return }
+        let idle = manager.env.userIdle(), age = -w.since.timeIntervalSinceNow
+        if settings.always || idle >= Presence.limit {
+            waiting[key] = nil
+            // New ones are news by themselves; others may have been read or answered.
+            if age < 1 || w.isNews(idle >= age) { send(w.note, bots: w.bots, sound: w.sound) }
+            return
         }
-        waiting[note.collapse] = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.recheck, execute: work)
+        // Someone is there: a prompt they leave open is told once they go, for a while.
+        guard age < Presence.patience, age < 1 || w.isNews(idle >= age) else { return waiting[key] = nil }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (Self.pause ?? Presence.next(idle))) { [weak self] in self?.look(key, id) }
+    }
+
+    /// Whether a server may leave a note to this Mac. Not in a sleeping Mac's short wakes: it would wait here till morning.
+    var takes: Bool { if case .asleep = power { false } else { true } }
+
+    /// Tests: between two looks.
+    static var pause: TimeInterval?
+
+    func willSleep() {
+        // Closed the lid on it: told now, or nobody would be.
+        for (key, w) in waiting where w.isNews(manager.env.userIdle() >= -w.since.timeIntervalSinceNow) {
+            waiting[key] = nil
+            send(w.note, bots: w.bots, sound: w.sound)
+        }
+        power = .asleep
+        queue.finish(within: 3)
+    }
+
+    func didWake() {
+        let id = UUID()
+        power = .woke(id)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.settle) { [weak self] in
+            guard let self, case .woke(id) = self.power else { return }
+            self.power = .awake
+            self.lookAll()
+        }
     }
 
     private func send(_ note: PushNote, bots: Bool, sound: Bool) {
         guard isOn, let relay = settings.url else { return }
         var note = note
         if !settings.details { note.body = note.room == nil ? "" : "New message" }
-        queue.send(note, to: targets(bots: bots), relay: relay, sound: sound, on: .main) { [weak self] in self?.over($0, $1) }
+        queue.send(note, to: targets(bots: bots), relay: relay, sound: sound, on: .main) { [weak self] in self?.over($0, $1, $2) }
     }
 
-    private func over(_ phone: UUID, _ outcome: PushSender.Outcome) {
+    private func over(_ phone: UUID, _ target: PushTarget, _ outcome: PushSender.Outcome) {
         switch outcome {
         case .sent: last[phone] = .sent(Date())
         case .failed(let why): last[phone] = .failed(why)
         case .gone:
             last[phone] = nil
-            manager.setPush(nil, phone: phone)
+            // It may have a new address by now.
+            if manager.workspace.settings.phones.first(where: { $0.id == phone })?.push == target { manager.setPush(nil, phone: phone) }
         }
+        last = last.filter { e in manager.workspace.settings.phones.contains { $0.id == e.key } }
         manager.emit(.settings)
     }
 
     /// Send Test: to every phone that wants notes, wherever the user is.
     func test() {
-        send(PushNote(title: "Corral", subtitle: "Notifications are on", body: "Tap one to open its session."), bots: false, sound: true)
+        send(PushNote(title: "Corral", subtitle: "Notifications are on", body: "Tap one to open its session.", about: "corral-test"), bots: false, sound: true)
     }
 
     // MARK: Servers
@@ -85,10 +155,17 @@ final class PushDelivery {
         tell(host)
     }
 
+    /// Leaving Settings while still connected: it forgets the phones, whose keys it knew.
+    func removing(_ hosts: Set<UUID>) {
+        for host in hosts where manager.hosts.state(host).info?.features.contains(PushOrder.feature) == true {
+            manager.hosts.request(host, ["t": PushOrder.feature, "owner": manager.bots.store.owner.uuidString]) { _ in }
+        }
+    }
+
     private func order(_ host: UUID?) -> PushOrder? {
         guard isOn, let relay = settings.url else { return nil }
         return PushOrder(relay: relay, settings: settings, machine: host?.uuidString ?? PairingInfo.Machine.thisMac,
-                         phones: phones.compactMap { p in p.push.map { .init(id: p.id, target: $0, full: p.access == .full) } })
+                         phones: phones.compactMap { p in p.push.map { .init(id: p.id, target: $0, full: p.access == .full, expires: p.expires) } })
     }
 
     private func tellServers() {
@@ -124,6 +201,7 @@ extension SessionManager {
         var phones = workspace.settings.phones
         guard let i = phones.firstIndex(where: { $0.id == id }), phones[i].push != target else { return }
         phones[i].push = target
+        if let target, phones[i].pushStale != target.key { phones[i].pushStale = nil }
         setPhones(phones, removals: workspace.settings.phoneRemovals)
     }
 
@@ -137,6 +215,11 @@ extension SessionManager {
             return ["ok": true, "state": "off"]
         }
         guard let target = PushTarget(wire: request) else { return ["ok": false, "error": "Corral on the Mac can't use this iPhone's address."] }
+        // It keeps working with the old key until it has a new one.
+        if workspace.settings.phones.first(where: { $0.id == phone })?.pushStale == target.key {
+            setPush(target, phone: phone)
+            return ["ok": true, "state": "renew"]
+        }
         setPush(target, phone: phone)
         let s = push.settings
         return ["ok": true, "state": !s.on ? "macOff" : s.url == nil ? "noRelay" : "on"]
@@ -154,23 +237,11 @@ extension SessionManager {
             // The phone shows only what a server runs.
             (note.machine, note.session) = (record.host?.uuidString ?? PairingInfo.Machine.thisMac, id)
         }
+        note.collapse = seat.map { PushNote.about(bot: $0.bot, room: $0.place.room, thread: $0.place.thread) } ?? id.uuidString
         let since = status.since, activity = status.activity
-        push.offer(note, bots: seat != nil, sound: kind == .permission || kind == .question || kind == .failed, seen: isFocused(id) || (seat.map { bots.isShown($0.place) } ?? false)) { [weak self] in
+        push.offer(note, bots: seat != nil, sound: kind == .permission || kind == .question || kind == .failed) { [weak self] untouched in
             guard let now = self?.live[id]?.status else { return false }
-            return now.activity == activity && now.since == since && (activity == .needsInput || now.unread)
+            return now.activity == activity && now.since == since && (activity == .needsInput || now.unread || untouched)
         }
-    }
-}
-
-/// Whether someone is at this Mac.
-enum Presence {
-    static let idle: TimeInterval = 120
-
-    static func isAway() -> Bool {
-        if Motion.displaysAsleep { return true }
-        if (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true { return true }
-        // Any input at all.
-        guard let any = CGEventType(rawValue: ~0) else { return false }
-        return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any) > idle
     }
 }

@@ -334,7 +334,7 @@ struct BotDeskTests {
     @Test func phonesHearFromTheServerWhileTheMacIsAway() async throws {
         let b = try Box(), relay = Relay(), key = PushSeal.newKey()
         defer { b.stop() }
-        b.server.sync { b.server.pushSender = relay.sender; b.server.pushDesk.offerTime = 0.4 }
+        b.server.sync { b.server.pushSender = relay.sender; b.server.pushDesk.offerTime = 0.4; b.server.pushDesk.grace = 0.3 }
         var settings = PushSettings()
         settings.on = true
         let watcher = PushOrder.Phone(id: UUID(), target: .init(token: String(repeating: "cd", count: 32), sandbox: false, key: key), full: false)
@@ -365,6 +365,8 @@ struct BotDeskTests {
         hook("PostToolUse")
         hook("PermissionRequest", "Bash: rm x", "Bash")
         #expect(await eventually(5) { relay.all.count == 2 })
+        // It hears so when it wakes, and doesn't tell them again.
+        #expect(c!.until { _ in c!.pushed("push-sent").first?["collapse"] as? String == id.uuidString })
         #if canImport(CryptoKit)
         #expect(pushed(relay, key).allSatisfy { $0.title == "Fix login" && $0.session == id && $0.machine == "box" && $0.body == "Bash: rm x" })
         #endif
@@ -375,7 +377,7 @@ struct BotDeskTests {
         #expect(await eventually(5) { b.server.sync { b.server.botClient(b.owner) == nil } })
         #expect(b.call() == nil)
         #expect(await eventually(20) { relay.all.count == 3 })
-        #expect(relay.all.last?["token"] as? String == full.target.token && relay.all.last?["collapse"] as? String == b.bot.id.uuidString)
+        #expect(relay.all.last?["token"] as? String == full.target.token && relay.all.last?["collapse"] as? String == PushNote.about(bot: b.bot.id, room: b.bot.id, thread: nil))
         // The bot writes by itself.
         let session = try #require(b.server.sync { b.server.sessions.keys.first { $0 != id } })
         func tell(_ text: String, _ caller: UUID?) -> String? { b.server.sync { b.server.desk.tell(text, caller: caller) } }
@@ -385,7 +387,24 @@ struct BotDeskTests {
         #if canImport(CryptoKit)
         #expect(pushed(relay, key).last?.body == "Disk is full" && pushed(relay, key).last?.title == "Scout")
         #endif
-        for _ in 1..<BotTells.most { #expect(tell("x", session) == nil) }
+        // Its own session asks: started here, so no Mac told about it.
+        b.server.sync {
+            for (event, tool) in [("UserPromptSubmit", nil), ("PermissionRequest", "Bash")] {
+                b.server.board.apply(.hook(HookEvent(agent: .claude, event: event, message: "Bash: rm y", tool: tool)), to: session)
+            }
+        }
+        #expect(await eventually(5) { relay.all.count == 5 })
+        #if canImport(CryptoKit)
+        #expect(pushed(relay, key).last?.subtitle == "Claude Code needs permission" && pushed(relay, key).last?.room == b.bot.id)
+        #endif
+        // With its Mac connected too, which may sleep: kept for it here, not waiting for its answer.
+        c = try b.mac()
+        _ = set(order)
+        #expect(b.server.sync { b.server.desk.knows(session) } && tell("Still full", session) == nil)
+        #expect(c!.until { _ in !c!.pushed("bots").isEmpty } && b.pull(c!)?.runs.last?.isTold == true)
+        c = nil
+        #expect(await eventually(5) { b.server.sync { b.server.botClient(b.owner) == nil } })
+        for _ in 2..<BotTells.most { #expect(tell("x", session) == nil) }
         #expect(tell("x", session) == BotTells.tooMany)
         // It keeps what it was told over a restart, and lets go when it is off.
         try b.restart()
@@ -393,5 +412,38 @@ struct BotDeskTests {
         c = try b.mac()
         _ = set(nil)
         #expect(b.server.sync { b.server.pushDesk.orders.isEmpty })
+    }
+
+    /// On the user's own Mac with Corral closed: only once they left it, and only what still waits.
+    @Test func theMacsOwnServerWaitsForTheUserToLeave() async throws {
+        let b = try Box(), relay = Relay()
+        defer { b.stop() }
+        final class Idle: @unchecked Sendable { var seconds: TimeInterval = 119.5 }
+        let idle = Idle()
+        var settings = PushSettings()
+        settings.on = true
+        let order = PushOrder(relay: URL(string: "https://push.example.com")!, settings: settings, machine: PairingInfo.Machine.thisMac,
+                              phones: [.init(id: UUID(), target: .init(token: String(repeating: "ab", count: 32), sandbox: false, key: PushSeal.newKey()), full: true)])
+        let id = b.server.sync { () -> UUID in
+            b.server.pushSender = relay.sender
+            b.server.pushDesk.userIdle = { idle.seconds }
+            b.server.pushDesk.set(order, owner: b.owner)
+            let id = try! b.server.open(command: "sleep 60", env: [:], cwd: b.home.path)
+            b.server.pushDesk.told(id, by: b.owner)
+            return id
+        }
+        func hook(_ event: String, _ tool: String? = nil) {
+            b.server.sync { b.server.board.apply(.hook(HookEvent(agent: .claude, event: event, message: "Bash: ls", tool: tool)), to: id) }
+        }
+        hook("UserPromptSubmit")
+        hook("PermissionRequest", "Bash")
+        hook("PostToolUse")
+        idle.seconds = 500
+        try await Task.sleep(nanoseconds: 1_800_000_000)
+        #expect(relay.all.isEmpty, "answered at the Mac")
+        idle.seconds = 119.5
+        hook("PermissionRequest", "Bash")
+        idle.seconds = 500
+        #expect(await eventually(5) { relay.all.count == 1 })
     }
 }

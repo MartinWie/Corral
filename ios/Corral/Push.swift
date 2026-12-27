@@ -97,12 +97,22 @@ final class Push {
         }
         guard case .on(let token) = state else { return }
         guard let key = PushKeys.key(for: pairing) else { return answers[pairing] = .failed("The keychain refused the key.") }
+        func ask(_ key: Data) async throws -> Message { try await remote.app(["cmd": "push"].merging(PushTarget(token: token, sandbox: Self.sandbox, key: key).wire) { $1 }) }
         do {
-            let r = try await remote.app(["cmd": "push"].merging(PushTarget(token: token, sandbox: Self.sandbox, key: key).wire) { $1 })
+            var r = try await ask(key)
+            // A server that was removed from the Mac knows it.
+            if r["state"] as? String == "renew", let new = PushKeys.renew(pairing) { r = try await ask(new) }
             guard wanted else { return }
             known.insert(pairing.uuidString)
             answers[pairing] = switch r["state"] as? String { case "macOff": .macOff; case "noRelay": .noRelay; default: .on }
         } catch { answers[pairing] = .failed(error.localizedDescription) }
+    }
+
+    /// Before its Mac is forgotten here. False: it couldn't be told, and goes on sending.
+    func leave(_ remote: Remote) async -> Bool {
+        guard remote.machine.info.isMac, known.contains(remote.machine.pairing.uuidString) else { return true }
+        guard remote.reachesApp else { return false }
+        return (try? await remote.app(["cmd": "push", "off": true], timeout: .seconds(4))) != nil
     }
 
     /// Pairings that are gone.

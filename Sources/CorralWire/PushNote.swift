@@ -12,9 +12,11 @@ public struct PushNote: Codable, Equatable, Sendable {
     public var room: UUID?
     public var thread: UUID?
     public var date: Date
+    /// A newer one with the same takes its place on the phone.
+    public var collapse: String
 
     public init(title: String, subtitle: String = "", body: String, machine: String? = nil, session: UUID? = nil,
-                room: UUID? = nil, thread: UUID? = nil, date: Date = Date()) {
+                room: UUID? = nil, thread: UUID? = nil, date: Date = Date(), about: String? = nil) {
         self.title = title
         self.subtitle = subtitle
         self.body = body
@@ -23,10 +25,14 @@ public struct PushNote: Codable, Equatable, Sendable {
         self.room = room
         self.thread = thread
         self.date = date
+        collapse = about ?? (thread ?? room ?? session ?? UUID()).uuidString
     }
 
-    /// A newer one about the same thing takes its place on the phone.
-    public var collapse: String { (thread ?? room ?? session ?? UUID()).uuidString }
+    /// What is on the phone's screen when it needs no banner.
+    public var topic: String { (thread ?? room ?? session)?.uuidString ?? collapse }
+
+    /// A bot's notes in one chat: others there don't replace them.
+    public static func about(bot: UUID, room: UUID, thread: UUID?) -> String { "\((thread ?? room).uuidString).\(bot.uuidString.prefix(8))" }
 
     static let maxTitle = 120, maxBody = 600
 

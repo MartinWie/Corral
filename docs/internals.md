@@ -948,20 +948,30 @@ Off by default, on the Mac (Settings › Notifications › iPhone, `PushSettings
   a note to Apple's size and seals it (`PushSeal`, ChaCha20-Poly1305; `ChaCha` on Linux). Relay and Apple see the token,
   size and time. `PushRelay.standard` is the relay used when none is entered.
 - **When, on the Mac.** `PushDelivery.offer`: at once when nobody is there (`Presence`: locked, displays asleep or no
-  input for 2 minutes) or "While you use this Mac" is on; else looked at once more after `recheck` (90 s), sent only if
-  it is still news and the user left. That a session is on the Mac's screen counts only while someone is there. Kinds:
-  `NotificationKind(before:after:)`, the same on servers.
+  input for 2 minutes) or "While you use this Mac" is on. Else the note waits: looked at again when the 2 minutes could
+  be over, on lock and when the displays sleep, for 30 minutes at most (`Presence.patience`), and sent only while it is
+  still news (the prompt open, the answer unread or nobody at the Mac since). What still waits goes out as the Mac falls
+  asleep (`willSleep`). After waking it holds back 8 s (`settle`), so what servers sent meanwhile isn't sent twice.
+  Kinds: `NotificationKind(before:after:)`, the same on servers.
 - **Servers** get a `PushOrder` (request `push`, kept in `.push.json`, 0600, next to the bots' folders) and tell the
   phones themselves (`PushDesk`): a connected Mac is offered each note (`push-offer`) and takes it at once
-  (`push-taken`); one that doesn't within 10 s sleeps, and the server sends. `meta` says whose session it is (`owner`),
-  which bot's chat (`bot`, `room`, `thread`) and what to keep quiet about (`mute`, `quiet`). Sending needs `curl` there.
+  (`push-taken`); one that doesn't within 10 s sleeps, the server sends, and the Mac hears so (`push-sent`). A Mac that
+  just disconnected has 30 s to come back (`grace`). This Mac's own server, with Corral closed, waits for the user to
+  leave like the app. `meta` says whose session it is (`owner`), which bot's chat (`bot`, `botId`, `room`, `thread`) and
+  what to keep quiet about (`mute`, `quiet`). Sending needs `curl` there.
+- **Keys and access.** A phone hears nothing once its access expired (`PushOrder.Phone.expires`). A server taken out of
+  Settings is told to forget the phones; as it knew their keys, each phone is asked for a new one when it next connects
+  (`pushStale`, answer `renew`). Forgetting a Mac in the app tells that Mac first (`Push.leave`).
 - **Bots' answers** come from their chats (`BotManager.tellPhones`), not from their sessions; an answer a server gave
   while the Mac was away was told by that server. Approve-only phones hear nothing of bots.
 - **Bots write first**: `corral bot tell`, from a bot's own session, 20 an hour (`BotTells`), while Settings › Bots
-  allows it (`botsTell`: follows the iPhone switch until set) and the `corral` command is on. With the Mac away the
-  server takes it (`BotDesk.tell`) as an answered run.
-- `410` from the relay takes the phone's address out. A newer note about the same thing replaces the older one, on the
-  phone (collapse id) and on its way (`PushQueue`).
+  allows it (`botsTell`: follows the iPhone switch until set) and the `corral` command is on. A bot
+  that a server runs is always heard there first (`BotDesk.tell`, an answered run its Mac picks up): asking a sleeping
+  Mac would hold up the bot.
+- `410` from the relay takes the phone's address out, if it is still the one sent to. A newer note about the same thing (`PushNote.collapse`: the
+  session, or a bot in one chat) replaces the older one, on the phone and on its way (`PushQueue`).
+- **Relay limits**: per iPhone and per caller (an IPv6 /64 is one). Only iPhones Apple knows count per day, and callers
+  sending to unknown ones are cut off. A connection to Apple that doesn't answer is dropped and the note tried once more.
 
 ## Releases
 

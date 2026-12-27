@@ -3,7 +3,7 @@ import { createPublicKey, generateKeyPairSync, verify } from 'node:crypto'
 import { once } from 'node:events'
 import http2 from 'node:http2'
 import { test } from 'node:test'
-import { configFrom, createRelay, Limit, parseNote, payload } from './relay.mjs'
+import { caller, configFrom, createRelay, Limit, parseNote, payload } from './relay.mjs'
 
 const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
 const pem = privateKey.export({ type: 'pkcs8', format: 'pem' })
@@ -66,13 +66,13 @@ test('a note goes to Apple as it came, signed', async (t) => {
 
 test('it tells who is gone, and what else went wrong', async (t) => {
   t.mock.method(console, 'error', () => {})
-  const answers = [[410, 'Unregistered'], [400, 'BadDeviceToken'], [403, 'InvalidProviderToken'], [429, 'TooManyRequests'], [500]]
+  const answers = [[410, 'Unregistered'], [400, 'BadDeviceToken'], [403, 'InvalidProviderToken'], [429, 'TooManyRequests'], [500], [400, 'DeviceTokenNotForTopic']]
   const a = await apple((n) => answers[n - 1])
   t.after(a.close)
   const r = await relay(t, { hosts: { live: a.url, sandbox: a.url } })
   const got = []
   for (const _ of answers) got.push((await r.post(note)).status)
-  assert.deepEqual(got, [410, 410, 502, 429, 502])
+  assert.deepEqual(got, [410, 410, 502, 429, 502, 502])
   for (const call of console.error.mock.calls) assert.ok(!call.arguments.join(' ').includes(token))
   const nobody = await relay(t, { hosts: { live: 'http://localhost:1', sandbox: 'http://localhost:1' } })
   assert.equal((await nobody.post(note)).status, 502)
@@ -101,11 +101,39 @@ test('nobody gets more than their share', async (t) => {
   assert.equal((await two.post(note, { 'x-forwarded-for': '1.1.1.1' })).status, 200)
   assert.equal((await two.post(note, { 'x-forwarded-for': '9.9.9.9, 1.1.1.1' })).status, 429)
   assert.equal((await two.post(note, { 'x-forwarded-for': '2.2.2.2' })).status, 200)
+  // Made-up iPhones are cut off early, and take nobody's place.
+  const none = await apple(() => [400, 'BadDeviceToken'])
+  t.after(none.close)
+  const three = await relay(t, { hosts: { live: none.url, sandbox: none.url }, perBad: 2 })
+  const tries = []
+  for (const n of ['11', '22', '33']) tries.push((await three.post({ ...note, token: n.repeat(32) })).status)
+  assert.deepEqual(tries, [410, 410, 429])
+  const small = new Limit(1, 1000, () => 0, 2)
+  assert.deepEqual(['a', 'b', 'c', 'c', 'a'].map((k) => small.take(k)), [true, true, true, false, true])
+  assert.equal(small.size, 2)
+  assert.equal(caller('2001:db8:1:2:aaaa::1'), caller('2001:db8:1:2::9'))
+  assert.notEqual(caller('2001:db8:1:2::1'), caller('2001:db8:1:3::1'))
+  assert.deepEqual(['::ffff:1.2.3.4', '1.2.3.4', '::1'].map(caller), ['1.2.3.4', '1.2.3.4', '0:0:0:0'])
   let now = 0
   const limit = new Limit(1, 1000, () => now)
   for (let i = 0; i < 100; i++) limit.take(i)
   now = 1000
   assert.ok(limit.take(1) && limit.size === 1)
+})
+
+test('a dead connection to Apple is given up', async (t) => {
+  // The first takes the note and never answers.
+  let sessions = 0
+  const s = http2.createServer()
+  s.on('session', () => { sessions++ })
+  s.on('stream', (stream) => { stream.on('error', () => {}); if (sessions > 1) { stream.respond({ ':status': 200 }); stream.end() } })
+  s.listen(0)
+  await once(s, 'listening')
+  t.after(() => s.close())
+  const url = `http://localhost:${s.address().port}`
+  const r = await relay(t, { hosts: { live: url, sandbox: url }, patience: 150 })
+  assert.equal((await r.post(note)).status, 200)
+  assert.equal(sessions, 2)
 })
 
 test('one relay can pass on to another', async (t) => {

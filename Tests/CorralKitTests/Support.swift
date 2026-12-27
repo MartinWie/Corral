@@ -124,6 +124,7 @@ final class Effects {
     var permissionAnswer: Notifier.Permission = .allowed
     var permissionRequests = 0
     var away = false
+    var idle: TimeInterval = 0
     /// What went to the relay, and its answer.
     var pushes: [[String: Any]] = []
     var pushStatus = 200
@@ -195,7 +196,7 @@ final class Fixture {
         env.setBadge = { fx.badges.append($0) }
         env.terminate = { fx.terminated += 1 }
         env.appIsActive = { fx.active }
-        env.userAway = { fx.away }
+        env.userIdle = { fx.away ? .infinity : fx.idle }
         env.pushSender = PushSender { url, body in
             await MainActor.run { fx.pushes.append((try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]) }
             return .success(await fx.pushStatus)

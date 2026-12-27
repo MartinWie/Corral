@@ -42,6 +42,6 @@ Put it behind HTTPS (Corral takes no other address, except on localhost), then e
 `POST /v1/push` with `{"token": "<hex>", "sandbox": false, "sealed": "<base64>", "collapse": "<id>", "sound": true}`
 
 `200` Apple took it · `410` the iPhone is gone, forget its token · `429` too many (30 a minute and 1000 a day per iPhone, 120 a
-minute per caller) · `400` not a note · `502` Apple or the next relay didn't take it
+minute per caller, and callers who keep sending to iPhones that don't exist) · `400` not a note · `502` Apple or the next relay didn't take it
 
 Tests: `node --test relay/relay.test.mjs`

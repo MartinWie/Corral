@@ -114,6 +114,12 @@ public struct BotRun: Codable, Identifiable, Equatable, Sendable {
         self.phase = phase
     }
 
+    /// The bot wrote by itself (`corral bot tell`); no trigger set it off.
+    public static func told(_ text: String, by bot: UUID, room: UUID) -> BotRun {
+        BotRun(bot: bot, room: room, trigger: .init(id: UUID(), name: "", quiet: true, data: nil), prompt: "", phase: .answered(.init(text: text)))
+    }
+    public var isTold: Bool { trigger.name.isEmpty && prompt.isEmpty }
+
     /// Not over yet: another time of the same trigger would only repeat it.
     public var isPending: Bool {
         switch phase {

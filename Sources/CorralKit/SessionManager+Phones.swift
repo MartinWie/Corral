@@ -138,6 +138,7 @@ extension SessionManager {
     func phonesHostsRemoved(_ removed: Set<UUID>) {
         guard !removed.isEmpty else { return }
         let keys = Set(removed.map(\.uuidString))
+        push.removing(removed)
         let ids = workspace.settings.phones.map(\.id)
         for host in removed {
             let pending = workspace.settings.phoneRemovals[host.uuidString] ?? []
@@ -145,7 +146,10 @@ extension SessionManager {
             hosts.request(host, ["t": "phones", "remove": (ids + pending).map(\.uuidString)]) { _ in }
         }
         var phones = workspace.settings.phones
-        for i in phones.indices { phones[i].installed.removeAll(where: keys.contains) }
+        for i in phones.indices {
+            phones[i].installed.removeAll(where: keys.contains)
+            phones[i].pushStale = phones[i].push?.key
+        }
         setPhones(phones, removals: workspace.settings.phoneRemovals.filter { !keys.contains($0.key) })
     }
 
@@ -227,7 +231,7 @@ extension SessionManager {
         if isHeld(id) { m["hidden"] = "1" }
         // For notifications while this Mac is away.
         if let seat = bots.seat(session: id) {
-            (m["bot"], m["room"], m["thread"]) = (bots.bot(seat.bot)?.name, seat.place.room.uuidString, seat.place.thread?.uuidString)
+            (m["bot"], m["botId"], m["room"], m["thread"]) = (bots.bot(seat.bot)?.name, seat.bot.uuidString, seat.place.room.uuidString, seat.place.thread?.uuidString)
             if seat.tidying != nil { m["mute"] = "1" }
         }
         if r.spawned == true, workspace.settings.quietSpawned { m["quiet"] = "1" }

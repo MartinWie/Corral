@@ -60,9 +60,11 @@ import Testing
         slow.pauses = [30]
         let q = PushQueue(slow)
         let done: [(UUID, PushSender.Outcome)] = await withCheckedContinuation { k in
-            q.send(PushNote(title: "a", body: "old", room: room), to: [phone: target], relay: relay, sound: false, on: .main) { _, _ in Issue.record("told of the old one") }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                q.send(PushNote(title: "a", body: "new", room: room), to: [phone: target], relay: relay, sound: false, on: .main) { k.resume(returning: [($0, $1)]) }
+            q.send(PushNote(title: "a", body: "old", room: room), to: [phone: target], relay: relay, sound: false, on: .main) { _, _, _ in Issue.record("told of the old one") }
+            Task {
+                // The old one failed once and waits for its next try.
+                for _ in 0..<1000 where r.bodies.isEmpty { try? await Task.sleep(nanoseconds: 10_000_000) }
+                q.send(PushNote(title: "a", body: "new", room: room), to: [phone: target], relay: relay, sound: false, on: .main) { k.resume(returning: [($0, $2)]) }
             }
         }
         #expect(done.first?.1 == .sent && r.bodies.count == 2)

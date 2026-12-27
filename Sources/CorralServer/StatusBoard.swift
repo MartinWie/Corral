@@ -41,9 +41,9 @@ final class StatusBoard {
     private var changed: Set<UUID> = []
     /// `hidden`: closed in the app but held for Undo Close.
     /// `order`: the session's place in the app's sidebar.
-    /// `bot`, `room`, `thread`: the bot's it is, and where it writes; `mute`, `quiet`: for `PushDesk`.
+    /// `bot`, `botId`, `room`, `thread`: the bot's it is, and where it writes; `mute`, `quiet`: for `PushDesk`.
     /// `atWork`: its Claude background job works on, in Claude's daemon where only the app sees it.
-    static let metaKeys: Set<String> = ["title", "name", "folder", "agent", "conversation", "hidden", "order", "atWork", "bot", "room", "thread", "mute", "quiet"]
+    static let metaKeys: Set<String> = ["title", "name", "folder", "agent", "conversation", "hidden", "order", "atWork", "bot", "botId", "room", "thread", "mute", "quiet"]
     static let maxMetaValue = 1024
 
     func open(_ id: UUID) {
