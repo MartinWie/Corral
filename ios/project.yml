@@ -72,6 +72,8 @@ targets:
       base:
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
         PRODUCT_MODULE_NAME: CorralWire
+        # No Objective-C here: its header's copy step fails under script sandboxing once the header exists.
+        SWIFT_OBJC_INTERFACE_HEADER_NAME: ""
   CorralTests:
     type: bundle.unit-test
     platform: iOS
