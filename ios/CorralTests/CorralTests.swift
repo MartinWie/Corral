@@ -486,6 +486,17 @@ struct LinkTests {
         return NIOSSHPrivateKeyBox(key: NIOSSHPrivateKey(p256Key: try P256.Signing.PrivateKey(pemRepresentation: pem)))
     }
 
+    /// The Mac's name on the local network comes first; elsewhere nothing answers to it.
+    @Test(.enabled(if: configured)) func aNameNobodyHasIsSkipped() async throws {
+        #expect(SSHLink.isLocalName("Mac.local") && !SSHLink.isLocalName("mac.local.example.com"))
+        var machine = Self.machine()
+        machine.id = PairingInfo.Machine.thisMac
+        machine.addresses.insert("corral-nobody-has-this.local", at: 0)
+        let client = WireClient()
+        try await client.connect(to: machine, key: try Self.key())
+        client.close()
+    }
+
     @Test(.enabled(if: configured)) func watchesASessionThroughSSH() async throws {
         let client = WireClient()
         var output: [UUID: TerminalScreen] = [:]

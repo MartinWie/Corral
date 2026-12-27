@@ -1,5 +1,6 @@
 import CorralWire
 import Foundation
+import Network
 import NIOCore
 import NIOSSH
 import NIOTransportServices
@@ -37,7 +38,7 @@ nonisolated final class SSHLink: @unchecked Sendable {
         self.unread = unread
     }
 
-    /// Tries the addresses in order (the Mac lists Tailscale ones first).
+    /// Tries the addresses in order (the Mac lists Tailscale ones first, then its name on the local network).
     static func open(to machine: PairingInfo.Machine, key: NIOSSHPrivateKey) async throws -> SSHLink {
         guard !machine.hostKeys.isEmpty else { throw LinkError.noPinnedKeys }
         var last: Error = LinkError.unreachable("no address")
@@ -45,7 +46,9 @@ nonisolated final class SSHLink: @unchecked Sendable {
             do {
                 return try await open(address: address, machine: machine, key: key)
             } catch let e as LinkError {
-                throw e
+                // Another machine may go by that name here.
+                guard machine.isMac, isLocalName(address) else { throw e }
+                last = e
             } catch {
                 last = error
             }
@@ -53,11 +56,21 @@ nonisolated final class SSHLink: @unchecked Sendable {
         throw (last as? LinkError) ?? LinkError.unreachable(last.localizedDescription)
     }
 
+    static func isLocalName(_ address: String) -> Bool { address.lowercased().hasSuffix(".local") }
+
     private static func open(address: String, machine: PairingInfo.Machine, key: NIOSSHPrivateKey) async throws -> SSHLink {
         let pins = PinnedHostKeys(fingerprints: Set(machine.hostKeys))
         let auth = KeyAuth(user: machine.user, key: key)
+        // The Mac lists its addresses after its name; a server saved by such a name has only that.
+        let isName = machine.isMac && isLocalName(address)
         let channel = try await NIOTSConnectionBootstrap(group: NIOTSEventLoopGroup.singleton)
-            .connectTimeout(.seconds(6))
+            // A name is found at once, or not here.
+            .connectTimeout(.seconds(isName ? 3 : 6))
+            .configureNWParameters { parameters in
+                // Over a public IPv6 address the Mac wouldn't take it for one of its own network (`from=`).
+                guard isName else { return }
+                (parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options)?.version = .v4
+            }
             .channelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
                     try channel.pipeline.syncOperations.addHandlers(NIOSSHHandler(

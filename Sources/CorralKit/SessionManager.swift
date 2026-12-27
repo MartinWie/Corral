@@ -389,7 +389,10 @@ final class SessionManager: TerminalActionHandler {
         let bundled = env.serverBinary.flatMap { InstallManifest.near(binary: URL(fileURLWithPath: $0)) }
         h.bundledBuild = bundled?.build
         h.bundledVersion = bundled?.version
-        h.onNetwork = { [weak self] in self?.schedulePhoneMachines() }
+        h.onNetwork = { [weak self] in
+            self?.schedulePhoneMachines()
+            self?.bots.networkChanged()
+        }
         h.onState = { [weak self] host, state in
             guard let self else { return }
             self.emit(.hosts)

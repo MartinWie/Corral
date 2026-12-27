@@ -465,7 +465,10 @@ final class BotChatView: NSView, NSTextViewDelegate {
         scrollToEnd()
     }
 
-    func textDidChange(_ notification: Notification) { resize() }
+    func textDidChange(_ notification: Notification) {
+        resize()
+        if let place { bots.opened(place) }
+    }
 
     private func resize() {
         guard let container = composer.textContainer, let layout = composer.layoutManager else { return }

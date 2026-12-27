@@ -688,7 +688,11 @@ this Mac or on a server, and need Corral running to pass messages on.
   server, in a Docker container or not. `BotConnection.find` looks for them (a read-only script; in containers whose name
   or image says so) with the user who owns their files. Corral starts `<program> acp` there over ssh and talks the Agent
   Client Protocol (`ACPClient`: JSON-RPC, a line each, `LineProcess`), offering no files and no terminal. `BotLinks` keeps
-  one connection per bot, opened with a message and closed after `idleClose`; each chat, channel and thread is a
+  one connection per bot, closed `idleClose` after its last use. It opens with a message, or before one (`warm`: starting
+  the agent takes seconds) when its chat is shown on the Mac or a phone or someone types there; the conversation is
+  loaded then too, an empty one never made. It stays while the chat is on the Mac's screen and someone is there. A server
+  that isn't connected is not asked, as ssh could want a password; a quiet connection there is dropped when the server's
+  is, when its address changes, and when the Mac woke or changed networks (it may be dead without a word). Each chat, channel and thread is a
   conversation of the agent's (`BotSeat.conversation`), loaded again on the next connection. A new one starts only when
   the agent says the old one is gone, and is then told what was said. The seat is `.talking` meanwhile; quitting Corral
   ends that turn. Soul, memory, tools and access are the agent's own, so it counts as full access here; its permission
@@ -825,7 +829,8 @@ question counts only sessions that end with the app (`endsWithApp`).
   `phonesPerServer` give servers where such a phone is set up "local networks too", the access they had). A changed
   setting drops the server from the phones' `installed` until it confirms the new line. Pairing offers full access
   first. The phone then
-  scans `PairingInfo` (addresses, user, port, host-key fingerprints from hello's `hostKeys`/`tailnet`, pinned only
+  scans `PairingInfo` (addresses, for this Mac on the local network its `.local` name before its IPs, which change; the
+  phone takes that name over IPv4 only, as `from=` refuses public IPv6 addresses; user, port, host-key fingerprints from hello's `hostKeys`/`tailnet`, pinned only
   where this Mac's known_hosts, user and global, agrees and ssh checks them; others are left out and the Mac says so).
 - With a phone paired the app sends `meta` (title, name, folder, agent, conversation, order, hidden for Undo Close
   holds) to servers; observers (`observe`) get `StatusBoard`'s status per session (it stores every reducer step,

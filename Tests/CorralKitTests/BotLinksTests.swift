@@ -23,6 +23,7 @@ import Testing
     note("start " + " ".join(sys.argv[1:]))
     note("caller " + str(len(os.environ.get("CORRAL_SESSION", ""))))
     slow = os.path.exists(home + "/slow")
+    if os.path.exists(home + "/refuse"): sys.exit(1)
     for line in sys.stdin:
         m = json.loads(line); p, method, i = m.get("params", {}), m.get("method"), m.get("id")
         if method is None:
@@ -32,7 +33,9 @@ import Testing
         elif method == "session/new":
             if slow: import time; time.sleep(0.4)
             n = len(os.listdir(home)); s = "s%d" % n; open(home + "/" + s, "w"); note("new " + s); send({"id": i, "result": {"sessionId": s, "configOptions": options()}})
-        elif method == "session/load": note("load " + p["sessionId"]); send({"id": i, "result": {"configOptions": options()} if os.path.exists(home + "/" + p["sessionId"]) else None})
+        elif method == "session/load":
+            if slow: import time; time.sleep(0.4)
+            note("load " + p["sessionId"]); send({"id": i, "result": {"configOptions": options()} if os.path.exists(home + "/" + p["sessionId"]) else None})
         elif method == "session/set_config_option": now = p["value"]; note("set " + now); send({"id": i, "result": {"configOptions": options()}})
         elif method == "session/cancel": note("cancel"); send({"id": turn[1], "result": {"stopReason": "cancelled"}}); turn = None
         elif method == "session/prompt":
@@ -148,15 +151,97 @@ import Testing
         await waitUntil { texts(place).last == "re: lost" }
         #expect(log.last { $0.contains("told") }?.contains("Said here before") == true)
 
+        bots.links.drop(b.id)
         bots.links.idleClose = 0.05
         bots.post("one", in: place)
         await waitUntil { texts(place).last == "re: one" }
         try await Task.sleep(for: .milliseconds(300))
         bots.post("two", in: place)
         await waitUntil { texts(place).last == "re: two" }
-        #expect(log.count { $0 == "start acp" } == 2, "\(log)")
+        #expect(log.count { $0 == "start acp" } == 3, "\(log)")
         bots.delete(bot: b.id)
         #expect(FileManager.default.fileExists(atPath: connection.program))
+    }
+
+    @Test func itIsReadyBeforeThereIsAMessage() async throws {
+        defer { f.cleanup() }
+        let b = try hermes(), place = BotPlace(room: b.id), files = FileManager.default
+        func starts() -> Int { log.count { $0 == "start acp" } }
+        // Nothing said yet: connected, but no empty conversation.
+        bots.opened(place)
+        await waitUntil { starts() == 1 }
+        bots.post("one", in: place)
+        await waitUntil { texts(place).last == "re: one" }
+        #expect(starts() == 1 && log.count { $0.hasPrefix("new ") } == 1)
+
+        // Opened on a phone: the conversation is there before the message.
+        bots.links.drop(b.id)
+        _ = m.phoneBots(["cmd": "bot-chat", "room": b.id.uuidString, "seen": true], from: nil)
+        await waitUntil { log.contains { $0.hasPrefix("load ") } }
+        #expect(texts(place).count == 2)
+        bots.post("two", in: place)
+        await waitUntil { texts(place).last == "re: two" }
+        // A message while it loads waits for that.
+        bots.links.drop(b.id)
+        files.createFile(atPath: home.path + "/slow", contents: nil)
+        bots.opened(place)
+        bots.opened(place)
+        bots.post("three", in: place)
+        await waitUntil { texts(place).last == "re: three" }
+        #expect(starts() == 3 && log.count { $0.hasPrefix("load ") } == 2 && log.count { $0.hasPrefix("new ") } == 1, "\(log)")
+        // Stopped before it was told: it never hears of it.
+        bots.links.drop(b.id)
+        bots.opened(place)
+        bots.post("never", in: place)
+        bots.stop(place)
+        bots.post("four", in: place)
+        await waitUntil { texts(place).last == "re: four" }
+        #expect(!log.contains { $0.hasSuffix("told never") })
+
+        // Open on the Mac it stays, as long as someone is there.
+        f.effects.active = true
+        bots.links.drop(b.id)
+        bots.links.idleClose = 0.1
+        bots.onScreen = { .chat(place) }
+        let before = starts()
+        bots.seeShown(place)
+        await waitUntil { starts() == before + 1 }
+        try await Task.sleep(for: .milliseconds(1200))
+        bots.post("five", in: place)
+        await waitUntil { texts(place).last == "re: five" }
+        #expect(starts() == before + 1)
+        f.effects.idle = 500
+        try await Task.sleep(for: .milliseconds(400))
+        // Whatever else goes on: nobody looks.
+        bots.seeShown(place)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(starts() == before + 1)
+        bots.post("six", in: place)
+        await waitUntil { texts(place).last == "re: six" }
+        #expect(starts() == before + 2)
+
+        // It lost the conversation: looking makes no new one, the next message does.
+        try await Task.sleep(for: .milliseconds(400))
+        let made = log.count { $0.hasPrefix("new ") }
+        try files.removeItem(at: home.appendingPathComponent(try #require(bots.seats(place).first?.conversation)))
+        bots.opened(place)
+        await waitUntil { starts() == before + 3 }
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(log.count { $0.hasPrefix("new ") } == made)
+        bots.post("seven", in: place)
+        await waitUntil { texts(place).last == "re: seven" }
+        #expect(log.count { $0.hasPrefix("new ") } == made + 1)
+        let last = starts()
+
+        // One that doesn't start isn't tried over and over, and only a message says why.
+        try await Task.sleep(for: .milliseconds(400))
+        bots.links.idleClose = 600
+        files.createFile(atPath: home.path + "/refuse", contents: nil)
+        for _ in 0..<5 {
+            bots.opened(place)
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(starts() == last + 1 && texts(place).last == "re: seven")
     }
 
     @Test func itJoinsChannelsAndHasTriggers() async throws {

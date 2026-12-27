@@ -144,9 +144,10 @@ public final class ACPClient {
     // MARK: Conversations
 
     /// `known`: goes on with that conversation, or with a new one only if the agent says it no longer has it. Answers which it is.
-    public func open(_ known: String?, folder: String, choices: [String: String], tries: Int = 3, _ done: @escaping (Result<Opened, Problem>) -> Void) {
+    /// `orNew` false: only that one.
+    public func open(_ known: String?, orNew: Bool = true, folder: String, choices: [String: String], tries: Int = 3, _ done: @escaping (Result<Opened, Problem>) -> Void) {
         // What it can do comes with its first answer.
-        if state == .starting { return unready.append { [weak self] in self?.open(known, folder: folder, choices: choices, tries: tries, done) } }
+        if state == .starting { return unready.append { [weak self] in self?.open(known, orNew: orNew, folder: folder, choices: choices, tries: tries, done) } }
         let place: [String: Any] = ["cwd": folder, "mcpServers": [Any]()]
         func set(_ session: String, new: Bool, _ r: [String: Any]) {
             let listed = r["configOptions"] != nil
@@ -166,6 +167,7 @@ public final class ACPClient {
             choose(left, session) { done($0.map { Opened(session: session, isNew: new) }) }
         }
         func new() {
+            guard orNew else { return done(.failure(Problem(text: "It no longer has that conversation.", isGone: true))) }
             request("session/new", place) { r in
                 switch r {
                 case .failure(let p): done(.failure(p))
@@ -183,7 +185,7 @@ public final class ACPClient {
             case .failure(let p):
                 guard self.state == .ready, tries > 1 else { return done(.failure(p)) }
                 DispatchQueue.main.asyncAfter(deadline: .now() + Self.openAgain) { [weak self] in
-                    self?.open(known, folder: folder, choices: choices, tries: tries - 1, done)
+                    self?.open(known, orNew: orNew, folder: folder, choices: choices, tries: tries - 1, done)
                 }
             }
         }

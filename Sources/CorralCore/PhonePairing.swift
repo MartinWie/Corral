@@ -1,4 +1,7 @@
 import Foundation
+#if os(macOS)
+import SystemConfiguration
+#endif
 
 /// An iPhone paired with this Mac (Settings › Mobile).
 public struct PairedPhone: Codable, Equatable, Sendable {
@@ -297,7 +300,17 @@ extension RemoteHost {
 
 /// This machine's IP addresses, tailnet ones first (`AuthorizedKeys.tailnet`), loopback and link-local left out.
 public enum NetworkAddresses {
+    /// Its name on the local network goes first there: it stays when the router hands out another address.
     public static func local() -> (tailnet: [String], lan: [String]) {
+        let (tailnet, ips) = numeric()
+        var lan = ips
+        #if os(macOS)
+        if !lan.isEmpty, let name = SCDynamicStoreCopyLocalHostName(nil) as String?, !name.isEmpty { lan.insert(name + ".local", at: 0) }
+        #endif
+        return (tailnet, lan)
+    }
+
+    static func numeric() -> (tailnet: [String], lan: [String]) {
         var tailnet: [String] = [], lan: [String] = []
         var list: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&list) == 0, let first = list else { return ([], []) }

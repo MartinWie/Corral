@@ -33,7 +33,10 @@ extension SessionManager {
         guard place.thread == nil || bots.channel(room) != nil else { return fail("Only channels have threads.") }
         switch cmd {
         case "bot-chat":
-            if request["seen"] as? Bool == true { bots.markSeen(place) }
+            if request["seen"] as? Bool == true {
+                bots.opened(place)
+                bots.markSeen(place)
+            }
             return phoneChat(place, count: request["count"] as? Int ?? Self.phoneMessages, since: request["since"] as? String)
         case "bot-post":
             let text = (request["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

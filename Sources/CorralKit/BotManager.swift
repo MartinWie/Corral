@@ -139,6 +139,26 @@ final class BotManager {
         }
     }
 
+    /// On screen, and someone was at the Mac lately.
+    func isRead(_ place: BotPlace, within limit: TimeInterval) -> Bool { isShown(place) && manager.env.userIdle() < limit }
+
+    /// Its chat is open here or on a phone, or someone types there: an agent of its own gets ready.
+    func opened(_ place: BotPlace) {
+        guard !manager.terminating, place.thread == nil, let bot = bot(place.room), let connection = bot.connection,
+              // Never a password question for only looking.
+              bot.host.map({ manager.hosts.state($0).isConnected }) ?? true else { return }
+        links.warm(bot, connection, in: place, conversation: seats(place).first { $0.bot == bot.id }?.conversation)
+    }
+
+    /// For the chat on screen, while someone is there to write.
+    private func getReady() { if let place = shown?.place, isRead(place, within: links.idleClose) { opened(place) } }
+
+    /// The Mac woke, or its network changed.
+    func networkChanged() {
+        links.hostsChanged(woke: true)
+        getReady()
+    }
+
     /// What a room's bots are doing, the most pressing first.
     func activity(_ room: UUID) -> Activity {
         let work = store.state.seats.filter { $0.place.room == room }.compactMap(work)
@@ -589,6 +609,7 @@ final class BotManager {
     /// What came in there is seen, if it is on screen.
     func seeShown(_ place: BotPlace) {
         guard isShown(place) else { return }
+        getReady()
         markSeen(place)
         let ids = store.state.seats.filter { isShown($0.place) }.compactMap(\.session).filter { manager.live[$0]?.status.unread == true }
         guard !ids.isEmpty else { return }
@@ -1264,6 +1285,8 @@ final class BotManager {
     /// A server came or went: messages waiting for it go, turns lost with it end.
     private func hostsChanged() {
         servers.hostsChanged()
+        links.hostsChanged()
+        getReady()
         for seat in store.state.seats {
             guard case .onServer(_, let host) = seat.phase, !isSaved(host) else { continue }
             fail(seat.bot, seat.place, "Its server was removed.")
