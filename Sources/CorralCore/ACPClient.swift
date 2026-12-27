@@ -43,6 +43,8 @@ public final class ACPClient {
         var text = "", before = ""
         var message: String?
         var isCancelled = false
+        /// The agent has the message; until then its files are being read.
+        var isTold = false
         let id = UUID()
         let done: (End) -> Void
     }
@@ -201,37 +203,27 @@ public final class ACPClient {
         }
     }
 
-    static let images = ["png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"]
-    static let maxImage = 10 << 20, maxTextFile = 128 << 10
+    private static let preparing = DispatchQueue(label: "corral.agent.attachments", qos: .userInitiated)
 
-    /// Whether what is in the file can go along with a message; of others the agent only gets the name.
-    public static func carries(_ file: AttachedFile) -> Bool { picture(file) != nil || text(file) != nil }
-
-    private static func picture(_ file: AttachedFile) -> (type: String, data: Data)? {
-        guard let type = images[(file.name as NSString).pathExtension.lowercased()] else { return nil }
-        return whole(file, maxImage).map { (type, $0) }
-    }
-
-    private static func text(_ file: AttachedFile) -> String? {
-        whole(file, maxTextFile).flatMap { $0.contains(0) ? nil : String(data: $0, encoding: .utf8) }
-    }
-
-    private static func whole(_ file: AttachedFile, _ most: Int) -> Data? {
-        guard let size = AttachmentStore.size(file.path), size <= most else { return nil }
-        return AttachmentStore.read(file.path, offset: 0, count: most)
-    }
-
-    private func blocks(_ text: String, _ files: [AttachedFile]) -> [[String: Any]] {
-        [["type": "text", "text": text]] + files.compactMap { file in
-            if canSee, let p = Self.picture(file) { return ["type": "image", "mimeType": p.type, "data": p.data.base64EncodedString()] }
-            return Self.text(file).map { ["type": "text", "text": "The attached file \(file.name):\n\n\($0)"] }
+    /// `files`: their contents go along as far as the agent takes them; `left` gets those of which it only knows the name.
+    public func say(_ text: String, files: [AttachedFile] = [], in session: String, left: @escaping ([AttachedFile]) -> Void = { _ in }, _ done: @escaping (End) -> Void) {
+        guard turns[session] == nil else { return done(.failed("It is still answering.")) }
+        let turn = Turn(done: done), said: [String: Any] = ["type": "text", "text": text]
+        turns[session] = turn
+        guard !files.isEmpty else { return prompt([said], in: session) }
+        Self.preparing.async { [canSee] in
+            let ready = AgentAttachments.prepare(files, images: canSee)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.turns[session]?.id == turn.id else { return }
+                if !ready.left.isEmpty { left(ready.left) }
+                self.prompt([said] + ready.blocks, in: session)
+            }
         }
     }
 
-    public func say(_ text: String, files: [AttachedFile] = [], in session: String, _ done: @escaping (End) -> Void) {
-        guard turns[session] == nil else { return done(.failed("It is still answering.")) }
-        turns[session] = Turn(done: done)
-        request("session/prompt", ["sessionId": session, "prompt": blocks(text, files)], limit: nil) { [weak self] r in
+    private func prompt(_ blocks: [[String: Any]], in session: String) {
+        turns[session]?.isTold = true
+        request("session/prompt", ["sessionId": session, "prompt": blocks], limit: nil) { [weak self] r in
             guard let self, let turn = self.turns.removeValue(forKey: session) else { return }
             self.asks.removeAll { $0.ask.session == session }
             switch r {
@@ -251,6 +243,11 @@ public final class ACPClient {
 
     /// Ends the turn there; its `done` comes with the agent's word on it.
     public func cancel(_ session: String) {
+        if let turn = turns[session], !turn.isTold {
+            turns[session] = nil
+            turn.done(.stopped)
+            return onChange()
+        }
         turns[session]?.isCancelled = true
         for a in asks where a.ask.session == session { reply(a.id, ["outcome": ["outcome": "cancelled"]]) }
         asks.removeAll { $0.ask.session == session }

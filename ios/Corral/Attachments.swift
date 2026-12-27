@@ -14,8 +14,10 @@ struct OutgoingFile: Codable, Equatable, Identifiable {
 }
 
 extension Drafts.Draft {
+    /// Nothing to send, now or soon: the microphone shows instead of Send.
+    var isBlank: Bool { text.isEmpty && files.isEmpty && adding == 0 }
     /// Something to send, and all files are there.
-    var isUploaded: Bool { !(text.isEmpty && files.isEmpty) && files.allSatisfy { $0.mention != nil } }
+    var isUploaded: Bool { adding == 0 && !(text.isEmpty && files.isEmpty) && files.allSatisfy { $0.mention != nil } }
     var message: String { AttachedFile.message(files.compactMap(\.mention), text) }
 
     /// A message that didn't go out, after what is there by now (an earlier one that failed too, a new draft).
@@ -95,9 +97,8 @@ struct AttachButton: View {
     @State private var photos = false
     @State private var documents = false
     @State private var picked: [PhotosPickerItem] = []
-    /// Copying what was picked: a long video takes a moment.
-    @State private var adding = 0
     static let most = 10
+    private var room: Int { max(0, Self.most - draft.files.count - draft.adding) }
 
     var body: some View {
         Menu {
@@ -105,7 +106,7 @@ struct AttachButton: View {
             Button("Files", systemImage: "folder") { documents = true }
         } label: {
             ZStack {
-                if adding > 0 { ProgressView() } else { ActionIcon(name: "plus") }
+                if draft.adding > 0 { ProgressView() } else { ActionIcon(name: "plus") }
             }
             .frame(width: 22, height: 22)
             .foregroundStyle(Color.primary)
@@ -113,11 +114,11 @@ struct AttachButton: View {
             .glassEffect(.regular.interactive(), in: .circle)
             .contentShape(.circle)
         }
-        .disabled(draft.files.count >= Self.most)
+        .disabled(room == 0)
         .accessibilityLabel("Attach")
         .accessibilityIdentifier("attach")
         // Compatible: JPEG and H.264, which agents can read.
-        .photosPicker(isPresented: $photos, selection: $picked, maxSelectionCount: max(1, Self.most - draft.files.count),
+        .photosPicker(isPresented: $photos, selection: $picked, maxSelectionCount: max(1, room),
                       matching: .any(of: [.images, .videos]), preferredItemEncoding: .compatible)
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }
@@ -130,7 +131,7 @@ struct AttachButton: View {
         .fileImporter(isPresented: $documents, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
-                add(Array(urls.prefix(Self.most - draft.files.count))) { url in
+                add(urls) { url in
                     try await Task.detached {
                         let scoped = url.startAccessingSecurityScopedResource()
                         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -142,15 +143,29 @@ struct AttachButton: View {
         }
     }
 
-    private func add<T>(_ items: [T], _ load: @escaping (T) async throws -> OutgoingFile) {
-        draft.notice = nil
-        adding += 1
+    private func add<T>(_ picked: [T], _ load: @escaping (T) async throws -> OutgoingFile) {
+        let items = picked.prefix(room)
+        draft.notice = items.count < picked.count ? "Up to \(Self.most) files go with a message." : nil
+        guard !items.isEmpty else { return }
+        draft.adding += items.count
         Task { [$draft] in
-            defer { adding -= 1 }
             for item in items {
-                do { $draft.wrappedValue.files.append(try await load(item)) } catch { $draft.wrappedValue.notice = error.localizedDescription }
+                let file = await Result { try await load(item) }
+                var d = $draft.wrappedValue
+                d.adding = max(0, d.adding - 1)
+                switch file {
+                case .success(let f): d.files.append(f)
+                case .failure(let error): d.notice = error.localizedDescription
+                }
+                $draft.wrappedValue = d
             }
         }
+    }
+}
+
+private extension Result where Failure == any Error {
+    init(_ body: () async throws -> Success) async {
+        do { self = .success(try await body()) } catch { self = .failure(error) }
     }
 }
 

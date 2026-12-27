@@ -868,8 +868,8 @@ question counts only sessions that end with the app (`endsWithApp`).
   message then begins with the paths (`AttachedFile`), worded by the server for the session's agent: Claude reads what `@"…"` names
   without asking, a bare path outside its folder needs permission. The chats show them as files (`AttachedFile.split`). For a bot the
   files are on the Mac: `BotParcels` takes them to its server, under the same id, before the turn begins. A connected agent that can't
-  read there (a container, a server) gets images and text files up to 128 KB inside the message (`ACPClient.blocks`), of others the
-  name, and the chat says so. Picked files are copied (`Outbox`) and stay with the draft until sent.
+  read there (a container, a server) gets images (at most 2048 px) and text files up to 128 KB inside the message (`AgentAttachments`), of others
+  the name, and the chat says so. A file that can't reach a server fails its own message; later ones go without it. Picked files are copied (`Outbox`) and stay with the draft until sent.
 - Media (full connections only): `SessionMedia` lists images and videos changed in the session's folder (never `/`,
   home or above) since it started, and only those its conversation names (`MediaMentions`: a full path, or a name along with
   its folder; a name whose folder came up only elsewhere counts unless the session has a file of that name), as several

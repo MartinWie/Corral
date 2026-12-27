@@ -48,6 +48,11 @@ struct AttachedFileTests {
         #expect(have(done) == 1000 && path.hasSuffix("/\(id)/a-b.bin") && FileManager.default.contents(atPath: path) == data)
         #expect(have(ask(nil)) == 1000 && ask(nil)["path"] as? String == path)
         #expect(try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int == 0o600)
+        // All there but not in its place (the server ended just then): it still gets done.
+        let cut = AttachedFile.newId(), cutFolder = root.appendingPathComponent(cut)
+        try FileManager.default.createDirectory(at: cutFolder, withIntermediateDirectories: true)
+        try data.write(to: cutFolder.appendingPathComponent(".part"))
+        #expect(have(ask(nil, file: cut)) == 999 && FileManager.default.contents(atPath: ask(999, data[999...], file: cut)["path"] as? String ?? "") == data)
         // Not over it, no link, nothing outside, not too much.
         #expect(ask(0, data[0..<5], size: 5)["t"] as? String == "error" && FileManager.default.contents(atPath: path) == data)
         for bad in [ask(nil, file: "../../../etc"), ask(nil, size: 0), ask(nil, size: 1 << 40), ask(0, data, size: 10, file: AttachedFile.newId())] { #expect(bad["t"] as? String == "error") }

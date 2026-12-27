@@ -665,6 +665,7 @@ final class BotManager {
     }
 
     private func enqueue(_ bot: UUID, _ place: BotPlace, _ turn: BotSeat.Turn) {
+        parcels.forgetFailures()
         edit(bot, place) { $0.queue.append(turn) }
         pump(bot, place)
     }
@@ -743,8 +744,9 @@ final class BotManager {
         guard bot.host.map(servers.isReady) ?? true else { return }
         if let host = bot.host {
             // What the message, and those before it, brought along goes there first.
-            let before = BotTalk.history(all[..<at], seen: seat.seen, bot: botId, fresh: seat.session == nil).suffix(BotTalk.maxHistory)
-            switch parcels.ready((before + [all[at]]).flatMap { AttachedFile.split($0.text).files }, on: host) {
+            let own = AttachedFile.split(all[at].text).files
+            let fresh = seat.session.map { manager.workspace.sessions[$0] == nil } ?? true || seat.setup.map { $0 != setup(bot, place) } ?? false
+            switch parcels.ready(own, earlier: files(all, at: at, seat: seat, bot: bot, fresh: fresh).filter { !own.contains($0) }, on: host) {
             case .ready: break
             case .wait: return
             case .failed(let why): return fail(botId, place, why)
@@ -835,12 +837,16 @@ final class BotManager {
             $0.queue.removeFirst()
         }
         changed()
-        let files = AttachedFile.split(all[at].text).files.compactMap(attachments.find), reads = bot.host == nil && connection.container == nil
-        let left = reads ? [] : files.filter { !ACPClient.carries($0) }
-        if !left.isEmpty {
-            notice("Only images and text files reach \(bot.name): it gets just the name of \(left.map { "“\($0.name)”" }.joined(separator: ", ")).", in: place, bot: bot.id)
-        }
-        links.say(bot, connection, in: place, conversation: seat.conversation, files: reads ? files.filter { $0.kind == .image } : files, text: { [weak self] fresh in
+        links.say(bot, connection, in: place, conversation: seat.conversation, files: { [weak self] fresh in
+            guard let self else { return [] }
+            // One it was to get with a turn that failed too.
+            let files = self.files(all, at: at, seat: seat, bot: bot, fresh: fresh).compactMap(self.attachments.find)
+            return self.opensFiles(bot) ? files.filter { $0.kind == .image } : files
+        }, left: { [weak self] left in
+            guard let self, !self.opensFiles(bot) else { return }
+            self.notice("\(bot.name) gets only the name of \(left.map { "“\($0.name)”" }.joined(separator: ", ")): it can't open files here, and only images and text can go along.",
+                        in: place, bot: bot.id)
+        }, text: { [weak self] fresh in
             guard let self else { return "" }
             return (fresh ? self.channel(place.room).map { BotTalk.introduction(bot, $0, self.members($0)) } ?? "" : "") + self.text(all, at: at, seat: seat, bot: bot, fresh: fresh)
         }, told: { [weak self] conversation in
@@ -1313,12 +1319,20 @@ final class BotManager {
                             channel: channel(seat.place.room), from: message.bot == nil ? nil : message.name)
     }
 
+    /// Files that came with the message at `at` and with those told along with it.
+    private func files(_ all: [BotMessage], at: Int, seat: BotSeat, bot: Bot, fresh: Bool) -> [AttachedFile] {
+        (BotTalk.history(all[..<at], seen: seat.seen, bot: bot.id, fresh: fresh).suffix(BotTalk.maxHistory) + [all[at]]).flatMap { AttachedFile.split($0.text).files }
+    }
+
+    /// It finds files where Corral puts them. A connected agent does only on this Mac, outside a container.
+    private func opensFiles(_ bot: Bot) -> Bool { bot.connection.map { bot.host == nil && $0.container == nil } ?? true }
+
     /// Its files as `bot` finds them where it runs; only their names where it can't.
     private func readable(_ message: BotMessage, for bot: Bot) -> BotMessage {
         let (files, text) = AttachedFile.split(message.text)
         guard !files.isEmpty else { return message }
         var m = message
-        let there = bot.connection.map { bot.host == nil && $0.container == nil } ?? true ? files.compactMap { parcels.file($0, on: bot.host) } : []
+        let there = opensFiles(bot) ? files.compactMap { parcels.file($0, on: bot.host) } : []
         m.text = there.count == files.count ? AttachedFile.message(there.map { $0.mention(agent: bot.connection == nil ? bot.agent.rawValue : nil) }, text)
             : AttachedFile.plain(message.text)
         return m

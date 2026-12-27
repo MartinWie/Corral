@@ -228,6 +228,16 @@ struct DraftTests {
         again["m", id].text = "new"
         again["m", id].bring(back: sent)
         #expect(again["m", id].text == "new\nread it" && again["m", id].isUploaded && again["m", id].files == sent.files)
+        // Not without one still being copied, and never stuck on it after a restart.
+        again["m", id].adding = 1
+        #expect(!again["m", id].isUploaded)
+        again.save()
+        #expect(Drafts(directory: dir)["m", id].isUploaded)
+        // Unreadable: the copies stay.
+        let kept = try again.outbox.add(source)
+        try Data("{".utf8).write(to: dir.appending(path: "drafts.json"))
+        _ = Drafts(directory: dir)
+        #expect(copies().contains(kept.id))
         // One saved before there were files.
         try Data(#"{"m|\#(id.uuidString)":{"text":"old","changed":0}}"#.utf8).write(to: dir.appending(path: "drafts.json"))
         #expect(Drafts(directory: dir)["m", id].text == "old")

@@ -28,11 +28,12 @@ public struct AttachmentStore: Sendable {
             return o
         }
         if let done = Self.size(file.path) { return done == size ? there(size) : fail("Another file has its place. Add it again.") }
-        let have = Self.size(partial) ?? 0
-        guard let data = (m["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { return there(min(have, size - 1)) }
+        // All of it, but never put in its place: the last byte comes once more.
+        let have = min(Self.size(partial) ?? 0, size - 1)
+        guard let data = (m["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { return there(have) }
         let offset = (m["offset"] as? NSNumber)?.int64Value ?? 0
         guard !data.isEmpty, data.count <= AttachedFile.maxPart, offset + Int64(data.count) <= size else { return fail("bad part") }
-        guard offset == have else { return there(min(have, size - 1)) }
+        guard offset == have else { return there(have) }
         do {
             if offset == 0 {
                 dropAbandoned()

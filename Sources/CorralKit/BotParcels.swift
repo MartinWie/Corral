@@ -23,31 +23,34 @@ final class BotParcels {
         (self.manager, self.store, self.settled) = (manager, store, settled)
     }
 
-    /// Whether `host` has all of them; starts sending what it lacks. A failure is told once.
-    func ready(_ files: [AttachedFile], on host: UUID) -> Answer {
-        var waits = false
-        for file in Set(files) {
+    /// Whether `host` has the message's `files`; starts sending what it lacks. Those that came `earlier` go too, but
+    /// one that can't doesn't hold the message up.
+    func ready(_ files: [AttachedFile], earlier: [AttachedFile] = [], on host: UUID) -> Answer {
+        var waits = false, why: String?
+        for (file, needed) in files.map({ ($0, true) }) + earlier.map({ ($0, false) }) {
             // Gone here: the message goes without it.
             guard let here = store.find(file) else { continue }
             let key = Key(host: host, id: file.id)
             switch states[key] {
             case .there: break
             case .sending: waits = true
-            case .failed(let why):
-                states[key] = nil
-                return .failed(why)
+            case .failed(let reason): if needed { why = why ?? reason }
             case nil:
                 guard case .connected(let info) = manager.hosts.state(host) else { return .wait }
                 guard info.features.contains(AttachedFile.feature) else {
-                    return .failed("\(manager.serverName(host)) runs an older Corral server, which takes no files. Update it in Settings › Servers, then send it again.")
+                    if needed { return .failed("\(manager.serverName(host)) runs an older Corral server, which takes no files. Update it in Settings › Servers, then send it again.") }
+                    continue
                 }
                 states[key] = .sending
                 waits = true
                 send(here, key, size: AttachmentStore.size(here.path) ?? 0, offset: nil, stuck: 0)
             }
         }
-        return waits ? .wait : .ready
+        return why.map(Answer.failed) ?? (waits ? .wait : .ready)
     }
+
+    /// With a new message, what failed is tried once more.
+    func forgetFailures() { states = states.filter { if case .failed = $0.value { false } else { true } } }
 
     /// The file as `host` has it (nil: this Mac).
     func file(_ file: AttachedFile, on host: UUID?) -> AttachedFile? {
@@ -71,15 +74,21 @@ final class BotParcels {
                 self.manager.hosts.request(key.host, m, timeout: 60) { [weak self] r in
                     guard let self else { return }
                     guard let r else {
-                        // With the connection it starts over (`hostsChanged`), from what is there.
-                        return self.end(key, self.manager.hosts.state(key.host).isConnected ? .failed("\(self.manager.serverName(key.host)) didn't take “\(file.name)”. Send it again.") : nil)
+                        // Lost with the connection, whose new state comes after this, or too late.
+                        return DispatchQueue.main.asyncAfter(deadline: .now() + BotManager.askAgain) { [weak self] in
+                            guard let self else { return }
+                            // It starts over once it is back (`hostsChanged`), from what is there.
+                            guard self.manager.hosts.state(key.host).isConnected else { return self.end(key, nil) }
+                            guard stuck < 2 else { return self.end(key, .failed("\(self.manager.serverName(key.host)) didn't take “\(file.name)”. Send it again.")) }
+                            self.send(file, key, size: size, offset: nil, stuck: stuck + 1)
+                        }
                     }
                     guard let have = (r["have"] as? NSNumber)?.int64Value else {
                         return self.end(key, .failed(r["error"] as? String ?? "\(self.manager.serverName(key.host)) didn't take “\(file.name)”."))
                     }
                     if let path = r["path"] as? String, let there = AttachedFile.split("\"\(path)\"").files.first { return self.end(key, .there(there)) }
-                    let stuck = have > offset ?? -1 ? 0 : stuck + 1
-                    guard stuck < 3 else { return self.end(key, .failed("\(self.manager.serverName(key.host)) didn't take “\(file.name)”.")) }
+                    let stuck = offset.map { have > $0 } == true ? 0 : stuck + 1
+                    guard stuck < 4 else { return self.end(key, .failed("\(self.manager.serverName(key.host)) didn't take “\(file.name)”.")) }
                     self.send(file, key, size: size, offset: have, stuck: stuck)
                 }
             }
@@ -88,6 +97,6 @@ final class BotParcels {
 
     private func end(_ key: Key, _ state: State?) {
         states[key] = state
-        if state != nil { settled(key.host) }
+        settled(key.host)
     }
 }

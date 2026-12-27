@@ -1,6 +1,7 @@
 #if canImport(Darwin)
 @testable import CorralCore
 import Foundation
+import ImageIO
 import Testing
 
 @MainActor
@@ -135,12 +136,43 @@ import Testing
             _ = store.reply(["file": id, "name": name, "size": data.count, "offset": 0, "data": data.base64EncodedString()])
             return try #require(AttachedFile(root: store.root, id: id, name: name).flatMap(store.find))
         }
-        let files = [try file("a.png", Data([1, 2, 3])), try file("b.txt", Data("walnut".utf8)), try file("c.pdf", Data([37, 0, 1]))]
-        #expect(files.map(ACPClient.carries) == [true, true, false])
+        // Noise: PNG can't make it small.
+        var g = SystemRandomNumberGenerator()
+        let side = 2400, noise = Data((0..<side * side * 4).map { _ in UInt8.random(in: 0...255, using: &g) })
+        let image = try #require(CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: CGDataProvider(data: noise as CFData)!,
+                                         decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        func png(_ image: CGImage) throws -> Data {
+            let out = NSMutableData(), dest = try #require(CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, image, nil)
+            #expect(CGImageDestinationFinalize(dest))
+            return out as Data
+        }
+        let small = try png(try #require(image.cropping(to: CGRect(x: 0, y: 0, width: 20, height: 20)))), big = dir.appendingPathComponent("big.png")
+        try png(image).write(to: big)
+        let bigFile = try #require(AttachedFile(root: store.root, id: AttachedFile.newId(), name: "big.png"))
+        try FileManager.default.createDirectory(at: URL(fileURLWithPath: bigFile.path).deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.moveItem(atPath: big.path, toPath: bigFile.path)
+        let files = [try file("a.png", small), bigFile, try file("b.txt", Data("walnut".utf8)), try file("c.pdf", Data([37, 0, 1])), try file("fake.png", Data([1, 2]))]
         _ = await open(c)
-        _ = await withCheckedContinuation { k in c.say("look", files: files, in: "s1") { k.resume(returning: $0) } }
-        let sent = try String(contentsOf: log, encoding: .utf8).replacingOccurrences(of: "\\/", with: "/")
-        #expect(sent.contains("AQID") && sent.contains("image/png") && sent.contains("walnut") && !sent.contains("c.pdf"), "\(sent)")
+        var left: [String] = []
+        _ = await withCheckedContinuation { k in c.say("look", files: files, in: "s1", left: { left = $0.map(\.name) }) { k.resume(returning: $0) } }
+        #expect(left == ["c.pdf", "fake.png"])
+        let line = try #require(try String(contentsOf: log, encoding: .utf8).split(separator: "\n").last { $0.contains("walnut") })
+        let m = try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]), blocks = try #require((m["params"] as? [String: Any])?["prompt"] as? [[String: Any]])
+        let images = blocks.filter { $0["type"] as? String == "image" }
+        #expect(images.map { $0["mimeType"] as? String } == ["image/png", "image/jpeg"] && images[0]["data"] as? String == small.base64EncodedString())
+        let scaled = try #require(CGImageSourceCreateWithData(Data(base64Encoded: images[1]["data"] as? String ?? "")! as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+        #expect(scaled.width == AgentAttachments.side)
+        #expect(blocks[0]["text"] as? String == "look" && blocks.contains { ($0["text"] as? String)?.hasSuffix("walnut") == true })
+        // One that takes no images: none goes, and it says so.
+        #expect(AgentAttachments.prepare(files, images: false).left.map(\.name) == ["a.png", "big.png", "c.pdf", "fake.png"])
+        // Stopped before it was told.
+        async let stopped = withCheckedContinuation { k in c.say("never", files: files, in: "s1") { k.resume(returning: $0) } }
+        #expect(await until { c.isAnswering })
+        c.cancel("s1")
+        #expect(await stopped == .stopped && !c.isAnswering)
+        #expect(!(try String(contentsOf: log, encoding: .utf8)).contains("never"))
     }
 
     @Test func itAsksBeforeItDoesSomething() async throws {

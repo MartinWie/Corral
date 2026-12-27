@@ -353,7 +353,7 @@ private struct BotComposer: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .glassEffect(.regular, in: .rect(cornerRadius: 20))
-                if dictation.phase != .idle || draft.text.isEmpty && draft.files.isEmpty {
+                if dictation.phase != .idle || draft.isBlank {
                     MicButton(phase: dictation.phase, start: dictate, stop: { dictation.stop() })
                 } else {
                     Button(action: submit) { ActionIcon(name: "arrow.up") }
@@ -395,7 +395,7 @@ private struct BotComposer: View {
     private func submit() {
         guard dictation.phase == .idle else { return dictation.stop() }
         guard draft.isUploaded else {
-            if !draft.files.isEmpty { failed += 1 }
+            if !draft.files.isEmpty || draft.adding > 0 { failed += 1 }
             return
         }
         let sent = draft

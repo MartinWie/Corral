@@ -15,8 +15,12 @@ final class Drafts {
             get { attached ?? [] }
             set { attached = newValue.isEmpty ? nil : newValue }
         }
+        /// Files picked and still being copied: the message waits for them.
+        var adding = 0
         fileprivate var changed = Date.distantPast
-        fileprivate var isEmpty: Bool { text.isEmpty && notice == nil && files.isEmpty }
+        /// `adding` ends with the app.
+        private enum CodingKeys: String, CodingKey { case text, notice, attached, changed }
+        fileprivate var isEmpty: Bool { text.isEmpty && notice == nil && files.isEmpty && adding == 0 }
     }
 
     /// Sessions that ended leave theirs behind: the oldest go.
@@ -38,8 +42,11 @@ final class Drafts {
     init(directory: URL = Drafts.standard) {
         url = directory.appending(path: "drafts.json")
         outbox = Outbox(root: directory.appending(path: "outbox"))
-        if let data = try? Data(contentsOf: url), let saved = try? JSONDecoder().decode([String: Draft].self, from: data) { all = saved }
-        outbox.keep(Set(all.values.flatMap { $0.files.map(\.id) }))
+        if let data = try? Data(contentsOf: url), let saved = try? JSONDecoder().decode([String: Draft].self, from: data) {
+            all = saved
+            // Not after a failed read: it would take every copy.
+            outbox.keep(Set(all.values.flatMap { $0.files.map(\.id) }))
+        }
     }
 
     /// `machine`: its id (`Machine.id`).

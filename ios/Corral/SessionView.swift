@@ -387,7 +387,7 @@ struct InputBar: View {
                     .glassEffect(.regular, in: .rect(cornerRadius: 20))
                 // Messages' pattern: the mic while empty, Send once there's text, the waveform while listening.
                 ZStack {
-                    if dictation.phase != .idle || draft.text.isEmpty && draft.files.isEmpty {
+                    if dictation.phase != .idle || draft.isBlank {
                         MicButton(phase: dictation.phase, start: dictate, stop: { dictation.stop() })
                     } else {
                         Button(action: submit) { ActionIcon(name: "arrow.up") }
@@ -400,7 +400,7 @@ struct InputBar: View {
                 }
                 .buttonBorderShape(.circle)
                 .transition(.scale(scale: 0.6).combined(with: .opacity))
-                .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0.25), value: draft.text.isEmpty && draft.files.isEmpty)
+                .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0.25), value: draft.isBlank)
                 .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0.25), value: dictation.phase)
             }
             .padding(.horizontal, 12)
@@ -449,7 +449,7 @@ struct InputBar: View {
     private func submit() {
         guard dictation.phase == .idle else { return dictation.stop() }
         guard draft.isUploaded else {
-            if !draft.files.isEmpty { failed += 1 }
+            if !draft.files.isEmpty || draft.adding > 0 { failed += 1 }
             return
         }
         let sent = draft
