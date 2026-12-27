@@ -173,7 +173,7 @@ final class GestureTests: XCTestCase {
         photos.element(boundBy: 0).tap()
         photos.element(boundBy: 1).tap()
         app.buttons["Add"].firstMatch.tap()
-        let send = app.buttons["Send"], remove = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove '"))
+        let send = app.buttons["sendMessage"], remove = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove '"))
         XCTAssertTrue(send.waitForExistence(timeout: 20))
         let done = expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: send)
         wait(for: [done], timeout: 30)

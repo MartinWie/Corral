@@ -395,6 +395,7 @@ struct InputBar: View {
                             .tint(Theme.accentFill)
                             .disabled(!draft.isUploaded)
                             .accessibilityLabel("Send")
+                            .accessibilityIdentifier("sendMessage")
                     }
                 }
                 .buttonBorderShape(.circle)
