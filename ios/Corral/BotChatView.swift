@@ -150,6 +150,7 @@ private struct BotLineRow: View {
     let face: BotFace?
     let pairing: UUID
     let thread: BotLink?
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         if line.notice {
@@ -188,7 +189,7 @@ private struct BotLineRow: View {
 
     @ViewBuilder private var threadLink: some View {
         if let thread {
-            NavigationLink(value: thread) {
+            Button { model.stack.append(thread) } label: {
                 Text(line.replies == 0 ? "Reply in thread" : line.replies == 1 ? "1 reply" : "\(line.replies) replies")
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(line.replies == 0 ? Color.secondary : Theme.accent)
@@ -208,6 +209,7 @@ private struct BotWorkRow: View {
     let session: SessionLink?
     /// `pick`: which answer to a question.
     let answer: (_ allow: Bool, _ prompt: String, _ pick: Int?) async throws -> Void
+    @Environment(AppModel.self) private var model
     @State private var busy = false
     /// The error and the prompt it was for.
     @State private var error: (prompt: String, text: String)?
@@ -279,7 +281,7 @@ private struct BotWorkRow: View {
 
     @ViewBuilder private func open(_ title: String) -> some View {
         if let session {
-            NavigationLink(value: session) { Text(title).fontWeight(.semibold).frame(maxWidth: .infinity) }.buttonStyle(.glass)
+            Button { model.stack.append(session) } label: { Text(title).fontWeight(.semibold).frame(maxWidth: .infinity) }.buttonStyle(.glass)
         } else {
             Text("Answer it on your Mac.").font(.footnote).foregroundStyle(.secondary)
         }
