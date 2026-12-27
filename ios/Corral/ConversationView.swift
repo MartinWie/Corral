@@ -211,197 +211,6 @@ struct ConversationView: View {
     }
 }
 
-/// Messages that open at their end and follow new ones, with `top` above the first (the loader of earlier ones). Further
-/// up what is read stays where it is, whatever comes in above or below; a button leads back to the end.
-struct MessageScroll<Message: Identifiable & Equatable, Top: View, Row: View, Bottom: View>: View {
-    let messages: [Message]
-    @ViewBuilder let top: () -> Top
-    @ViewBuilder let row: (Message) -> Row
-    @ViewBuilder let bottom: () -> Bottom
-    @State private var place = ScrollPosition()
-    @State private var atEnd = true
-    @State private var isScrolling = false
-    /// Where the blocks are counted from, so that they stay the same ones: the first message there was.
-    @State private var origin: Message.ID?
-    @State private var keeper = ScrollKeeper()
-
-    private static var nearEnd: CGFloat { 40 }
-
-    private struct Extent: Equatable {
-        let below: CGFloat, content: CGFloat, visible: CGFloat
-        init(_ g: ScrollGeometry) {
-            below = g.contentSize.height + g.contentInsets.bottom - g.contentOffset.y - g.containerSize.height
-            (content, visible) = (g.contentSize.height, g.containerSize.height)
-        }
-    }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                top()
-                ForEach(MessageBlock.cut(messages, from: origin)) { b in
-                    let first = b.messages.first?.id.hashValue ?? 0
-                    BlockView(messages: b.messages, row: row)
-                        .onGeometryChange(for: ScrollKeeper.Block.self) { g in
-                            let f = g.frame(in: .named(Self.content))
-                            return .init(first: first, top: f.minY, bottom: f.maxY)
-                        } action: { now in
-                            keeper.blocks[b.id] = now
-                            if !atEnd, !isScrolling { keeper.moved(b.id) }
-                        }
-                        .onDisappear { keeper.blocks[b.id] = nil }
-                }
-                bottom()
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .frame(maxWidth: 760)
-            .frame(maxWidth: .infinity)
-            .coordinateSpace(.named(Self.content))
-            .background(ScrollFinder { keeper.scroll = $0 })
-        }
-        .scrollPosition($place)
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(.bottom, for: .sizeChanges)
-        .scrollDismissesKeyboard(.interactively)
-        .onAppear { origin = origin ?? messages.first?.id }
-        .onScrollPhaseChange { _, now in
-            isScrolling = now != .idle
-            if !isScrolling, !atEnd { keeper.hold() }
-        }
-        .onScrollGeometryChange(for: Extent.self, of: Extent.init) { was, now in
-            if now.below <= Self.nearEnd {
-                atEnd = true
-                keeper.release()
-            // Only the user leaves the end: content that just grew is followed.
-            } else if atEnd, isScrolling || was.content == now.content && was.visible == now.visible {
-                atEnd = false
-                if !isScrolling { keeper.hold() }
-            } else if !atEnd, !isScrolling {
-                keeper.restore()
-            }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if !atEnd {
-                Button { withAnimation(.snappy) { place.scrollTo(edge: .bottom) } } label: {
-                    Image(systemName: "arrow.down").font(.body.weight(.semibold)).frame(width: 44, height: 44)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .padding(12)
-                .accessibilityLabel("Go to the latest message")
-                .accessibilityIdentifier("to-end")
-                .transition(.opacity)
-            }
-        }
-        .animation(.easeOut(duration: 0.15), value: atEnd)
-    }
-
-    private static var content: String { "messages" }
-}
-
-/// Messages in a row: the unit that is drawn or not. A lazy stack guesses the heights of what it hasn't drawn, and what
-/// is read jumps when it guesses anew.
-struct MessageBlock<Message: Identifiable>: Identifiable {
-    static var size: Int { 20 }
-    /// Counted from `origin`: negative for earlier ones.
-    let id: Int
-    let messages: ArraySlice<Message>
-
-    static func cut(_ all: [Message], from origin: Message.ID?) -> [MessageBlock] {
-        guard !all.isEmpty else { return [] }
-        let zero = origin.flatMap { o in all.firstIndex { $0.id == o } } ?? 0
-        func block(_ i: Int) -> Int { Int((Double(i - zero) / Double(size)).rounded(.down)) }
-        return (block(0)...block(all.count - 1)).map { b in
-            MessageBlock(id: b, messages: all[max(0, zero + b * size)..<min(all.count, zero + (b + 1) * size)])
-        }
-    }
-}
-
-/// A block, or while it is far off the room it takes.
-private struct BlockView<Message: Identifiable & Equatable, Row: View>: View {
-    let messages: ArraySlice<Message>
-    let row: (Message) -> Row
-    @State private var isNear = true
-    /// As measured, for this width.
-    @State private var size: CGSize?
-
-    var body: some View {
-        Group {
-            if !isNear, let size {
-                Color.clear.frame(height: size.height)
-            } else {
-                VStack(alignment: .leading, spacing: 14) { ForEach(messages) { row($0) } }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .onGeometryChange(for: CGSize.self, of: \.size) { size = $0 }
-            }
-        }
-        .onGeometryChange(for: Bool.self) { g in
-            let f = g.frame(in: .scrollView), view = g.bounds(of: .scrollView)?.height ?? 0
-            return f.maxY > -1000 && f.minY < view + 1000
-        } action: { isNear = $0 }
-        .onGeometryChange(for: CGFloat.self, of: \.size.width) { if let size, abs(size.width - $0) > 0.5 { self.size = nil } }
-        .onChange(of: messages) { size = nil }
-    }
-}
-
-/// Keeps what is at the top of the view where it is on screen while nobody scrolls.
-@MainActor
-final class ScrollKeeper {
-    nonisolated struct Block: Equatable, Sendable {
-        /// Tells its first message.
-        let first: Int
-        let top: CGFloat, bottom: CGFloat
-    }
-
-    weak var scroll: UIScrollView?
-    /// Where the blocks are in the content.
-    var blocks: [Int: Block] = [:]
-    /// The one at the top of the view, with the offset then.
-    private var held: (id: Int, block: Block, y: CGFloat)?
-
-    func hold() {
-        guard let y = scroll?.contentOffset.y else { return }
-        let above = blocks.filter { $0.value.top <= y + 1 }.max { $0.value.top < $1.value.top }
-        held = (above ?? blocks.min { $0.value.top < $1.value.top }).map { ($0.key, $0.value, y) }
-    }
-
-    func release() { held = nil }
-    func moved(_ block: Int) { if held?.id == block { restore() } }
-
-    func restore() {
-        guard let held, let scroll, let now = blocks[held.id] else { return }
-        // Earlier messages may have filled it up from above.
-        let by = now.first == held.block.first ? now.top - held.block.top : now.bottom - held.block.bottom
-        let y = held.y + by
-        if abs(y - scroll.contentOffset.y) > 0.3 { scroll.contentOffset.y = y }
-        self.held = (held.id, now, y)
-    }
-}
-
-/// Finds the scroll view it is in.
-private struct ScrollFinder: UIViewRepresentable {
-    let found: (UIScrollView) -> Void
-
-    final class Finder: UIView {
-        var found: (UIScrollView) -> Void = { _ in }
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            var v = superview
-            while let now = v, !(now is UIScrollView) { v = now.superview }
-            if let s = v as? UIScrollView { found(s) }
-        }
-    }
-
-    func makeUIView(context: Context) -> Finder {
-        let v = Finder()
-        v.isUserInteractionEnabled = false
-        v.found = found
-        return v
-    }
-    func updateUIView(_ v: Finder, context: Context) {}
-}
-
 /// What the user said.
 struct UserBubble: View {
     let text: String
@@ -486,8 +295,19 @@ struct AgentText: View {
         return out
     }
 
+    private final class Parsed { let text: AttributedString; init(_ t: AttributedString) { text = t } }
+    /// Rows are drawn again with every look at the conversation: parsing took longer than drawing.
+    private static let parsed: NSCache<NSString, Parsed> = {
+        let c = NSCache<NSString, Parsed>()
+        c.countLimit = 400
+        return c
+    }()
+
     static func markdown(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        if let known = parsed.object(forKey: text as NSString) { return known.text }
+        let made = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        parsed.setObject(Parsed(made), forKey: text as NSString)
+        return made
     }
 }
 

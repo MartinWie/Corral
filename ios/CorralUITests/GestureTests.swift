@@ -94,6 +94,55 @@ final class GestureTests: XCTestCase {
         XCTAssertLessThan(earliest, 560, "no page before the first one")
     }
 
+    /// Messages come in all the time: the end is followed, further up nothing moves, and flicks go where they should.
+    func testALiveChatHoldsStill() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
+            throw XCTSkip("no demo environment")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        app.launch()
+        row("Dark mode for settings", in: app).tap()
+        let window = app.windows.firstMatch.frame.insetBy(dx: 0, dy: 110)
+        /// What is said on screen, by its number, with its place.
+        func seen(_ word: String) -> [Int: CGFloat] {
+            let all = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", word + " ")).allElementsBoundByIndex
+            return Dictionary(all.filter { $0.exists && $0.frame.intersects(window) }
+                .compactMap { e in Int(e.label.split(whereSeparator: { $0 == " " || $0 == ":" })[1]).map { ($0, e.frame.minY) } }) { a, _ in a }
+        }
+        func followed(_ when: String) {
+            Thread.sleep(forTimeInterval: 2)
+            let first = seen("Live").keys.max() ?? 0
+            Thread.sleep(forTimeInterval: 3)
+            let then = seen("Live").keys.max() ?? 0
+            XCTAssertGreaterThan(then, first + 1, "\(when): new messages aren't followed")
+        }
+        followed("opened")
+        for round in 1...2 {
+            for _ in 0..<(round * 3) { app.swipeDown(velocity: round == 2 ? .fast : .default) }
+            Thread.sleep(forTimeInterval: 2)
+            let before = seen("Step").merging(seen("Live")) { a, _ in a }
+            XCTAssertFalse(before.isEmpty, "round \(round): blank")
+            Thread.sleep(forTimeInterval: 4)
+            let after = seen("Step").merging(seen("Live")) { a, _ in a }
+            XCTAssertEqual(before, after, "round \(round): what is read moved")
+            app.buttons["to-end"].tap()
+            followed("back at the end \(round)")
+        }
+        // A thumb gets there too, while they come in.
+        app.swipeDown()
+        for _ in 0..<4 { app.swipeUp(velocity: .fast) }
+        followed("flicked to the end")
+        let field = app.textViews["Message"]
+        field.tap()
+        followed("with the keyboard")
+        if let dir = env["CORRAL_SHOTS"] {
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("live.png"))
+        }
+    }
+
     func testEveryStopShowsOneWholeImage() throws {
         let env = ProcessInfo.processInfo.environment
         guard env["CORRAL_SWIPES"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {

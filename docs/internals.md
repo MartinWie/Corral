@@ -888,9 +888,11 @@ question counts only sessions that end with the app (`endsWithApp`).
   after reporting done), and every 2 s while working. A shell's earlier output (`text` with `history`, 3000 lines) shows as
   plain text above the live rows, as of the last drag up from the end.
   A conversation opens with the last 100 messages read before (`Remote.conversations`), then catches up.
-  `MessageScroll` follows new messages at the end; further up `ScrollKeeper` holds what is read in place, in the same frame.
-  Messages are drawn in blocks of 20 with measured heights, only those near the view: a lazy stack can stay blank until its
-  content changes, and guesses heights, so what was read jumped. `MessageScrollTests` compares every frame.
+  `MessageScroll` is a UIKit list of its own (`MessageListView`): one layout pass makes and measures the rows near the view (the others count
+  with an estimate), sizes the content and sets the offset, so what is read stays and the end is followed until the user's hand leaves it.
+  SwiftUI's scroll views settle these one after the other, which jumped. The loader of earlier messages is a row too: it runs only near the
+  top. Rows are hosted apart from the navigation stack: no `NavigationLink` in them. `CORRAL_LIVE=1 scripts/ios-demo.sh` swipes through a
+  chat that grows meanwhile; `MessageScrollTests` compares every frame.
 - List filters (`SessionFilter`): each session is in one state, and several can be chosen (none is All); a filtered list
   is flat, by machine, without folders. Rows open with the plain push: the zoom transition hides its source row until
   well after going back. The Bots chip behind them shows or hides the bots (`showsBots`, kept); one without a session that

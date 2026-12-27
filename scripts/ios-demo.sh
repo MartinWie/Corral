@@ -3,6 +3,7 @@
 # Server"; scripts/ios-sandbox.sh) with made-up sessions (scripts/ios-demo-sessions.py), then the UI tour
 # (CorralUITests) in light and dark mode. Output: dist/ios-demo/{light,dark}-*.png and tour.mp4.
 # Usage: scripts/ios-demo.sh [simulator name]
+# CORRAL_LIVE=1: no tour, only the check of a chat that grows while it is read (GestureTests).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SIM=${1:-iPhone 17}
@@ -14,6 +15,7 @@ T=$(mktemp -d /tmp/cdemo.XXXXXX)
 rec=""
 look_before=""
 finish() {
+    [[ -n ${grow:-} ]] && kill "$grow" 2>/dev/null
     [[ -n $rec ]] && kill -INT "$rec" 2>/dev/null && wait "$rec" 2>/dev/null
     [[ -n $look_before ]] && xcrun simctl ui "$SIM" appearance "$look_before" 2>/dev/null
     sandbox_cleanup
@@ -56,10 +58,24 @@ export TEST_RUNNER_CORRAL_SHOTS=$OUT
 # The hands-on checks too (GestureTests: image swipes, list filters).
 [[ -z ${CORRAL_SWIPES:-} ]] || export TEST_RUNNER_CORRAL_SWIPES=1
 status=0
-for look in light dark; do
+only=CorralUITests looks="light dark" grow=""
+if [[ -n ${CORRAL_LIVE:-} ]]; then
+    only=CorralUITests/GestureTests/testALiveChatHoldsStill looks=light
+    export TEST_RUNNER_CORRAL_LIVE=1
+fi
+for look in $looks; do
     xcrun simctl ui "$SIM" appearance "$look"
     for name in mac server; do python3 -I scripts/ios-demo-sessions.py "$T/$name/s.sock" "$name" "$T/media" > /dev/null; done
     export TEST_RUNNER_CORRAL_SHOT_PREFIX="$look-"
+    if [[ -n ${CORRAL_LIVE:-} ]]; then
+        chat=$(ls "$T"/mac/home/.claude/projects/-work-ios-app/*.jsonl)
+        (for ((i = 1; i < 2000; i++)); do
+            printf '{"type":"assistant","timestamp":"%s","message":{"role":"assistant","content":[{"type":"text","text":"Live %d: one more screen follows the system."}]}}\n' \
+                "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" "$i" >> "$chat"
+            sleep 0.7
+        done) &
+        grow=$!
+    fi
     rec=""
     if [[ $look == dark ]]; then
         xcrun simctl io "$SIM" recordVideo --codec h264 --force "$OUT/tour.mp4" > "$T/rec.log" 2>&1 &
@@ -67,7 +83,7 @@ for look in light dark; do
         sleep 1
     fi
     (cd ios && xcodebuild -project Corral.xcodeproj -scheme Corral -destination "platform=iOS Simulator,name=$SIM" \
-        -derivedDataPath /tmp/corral-ios-dd -onlyUsePackageVersionsFromResolvedFile -only-testing:CorralUITests test \
+        -derivedDataPath /tmp/corral-ios-dd -onlyUsePackageVersionsFromResolvedFile -only-testing:$only test \
         > "$T/ui-$look.log" 2>&1) || status=$?
     if [[ -n $rec ]]; then kill -INT "$rec"; wait "$rec" || true; rec=""; fi
     grep -E "Test Case .* (passed|failed)|error:" "$T/ui-$look.log" | tail -10 || true

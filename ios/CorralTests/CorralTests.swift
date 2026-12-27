@@ -638,13 +638,18 @@ struct LinkTests {
     @Observable final class Log {
         var lines: [Line] = []
         var working = false
+        /// Times the loader of earlier messages came up.
+        var loads = 0
+        /// The message field below the chat.
+        var field: CGFloat = 50
     }
     struct Chat: View {
         let log: Log
         var body: some View {
-            MessageScroll(messages: log.lines) { EmptyView() } row: { l in
+            MessageScroll(messages: log.lines) { ProgressView().task(id: log.lines.first?.id) { log.loads += 1 } } row: { l in
                 Text("Message \(l.id)").frame(height: l.height)
             } bottom: { if log.working { Color.gray.frame(height: 30) } }
+                .safeAreaInset(edge: .bottom, spacing: 0) { Color.blue.frame(height: log.field) }
         }
     }
 
@@ -671,7 +676,7 @@ struct LinkTests {
         let s = scroll
         s.delegate?.scrollViewWillBeginDragging?(s)
         for _ in 0..<300 where by > 0 ? below < by : below > 1 {
-            s.contentOffset.y -= by > 0 ? 100 : -min(100, below)
+            s.contentOffset.y -= by > 0 ? max(100, by / 200) : -min(max(100, below / 20), below)
             try await Task.sleep(for: .milliseconds(16))
         }
         s.delegate?.scrollViewDidEndDragging?(s, willDecelerate: false)
@@ -692,15 +697,6 @@ struct LinkTests {
         let look: () -> Void
         init(_ look: @escaping () -> Void) { self.look = look }
         @objc func tick() { look() }
-    }
-
-    @Test func blocksStayTheSameOnes() {
-        func cut(_ r: ClosedRange<Int>, _ origin: Int?) -> [Int: [Int]] {
-            Dictionary(uniqueKeysWithValues: MessageBlock.cut(Self.lines(r), from: origin).map { ($0.id, $0.messages.map(\.id)) })
-        }
-        #expect(cut(1...45, 1) == [0: Array(1...20), 1: Array(21...40), 2: Array(41...45)])
-        #expect(cut(-24...45, 1) == [-2: Array(-24 ... -20), -1: Array(-19...0), 0: Array(1...20), 1: Array(21...40), 2: Array(41...45)])
-        #expect(cut(30...45, 1) == [0: Array(30...45)] && MessageBlock<Line>.cut([], from: 1).isEmpty)
     }
 
     @Test func whatIsReadStaysPut() async throws {
@@ -741,6 +737,64 @@ struct LinkTests {
         log.lines += Self.lines(500...502)
         try await settle()
         #expect(below < 2, "\(below)")
+    }
+
+    /// Only near the top: a long chat otherwise loads all of itself, page after page.
+    @Test func earlierMessagesLoadOnlyNearTheTop() async throws {
+        defer { window.isHidden = true }
+        #expect(log.loads == 0)
+        log.lines = Self.lines(-200...0) + log.lines
+        try await settle()
+        #expect(log.loads == 0 && below < 2, "\(log.loads) loads, \(below)")
+        // The heights above are guesses until they are reached.
+        let s = scroll
+        s.delegate?.scrollViewWillBeginDragging?(s)
+        for _ in 0..<400 where s.contentOffset.y > 300 {
+            s.contentOffset.y -= 300
+            try await Task.sleep(for: .milliseconds(8))
+        }
+        s.delegate?.scrollViewDidEndDragging?(s, willDecelerate: false)
+        try await settle()
+        #expect(log.loads > 0, "at \(s.contentOffset.y)")
+    }
+
+    /// What grows, slides in or takes room at the bottom never ends following: only the user does.
+    @Test func theEndIsFollowed() async throws {
+        defer { window.isHidden = true }
+        for step in 0..<30 {
+            withAnimation(step % 2 == 0 ? .snappy : nil) {
+                switch step % 3 {
+                case 0: log.lines += Self.lines(200 + step * 10...202 + step * 10)
+                case 1: log.lines[log.lines.count - 1].height += 180
+                default: log.working.toggle()
+                }
+            }
+            if step == 12 { withAnimation { log.field = 350 } }
+            if step == 20 { withAnimation { log.field = 50 } }
+            try await Task.sleep(for: .milliseconds(step % 4 * 40))
+        }
+        try await settle()
+        #expect(below < 2, "\(below)")
+        // Above the field, not behind it.
+        #expect(scroll.contentInset.bottom >= 50 && scroll.contentInset.bottom < 150, "\(scroll.contentInset)")
+    }
+
+    /// Opening a long chat and every message that comes in cost no more than what is on screen.
+    @Test func aLongChatStaysQuick() async throws {
+        defer { window.isHidden = true }
+        let clock = ContinuousClock()
+        var slowest = Duration.zero
+        log.lines = Self.lines(-4000...100)
+        for i in 101...130 {
+            let took = clock.measure {
+                log.lines += Self.lines(i...i)
+                window.layoutIfNeeded()
+            }
+            try await Task.sleep(for: .milliseconds(16))
+            slowest = max(slowest, took)
+        }
+        #expect(slowest < .milliseconds(100), "\(slowest)")
+        #expect(below < 2)
     }
 }
 
