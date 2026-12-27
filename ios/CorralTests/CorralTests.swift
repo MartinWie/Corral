@@ -646,10 +646,11 @@ struct LinkTests {
     struct Chat: View {
         let log: Log
         var body: some View {
-            MessageScroll(messages: log.lines) { ProgressView().task(id: log.lines.first?.id) { log.loads += 1 } } row: { l in
+            NavigationStack { MessageScroll(messages: log.lines) { ProgressView().task(id: log.lines.first?.id) { log.loads += 1 } } row: { l in
                 Text("Message \(l.id)").frame(height: l.height)
             } bottom: { if log.working { Color.gray.frame(height: 30) } }
                 .safeAreaInset(edge: .bottom, spacing: 0) { Color.blue.frame(height: log.field) }
+                .navigationTitle("Chat").navigationBarTitleDisplayMode(.inline) }
         }
     }
 
@@ -775,6 +776,11 @@ struct LinkTests {
         }
         try await settle()
         #expect(below < 2, "\(below)")
+        // Each as tall as it is: rows made off screen once had a bar's height on top.
+        log.lines += Self.lines(900...905)
+        try await settle()
+        let list = try #require(scroll as? MessageListView<Int>)
+        for l in log.lines.suffix(6) { #expect(list.heights[.message(l.id)] == l.height, "\(l)") }
         // Above the field, not behind it.
         #expect(scroll.contentInset.bottom >= 50 && scroll.contentInset.bottom < 150, "\(scroll.contentInset)")
     }

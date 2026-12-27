@@ -110,8 +110,14 @@ final class MessageListView<ID: Hashable>: UIScrollView, UIScrollViewDelegate {
     enum Key: Hashable { case top, message(ID), bottom }
 
     private final class Row {
-        let view: UIView & UIContentView
-        init(_ view: UIView & UIContentView) { self.view = view }
+        let host: UIHostingController<AnyView>
+        var view: UIView { host.view }
+        init(_ content: AnyView) {
+            host = UIHostingController(rootView: content)
+            // Made off screen, a row would else count the bars it may lie under to its height.
+            host.safeAreaRegions = []
+            host.view.backgroundColor = .clear
+        }
     }
 
     var content: (Item) -> AnyView = { _ in AnyView(EmptyView()) }
@@ -132,7 +138,7 @@ final class MessageListView<ID: Hashable>: UIScrollView, UIScrollViewDelegate {
     private var isPlaced = false
     /// As measured for `width`; the ones not in it have an old height, or none.
     private var measured: Set<Key> = []
-    private var heights: [Key: CGFloat] = [:]
+    private(set) var heights: [Key: CGFloat] = [:]
     /// Where each item begins, and where the last ends.
     private var starts: [CGFloat] = [0, 0, 0]
     private var rows: [Key: Row] = [:]
@@ -198,7 +204,7 @@ final class MessageListView<ID: Hashable>: UIScrollView, UIScrollViewDelegate {
 
     /// The rows there are, with what they show now; one that takes another height says so itself.
     func refresh() {
-        for (key, row) in rows { if let i = order[key] { row.view.configuration = configuration(items[i]) } }
+        for (key, row) in rows { if let i = order[key] { row.host.rootView = made(items[i]) } }
         setNeedsLayout()
     }
 
@@ -210,14 +216,11 @@ final class MessageListView<ID: Hashable>: UIScrollView, UIScrollViewDelegate {
         setNeedsLayout()
     }
 
-    private func configuration(_ item: Item) -> some UIContentConfiguration {
+    private func made(_ item: Item) -> AnyView {
         let key = Self.key(item)
-        return UIHostingConfiguration {
-            content(item)
-                .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: CGSize.self, of: \.size) { [weak self] in self?.grew(key, $0) }
-        }
-        .margins(.all, 0)
+        return AnyView(content(item)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGSize.self, of: \.size) { [weak self] in self?.grew(key, $0) })
     }
 
     /// A row changed by itself (a button's spinner, an error).
@@ -232,14 +235,13 @@ final class MessageListView<ID: Hashable>: UIScrollView, UIScrollViewDelegate {
     private func measure(_ item: Item) {
         let key = Self.key(item)
         let row = rows[key] ?? {
-            let row = Row(configuration(item).makeContentView())
-            row.view.backgroundColor = .clear
+            let row = Row(made(item))
             rows[key] = row
             holder.addSubview(row.view)
             return row
         }()
         guard !measured.contains(key) else { return }
-        let fit = row.view.systemLayoutSizeFitting(CGSize(width: width, height: 0), withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+        let fit = row.host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude))
         heights[key] = ceil(fit.height * traitCollection.displayScale) / traitCollection.displayScale
         measured.insert(key)
         isPlaced = false

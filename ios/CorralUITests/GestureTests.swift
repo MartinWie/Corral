@@ -95,7 +95,7 @@ final class GestureTests: XCTestCase {
     }
 
     /// Messages come in all the time: the end is followed, further up nothing moves, and flicks go where they should.
-    func testALiveChatHoldsStill() throws {
+    @MainActor func testALiveChatHoldsStill() throws {
         let env = ProcessInfo.processInfo.environment
         guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
             throw XCTSkip("no demo environment")
@@ -108,9 +108,15 @@ final class GestureTests: XCTestCase {
         let window = app.windows.firstMatch.frame.insetBy(dx: 0, dy: 110)
         /// What is said on screen, by its number, with its place.
         func seen(_ word: String) -> [Int: CGFloat] {
-            let all = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", word + " ")).allElementsBoundByIndex
-            return Dictionary(all.filter { $0.exists && $0.frame.intersects(window) }
-                .compactMap { e in Int(e.label.split(whereSeparator: { $0 == " " || $0 == ":" })[1]).map { ($0, e.frame.minY) } }) { a, _ in a }
+            var out: [Int: CGFloat] = [:]
+            func walk(_ e: XCUIElementSnapshot) {
+                let words = e.label.split(whereSeparator: { $0 == " " || $0 == ":" })
+                if e.elementType == .staticText, words.count > 1, words[0] == word, let n = Int(words[1]), e.frame.intersects(window) { out[n] = e.frame.minY }
+                e.children.forEach(walk)
+            }
+            // The whole screen at once: asking element by element takes seconds.
+            if let all = try? app.snapshot() { walk(all) }
+            return out
         }
         func followed(_ when: String) {
             Thread.sleep(forTimeInterval: 2)
