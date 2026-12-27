@@ -40,12 +40,7 @@ final class AppModel {
         #endif
         return Machines()
     }()
-    let drafts: Drafts = {
-        #if targetEnvironment(simulator)
-        if Demo.pairings != nil { return Drafts(directory: Demo.directory) }
-        #endif
-        return Drafts()
-    }()
+    let drafts = Drafts()
     /// One per saved machine, rebuilt only when those change: views only read it.
     private(set) var remotes: [Remote] = []
 

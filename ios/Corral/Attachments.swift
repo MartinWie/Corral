@@ -1,0 +1,240 @@
+import CorralWire
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// A file picked for a message.
+struct OutgoingFile: Codable, Equatable, Identifiable {
+    /// `AttachedFile.id`: the same on the machine it goes to.
+    let id: String
+    let name: String
+    let size: Int64
+    /// How the message names it, once it is there.
+    var mention: String?
+}
+
+extension Drafts.Draft {
+    /// Something to send, and all files are there.
+    var isUploaded: Bool { !(text.isEmpty && files.isEmpty) && files.allSatisfy { $0.mention != nil } }
+    var message: String { AttachedFile.message(files.compactMap(\.mention), text) }
+
+    /// A message that didn't go out, after what is there by now (an earlier one that failed too, a new draft).
+    mutating func bring(back sent: Self) {
+        if !sent.text.isEmpty { text = text.isEmpty ? sent.text : text + "\n" + sent.text }
+        files += sent.files.filter { f in !files.contains { $0.id == f.id } }
+    }
+}
+
+extension AttachedFile.Kind {
+    var symbol: String { self == .image ? "photo" : self == .video ? "film" : "doc" }
+}
+
+/// The picked files' copies: what a picker hands out is gone soon after.
+struct Outbox: Sendable {
+    struct Problem: LocalizedError { let errorDescription: String? }
+    let root: URL
+
+    func url(_ file: OutgoingFile) -> URL { root.appending(path: file.id).appending(path: file.name) }
+
+    nonisolated func add(_ source: URL) throws -> OutgoingFile {
+        let id = AttachedFile.newId(), name = AttachedFile.clean(source.lastPathComponent), fm = FileManager.default
+        let folder = root.appending(path: id), to = folder.appending(path: name)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        do {
+            try fm.copyItem(at: source, to: to)
+            let v = try to.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+            guard v.isRegularFile == true else { throw Problem(errorDescription: "“\(name)” is a folder.") }
+            let size = Int64(v.fileSize ?? 0)
+            guard size > 0 else { throw Problem(errorDescription: "“\(name)” is empty.") }
+            guard size <= AttachedFile.maxSize else { throw Problem(errorDescription: "“\(name)” is larger than \(AttachedFile.maxSize >> 20) MB.") }
+            try fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: to.path)
+            return OutgoingFile(id: id, name: name, size: size)
+        } catch {
+            try? fm.removeItem(at: folder)
+            throw error
+        }
+    }
+
+    func drop(_ files: [OutgoingFile]) {
+        for f in files { try? FileManager.default.removeItem(at: root.appending(path: f.id)) }
+    }
+
+    /// Copies no draft knows any more go.
+    func keep(_ ids: Set<String>) {
+        for id in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [] where !ids.contains(id) {
+            try? FileManager.default.removeItem(at: root.appending(path: id))
+        }
+    }
+
+    @concurrent static func read(_ url: URL, offset: Int64) async throws -> Data {
+        let h = try FileHandle(forReadingFrom: url)
+        defer { try? h.close() }
+        try h.seek(toOffset: UInt64(offset))
+        return try h.read(upToCount: AttachedFile.maxPart) ?? Data()
+    }
+}
+
+/// What Photos hands out: a file that is there only during the transfer.
+private struct PickedMedia: Transferable {
+    let file: OutgoingFile
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { try PickedMedia(file: Outbox.current.add($0.file)) }
+        FileRepresentation(importedContentType: .image) { try PickedMedia(file: Outbox.current.add($0.file)) }
+    }
+}
+
+extension Outbox {
+    /// Where the pickers put things: `Transferable` takes no arguments.
+    nonisolated static var current: Outbox { Outbox(root: Drafts.standard.appending(path: "outbox")) }
+}
+
+/// Adds photos, videos and documents to the message.
+struct AttachButton: View {
+    @Binding var draft: Drafts.Draft
+    @State private var photos = false
+    @State private var documents = false
+    @State private var picked: [PhotosPickerItem] = []
+    /// Copying what was picked: a long video takes a moment.
+    @State private var adding = 0
+    static let most = 10
+
+    var body: some View {
+        Menu {
+            Button("Photos and Videos", systemImage: "photo.on.rectangle") { photos = true }
+            Button("Files", systemImage: "folder") { documents = true }
+        } label: {
+            ZStack {
+                if adding > 0 { ProgressView() } else { ActionIcon(name: "plus") }
+            }
+            .frame(width: 22, height: 22)
+            .foregroundStyle(Color.primary)
+            .padding(12)
+            .glassEffect(.regular.interactive(), in: .circle)
+            .contentShape(.circle)
+        }
+        .disabled(draft.files.count >= Self.most)
+        .accessibilityLabel("Attach")
+        .accessibilityIdentifier("attach")
+        // Compatible: JPEG and H.264, which agents can read.
+        .photosPicker(isPresented: $photos, selection: $picked, maxSelectionCount: max(1, Self.most - draft.files.count),
+                      matching: .any(of: [.images, .videos]), preferredItemEncoding: .compatible)
+        .onChange(of: picked) { _, items in
+            guard !items.isEmpty else { return }
+            picked = []
+            add(items) { item in
+                guard let media = try await item.loadTransferable(type: PickedMedia.self) else { throw Outbox.Problem(errorDescription: "Photos didn’t hand it out.") }
+                return media.file
+            }
+        }
+        .fileImporter(isPresented: $documents, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            switch result {
+            case .success(let urls):
+                add(Array(urls.prefix(Self.most - draft.files.count))) { url in
+                    try await Task.detached {
+                        let scoped = url.startAccessingSecurityScopedResource()
+                        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                        return try Outbox.current.add(url)
+                    }.value
+                }
+            case .failure(let error): draft.notice = error.localizedDescription
+            }
+        }
+    }
+
+    private func add<T>(_ items: [T], _ load: @escaping (T) async throws -> OutgoingFile) {
+        draft.notice = nil
+        adding += 1
+        Task { [$draft] in
+            defer { adding -= 1 }
+            for item in items {
+                do { $draft.wrappedValue.files.append(try await load(item)) } catch { $draft.wrappedValue.notice = error.localizedDescription }
+            }
+        }
+    }
+}
+
+/// The files of the message being written. They go to the machine at once, while this is on screen; what was cut
+/// short goes on when it is shown again or the connection is back.
+struct AttachedStrip: View {
+    let remote: Remote
+    let session: UUID?
+    @Binding var draft: Drafts.Draft
+    private enum Upload: Equatable {
+        case sending(Double)
+        case failed(String)
+    }
+    @State private var uploads: [String: Upload] = [:]
+    @State private var tries = 0
+
+    private struct Work: Equatable {
+        let waiting: [String]
+        let connection: Int
+        let ready: Bool
+        let tries: Int
+    }
+
+    var body: some View {
+        ZStack {
+            if !draft.files.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) { ForEach(draft.files) { chip($0) } }.padding(.horizontal, 12)
+                }
+                .scrollIndicators(.hidden)
+                .transition(.opacity)
+            }
+        }
+        .animation(.snappy, value: draft.files.map(\.id))
+        .task(id: Work(waiting: draft.files.filter { $0.mention == nil }.map(\.id), connection: remote.connection, ready: remote.state == .ready, tries: tries)) { await send() }
+    }
+
+    private func chip(_ file: OutgoingFile) -> some View {
+        let upload = file.mention == nil ? uploads[file.id] ?? .sending(0) : nil
+        return HStack(spacing: 8) {
+            Image(systemName: AttachedFile.kind(file.name).symbol).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(file.name).font(.footnote.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                switch upload {
+                case .sending(let part): Text("Sending \(Int(part * 100)) %").font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                case .failed(let why): Text(why).font(.caption2).foregroundStyle(Theme.failed).lineLimit(2)
+                case nil: Text(file.size, format: .byteCount(style: .file)).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: 170, alignment: .leading)
+            .fixedSize(horizontal: true, vertical: false)
+            if case .failed = upload {
+                Button { tries += 1 } label: { Image(systemName: "arrow.clockwise") }.accessibilityLabel("Try again")
+            }
+            Button { draft.files.removeAll { $0.id == file.id } } label: { Image(systemName: "xmark") }
+                .accessibilityLabel("Remove \(file.name)")
+        }
+        .font(.footnote.weight(.semibold))
+        .buttonStyle(.plain)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .glassEffect(.regular, in: .rect(cornerRadius: 14))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("attached")
+    }
+
+    private func send() async {
+        uploads = uploads.filter { id, _ in draft.files.contains { $0.id == id } }
+        guard remote.state == .ready else { return }
+        for file in draft.files where file.mention == nil {
+            if case .sending = uploads[file.id] {} else { uploads[file.id] = .sending(0) }
+            do {
+                let mention = try await remote.upload(file, from: Outbox.current.url(file), for: session) { uploads[file.id] = .sending($0) }
+                // Not in the middle of the others: this task starts over with what is left.
+                guard let i = draft.files.firstIndex(where: { $0.id == file.id }) else { continue }
+                uploads[file.id] = nil
+                draft.files[i].mention = mention
+                return
+            } catch is WireClient.Closed {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                uploads[file.id] = .failed(error.localizedDescription)
+            }
+        }
+    }
+}

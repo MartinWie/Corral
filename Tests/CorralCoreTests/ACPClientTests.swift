@@ -24,7 +24,7 @@ import Testing
             s, i = turn; turn = None
             say(s, "chose " + json.dumps(m.get("result", {}).get("outcome")), "x"); send({"id": i, "result": {"stopReason": "end_turn"}}); continue
         if method == "initialize":
-            send({"id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"resume": {}}}}})
+            send({"id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"promptCapabilities": {"image": True}, "loadSession": True, "sessionCapabilities": {"resume": {}}}}})
         elif method == "session/new": send({"id": m["id"], "result": {"sessionId": "s1", "configOptions": options()}})
         elif method == "session/load":
             if p["sessionId"] == "gone": send({"id": m["id"], "error": {"code": -32002, "message": "no such thing"}})
@@ -124,6 +124,23 @@ import Testing
         #expect(await stopped == .stopped)
         #expect(await say(c, "die") == .failed("Its connection ended: out of memory") && c.state == .ended("Its connection ended: out of memory"))
         #expect(await open(c) == .failure(.init(text: "Its connection ended: out of memory")))
+    }
+
+    /// An agent that can't read files here gets what is in them.
+    @Test func imagesAndTextGoAlong() async throws {
+        let c = client(), store = AttachmentStore(root: dir.appendingPathComponent("attachments"))
+        defer { c.stop(); try? FileManager.default.removeItem(at: dir) }
+        func file(_ name: String, _ data: Data) throws -> AttachedFile {
+            let id = AttachedFile.newId()
+            _ = store.reply(["file": id, "name": name, "size": data.count, "offset": 0, "data": data.base64EncodedString()])
+            return try #require(AttachedFile(root: store.root, id: id, name: name).flatMap(store.find))
+        }
+        let files = [try file("a.png", Data([1, 2, 3])), try file("b.txt", Data("walnut".utf8)), try file("c.pdf", Data([37, 0, 1]))]
+        #expect(files.map(ACPClient.carries) == [true, true, false])
+        _ = await open(c)
+        _ = await withCheckedContinuation { k in c.say("look", files: files, in: "s1") { k.resume(returning: $0) } }
+        let sent = try String(contentsOf: log, encoding: .utf8).replacingOccurrences(of: "\\/", with: "/")
+        #expect(sent.contains("AQID") && sent.contains("image/png") && sent.contains("walnut") && !sent.contains("c.pdf"), "\(sent)")
     }
 
     @Test func itAsksBeforeItDoesSomething() async throws {

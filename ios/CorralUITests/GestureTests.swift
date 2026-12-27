@@ -149,6 +149,45 @@ final class GestureTests: XCTestCase {
         }
     }
 
+    /// A photo from the library is on the machine before it can be sent, and one taken off again doesn't go.
+    @MainActor func testAPhotoGoesAlong() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
+            throw XCTSkip("no demo environment")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        app.launch()
+        func shot(_ name: String) {
+            guard let dir = env["CORRAL_SHOTS"] else { return }
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+        }
+        row("Dark mode for settings", in: app).tap()
+        XCTAssertTrue(app.buttons["attach"].waitForExistence(timeout: 15))
+        app.buttons["attach"].tap()
+        shot("attach-menu")
+        app.buttons["Photos and Videos"].tap()
+        let photos = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'"))
+        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 20))
+        photos.element(boundBy: 0).tap()
+        photos.element(boundBy: 1).tap()
+        app.buttons["Add"].firstMatch.tap()
+        let send = app.buttons["Send"], remove = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove '"))
+        XCTAssertTrue(send.waitForExistence(timeout: 20))
+        let done = expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: send)
+        wait(for: [done], timeout: 30)
+        XCTAssertEqual(remove.count, 2)
+        shot("attached")
+        remove.element(boundBy: 0).tap()
+        app.textViews["Message"].tap()
+        app.textViews["Message"].typeText("which colors are these")
+        shot("attached-typed")
+        send.tap()
+        XCTAssertTrue(app.buttons["Dictate"].waitForExistence(timeout: 10) || !send.exists)
+        XCTAssertEqual(remove.count, 0)
+    }
+
     func testEveryStopShowsOneWholeImage() throws {
         let env = ProcessInfo.processInfo.environment
         guard env["CORRAL_SWIPES"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {

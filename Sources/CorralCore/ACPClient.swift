@@ -64,7 +64,7 @@ public final class ACPClient {
     private var turns: [String: Turn] = [:]
     /// Questions up, the oldest first, with the id of their request.
     private var asks: [Question] = []
-    private var canResume = false, canLoad = false
+    private var canResume = false, canLoad = false, canSee = false
     /// Waits until it is `ready`, or has ended.
     private var unready: [() -> Void] = []
     static let maxText = 50_000, maxTitle = 500
@@ -98,6 +98,7 @@ public final class ACPClient {
                 guard r["protocolVersion"] as? Int == 1 else { return self.end("It speaks another version of the protocol.") }
                 let can = r["agentCapabilities"] as? [String: Any] ?? [:]
                 self.canLoad = can["loadSession"] as? Bool == true
+                self.canSee = (can["promptCapabilities"] as? [String: Any])?["image"] as? Bool == true
                 self.canResume = (can["sessionCapabilities"] as? [String: Any])?["resume"] != nil
                 self.state = .ready
                 self.begin()
@@ -200,10 +201,37 @@ public final class ACPClient {
         }
     }
 
-    public func say(_ text: String, in session: String, _ done: @escaping (End) -> Void) {
+    static let images = ["png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"]
+    static let maxImage = 10 << 20, maxTextFile = 128 << 10
+
+    /// Whether what is in the file can go along with a message; of others the agent only gets the name.
+    public static func carries(_ file: AttachedFile) -> Bool { picture(file) != nil || text(file) != nil }
+
+    private static func picture(_ file: AttachedFile) -> (type: String, data: Data)? {
+        guard let type = images[(file.name as NSString).pathExtension.lowercased()] else { return nil }
+        return whole(file, maxImage).map { (type, $0) }
+    }
+
+    private static func text(_ file: AttachedFile) -> String? {
+        whole(file, maxTextFile).flatMap { $0.contains(0) ? nil : String(data: $0, encoding: .utf8) }
+    }
+
+    private static func whole(_ file: AttachedFile, _ most: Int) -> Data? {
+        guard let size = AttachmentStore.size(file.path), size <= most else { return nil }
+        return AttachmentStore.read(file.path, offset: 0, count: most)
+    }
+
+    private func blocks(_ text: String, _ files: [AttachedFile]) -> [[String: Any]] {
+        [["type": "text", "text": text]] + files.compactMap { file in
+            if canSee, let p = Self.picture(file) { return ["type": "image", "mimeType": p.type, "data": p.data.base64EncodedString()] }
+            return Self.text(file).map { ["type": "text", "text": "The attached file \(file.name):\n\n\($0)"] }
+        }
+    }
+
+    public func say(_ text: String, files: [AttachedFile] = [], in session: String, _ done: @escaping (End) -> Void) {
         guard turns[session] == nil else { return done(.failed("It is still answering.")) }
         turns[session] = Turn(done: done)
-        request("session/prompt", ["sessionId": session, "prompt": [["type": "text", "text": text]]], limit: nil) { [weak self] r in
+        request("session/prompt", ["sessionId": session, "prompt": blocks(text, files)], limit: nil) { [weak self] r in
             guard let self, let turn = self.turns.removeValue(forKey: session) else { return }
             self.asks.removeAll { $0.ask.session == session }
             switch r {

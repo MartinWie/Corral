@@ -6,7 +6,7 @@ import Foundation
 /// Simulator only (screenshots, UI tests): a key and pairing codes from the environment
 /// (scripts/ios-demo.sh), kept apart from the simulator's own saved machines.
 enum Demo {
-    static let env = ProcessInfo.processInfo.environment
+    nonisolated static let env = ProcessInfo.processInfo.environment
 
     static let key: P256.Signing.PrivateKey? = {
         guard let b64 = env["CORRAL_DEMO_KEY"], let pem = Data(base64Encoded: b64) else { return nil }
@@ -14,11 +14,11 @@ enum Demo {
     }()
 
     /// Pairing codes, one per line.
-    static var pairings: [PairingInfo]? {
+    nonisolated static var pairings: [PairingInfo]? {
         env["CORRAL_DEMO_PAIRING"].map { $0.split(separator: "\n").compactMap { PairingInfo(qr: String($0)) } }
     }
 
-    static let directory = FileManager.default.temporaryDirectory.appending(path: "demo-\(UUID().uuidString)")
+    nonisolated static let directory = FileManager.default.temporaryDirectory.appending(path: "demo-\(UUID().uuidString)")
 
     static func machines() -> Machines? {
         guard let pairings else { return nil }

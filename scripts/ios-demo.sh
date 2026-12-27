@@ -3,7 +3,8 @@
 # Server"; scripts/ios-sandbox.sh) with made-up sessions (scripts/ios-demo-sessions.py), then the UI tour
 # (CorralUITests) in light and dark mode. Output: dist/ios-demo/{light,dark}-*.png and tour.mp4.
 # Usage: scripts/ios-demo.sh [simulator name]
-# CORRAL_LIVE=1: no tour, only the check of a chat that grows while it is read (GestureTests).
+# CORRAL_LIVE=<test>: no tour, only that one of GestureTests, in a chat that grows meanwhile (testALiveChatHoldsStill,
+# testAPhotoGoesAlong).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SIM=${1:-iPhone 17}
@@ -60,7 +61,7 @@ export TEST_RUNNER_CORRAL_SHOTS=$OUT
 status=0
 only=CorralUITests looks="light dark" grow=""
 if [[ -n ${CORRAL_LIVE:-} ]]; then
-    only=CorralUITests/GestureTests/testALiveChatHoldsStill looks=light
+    only=CorralUITests/GestureTests/$CORRAL_LIVE looks=light
     export TEST_RUNNER_CORRAL_LIVE=1
 fi
 for look in $looks; do

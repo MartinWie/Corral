@@ -76,7 +76,7 @@ final class BotLinks {
 
     /// `text` gets whether the conversation is a new one; `told` its id, once the message goes there. `done` comes once,
     /// unless `stop` came first.
-    func say(_ bot: Bot, _ connection: BotConnection, in place: BotPlace, conversation: String?, text: @escaping (Bool) -> String,
+    func say(_ bot: Bot, _ connection: BotConnection, in place: BotPlace, conversation: String?, files: [AttachedFile] = [], text: @escaping (Bool) -> String,
              told: @escaping (String) -> Void, done: @escaping (ACPClient.End) -> Void) {
         guard let link = link(bot, connection) else { return done(.failed("Its server was removed.")) }
         link.idle?.cancel()
@@ -94,7 +94,7 @@ final class BotLinks {
             link.conversations[place]!.isNew = false
             told(c.id)
             bots?.linkChanged(bot.id)
-            link.client.say(text(c.isNew), in: c.id) { e in
+            link.client.say(text(c.isNew), files: files, in: c.id) { e in
                 guard e == .gone else { return end(e) }
                 // Lost meanwhile: once more, in a new one.
                 if link.conversations[place]?.id == c.id { link.conversations[place] = nil }

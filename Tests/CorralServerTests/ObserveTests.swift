@@ -484,6 +484,29 @@ struct ObserveTests {
         #expect(phone.waitReply(phone.request(["t": "media-read", "session": id, "path": "chart.png", "offset": 0]))?["t"] as? String == "error")
     }
 
+    /// A file for a message comes in parts; the answer names it the way the session's agent reads it.
+    @Test func filesForMessagesComeInParts() throws {
+        let s = try base.hookServer()
+        defer { s.stop() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("attach-\(UUID().uuidString)/attachments")
+        defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+        s.attachments = AttachmentStore(root: root)
+        let c = try TestClient(path: s.path), id = AttachedFile.newId(), data = Data(repeating: 9, count: 300_000)
+        #expect((c.waitReply(c.request(["t": "hello"]))?["features"] as? [String])?.contains(AttachedFile.feature) == true)
+        let session = try #require(c.waitReply(c.request(["t": "spawn", "path": "/bin/sh", "args": ["-i"], "env": ["PATH": "/usr/bin:/bin"],
+                                                          "cwd": "/", "cols": 80, "rows": 24]))?["session"] as? String)
+        func put(_ c: TestClient, _ from: Int, _ to: Int) -> [String: Any]? {
+            c.waitReply(c.request(["t": "attach-file", "file": id, "name": "shot.png", "size": data.count, "session": session,
+                                   "offset": from, "data": data[from..<to].base64EncodedString()]))
+        }
+        #expect(put(c, 0, 200_000)?["have"] as? Int == 200_000)
+        let done = try #require(put(c, 200_000, 300_000)), path = try #require(done["path"] as? String)
+        #expect(done["mention"] as? String == "\"\(path)\"" && FileManager.default.contents(atPath: path) == data)
+        let phone = try TestClient(path: s.path)
+        _ = phone.waitReply(phone.request(["t": "restrict"]))
+        #expect(put(phone, 0, 10)?["t"] as? String == "error")
+    }
+
     /// The board keeps the reducer's whole state, also when observers see no change: `/compact` comes back
     /// to what the session was, as in the app.
     @Test func boardFollowsTheReducerThroughCompaction() {

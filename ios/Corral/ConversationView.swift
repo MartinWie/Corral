@@ -217,12 +217,26 @@ struct UserBubble: View {
     let text: String
 
     var body: some View {
-        Text(text)
-            .font(.body)
-            .textSelection(.enabled)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(Theme.accent.opacity(0.16), in: .rect(cornerRadius: 18))
+        let (files, said) = AttachedFile.split(text)
+        VStack(alignment: .trailing, spacing: 6) {
+            ForEach(files, id: \.path) { file in
+                Label(file.name, systemImage: file.kind.symbol)
+                    .font(.subheadline)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 14))
+            }
+            if !said.isEmpty {
+                Text(said)
+                    .font(.body)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Theme.accent.opacity(0.16), in: .rect(cornerRadius: 18))
+            }
+        }
     }
 }
 

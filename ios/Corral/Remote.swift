@@ -447,6 +447,34 @@ final class Remote: Identifiable {
         return (data, size, modified)
     }
 
+    /// Full access, to a server that knows how.
+    var takesFiles: Bool { canType && features.contains(AttachedFile.feature) }
+
+    /// Puts a file on the machine, going on where an earlier try stopped; `session`: whose message it goes with. Answers
+    /// how the message names it.
+    func upload(_ file: OutgoingFile, from url: URL, for session: UUID?, progress: (Double) -> Void) async throws -> String {
+        var fields: [String: Any] = ["file": file.id, "name": file.name, "size": file.size]
+        fields["session"] = session?.uuidString
+        var have: Int64 = -1, stuck = 0
+        while true {
+            if have >= 0 {
+                let part = try await Outbox.read(url, offset: have)
+                guard !part.isEmpty else { throw WireClient.ServerError(message: "“\(file.name)” can’t be read anymore.") }
+                fields["offset"] = have
+                fields["data"] = part.base64EncodedString()
+            }
+            // A part on a slow link takes longer than a ping.
+            let r = try await request(AttachedFile.feature, fields, timeout: .seconds(60))
+            if let mention = r["mention"] as? String { return mention }
+            guard let now = (r["have"] as? NSNumber)?.int64Value else { throw Self.unreadable }
+            stuck = now > have ? 0 : stuck + 1
+            guard stuck < 3 else { throw Self.unreadable }
+            have = now
+            progress(Double(have) / Double(max(1, file.size)))
+            try Task.checkCancellation()
+        }
+    }
+
     /// Sent at once, so a quick reopen's attach comes after it.
     func detach(_ session: UUID) {
         screens[session] = nil

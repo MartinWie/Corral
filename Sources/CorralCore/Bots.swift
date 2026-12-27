@@ -291,7 +291,8 @@ public enum BotTalk {
         + "Do nothing else, and answer only \(silent)."
     /// The same in every agent.
     public static let compact = "/compact"
-    static let maxHistory = 40, maxHistoryText = 10_000, maxMemory = 8_000
+    public static let maxHistory = 40
+    static let maxHistoryText = 10_000, maxMemory = 8_000
 
     /// The bots `text` names as `@Name` (any case, the longest name that fits; `@everyone` is all of them),
     /// in order. Names in code and quoted lines are text, not calls.
@@ -463,7 +464,8 @@ public enum BotTalk {
     public static func brief(_ history: [BotMessage]) -> [BotMessage] {
         var out: [BotMessage] = [], left = maxHistoryText
         for var m in history.suffix(maxHistory).reversed() {
-            m.text = clip(m.text, 4_000)
+            // Their files stay on the Mac.
+            m.text = clip(AttachedFile.plain(m.text), 4_000)
             m.trigger?.data = nil
             guard m.text.count <= left else { break }
             left -= m.text.count

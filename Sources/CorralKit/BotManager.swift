@@ -73,6 +73,12 @@ final class BotManager {
     private(set) lazy var triggers = BotTriggers(self)
     private(set) lazy var servers = BotServers(self)
     private(set) lazy var links = BotLinks(self)
+    /// Files that came with messages, here and on their way to servers.
+    private(set) lazy var attachments = AttachmentStore(root: store.root.deletingLastPathComponent().appendingPathComponent(AttachedFile.folder, isDirectory: true))
+    private lazy var parcels = BotParcels(manager, attachments) { [weak self] host in
+        self?.pumpAll(on: host)
+        self?.changed()
+    }
 
     init(manager: SessionManager, store: BotStore) {
         self.manager = manager
@@ -735,6 +741,15 @@ final class BotManager {
         guard missing(bot) == nil else { return }
         if let connection = bot.connection { return talk(bot, connection, seat, turn, all, at) }
         guard bot.host.map(servers.isReady) ?? true else { return }
+        if let host = bot.host {
+            // What the message, and those before it, brought along goes there first.
+            let before = BotTalk.history(all[..<at], seen: seat.seen, bot: botId, fresh: seat.session == nil).suffix(BotTalk.maxHistory)
+            switch parcels.ready((before + [all[at]]).flatMap { AttachedFile.split($0.text).files }, on: host) {
+            case .ready: break
+            case .wait: return
+            case .failed(let why): return fail(botId, place, why)
+            }
+        }
         // Its folder can't be read yet: the message goes once its session is back.
         if let id = seat.session, manager.awaitsFolder(id) != nil { return }
         let setup = setup(bot, place)
@@ -820,7 +835,12 @@ final class BotManager {
             $0.queue.removeFirst()
         }
         changed()
-        links.say(bot, connection, in: place, conversation: seat.conversation, text: { [weak self] fresh in
+        let files = AttachedFile.split(all[at].text).files.compactMap(attachments.find), reads = bot.host == nil && connection.container == nil
+        let left = reads ? [] : files.filter { !ACPClient.carries($0) }
+        if !left.isEmpty {
+            notice("Only images and text files reach \(bot.name): it gets just the name of \(left.map { "“\($0.name)”" }.joined(separator: ", ")).", in: place, bot: bot.id)
+        }
+        links.say(bot, connection, in: place, conversation: seat.conversation, files: reads ? files.filter { $0.kind == .image } : files, text: { [weak self] fresh in
             guard let self else { return "" }
             return (fresh ? self.channel(place.room).map { BotTalk.introduction(bot, $0, self.members($0)) } ?? "" : "") + self.text(all, at: at, seat: seat, bot: bot, fresh: fresh)
         }, told: { [weak self] conversation in
@@ -1288,9 +1308,20 @@ final class BotManager {
 
     /// `fresh`: a new conversation gets what was said before, its own words too.
     private func text(_ all: [BotMessage], at: Int, seat: BotSeat, bot: Bot, fresh: Bool) -> String {
-        let message = all[at]
-        return BotTalk.turn(message, history: BotTalk.history(all[..<at], seen: seat.seen, bot: bot.id, fresh: fresh),
+        let message = readable(all[at], for: bot)
+        return BotTalk.turn(message, history: BotTalk.history(all[..<at], seen: seat.seen, bot: bot.id, fresh: fresh).map { readable($0, for: bot) },
                             channel: channel(seat.place.room), from: message.bot == nil ? nil : message.name)
+    }
+
+    /// Its files as `bot` finds them where it runs; only their names where it can't.
+    private func readable(_ message: BotMessage, for bot: Bot) -> BotMessage {
+        let (files, text) = AttachedFile.split(message.text)
+        guard !files.isEmpty else { return message }
+        var m = message
+        let there = bot.connection.map { bot.host == nil && $0.container == nil } ?? true ? files.compactMap { parcels.file($0, on: bot.host) } : []
+        m.text = there.count == files.count ? AttachedFile.message(there.map { $0.mention(agent: bot.connection == nil ? bot.agent.rawValue : nil) }, text)
+            : AttachedFile.plain(message.text)
+        return m
     }
 
     private func title(_ bot: Bot, _ place: BotPlace) -> String {

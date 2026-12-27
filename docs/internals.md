@@ -891,7 +891,7 @@ question counts only sessions that end with the app (`endsWithApp`).
   `MessageScroll` is a UIKit list of its own (`MessageListView`): one layout pass makes and measures the rows near the view (the others count
   with an estimate), sizes the content and sets the offset, so what is read stays and the end is followed until the user's hand leaves it.
   SwiftUI's scroll views settle these one after the other, which jumped. The loader of earlier messages is a row too: it runs only near the
-  top. Rows are hosted apart from the navigation stack: no `NavigationLink` in them. `CORRAL_LIVE=1 scripts/ios-demo.sh` swipes through a
+  top. Rows are hosted apart from the navigation stack: no `NavigationLink` in them. `CORRAL_LIVE=testALiveChatHoldsStill scripts/ios-demo.sh` swipes through a
   chat that grows meanwhile; `MessageScrollTests` compares every frame.
 - List filters (`SessionFilter`): each session is in one state, and several can be chosen (none is All); a filtered list
   is flat, by machine, without folders. Rows open with the plain push: the zoom transition hides its source row until

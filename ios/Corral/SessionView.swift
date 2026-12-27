@@ -274,7 +274,7 @@ private struct BottomBar: View {
                     .frame(maxWidth: .infinity)
                     .background(.bar)
             } else if let screen {
-                InputBar(remote: remote, session: status.id, screen: screen, text: $draft.text, notice: $draft.notice, covered: covered)
+                InputBar(remote: remote, session: status.id, screen: screen, draft: $draft, covered: covered)
                     .transition(.opacity)
             }
         }
@@ -319,8 +319,7 @@ struct InputBar: View {
     let remote: Remote
     let session: UUID
     let screen: TerminalScreen
-    @Binding var text: String
-    @Binding var notice: String?
+    @Binding var draft: Drafts.Draft
     /// A sheet is over it: dictation ends (the viewer plays video).
     var covered = false
     @State private var taps = 0
@@ -370,7 +369,7 @@ struct InputBar: View {
             // Fades at the edge: the strip scrolls.
             .mask(LinearGradient(stops: [.init(color: .black, location: 0.88), .init(color: .clear, location: 1)],
                                  startPoint: .leading, endPoint: .trailing))
-            if let notice {
+            if let notice = draft.notice {
                 Text(notice)
                     .font(.footnote)
                     .foregroundStyle(Theme.failed)
@@ -378,26 +377,29 @@ struct InputBar: View {
                     .padding(.horizontal, 24)
                     .transition(.opacity)
             }
+            AttachedStrip(remote: remote, session: session, draft: $draft)
             HStack(spacing: 8) {
-                MessageField(text: $text, placeholder: dictation.phase == .listening ? "Listening…" : "Message",
-                             onSubmit: submit, onEdit: { dictation.cancel(); notice = nil }, onFocus: { typing = $0 })
+                if remote.takesFiles { AttachButton(draft: $draft) }
+                MessageField(text: $draft.text, placeholder: dictation.phase == .listening ? "Listening…" : "Message",
+                             onSubmit: submit, onEdit: { dictation.cancel(); draft.notice = nil }, onFocus: { typing = $0 })
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .glassEffect(.regular, in: .rect(cornerRadius: 20))
                 // Messages' pattern: the mic while empty, Send once there's text, the waveform while listening.
                 ZStack {
-                    if dictation.phase != .idle || text.isEmpty {
+                    if dictation.phase != .idle || draft.text.isEmpty && draft.files.isEmpty {
                         MicButton(phase: dictation.phase, start: dictate, stop: { dictation.stop() })
                     } else {
                         Button(action: submit) { ActionIcon(name: "arrow.up") }
                             .buttonStyle(.glassProminent)
                             .tint(Theme.accentFill)
+                            .disabled(!draft.isUploaded)
                             .accessibilityLabel("Send")
                     }
                 }
                 .buttonBorderShape(.circle)
                 .transition(.scale(scale: 0.6).combined(with: .opacity))
-                .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0.25), value: text.isEmpty)
+                .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0.25), value: draft.text.isEmpty && draft.files.isEmpty)
                 .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0.25), value: dictation.phase)
             }
             .padding(.horizontal, 12)
@@ -406,7 +408,7 @@ struct InputBar: View {
         .sensoryFeedback(.impact(weight: .light), trigger: taps)
         .sensoryFeedback(.error, trigger: failed)
         .sensoryFeedback(.start, trigger: dictation.phase == .listening) { _, now in now }
-        .animation(.easeInOut(duration: 0.2), value: notice)
+        .animation(.easeInOut(duration: 0.2), value: draft.notice)
         .onDisappear { dictation.cancel() }
         // Not on inactive: the permission sheets make the scene inactive too.
         .onChange(of: scenePhase) { _, now in if now == .background { dictation.stop() } }
@@ -423,8 +425,8 @@ struct InputBar: View {
 
     /// Only offered while the field is empty; typing during it keeps what's there and ends it.
     private func dictate() {
-        notice = nil
-        Task { await dictation.start { [$text] spoken in $text.wrappedValue = spoken } }
+        draft.notice = nil
+        Task { await dictation.start { [$draft] spoken in $draft.wrappedValue.text = spoken } }
     }
 
     private static func repeats(_ key: TerminalScreen.Key) -> Bool {
@@ -432,7 +434,7 @@ struct InputBar: View {
     }
 
     private func send(_ key: TerminalScreen.Key) {
-        notice = nil
+        draft.notice = nil
         screen.encode(key) { [remote, session] data in
             if remote.type(session, data) { taps += 1 } else { failed += 1 }
         }
@@ -442,28 +444,28 @@ struct InputBar: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
-    /// `message` in the field again, after what is there by now (an earlier one that failed too, a new draft).
-    static func back(_ message: String, in field: String) -> String { field.isEmpty ? message : field + "\n" + message }
-
     /// Kept when it couldn't go out; Return while dictating only stops it (the text is checked first).
     private func submit() {
         guard dictation.phase == .idle else { return dictation.stop() }
-        guard !text.isEmpty else { return }
-        let message = text
-        notice = nil
+        guard draft.isUploaded else {
+            if !draft.files.isEmpty { failed += 1 }
+            return
+        }
+        let sent = draft
+        draft.notice = nil
         // Cleared at once; back in the field if it didn't go out after all.
-        if remote.send(message: message, to: session, screen: screen, failed: { [$text] in
-            $text.wrappedValue = Self.back(message, in: $text.wrappedValue)
+        if remote.send(message: sent.message, to: session, screen: screen, failed: { [$draft] in
+            $draft.wrappedValue.bring(back: sent)
             failed += 1
-        }, withheld: { [$notice] in
-            $notice.wrappedValue = "Return not sent: the session changed. Check it, then tap return."
+        }, withheld: { [$draft] in
+            $draft.wrappedValue.notice = "Return not sent: the session changed. Check it, then tap return."
             failed += 1
-        }, unsure: { [$text, $notice] in
-            $text.wrappedValue = Self.back(message, in: $text.wrappedValue)
-            $notice.wrappedValue = "The connection dropped. Your message may not have arrived."
+        }, unsure: { [$draft] in
+            $draft.wrappedValue.bring(back: sent)
+            $draft.wrappedValue.notice = "The connection dropped. Your message may not have arrived."
             failed += 1
         }) {
-            text = ""
+            draft = Drafts.Draft()
             taps += 1
         } else {
             failed += 1

@@ -93,6 +93,38 @@ import Testing
         #expect(bots.bots[0].unsent == nil)
     }
 
+    /// A file from the phone is on this Mac; the bot reads it where it runs.
+    @Test func whatCameWithAMessageGoesThereFirst() async throws {
+        let b = try box()
+        defer { b.stop() }
+        let m = b.f.manager!, bots = b.bots
+        try bots.save(Bot(name: "Ada", host: b.host.id), soul: "x")
+        let ada = bots.bots[0], place = BotPlace(room: ada.id), id = AttachedFile.newId()
+        let data = Data((0..<600_000).map { UInt8(truncatingIfNeeded: $0 / 7) })
+        var have = 0
+        while have < data.count {
+            let part = data[have..<min(have + AttachedFile.maxPart, data.count)]
+            have = Int(try #require(bots.attachments.reply(["file": id, "name": "plan.pdf", "size": data.count, "offset": have, "data": part.base64EncodedString()])["have"] as? Int64))
+        }
+        let here = try #require(AttachedFile(root: bots.attachments.root, id: id, name: "plan.pdf"))
+        bots.post(AttachedFile.message([here.mention(agent: nil)], "what is it?"), in: place)
+        await connect(b)
+        await waitUntil(timeout: 15) { bots.seats(place).first?.session != nil }
+        let session = try #require(bots.seats(place).first?.session)
+        let there = b.home.appendingPathComponent("support/attachments/\(id)/plan.pdf")
+        #expect(try Data(contentsOf: there) == data)
+        let command = try #require(b.f.terminal(session)?.launch.command)
+        #expect(command.contains(there.path) && !command.contains(here.path), "\(command)")
+        // Its next message comes with one that is gone: only its name goes.
+        m.launchReady(session)
+        hook(m, session, "UserPromptSubmit")
+        hook(m, session, "Stop", text: "a plan")
+        let gone = try #require(AttachedFile(root: bots.attachments.root, id: AttachedFile.newId(), name: "gone.txt"))
+        bots.post(AttachedFile.message([gone.mention(agent: nil)], "and this?"), in: place)
+        await waitUntil(timeout: 10) { b.f.terminal(session)?.bindings.contains { $0.contains("and this") } == true }
+        #expect(b.f.terminal(session)?.bindings.contains("text:\\x5bgone\\x2etxt\\x5d and this\\x3f") == true)
+    }
+
     /// There and back: the agent goes on with the same conversation.
     @Test func itsConversationMovesAlong() async throws {
         let b = try box()
