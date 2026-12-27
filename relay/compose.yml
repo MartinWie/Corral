@@ -1,0 +1,18 @@
+services:
+  relay:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      # Either: pass notes on, still sealed, to a relay that has the app's key.
+      UPSTREAM: ${UPSTREAM:-}
+      # Or: talk to Apple, with the push key of the team your iPhone app is signed by.
+      APNS_KEY: ${APNS_KEY:-}
+      APNS_KEY_ID: ${APNS_KEY_ID:-}
+      APNS_TEAM_ID: ${APNS_TEAM_ID:-}
+      APNS_TOPIC: ${APNS_TOPIC:-dev.corral.Corral}
+      # "1" behind a reverse proxy that sets X-Forwarded-For.
+      TRUST_PROXY: ${TRUST_PROXY:-0}

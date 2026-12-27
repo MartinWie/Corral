@@ -54,6 +54,7 @@ struct BotChatView: View {
                             send: { try await tell("bot-post", ["text": $0]) }, stop: { try await tell("bot-stop") })
             }
         }
+        .pushThread((link.thread ?? link.room).uuidString)
         .navigationTitle(link.thread != nil ? "Thread" : (room?.channel == true ? "# " : "") + (room?.name ?? "Chat"))
         .navigationSubtitle(link.thread != nil ? "# " + (room?.name ?? "") : room?.about ?? "")
         .navigationBarTitleDisplayMode(.inline)

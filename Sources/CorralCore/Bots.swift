@@ -356,7 +356,7 @@ public enum BotTalk {
 
     /// Standing instructions for the agent: who it is, its files, how the chat works.
     public static func instructions(_ bot: Bot, home: String, soul: String, memory: String, channel: BotChannel?,
-                                    members: [Bot], corral: Bool) -> String {
+                                    members: [Bot], corral: Bool, tells: Bool = false) -> String {
         let soulRule = switch bot.soulRule ?? .asked {
         case .asked: "Change it only when the user asks."
         case .own: "Improve it when you find a better way to do your job, and say in your message what you changed and why."
@@ -386,6 +386,10 @@ public enum BotTalk {
             out += "\n\nFor larger code changes start a worker with ~/.local/bin/corral (see `corral help`), in a git worktree of "
                 + "its own, and report what it did. When the user asks for something to happen regularly or when something changes, "
                 + "offer a trigger: `~/.local/bin/corral bot trigger add` (see `corral help`); the user is asked before it is added."
+        }
+        if corral, tells {
+            out += "\n\nYou may write to the user before your turn ends, also on their iPhone: `~/.local/bin/corral bot tell \"TEXT\"`. Only for what they "
+                + "would want to know at once, such as something urgent or a long job's result while you go on. Your final message is posted anyway: don't say it twice."
         }
         out += "\n\n# SOUL.md\n\n" + clip(soul, maxMemory)
         let memory = memory.trimmingCharacters(in: .whitespacesAndNewlines)

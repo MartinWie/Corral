@@ -17,21 +17,23 @@ enum Subprocess {
         var requested: Bool { lock.withLock { cancelled } }
     }
 
+    static let maxStdin = 16 << 10
+
     static func run(_ argv: [String], environment: [String: String], timeout: TimeInterval,
                     input: (argv: [String], environment: [String: String])? = nil, askpass: UUID? = nil,
-                    limit: Int = 1 << 20) async -> Result {
+                    limit: Int = 1 << 20, stdin: Data? = nil) async -> Result {
         let stop = Stop(), deadline = DispatchTime.now() + timeout
         return await withTaskCancellationHandler {
             await withCheckedContinuation { done in
                 DispatchQueue.global().async {
-                    done.resume(returning: runBlocking(argv, environment, input, askpass, limit, deadline, stop))
+                    done.resume(returning: runBlocking(argv, environment, input, askpass, limit, stdin, deadline, stop))
                 }
             }
         } onCancel: { stop.cancel() }
     }
 
     private static func runBlocking(_ argv: [String], _ env: [String: String], _ input: ([String], [String: String])?,
-                                    _ askpass: UUID?, _ limit: Int, _ deadline: DispatchTime, _ stop: Stop) -> Result {
+                                    _ askpass: UUID?, _ limit: Int, _ text: Data?, _ deadline: DispatchTime, _ stop: Stop) -> Result {
         let out = Pipe(), err = Pipe(), feederErr = Pipe(), link = Pipe()
         var child: pid_t?, feeder: pid_t?, registered: pid_t?
         var result = Result(status: -1), packingError = Data()
@@ -55,8 +57,13 @@ enum Subprocess {
                 feeder = try Spawn.run(args[0], Array(args.dropFirst()), env: environment,
                     stdio: (.null, .fd(link.fileHandleForWriting.fileDescriptor), .fd(feederErr.fileHandleForWriting.fileDescriptor)), ownGroup: true)
             }
+            // Written before anything reads: only what a pipe holds.
+            if let text {
+                guard text.count <= maxStdin else { result.err = Data("Too much input".utf8); return result }
+                try link.fileHandleForWriting.write(contentsOf: text)
+            }
             child = try Spawn.run(argv[0], Array(argv.dropFirst()), env: env,
-                stdio: (input == nil ? .null : .fd(link.fileHandleForReading.fileDescriptor), .fd(out.fileHandleForWriting.fileDescriptor), .fd(err.fileHandleForWriting.fileDescriptor)), ownGroup: true)
+                stdio: (input == nil && text == nil ? .null : .fd(link.fileHandleForReading.fileDescriptor), .fd(out.fileHandleForWriting.fileDescriptor), .fd(err.fileHandleForWriting.fileDescriptor)), ownGroup: true)
             if let askpass, let child { AskpassPids.add(child, host: askpass); registered = child }
             for pipe in [link, out, err, feederErr] { try pipe.fileHandleForWriting.close() }
             try link.fileHandleForReading.close()

@@ -4,15 +4,24 @@ import SwiftUI
 
 @main
 struct CorralApp: App {
+    @UIApplicationDelegateAdaptor private var push: PushDelegate
     @State private var model = AppModel()
     @Environment(\.scenePhase) private var phase
     @State private var wasAway = false
 
+    private func startPush() { Push.shared.start { [weak model] in model?.remotes.filter { $0.state == .ready } ?? [] } }
+
     var body: some Scene {
         WindowGroup {
             RootView()
+                .task { startPush() }
                 .environment(model)
                 .overlay { PrivacyCover(phase: phase) }
+                .onChange(of: Push.shared.tapped, initial: true) { _, note in
+                    guard let note else { return }
+                    Push.shared.tapped = nil
+                    model.open(note: note)
+                }
                 .onChange(of: phase) { _, now in
                     if now != .inactive { PhoneIdentity.Prompt.shared.settled() }
                     // Connections don't survive the background; they come back when the app does.
@@ -25,6 +34,7 @@ struct CorralApp: App {
                     // cancelled check would ask again at once.
                     if now == .active, wasAway {
                         wasAway = false
+                        startPush()
                         model.connectAll()
                     }
                 }
@@ -179,12 +189,14 @@ final class AppModel {
             }
             let r = Remote(machine: m)
             r.nickname = nicknames[m.id]
+            r.onReady = { [weak r] in if let r { Task { await Push.shared.tell(r) } } }
             r.onMachines = { [weak self] info, known in self?.synced(info, known: known) }
             return r
         }
         // Names, folds and drafts of forgotten machines go with them.
         let ids = Set(remotes.map(\.id))
         drafts.keep(machines: ids)
+        Push.shared.keep(pairings: Set(machines.all.map(\.pairing)))
         let nameCount = nicknames.count
         nicknames = nicknames.filter { ids.contains($0.key) }
         if nicknames.count != nameCount { UserDefaults.standard.set(nicknames, forKey: "machineNames") }

@@ -4,6 +4,7 @@ import Foundation
 import NIOSSH
 import Testing
 import SwiftUI
+import UserNotifications
 @testable import Corral
 
 /// Waits on the main actor until `check` holds (screens draw on a frame tick).
@@ -888,5 +889,39 @@ struct LinkTests {
         // Corrections stay corrections.
         #expect(heard([("Ice cream is", false), ("I scream is loud", false), ("I scream, it's loud", true)]) == "I scream, it's loud")
         #expect(heard([("Recognise speech", true), ("Recognise speech.", true)]) == "Recognise speech.")
+    }
+
+    @Test func aSealedNoteOpensOnThisPhoneOnly() throws {
+        let pairing = UUID(), session = UUID(), key = PushSeal.newKey()
+        let sealed = try #require(PushNote(title: "Fix login", subtitle: "Claude Code needs permission", body: "Bash: ls", machine: "mac", session: session).sealed(key))
+        func content() -> UNMutableNotificationContent {
+            let c = UNMutableNotificationContent()
+            (c.title, c.body, c.userInfo) = ("Corral", "Something needs a look.", ["sealed": sealed])
+            return c
+        }
+        let open = content(), closed = content()
+        PushContent.fill(open, keys: [UUID(): PushSeal.newKey(), pairing: key])
+        #expect(open.title == "Fix login" && open.body == "Bash: ls" && open.threadIdentifier == session.uuidString)
+        #expect(open.userInfo as? [String: String] == ["pairing": pairing.uuidString, "machine": "mac", "session": session.uuidString])
+        PushContent.fill(closed, keys: [pairing: PushSeal.newKey()])
+        #expect(closed.title == "Corral")
+    }
+
+    @Test func pushIsOffAtFirstAndKeysGoWithTheirMac() throws {
+        let name = "push-\(UUID().uuidString)", defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let push = Push(defaults: defaults), a = UUID(), b = UUID()
+        #expect(!push.wanted && push.state == .off)
+        push.registered(Data([1, 2]))
+        #expect(push.state == .off, "an address that comes after it was turned off")
+        push.wanted = true
+        push.registered(Data([1, 255]))
+        #expect(push.state == .on(token: "01ff"))
+        let key = try #require(PushKeys.key(for: a))
+        #expect(PushKeys.key(for: a) == key && PushKeys.key(for: b) != key)
+        push.keep(pairings: [a])
+        #expect(PushKeys.all()[a] == key && PushKeys.all()[b] == nil)
+        PushKeys.forget(a)
+        #expect(PushKeys.all()[a] == nil)
     }
 }

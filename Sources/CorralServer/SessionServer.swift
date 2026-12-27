@@ -166,6 +166,9 @@ public final class SessionServer {
     /// Where the bots' triggers are kept; nil: only while it runs.
     public var botOrders: URL?
     private(set) lazy var desk = BotDesk(self, file: botOrders)
+    /// Tests swap it before `start`.
+    public var pushSender = PushSender()
+    private(set) lazy var pushDesk = PushDesk(self, file: botOrders?.deletingLastPathComponent().appendingPathComponent(".push.json"), sender: pushSender)
     let skillQueue = DispatchQueue(label: "corral.server.skills", qos: .utility)
     public var executable: URL?
     static let maxListing = 5000
@@ -253,6 +256,7 @@ public final class SessionServer {
         }
         queue.async {
             self.desk.start()
+            self.board.onChange = { [weak self] in self?.pushDesk.changed($0, $1, $2) }
             self.scheduleIdleCheck()
         }
     }
@@ -271,6 +275,7 @@ public final class SessionServer {
         controls.removeAll()
         idleWork?.cancel()
         desk.stop()
+        pushDesk.stop()
         for s in sessions.values { s.terminate() }
         for s in closing.values { s.terminate() }
         sessions.removeAll()
@@ -422,6 +427,7 @@ public final class SessionServer {
                     continue
                 }
                 board.setMeta(entry, for: id)
+                if !client.isPhone, let owner = m["owner"] as? String { pushDesk.told(id, by: owner) }
             }
             flushBoardSoon()
             reply(["t": "meta", "unknown": unknown])
@@ -505,7 +511,8 @@ public final class SessionServer {
             guard phoneAsks.count < Self.maxControls else { return fail("Too many requests at once.") }
             nextControl += 1
             phoneAsks[nextControl] = (ObjectIdentifier(client), id, ObjectIdentifier(app))
-            app.send(ServerWire.json(["t": "phone", "phone": nextControl, "request": request, "restricted": client.restricted]))
+            app.send(ServerWire.json(["t": "phone", "phone": nextControl, "request": request, "restricted": client.restricted,
+                                       "by": client.phone?.uuidString ?? ""]))
         case "phoneReply":
             guard let n = m["phone"] as? Int, let ask = phoneAsks[n], ask.app == ObjectIdentifier(client) else { return }
             phoneAsks[n] = nil
@@ -653,6 +660,13 @@ public final class SessionServer {
             guard client.subscribed, !client.isPhone, let owner = m["owner"] as? String, !owner.isEmpty else { return fail("Only the app's connection may change bots") }
             client.botOwner = owner
             reply(desk.request(m, owner: owner))
+        case PushOrder.feature:
+            guard client.subscribed, !client.isPhone, let owner = m["owner"] as? String, !owner.isEmpty else { return fail("Only the app's connection may set up notifications") }
+            client.botOwner = owner
+            pushDesk.set(BotWire.value(PushOrder.self, m["order"]), owner: owner)
+            reply(["t": PushOrder.feature, "can": PushSender.canSend])
+        case "push-taken":
+            if client.subscribed, !client.isPhone, let n = m["push"] as? Int { pushDesk.taken(n) }
         case "media", "media-read", "media-thumb":
             // The agent's folder (its hooks report it), else where the session started.
             guard let (session, s) = running("This session has ended.") else { return }
@@ -779,6 +793,7 @@ public final class SessionServer {
             self.sessions[s.id] = nil
             self.holds[s.id] = nil
             self.board.remove(s.id)
+            self.pushDesk.gone(s.id)
             self.desk.gone(s.id)
             let note = ServerWire.json(["t": "exited", "session": s.id.uuidString, "code": Int(code)])
             for c in self.clients.values { c.forget(s.id); c.send(note, after: s.id) }
@@ -916,6 +931,7 @@ public final class SessionServer {
         sessions[s.id] = nil
         holds[s.id] = nil
         board.remove(s.id)
+        pushDesk.gone(s.id)
         desk.gone(s.id)
         closing[ObjectIdentifier(s)] = s
         s.onOutput = { _, _ in }
@@ -981,7 +997,12 @@ public final class SessionServer {
                                 caller: (request["caller"] as? String).flatMap(UUID.init(uuidString:)))
             return connection.reply(why.map { ["ok": false, "error": $0] } ?? ["ok": true, "note": "Told \(bot)."])
         }
-        guard let app = clients.values.first(where: \.subscribed) else {
+        let mac = clients.values.first(where: \.subscribed)
+        if mac == nil, request["cmd"] as? String == "bot", request["action"] as? String == "tell" {
+            let why = desk.tell(request["text"] as? String ?? "", caller: (request["caller"] as? String).flatMap(UUID.init(uuidString:)))
+            return connection.reply(why.map { ["ok": false, "error": $0] } ?? ["ok": true, "note": "Told."])
+        }
+        guard let app = mac else {
             return connection.reply(["ok": false, "error": "Corral isn't connected to this machine. Open Corral on the Mac "
                 + "that has it in Settings › Servers."])
         }

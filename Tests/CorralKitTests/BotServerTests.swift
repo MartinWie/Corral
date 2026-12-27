@@ -125,6 +125,29 @@ import Testing
         #expect(b.f.terminal(session)?.bindings.contains("text:\\x5bgone\\x2etxt\\x5d and this\\x3f") == true)
     }
 
+    /// The server gets what it needs to notify the phones itself, and forgets it once that is off.
+    @Test func theServerLearnsWhereNotesGo() async throws {
+        let b = try box()
+        defer { b.stop() }
+        let m = b.f.manager!, target = PushTarget(token: String(repeating: "ab", count: 32), sandbox: false, key: PushSeal.newKey())
+        let phone = m.addPhone(key: PhoneTests.key(3), name: "P", access: .full)
+        var n = m.workspace.settings.notifications
+        (n.push.on, n.push.relay) = (true, "push.example.com")
+        m.setNotifications(n)
+        m.setPush(target, phone: phone.id)
+        await connect(b)
+        let file = b.home.appendingPathComponent("support/bot-homes/.push.json")
+        func orders() -> [String: PushOrder] { (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String: PushOrder].self, from: $0) } ?? [:] }
+        await waitUntil(timeout: 10) { !orders().isEmpty }
+        let order = try #require(orders()[b.bots.store.owner.uuidString], "\((try? FileManager.default.subpathsOfDirectory(atPath: b.home.path))?.prefix(60) ?? [])")
+        #expect(order.machine == b.host.id.uuidString && order.phones == [.init(id: phone.id, target: target, full: true)] && order.relay.host == "push.example.com")
+        #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600 && m.push.unable.isEmpty)
+        n.push.on = false
+        m.setNotifications(n)
+        await waitUntil(timeout: 10) { !FileManager.default.fileExists(atPath: file.path) }
+        #expect(orders().isEmpty)
+    }
+
     /// A file here, as the phone left it.
     func attach(_ bots: BotManager, _ name: String, _ data: Data) throws -> AttachedFile {
         let file = try #require(AttachedFile(root: bots.attachments.root, id: AttachedFile.newId(), name: name))

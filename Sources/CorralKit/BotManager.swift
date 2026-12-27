@@ -159,6 +159,9 @@ final class BotManager {
     private func index(_ bot: UUID, _ place: BotPlace) -> Int? { store.state.seats.firstIndex { $0.bot == bot && $0.place == place } }
 
     private func edit(_ bot: UUID, _ place: BotPlace, _ body: (inout BotSeat) -> Void) {
+        let tidied = seats(place).first { $0.bot == bot }?.tidying != nil
+        // Its server keeps quiet about that.
+        defer { if let seat = seats(place).first(where: { $0.bot == bot }), (seat.tidying != nil) != tidied, let id = seat.session { manager.schedulePhoneMeta(id) } }
         store.change { s in
             if let i = s.seats.firstIndex(where: { $0.bot == bot && $0.place == place }) {
                 body(&s.seats[i])
@@ -169,6 +172,8 @@ final class BotManager {
             }
         }
     }
+
+    private var tells = BotTells()
 
     /// What a seat shows while its turn runs.
     enum Work: Equatable {
@@ -414,7 +419,8 @@ final class BotManager {
     func order(_ bot: Bot, _ triggers: [BotTrigger]) -> BotOrder {
         let model = bot.model.isEmpty ? manager.workspace.settings.model(for: bot.agent, named: nil) : bot.model
         var rooms: [UUID] = []
-        for room in triggers.map({ place($0).room }) where !rooms.contains(room) { rooms.append(room) }
+        let tells = manager.workspace.settings.botsTell
+        for room in triggers.map({ place($0).room }) + (tells ? store.state.seats.filter { $0.bot == bot.id }.map(\.place.room) : []) where !rooms.contains(room) { rooms.append(room) }
         return BotOrder(bot: bot, access: access(bot), model: model, control: manager.workspace.settings.control, triggers: triggers, places: rooms.map { room in
             let place = BotPlace(room: room), seat = seats(place).first { $0.bot == bot.id }, setup = setup(bot, place), channel = channel(room)
             let record = seat?.session.flatMap { manager.workspace.sessions[$0] }.flatMap { $0.host == bot.host && $0.agent == bot.agent ? $0 : nil }
@@ -424,7 +430,7 @@ final class BotManager {
                          session: record == nil ? nil : seat?.session, conversation: conversation, setup: setup,
                          renewed: seat?.setup.map { $0 != setup } ?? false,
                          history: BotTalk.brief(BotTalk.history(known[...], seen: seat?.seen, bot: bot.id, fresh: conversation == nil)))
-        }, sessions: store.state.seats.filter { $0.bot == bot.id }.compactMap(\.session).filter { manager.workspace.sessions[$0]?.host == bot.host && manager.live[$0] != nil })
+        }, sessions: store.state.seats.filter { $0.bot == bot.id }.compactMap(\.session).filter { manager.workspace.sessions[$0]?.host == bot.host && manager.live[$0] != nil }, tells: tells ? true : nil)
     }
 
     /// Its files go to its server now, not with its next message.
@@ -892,7 +898,20 @@ final class BotManager {
 
     private func withdraw(_ notes: [String]) { if manager.env.notifications, !notes.isEmpty { manager.env.notifier.withdraw(notes) } }
 
+    /// On the iPhones. `ask`: it waits for the user.
+    private func tellPhones(_ bot: UUID, _ place: BotPlace, _ text: String, ask: (kind: NotificationKind, token: String)? = nil) {
+        guard let bot = self.bot(bot), !text.isEmpty, ask.map({ manager.push.settings.wants($0.kind) }) ?? manager.push.settings.bots else { return }
+        let headline = ask.map { $0.kind == .permission ? "Needs permission" : "Asks you" } ?? channel(place.room).map { "#\($0.name)" }
+        let key = Self.note(bot.id, place)
+        manager.push.offer(PushNote(title: bot.name, subtitle: headline ?? "", body: text, room: place.room, thread: place.thread), bots: true, sound: true,
+                           seen: isShown(place)) { [weak self] in
+            guard let self else { return false }
+            return if let ask { self.told[key] == ask.token } else { self.store.state.unread[place.room.uuidString, default: 0] > 0 }
+        }
+    }
+
     private func notify(_ bot: Bot, _ place: BotPlace, _ end: ACPClient.End?, _ ask: ACPClient.Ask? = nil) {
+        if end == nil, let ask { tellPhones(bot.id, place, ask.text, ask: (ask.answers == nil ? .permission : .question, ask.token)) }
         let prefs = manager.workspace.settings.notifications
         let kind: NotificationKind, body: String
         switch end {
@@ -1270,6 +1289,8 @@ final class BotManager {
         parts.append(bot.memoryEdited.map { "\($0.timeIntervalSince1970)" } ?? "")
         parts += [channel?.name ?? "", channel.map { members($0).map(\.name).joined(separator: "\n") } ?? ""]
         parts.append("\(manager.workspace.settings.control)")
+        // Only then: nothing changes for the conversations of those who don't use it.
+        if manager.workspace.settings.botsTell { parts.append("tells") }
         return SHA256.hash(data: Data(parts.joined(separator: "\0").utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -1345,7 +1366,8 @@ final class BotManager {
     private func launch(_ bot: Bot, _ place: BotPlace, home: String) -> BotStart {
         let channel = channel(place.room)
         return BotStart(bot, access: access(bot), home: home, soul: store.read("SOUL.md", of: bot), memory: store.read("MEMORY.md", of: bot),
-                        channel: channel, members: channel.map(members) ?? [], corral: manager.workspace.settings.control)
+                        channel: channel, members: channel.map(members) ?? [], corral: manager.workspace.settings.control,
+                        tells: manager.workspace.settings.botsTell)
     }
 
     /// Bots' sessions sit in one folder per device: the sidebar hides it, the iPhone shows it folded. Never one
@@ -1489,6 +1511,8 @@ final class BotManager {
         let reply = BotMessage(id: id, bot: seat.bot, name: bot(seat.bot)?.name, text: text, date: date, thread: place.thread)
         store.append(reply, to: place.room)
         if !isShown(place) { store.change { $0.unread[place.room.uuidString, default: 0] += 1 } }
+        // An older one its server has told already.
+        if -date.timeIntervalSinceNow < 60 { tellPhones(seat.bot, place, text) }
         guard let channel = channel(place.room) else { return changed() }
         let next = BotTalk.handoffs(text, from: seat.bot, in: channel, bots: bots, left: BotTalk.maxHandoffs - handed[turn.root, default: 0])
         // A bot that asks first can't have one with full access do it unasked.
@@ -1508,6 +1532,17 @@ final class BotManager {
         changed()
     }
 
+    /// `corral bot tell`: in its chat at once, wakes nobody. False: too often.
+    func tell(_ text: String, from id: UUID, in place: BotPlace) -> Bool {
+        guard let bot = bot(id), tells.take(id) else { return false }
+        store.append(BotMessage(bot: id, name: bot.name, text: text, thread: place.thread), to: place.room)
+        if !isShown(place) { store.change { $0.unread[place.room.uuidString, default: 0] += 1 } }
+        notify(bot, place, .answered(text))
+        tellPhones(id, place, text)
+        changed()
+        return true
+    }
+
     private func fail(_ bot: UUID, _ place: BotPlace, _ why: String) {
         guard let i = index(bot, place) else { return }
         let seat = store.state.seats[i]
@@ -1520,6 +1555,7 @@ final class BotManager {
         }
         notice(why, in: place, bot: bot)
         if !isShown(place) { store.change { $0.unread[place.room.uuidString, default: 0] += 1 } }
+        if why != "Stopped." { tellPhones(bot, place, why) }
         if let id = seat.session { settle(id, seat) } else { DispatchQueue.main.async { [weak self] in self?.pump(bot, place) } }
         changed()
     }

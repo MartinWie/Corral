@@ -18,7 +18,8 @@ and the sidebar shows which agent is working, done or waiting for input.
 
 Needs an Apple Silicon Mac with macOS 15 or later, and Claude Code, Codex CLI, OpenCode or PI. Corral checks for
 updates once a day and asks before installing one. No account, no analytics: the update check is the
-only network request it makes.
+only network request it makes, unless you turn on notifications for your iPhone. Those go encrypted through a
+relay, which you can [host yourself](relay/README.md).
 
 ## Getting started
 

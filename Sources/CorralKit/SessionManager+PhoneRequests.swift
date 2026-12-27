@@ -10,9 +10,10 @@ extension SessionManager {
     static let searchLimit = 80
 
     /// `host`: the server that relayed it (nil: this Mac's own). Answers once, on the main queue.
-    func phoneRequest(_ request: [String: Any], from host: UUID?, restricted: Bool, answer: @escaping ([String: Any]) -> Void) {
+    func phoneRequest(_ request: [String: Any], from host: UUID?, phone: UUID? = nil, restricted: Bool, answer: @escaping ([String: Any]) -> Void) {
         func fail(_ message: String) { answer(["ok": false, "error": message]) }
         let cmd = request["cmd"] as? String ?? ""
+        if cmd == PushOrder.feature { return answer(phonePush(request, phone: phone, from: host)) }
         guard !restricted || cmd == "search" else { return fail("This phone may only watch sessions and answer their prompts.") }
         if let reply = phoneBots(request, from: host) { return answer(reply) }
         // The machine it names, else the one it asked through.

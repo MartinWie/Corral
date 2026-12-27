@@ -211,7 +211,7 @@ struct NotificationTests {
             #expect(pane.switches[kind]?.state == .on)
             #expect(pane.sounds[kind]?.symbol == (kind == .permission || kind == .question ? NotificationsPane.soundOn : NotificationsPane.soundOff))
         }
-        #expect(pane.page.lists.count == 4 && pane.page.sectionLabels.map(\.1) == ["Agents", "Terminal", "Delivery"])
+        #expect(pane.page.lists.count == 5 && pane.page.sectionLabels.map(\.1) == ["Agents", "Terminal", "Delivery", "iPhone"])
 
         let finished = try #require(pane.switches[.finished])
         finished.state = .off

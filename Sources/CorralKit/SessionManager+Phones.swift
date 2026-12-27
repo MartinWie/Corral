@@ -176,6 +176,7 @@ extension SessionManager {
     /// A server came back: its keys and what its sessions are.
     func phonesHostConnected(_ host: UUID) {
         syncPhoneKeys(host: host)
+        push.connected(host)
         schedulePhoneMachines()
         metaSent = metaSent.filter { workspace.sessions[$0.key]?.host != host }
         metaRetries = metaRetries.filter { workspace.sessions[$0.key]?.host != host }
@@ -185,6 +186,7 @@ extension SessionManager {
     /// A new connection to this Mac's server (it may be a new run, which knows nothing).
     func phonesServerConnected() {
         machinesSent = nil
+        push.connected(nil)
         schedulePhoneMachines()
         metaSent = metaSent.filter { workspace.sessions[$0.key]?.host != nil }
         // A new server run: sessions that ran out of retries get them again.
@@ -223,6 +225,12 @@ extension SessionManager {
         if let p = workspace.parent(of: id), let parent = p { m["folder"] = folderPath(parent) }
         if let conversation = r.agentSessionId { m["conversation"] = conversation }
         if isHeld(id) { m["hidden"] = "1" }
+        // For notifications while this Mac is away.
+        if let seat = bots.seat(session: id) {
+            (m["bot"], m["room"], m["thread"]) = (bots.bot(seat.bot)?.name, seat.place.room.uuidString, seat.place.thread?.uuidString)
+            if seat.tidying != nil { m["mute"] = "1" }
+        }
+        if r.spawned == true, workspace.settings.quietSpawned { m["quiet"] = "1" }
         if r.bgJobId != nil, live[id]?.status.activity == .working { m["atWork"] = "1" }
         return m
     }
@@ -290,10 +298,10 @@ extension SessionManager {
             }
         }
         if !local.isEmpty {
-            askServer(["t": "meta", "sessions": local]) { answered(local, $0) }
+            askServer(["t": "meta", "owner": bots.store.owner.uuidString, "sessions": local]) { answered(local, $0) }
         }
         for (host, entries) in remote {
-            hosts.request(host, ["t": "meta", "sessions": entries]) { answered(entries, $0) }
+            hosts.request(host, ["t": "meta", "owner": bots.store.owner.uuidString, "sessions": entries]) { answered(entries, $0) }
         }
     }
 }

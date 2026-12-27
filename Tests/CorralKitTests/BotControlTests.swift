@@ -50,6 +50,27 @@ import Testing
         #expect(corral("bot", "delete", "Max")["ok"] as? Bool == true && bots.bots.isEmpty && f.ui.choices.isEmpty)
     }
 
+    /// Only a bot, only if the user lets them, only in its own chat, and not without end.
+    @Test func aBotWritesFirst() async throws {
+        defer { f.cleanup() }
+        let other = ready()
+        try bots.save(Bot(name: "Ada"), soul: "x")
+        let b = try #require(bot("Ada")), place = BotPlace(room: b.id)
+        bots.post("hi", in: place)
+        await waitUntil { bots.seats(place).first?.session != nil }
+        let id = try #require(bots.seats(place).first?.session)
+        #expect(f.terminal(id)?.launch.command?.contains("bot tell") == false && error(corral("bot", "tell", "Look!", caller: id)).contains("Settings › Bots"))
+        m.setBotsWrite(true)
+        #expect(error(corral("bot", "tell", "Look!", caller: other)).contains("Only a bot") && error(corral("bot", "tell", "Look!")).contains("Only a bot"))
+        #expect(corral("bot", "tell", "Look!", caller: id)["note"] as? String == "Told.")
+        #expect(bots.messages(place).last?.text == "Look!" && bots.messages(place).last?.bot == b.id && bots.unread(b.id) == 1)
+        // Its turn goes on.
+        #expect(bots.seats(place).first?.running != nil)
+        for _ in 1..<BotTells.most { corral("bot", "tell", "again", caller: id) }
+        #expect(error(corral("bot", "tell", "again", caller: id)) == BotTells.tooMany)
+        #expect(BotTalk.instructions(b, home: "/h", soul: "", memory: "", channel: nil, members: [], corral: true, tells: true).contains("bot tell"))
+    }
+
     /// A session steers what it made; the rest is the user's.
     @Test func aSessionAsksBeforeItChangesTheUsersBots() throws {
         defer { f.cleanup() }

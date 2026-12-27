@@ -111,6 +111,7 @@ struct SessionView: View {
                 BottomBar(remote: remote, status: status, screen: screen, draft: draft, covered: showsMedia)
             }
         }
+        .pushThread(session.uuidString)
         .navigationTitle(status?.name ?? "Session")
         .navigationSubtitle(subtitle)
         .navigationBarTitleDisplayMode(.inline)

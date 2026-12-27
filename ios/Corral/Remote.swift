@@ -157,6 +157,7 @@ final class Remote: Identifiable {
     @ObservationIgnored var conversations: [UUID: ConversationLog] = [:]
     /// The Mac's current pairing code for this phone and the machine ids it may keep (`machines`).
     @ObservationIgnored var onMachines: (PairingInfo, Set<String>) -> Void = { _, _ in }
+    @ObservationIgnored var onReady: () -> Void = {}
     @ObservationIgnored private var ping: Task<Void, Never>?
     /// Reconnects after a drop wait 2, 4, 8… s, up to a minute; a connection that works resets it.
     @ObservationIgnored private var retries = 0
@@ -212,6 +213,7 @@ final class Remote: Identifiable {
             connection += 1
             startPing(client)
             fetchMachines(client)
+            onReady()
         } catch {
             guard gen == generation else { return }
             self.client = nil

@@ -41,8 +41,9 @@ final class StatusBoard {
     private var changed: Set<UUID> = []
     /// `hidden`: closed in the app but held for Undo Close.
     /// `order`: the session's place in the app's sidebar.
+    /// `bot`, `room`, `thread`: the bot's it is, and where it writes; `mute`, `quiet`: for `PushDesk`.
     /// `atWork`: its Claude background job works on, in Claude's daemon where only the app sees it.
-    static let metaKeys: Set<String> = ["title", "name", "folder", "agent", "conversation", "hidden", "order", "atWork"]
+    static let metaKeys: Set<String> = ["title", "name", "folder", "agent", "conversation", "hidden", "order", "atWork", "bot", "room", "thread", "mute", "quiet"]
     static let maxMetaValue = 1024
 
     func open(_ id: UUID) {
@@ -84,7 +85,11 @@ final class StatusBoard {
         // Kept whatever observers see: the reducer's bookkeeping (compaction, hooks seen) matters later.
         statuses[id] = s
         if !Self.sameForObservers(s, before) { changed.insert(id) }
+        onChange(id, before, s)
     }
+
+    /// A session's status, before and after.
+    var onChange: (UUID, LiveStatus, LiveStatus) -> Void = { _, _, _ in }
 
     private static func about(_ e: HookEvent) -> Asked.About? {
         if e.event == "PermissionRequest", let json = e.toolInput { return e.tool == "AskUserQuestion" ? .question(json) : .call(json) }

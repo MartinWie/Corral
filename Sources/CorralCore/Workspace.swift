@@ -558,6 +558,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var allowRemoteIO = false
     /// What bots may do without asking, unless a bot has its own setting.
     public var botAccess = BotAccess.full
+    /// Bots may write to the user first (`corral bot tell`); nil: while iPhones get notifications.
+    public var botsWrite: Bool?
+    public var botsTell: Bool { botsWrite ?? notifications.push.on }
     /// The server new bots run on; nil: this Mac.
     public var botHost: UUID?
     /// Models per agent (`AgentKind.rawValue`); agents without an entry use `AgentModels.defaults`.
@@ -621,7 +624,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.notifications = notifications
     }
 
-    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, botAccess, botHost, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, sidebarOnRight, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, applicationDefaultsVersion, resumePrograms, mirrorLimitGB, phones, phoneRemovals, phonesPerServer }
+    enum CodingKeys: String, CodingKey { case keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, botAccess, botsWrite, botHost, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, sidebarOnRight, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, applicationDefaultsVersion, resumePrograms, mirrorLimitGB, phones, phoneRemovals, phonesPerServer }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -632,6 +635,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         control = (try? c.decodeIfPresent(Bool.self, forKey: .control)) ?? false
         allowRemoteIO = (try? c.decode(Bool.self, forKey: .allowRemoteIO)) ?? false
         botAccess = (try? c.decodeIfPresent(BotAccess.self, forKey: .botAccess)) ?? .full
+        botsWrite = (try? c.decodeIfPresent(Bool.self, forKey: .botsWrite)) ?? nil
         botHost = (try? c.decodeIfPresent(UUID.self, forKey: .botHost)) ?? nil
         controlAll = (try? c.decodeIfPresent(Bool.self, forKey: .controlAll)) ?? false
         unrestrictedSpawn = (try? c.decodeIfPresent(SpawnGate.self, forKey: .unrestrictedSpawn)) ?? .off

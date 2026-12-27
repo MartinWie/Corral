@@ -770,6 +770,7 @@ extension SessionManager {
                 self?.hosts.post(host, ["t": "phoneReply", "phone": n, "reply": reply])
             }
         }
+        if message["t"] as? String == "push-offer", let n = message["push"] as? Int { return hosts.post(host, ["t": "push-taken", "push": n]) }
         if message["t"] as? String == BotWire.feature { return bots.servers.pushed(host) }
         if message["t"] as? String == "gone", let pid = (message["pid"] as? Int).flatMap(pid_t.init(exactly:)) {
             return hostGone(pid, on: host)

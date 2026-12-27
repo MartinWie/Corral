@@ -39,7 +39,16 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
     sources:
       - path: Corral
+      - path: Shared
+    entitlements:
+      path: Corral/Corral.entitlements
+      properties:
+        # Exporting for TestFlight makes it production.
+        aps-environment: development
+        # New items go into the first one: the SSH key stays the app's own.
+        keychain-access-groups: [$(AppIdentifierPrefix)dev.corral.Corral, $(AppIdentifierPrefix)dev.corral.push]
     dependencies:
+      - target: CorralPush
       - target: CorralWire
       - package: NIOSSH
       - package: NIOTransportServices
@@ -49,6 +58,7 @@ targets:
       path: Corral/Info.plist
       properties:
         CFBundleDisplayName: Corral
+        CorralPushGroup: $(AppIdentifierPrefix)dev.corral.push
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # SSH uses the system's crypto and swift-nio-ssh's standard algorithms.
@@ -63,6 +73,33 @@ targets:
         NSPhotoLibraryAddUsageDescription: Corral saves the images and videos you choose to Photos.
         NSFaceIDUsageDescription: Corral asks for Face ID before it connects to your Mac and servers.
         NSLocalNetworkUsageDescription: Corral connects to your Mac and servers on your network when you allow it.
+  # Opens sealed notifications before they show.
+  CorralPush:
+    type: app-extension
+    platform: iOS
+    sources: [CorralPush, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.corral.Corral.Push
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        TARGETED_DEVICE_FAMILY: "1"
+        OTHER_LDFLAGS: []
+    entitlements:
+      path: CorralPush/CorralPush.entitlements
+      properties:
+        keychain-access-groups: [$(AppIdentifierPrefix)dev.corral.push]
+    dependencies:
+      - target: CorralWire
+    info:
+      path: CorralPush/Info.plist
+      properties:
+        CFBundleDisplayName: Corral
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CorralPushGroup: $(AppIdentifierPrefix)dev.corral.push
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
   # The wire format and pairing types the Mac app and servers speak (the SwiftPM target's sources).
   CorralWire:
     type: library.static

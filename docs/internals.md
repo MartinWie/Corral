@@ -938,6 +938,31 @@ question counts only sessions that end with the app (`endsWithApp`).
   background); bigger files wait for a tap; requests that time out fail alone (`closesLink: false`); the toolbar dot
   marks files newer than the last seen (`Remote.mediaSeen`).
 
+## Notifications on iPhones
+
+Off by default, on the Mac (Settings › Notifications › iPhone, `PushSettings`) and in the app (`Push`).
+
+- **Way.** Mac or server → relay (`relay/`, Node, one file) → Apple → `CorralPush`, the extension that opens the note.
+  The phone makes a key per pairing (`PushKeys`, shared keychain group) and gives it with Apple's token to its Mac
+  (`app` request `push`), only through that Mac's own server: a saved server could name any phone. `PushNote.sealed` cuts
+  a note to Apple's size and seals it (`PushSeal`, ChaCha20-Poly1305; `ChaCha` on Linux). Relay and Apple see the token,
+  size and time. `PushRelay.standard` is the relay used when none is entered.
+- **When, on the Mac.** `PushDelivery.offer`: at once when nobody is there (`Presence`: locked, displays asleep or no
+  input for 2 minutes) or "While you use this Mac" is on; else looked at once more after `recheck` (90 s), sent only if
+  it is still news and the user left. That a session is on the Mac's screen counts only while someone is there. Kinds:
+  `NotificationKind(before:after:)`, the same on servers.
+- **Servers** get a `PushOrder` (request `push`, kept in `.push.json`, 0600, next to the bots' folders) and tell the
+  phones themselves (`PushDesk`): a connected Mac is offered each note (`push-offer`) and takes it at once
+  (`push-taken`); one that doesn't within 10 s sleeps, and the server sends. `meta` says whose session it is (`owner`),
+  which bot's chat (`bot`, `room`, `thread`) and what to keep quiet about (`mute`, `quiet`). Sending needs `curl` there.
+- **Bots' answers** come from their chats (`BotManager.tellPhones`), not from their sessions; an answer a server gave
+  while the Mac was away was told by that server. Approve-only phones hear nothing of bots.
+- **Bots write first**: `corral bot tell`, from a bot's own session, 20 an hour (`BotTells`), while Settings › Bots
+  allows it (`botsTell`: follows the iPhone switch until set) and the `corral` command is on. With the Mac away the
+  server takes it (`BotDesk.tell`) as an answered run.
+- `410` from the relay takes the phone's address out. A newer note about the same thing replaces the older one, on the
+  phone (collapse id) and on its way (`PushQueue`).
+
 ## Releases
 
 `scripts/release.sh` (clean tree, HEAD pushed to main, new VERSION, `release-notes/<version>.md`; checks the Sparkle
