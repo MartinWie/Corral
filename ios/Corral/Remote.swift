@@ -198,7 +198,9 @@ final class Remote: Identifiable {
             let key = try await PhoneIdentity.unlock(reason: "Connect to \(machine.info.name)")
             guard gen == generation else { return }
             let hello = try await client.connect(to: machine.info, own: machine.own, key: key) { [weak self] address, how in
-                if let self, gen == self.generation { self.tries[address] = how }
+                guard let self, gen == self.generation else { return false }
+                self.tries[address] = how
+                return true
             }
             guard gen == generation else { return client.close() }
             canType = hello["restricted"] as? Bool == false

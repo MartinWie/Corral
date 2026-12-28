@@ -101,12 +101,16 @@ final class AppModel {
 
     /// Used from the next connect on; at once where there is none.
     func setAddresses(_ own: [String], of remote: Remote) {
+        guard own != remote.machine.own else { return }
         machines.setOwn(own, of: remote.id)
         rebuild()
-        if remote.state != .ready { reconnect(remote) }
+        // Not with Face ID after each edit: past the unlock window the user reconnects.
+        if remote.state != .ready, PhoneIdentity.isUnlocked { reconnect(remote) }
     }
 
     func reconnect(_ remote: Remote) {
+        // Its page can outlive it: the Mac took the server out.
+        guard remotes.contains(where: { $0 === remote }) else { return }
         remote.disconnect()
         Task { await remote.connect() }
     }

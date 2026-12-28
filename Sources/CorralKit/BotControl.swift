@@ -146,7 +146,7 @@ struct BotControl {
     }
 
     private func wire(_ m: BotMessage) -> [String: Any] {
-        var out: [String: Any] = ["from": m.trigger?.name ?? m.from ?? (m.bot == nil ? m.notice == true ? "Corral" : "You" : bots.bot(m.bot)?.name ?? m.name ?? "Bot"),
+        var out: [String: Any] = ["from": m.trigger?.name ?? m.from ?? m.author?.name ?? (m.bot == nil ? m.notice == true ? "Corral" : "You" : bots.bot(m.bot)?.name ?? m.name ?? "Bot"),
                                   "text": m.text, "date": ISO8601DateFormatter().string(from: m.date)]
         if m.notice == true { out["notice"] = true }
         if m.trigger != nil { out["trigger"] = true }

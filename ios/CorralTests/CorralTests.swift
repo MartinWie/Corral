@@ -533,15 +533,46 @@ struct LinkTests {
         try await client.connect(to: machine, own: ["corral-nor-this.local", "127.0.0.1"], key: try Self.key()) {
             if $1 == .trying { tried.append($0) }
             result[$0] = $1
+            return true
         }
         client.close()
         #expect(tried == ["corral-nor-this.local", "127.0.0.1"])
         #expect(result == ["corral-nor-this.local": .failed("No answer"), "127.0.0.1": .connected])
         tried = []
         let second = WireClient()
-        try await second.connect(to: machine, key: try Self.key()) { if $1 == .trying { tried.append($0) } }
+        try await second.connect(to: machine, key: try Self.key()) {
+            if $1 == .trying { tried.append($0) }
+            return true
+        }
         second.close()
         #expect(tried == ["corral-nobody-has-this.local", "127.0.0.1"])
+    }
+
+    /// A key the Mac took out is said so, not hidden by the addresses after it; a newer connect ends an older one.
+    @Test(.enabled(if: configured)) func aRefusalAtTheMacIsFinal() async throws {
+        var machine = Self.machine()
+        machine.id = PairingInfo.Machine.thisMac
+        machine.addresses.append("corral-nobody-has-this.local")
+        var tried: [String] = []
+        let stranger = NIOSSHPrivateKey(p256Key: P256.Signing.PrivateKey())
+        do {
+            _ = try await SSHLink.open(to: machine, own: ["127.0.0.1"], key: stranger) {
+                if $1 == .trying { tried.append($0) }
+                return true
+            }
+            Issue.record("A strange key got in")
+        } catch {
+            guard case SSHLink.LinkError.refused = error else { throw error }
+        }
+        #expect(tried == ["127.0.0.1"])
+        tried = []
+        await #expect(throws: CancellationError.self) {
+            _ = try await SSHLink.open(to: machine, own: ["corral-nor-this.local"], key: stranger) {
+                if $1 == .trying { tried.append($0) }
+                return tried.count < 2
+            }
+        }
+        #expect(tried == ["corral-nor-this.local", "127.0.0.1"])
     }
 
     @Test(.enabled(if: configured)) func watchesASessionThroughSSH() async throws {

@@ -166,6 +166,14 @@ final class BotManager {
         return work.isEmpty ? .idle : .working
     }
 
+    /// Bots hear it with their next message.
+    func setMyName(_ name: String) {
+        let clean = Bot.cleanName(name)
+        guard clean != store.state.myName ?? "" else { return }
+        store.change { $0.myName = clean.isEmpty ? nil : clean }
+        changed()
+    }
+
     func setMyPicture(_ picture: String?) {
         let before = store.state.me
         store.change { $0.me = picture }
@@ -450,7 +458,7 @@ final class BotManager {
                          session: record == nil ? nil : seat?.session, conversation: conversation, setup: setup,
                          renewed: seat?.setup.map { $0 != setup } ?? false,
                          history: BotTalk.brief(BotTalk.history(known[...], seen: seat?.seen, bot: bot.id, fresh: conversation == nil)))
-        }, sessions: store.state.seats.filter { $0.bot == bot.id }.compactMap(\.session).filter { manager.workspace.sessions[$0]?.host == bot.host && manager.live[$0] != nil }, tells: tells ? true : nil)
+        }, sessions: store.state.seats.filter { $0.bot == bot.id }.compactMap(\.session).filter { manager.workspace.sessions[$0]?.host == bot.host && manager.live[$0] != nil }, tells: tells ? true : nil, user: store.state.myName)
     }
 
     /// Its files go to its server now, not with its next message.
@@ -660,12 +668,12 @@ final class BotManager {
         }
     }
 
-    /// The user says `text`, or `from` for them: posted, and handed to whoever answers there.
+    /// The user says `text`, or `from` for them, or another person: posted, and handed to whoever answers there.
     @discardableResult
-    func post(_ text: String, in place: BotPlace, from: String? = nil) -> UUID? {
+    func post(_ text: String, in place: BotPlace, from: String? = nil, author: BotAuthor? = nil) -> UUID? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
-        let message = BotMessage(text: text, thread: place.thread, from: from)
+        let message = BotMessage(text: text, thread: place.thread, from: from, author: author)
         forgetHandoffs()
         let before = store.messages(place)
         store.append(message, to: place.room)
@@ -857,7 +865,10 @@ final class BotManager {
     }
 
     private func talk(_ bot: Bot, _ connection: BotConnection, _ seat: BotSeat, _ turn: BotSeat.Turn, _ all: [BotMessage], _ at: Int) {
-        let place = seat.place
+        let place = seat.place, channel = channel(place.room)
+        let intro = BotTalk.introduction(bot, channel, channel.map(members) ?? [], user: store.state.myName)
+        // What its conversation was told last (`BotSeat.setup`).
+        let mark = SHA256.hash(data: Data(intro.utf8)).map { String(format: "%02x", $0) }.joined()
         // It is still ending the turn that was stopped, or at work as the agent it was before (`linkChanged`).
         guard !links.isEnding(bot.id, place), !links.isElsewhere(bot, connection) else { return }
         edit(bot.id, place) {
@@ -876,7 +887,7 @@ final class BotManager {
                         in: place, bot: bot.id)
         }, text: { [weak self] fresh in
             guard let self else { return "" }
-            return (fresh ? self.channel(place.room).map { BotTalk.introduction(bot, $0, self.members($0)) } ?? "" : "") + self.text(all, at: at, seat: seat, bot: bot, fresh: fresh)
+            return (fresh || seat.setup != mark ? intro : "") + self.text(all, at: at, seat: seat, bot: bot, fresh: fresh)
         }, told: { [weak self] conversation in
             guard let self, let now = self.bot(bot.id), now.host == bot.host, now.connection?.isSame(connection) == true else { return }
             self.edit(bot.id, place) { $0.conversation = conversation }
@@ -889,7 +900,7 @@ final class BotManager {
             case .stopped: self.fail(bot.id, place, "Stopped.")
             case .answered(let text):
                 let quiet = self.isQuiet(turn, place), seen = self.seen(turn, now)
-                self.edit(bot.id, place) { $0.phase = .idle; $0.seen = seen }
+                self.edit(bot.id, place) { $0.phase = .idle; $0.seen = seen; $0.setup = mark }
                 if !text.isEmpty { self.say(text, now, turn) } else if !quiet { self.notice("Finished without a message.", in: place, bot: bot.id) }
                 self.changed()
                 DispatchQueue.main.async { self.pumpWaiting(bot.id) }
@@ -1315,6 +1326,7 @@ final class BotManager {
         parts.append("\(manager.workspace.settings.control)")
         // Only then: nothing changes for the conversations of those who don't use it.
         if manager.workspace.settings.botsTell { parts.append("tells") }
+        parts += [BotTalk.edition, store.state.myName ?? ""]
         return SHA256.hash(data: Data(parts.joined(separator: "\0").utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -1361,7 +1373,7 @@ final class BotManager {
     private func text(_ all: [BotMessage], at: Int, seat: BotSeat, bot: Bot, fresh: Bool) -> String {
         let message = readable(all[at], for: bot)
         return BotTalk.turn(message, history: BotTalk.history(all[..<at], seen: seat.seen, bot: bot.id, fresh: fresh).map { readable($0, for: bot) },
-                            channel: channel(seat.place.room), from: message.bot == nil ? nil : message.name)
+                            channel: channel(seat.place.room), from: message.bot == nil ? nil : message.name, user: store.state.myName)
     }
 
     /// Files that came with the message at `at` and with those told along with it.
@@ -1391,7 +1403,7 @@ final class BotManager {
         let channel = channel(place.room)
         return BotStart(bot, access: access(bot), home: home, soul: store.read("SOUL.md", of: bot), memory: store.read("MEMORY.md", of: bot),
                         channel: channel, members: channel.map(members) ?? [], corral: manager.workspace.settings.control,
-                        tells: manager.workspace.settings.botsTell)
+                        tells: manager.workspace.settings.botsTell, user: store.state.myName)
     }
 
     /// Bots' sessions sit in one folder per device: the sidebar hides it, the iPhone shows it folded. Never one

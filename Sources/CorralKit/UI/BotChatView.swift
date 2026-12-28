@@ -37,7 +37,7 @@ final class BotMessageRow: NSView {
         let notice = message.notice == true
         avatar.image = picture
         avatar.setAccessibilityElement(false)
-        name.stringValue = message.trigger?.name ?? message.from ?? (message.bot == nil ? (notice ? "" : "You") : bot?.name ?? message.name ?? "Bot")
+        name.stringValue = message.trigger?.name ?? message.from ?? message.author?.name ?? (message.bot == nil ? (notice ? "" : "You") : bot?.name ?? message.name ?? "Bot")
         name.font = Fonts.rowTitleStrong
         time.stringValue = Self.clock.string(from: message.date)
         time.font = Fonts.rowTime
@@ -345,12 +345,12 @@ final class BotChatView: NSView, NSTextViewDelegate {
         rows.forEach { known[$0.message.id] = $0 }
         let next = messages.map { m -> BotMessageRow in
             // Cached images: the same one until the bot's picture changes.
-            let picture = m.notice == true ? nil : m.trigger != nil || m.from != nil ? Self.triggerIcon : m.bot == nil ? BotPictures.me(bots.store, size: BotMessageRow.pictureSize)
+            let picture = m.notice == true ? nil : m.trigger != nil || m.from != nil ? Self.triggerIcon : m.author != nil ? BotPictures.image(nil, bots.store, size: BotMessageRow.pictureSize) : m.bot == nil ? BotPictures.me(bots.store, size: BotMessageRow.pictureSize)
                 : BotPictures.image(bots.bot(m.bot), bots.store, size: BotMessageRow.pictureSize)
             if let row = known[m.id], row.replies == replies[m.id] ?? 0, row.picture === picture, row.markName == (m.notice == true ? nil : bots.bot(m.bot)?.kindName) { return row }
             let row = BotMessageRow(m, bot: bots.bot(m.bot), picture: picture, replies: replies[m.id] ?? 0, threads: threads)
             row.onThread = { [weak self] in self?.onThread?(m.id) }
-            if m.bot == nil, m.notice != true, m.trigger == nil, m.from == nil { row.onPicture = { [weak self] in self?.onMe?() } }
+            if m.bot == nil, m.notice != true, m.trigger == nil, m.from == nil, m.author == nil { row.onPicture = { [weak self] in self?.onMe?() } }
             return row
         }
         if next.count != rows.count || !zip(next, rows).allSatisfy({ $0 === $1 }) {

@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Home: what needs you first (from every machine), then each machine's other sessions.
 struct MachineList: View {
+    @State private var sheet: MachineSheet?
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var search = SearchModel()
@@ -41,7 +42,7 @@ struct MachineList: View {
             }
             if !rooms.isEmpty { bots(rooms) }
             ForEach(model.remotes) { remote in
-                MachineSection(remote: remote)
+                MachineSection(remote: remote) { sheet = MachineSheet(remote: remote, page: $0) }
             }
             }
             }
@@ -55,6 +56,13 @@ struct MachineList: View {
         .listSectionSpacing(20)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy, value: waiting.map { "\($0.session.id)\($0.session.asksPermission)" })
         .refreshable { await model.refresh() }
+        // Here, not on a machine's header: that is gone once scrolled away.
+        .sheet(item: $sheet) { sheet in
+            switch sheet.page {
+            case .connection: ConnectionView(remote: sheet.remote)
+            case .rescan: PairView(updating: sheet.remote.machine.pairing).onDisappear { model.connectAll() }
+            }
+        }
         .task { model.connectAll() }
         // A bot's reply is posted a moment after its session is done.
         .task(id: model.pulse) {
@@ -331,15 +339,18 @@ struct SessionLink: Hashable {
     let session: UUID
 }
 
+private struct MachineSheet: Identifiable {
+    enum Page: String { case connection, rescan }
+    let remote: Remote
+    let page: Page
+    var id: String { remote.id + page.rawValue }
+}
+
 private struct MachineSection: View {
     @Environment(AppModel.self) private var model
     let remote: Remote
     @State private var confirmForget = false
-    private enum Sheet: String, Identifiable {
-        case connection, rescan
-        var id: Self { self }
-    }
-    @State private var sheet: Sheet?
+    let open: (MachineSheet.Page) -> Void
     @State private var renaming = false
     @State private var newName = ""
 
@@ -359,7 +370,7 @@ private struct MachineSection: View {
                         Text("Connecting…").foregroundStyle(.secondary)
                     }
                 case .failed(let why):
-                    Failure(why: why, connection: { sheet = .connection }) { Task { await remote.connect() } }
+                    Failure(why: why, connection: { open(.connection) }) { Task { await remote.connect() } }
                 case .ready:
                     Text(remote.shown.isEmpty ? "No sessions" : "Nothing else running").foregroundStyle(.secondary)
                 }
@@ -376,7 +387,7 @@ private struct MachineSection: View {
                     }
                 }
                 if case .failed(let why) = remote.state {
-                    Failure(why: why, connection: { sheet = .connection }) { Task { await remote.connect() } }
+                    Failure(why: why, connection: { open(.connection) }) { Task { await remote.connect() } }
                 }
             }
         } header: {
@@ -411,10 +422,10 @@ private struct MachineSection: View {
                         renaming = true
                     }
                     Button("Reconnect", systemImage: "arrow.clockwise") { model.reconnect(remote) }
-                    Button("Connection", systemImage: "network") { sheet = .connection }
+                    Button("Connection", systemImage: "network") { open(.connection) }
                     if remote.machine.info.isMac {
                         // Picked up by itself while this Mac is reachable; this is for when it isn't.
-                        Button("Scan Updated Code", systemImage: "qrcode.viewfinder") { sheet = .rescan }
+                        Button("Scan Updated Code", systemImage: "qrcode.viewfinder") { open(.rescan) }
                     }
                     Button("Forget This Machine", systemImage: "trash", role: .destructive) { confirmForget = true }
                 } label: {
@@ -429,13 +440,7 @@ private struct MachineSection: View {
                 .accessibilityLabel("\(remote.name) options")
             }
             .textCase(nil)
-            // On one view: a section hands them to each of its rows, and then none opens.
-            .sheet(item: $sheet) { sheet in
-                switch sheet {
-                case .connection: ConnectionView(remote: remote)
-                case .rescan: PairView(updating: remote.machine.pairing).onDisappear { model.connectAll() }
-                }
-            }
+            // Not on the section: it hands them to each of its rows, and then none opens.
             .alert("Rename \(remote.name)", isPresented: $renaming) {
                 TextField(remote.machine.info.name, text: $newName)
                 Button("Cancel", role: .cancel) {}

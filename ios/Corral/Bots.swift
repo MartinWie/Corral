@@ -115,6 +115,8 @@ struct BotLine: Identifiable, Equatable {
     /// Corral's own line (stopped, failed).
     let notice: Bool
     let trigger: String?
+    /// Another person who wrote it, as the Mac knows them; nil: this iPhone's.
+    let author: String?
     let replies: Int
 
     init?(_ m: [String: Any]) {
@@ -126,6 +128,7 @@ struct BotLine: Identifiable, Equatable {
         date = Date(timeIntervalSince1970: m["ts"] as? Double ?? 0)
         notice = m["notice"] as? Bool == true
         trigger = m["trigger"] as? String
+        author = m["author"] as? String
         replies = m["replies"] as? Int ?? 0
     }
 }

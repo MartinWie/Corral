@@ -667,6 +667,11 @@ this Mac or on a server, and need Corral running to pass messages on.
   so too (a login screen), or given up when the agent is back at its prompt.
   Stop closes a session that doesn't get idle (Claude sends no hook after an interrupt). A turn that leaves a background
   command running ends with what it said; what the agent adds later is posted too (phase `open`). It ends with the Stop hook's message (Claude, Codex) or the transcript's last one (PI, OpenCode).
+- Who writes (`BotTalk.turn`): the line before a message is Corral's word. The user goes by `BotStore.State.myName`; another person
+  (`BotMessage.author`) by `PairedPhone.person`, set on the Mac only and found by the iPhone's id, which its server takes from the
+  authorized_keys line its key opened (`by`), never from the request. Their text is quoted line by line, so it can't pose as the user's.
+  An iPhone the server can't name isn't taken for the user once other people have one. `BotTalk.edition` goes up when the
+  instructions say something new: running conversations are told with their next message.
 - Who answers in a channel: the mentioned bots; in a thread else the last one that spoke; else the lead. One bot, or
   several give the same answer. `@Name` in a bot's reply wakes that bot, `BotTalk.maxHandoffs` times in all per message
   of the user's; `NO_REPLY` posts nothing. Names in code and quotes don't count. What bots said
@@ -836,8 +841,7 @@ question counts only sessions that end with the app (`endsWithApp`).
 - Addresses on the phone (`ConnectionView`, a machine's menu › Connection): the user's own (`Machine.own`, tried first,
   kept through the Mac's updates and a new pairing), then the Mac's. Each connect notes how every address did
   (`Remote.tries`). Another host key or a refusal ends the attempts, except at an address of the user's own or a `.local`
-  name, which may lead elsewhere; the host key is checked at every one. Sheets of the machine list hang on a section's
-  header: on the section itself none opens.
+  name, which may lead elsewhere (a refusal at one the Mac lists too is final); the host key is checked at every one.
 - With a phone paired the app sends `meta` (title, name, folder, agent, conversation, order, hidden for Undo Close
   holds) to servers; observers (`observe`) get `StatusBoard`'s status per session (it stores every reducer step,
   pushing only what observers see). `--approve-only` limits a connection to watching and `answer`. `--phone` makes

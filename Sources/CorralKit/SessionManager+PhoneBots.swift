@@ -11,15 +11,23 @@ extension SessionManager {
     static let maxPhonePost = 100_000
     static let phonePictureSide = 192
 
+    /// Whose iPhone asks, as the server read it from the line its key opened; nil: the user's own.
+    private func author(_ phone: UUID?) -> BotAuthor? {
+        let phones = workspace.settings.phones
+        if let p = phones.first(where: { $0.id == phone }) { return p.person.map { BotAuthor(id: p.id, name: $0) } }
+        // Never taken for the user while others may write.
+        return phones.contains { $0.person != nil } ? BotAuthor(id: nil, name: "Someone on an unknown iPhone") : nil
+    }
+
     /// nil: not a request about bots.
-    func phoneBots(_ request: [String: Any], from host: UUID?) -> [String: Any]? {
+    func phoneBots(_ request: [String: Any], from host: UUID?, phone: UUID? = nil) -> [String: Any]? {
         guard let cmd = request["cmd"] as? String, cmd == "bots" || cmd.hasPrefix("bot-") else { return nil }
         func fail(_ message: String) -> [String: Any] { ["ok": false, "error": message] }
         func id(_ key: String) -> UUID? { (request[key] as? String).flatMap(UUID.init(uuidString:)) }
         guard host == nil else { return fail("Bots answer through the Mac’s own connection.") }
         switch cmd {
         case "bots":
-            return phoneRooms()
+            return phoneRooms(author(phone))
         case "bot-picture":
             guard let picture = request["picture"] as? String, let png = MainActor.assumeIsolated({
                 picture == bots.store.state.me || bots.bots.contains { BotPictures.picture($0) == picture }
@@ -37,12 +45,12 @@ extension SessionManager {
                 bots.opened(place)
                 bots.markSeen(place)
             }
-            return phoneChat(place, count: request["count"] as? Int ?? Self.phoneMessages, since: request["since"] as? String)
+            return phoneChat(place, count: request["count"] as? Int ?? Self.phoneMessages, since: request["since"] as? String, author(phone))
         case "bot-post":
             let text = (request["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return fail("Nothing to send.") }
             guard text.count <= Self.maxPhonePost else { return fail("That message is too long.") }
-            bots.post(text, in: place)
+            bots.post(text, in: place, author: author(phone))
         case "bot-stop":
             bots.stop(place)
         case "bot-answer":
@@ -58,7 +66,12 @@ extension SessionManager {
         return ["ok": true]
     }
 
-    private func phoneRooms() -> [String: Any] {
+    /// Who wrote a message of a person's, for `viewer`'s iPhone; nil: they did.
+    private func writer(_ m: BotMessage, _ viewer: BotAuthor?) -> String? {
+        m.author?.name == viewer?.name ? nil : m.author?.name ?? bots.store.state.myName ?? "Owner"
+    }
+
+    private func phoneRooms(_ viewer: BotAuthor?) -> [String: Any] {
         func room(_ id: UUID, _ fields: [String: Any]) -> [String: Any] {
             var o = fields
             o["id"] = id.uuidString
@@ -66,7 +79,7 @@ extension SessionManager {
             o["activity"] = bots.activity(id) == .needsInput ? "needsInput" : bots.activity(id) == .working ? "working" : "idle"
             if let last = bots.store.last(id) {
                 o["last"] = ["text": String(AttachedFile.plain(last.text).prefix(200)), "ts": last.date.timeIntervalSince1970,
-                             "name": last.bot == nil ? last.from ?? "You" : bots.bot(last.bot)?.name ?? last.name ?? ""]
+                             "name": last.bot == nil ? last.trigger?.name ?? last.from ?? writer(last, viewer) ?? "You" : bots.bot(last.bot)?.name ?? last.name ?? ""]
             }
             return o
         }
@@ -86,7 +99,7 @@ extension SessionManager {
     }
 
     /// The newest messages, who is at work, and `version`: the same one again answers `unchanged`.
-    private func phoneChat(_ place: BotPlace, count: Int, since: String?) -> [String: Any] {
+    private func phoneChat(_ place: BotPlace, count: Int, since: String?, _ viewer: BotAuthor?) -> [String: Any] {
         let all = bots.shownMessages(place), channel = bots.channel(place.room)
         var replies: [UUID: Int] = [:]
         if channel != nil, place.thread == nil {
@@ -107,7 +120,7 @@ extension SessionManager {
             }
             if m.notice == true { o["notice"] = true }
             // Neither is the user: shown alike.
-            if let name = m.trigger?.name ?? m.from { o["trigger"] = name }
+            if let name = m.trigger?.name ?? m.from { o["trigger"] = name } else if m.bot == nil, m.notice != true, let name = writer(m, viewer) { o["author"] = name }
             if let n = replies[m.id] { o["replies"] = n }
             messages.append(o)
         }

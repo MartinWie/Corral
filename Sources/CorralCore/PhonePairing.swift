@@ -14,6 +14,8 @@ public struct PairedPhone: Codable, Equatable, Sendable {
 
     public var id: UUID
     public var name: String
+    /// Whose it is, set on the Mac only: the phone has no say in it. nil: the user's.
+    public var person: String?
     public var key: PhoneKey
     public var access: Access = .approve
     /// Days its key works after `renewed`; nil: no end.
@@ -41,12 +43,13 @@ public struct PairedPhone: Codable, Equatable, Sendable {
 
     public var expires: Date? { expiryDays.map { renewed.addingTimeInterval(TimeInterval($0) * 86400) } }
 
-    enum CodingKeys: String, CodingKey { case id, name, key, access, expiryDays, renewed, lan, installed, lastSeen, push, pushStale }
+    enum CodingKeys: String, CodingKey { case id, name, person, key, access, expiryDays, renewed, lan, installed, lastSeen, push, pushStale }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
+        person = (try? c.decodeIfPresent(String.self, forKey: .person)) ?? nil
         key = try c.decode(PhoneKey.self, forKey: .key)
         access = (try? c.decodeIfPresent(Access.self, forKey: .access)) ?? .approve
         expiryDays = (try? c.decodeIfPresent(Int.self, forKey: .expiryDays)) ?? nil

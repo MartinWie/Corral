@@ -13,6 +13,7 @@ final class BotsPane: NSObject {
     let pictureView = BotsPane.icon(nil)
     let list = SettingsList([])
     private let emptyRow = SettingsRow(title: "No bots yet")
+    let nameField = NSTextField(string: "")
     let newBotButton = QuietButton(title: "New Bot", kind: .prominent)
     let newChannelButton = QuietButton(title: "New Channel")
     private(set) lazy var editing = BotEditing(bots) { [weak self] in self?.page.sheetWindow }
@@ -60,6 +61,12 @@ final class BotsPane: NSObject {
         writeSwitch.setAccessibilityLabel("Bots may write first")
         let choose = QuietButton(title: "Choose…", target: self, action: #selector(choosePicture(_:)))
         choose.setAccessibilityLabel("Choose your picture")
+        nameField.placeholderString = "The user"
+        nameField.target = self
+        nameField.action = #selector(nameChanged(_:))
+        nameField.cell?.sendsActionOnEndEditing = true
+        nameField.setAccessibilityLabel("Your name")
+        nameField.widthAnchor.constraint(equalToConstant: 180).isActive = true
         hostPopup.target = self
         hostPopup.action = #selector(hostChanged(_:))
         hostPopup.controlSize = .small
@@ -70,6 +77,7 @@ final class BotsPane: NSObject {
             SettingsRow(title: "Bot access", caption: Self.accessCaption, accessory: accessPopup),
             hostRow,
             SettingsRow(title: "Bots may write first", caption: Self.writeCaption, accessory: writeSwitch),
+            SettingsRow(title: "Your name", caption: "What bots call you. Other people’s names are set for their iPhone, in Settings › Mobile.", accessory: nameField),
             SettingsRow(title: "Your picture", caption: "Shown next to your messages in the chats.", leading: pictureView, accessory: choose),
         ]))
         page.addSection("Bots and channels", list)
@@ -90,6 +98,7 @@ final class BotsPane: NSObject {
         let access = BotAccess.allCases.firstIndex(of: manager.workspace.settings.botAccess) ?? 0
         if accessPopup.indexOfSelectedItem != access { accessPopup.selectItem(at: access) }
         writeSwitch.state = manager.workspace.settings.botsTell ? .on : .off
+        if nameField.currentEditor() == nil { nameField.stringValue = bots.store.state.myName ?? "" }
         pictureView.image = BotPictures.me(bots.store, size: Self.iconSize)
         newChannelButton.isHidden = bots.bots.isEmpty
         let places = bots.places
@@ -177,6 +186,7 @@ final class BotsPane: NSObject {
         }
     }
 
+    @objc func nameChanged(_ sender: Any?) { bots.setMyName(nameField.stringValue) }
     @objc func choosePicture(_ sender: Any?) { MyPicture.choose(bots, on: page.sheetWindow) }
     @objc func newBot(_ sender: Any?) { editing.newBot() }
     @objc func newChannel(_ sender: Any?) { editing.newChannel() }

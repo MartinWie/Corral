@@ -84,10 +84,10 @@ import Testing
         await waitUntil { texts(place).count == 4 }
         #expect(texts(place) == ["hello", "re: hello", "/reset", "re: /reset"])
         #expect(m.workspace.sessions.isEmpty && bots.unread(b.id) == 2)
-        // The chosen setting first, no introduction, and nothing that reads as one of its commands.
+        // The chosen setting first, where it is once, and nothing that reads as one of its commands.
         let first = log.filter { !$0.isEmpty && $0 != "caller 36" }
         #expect(log.contains("caller 36"))
-        #expect(first.count == 5 && first[0] == "start acp" && first[2] == "set high" && first[3].hasSuffix("told hello") && first[4].hasSuffix("told The user:|/reset"), "\(first)")
+        #expect(first.count == 5 && first[0] == "start acp" && first[2] == "set high" && first[3].contains("told You are in a chat") && first[3].hasSuffix("|hello") && first[4].hasSuffix("told The user:|/reset"), "\(first)")
 
         // Disconnected meanwhile: the same conversation again.
         bots.links.drop(b.id)

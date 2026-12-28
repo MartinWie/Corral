@@ -482,8 +482,8 @@ final class BotDesk: TriggerOwner {
             return fail("The folder it works in isn't on its server: \(bot.directory ?? "")")
         }
         let start = BotStart(bot, access: order.access, home: path, soul: soul, memory: files["MEMORY.md"] ?? "", channel: place.channel,
-                             members: place.members, corral: order.control, tells: order.tells == true)
-        let text = BotTalk.turn(run.message, history: place.history, channel: place.channel, from: nil)
+                             members: place.members, corral: order.control, tells: order.tells == true, user: order.user)
+        let text = BotTalk.turn(run.message, history: place.history, channel: place.channel, from: nil, user: order.user)
         let fresh = bot.agent == .claude ? UUID().uuidString.lowercased() : nil
         let input = conversation.flatMap { bot.agent.resumeCommand(sessionId: $0, model: order.model, extra: start.extra, prompt: (place.renewed ? start.changed : "") + text) }
             ?? bot.agent.startInput(sessionId: fresh, model: order.model, prompt: start.preamble + text, extra: start.extra)

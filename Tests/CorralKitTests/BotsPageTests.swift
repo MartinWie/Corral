@@ -106,6 +106,35 @@ import Testing
         #expect(bots.store.pictureFile("file:../x") == nil && BotPictures.square(f.dir.appendingPathComponent("none.png")) == nil)
     }
 
+    /// The name comes from the Mac's list, by the iPhone the server saw: nothing in the request changes it.
+    @Test func botsLearnWhoWrites() throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let m = f.manager!, bots = m.bots, bot = Bot(name: "Scout")
+        try bots.save(bot, soul: "x")
+        let mine = m.addPhone(key: PhoneTests.key(1), name: "Mine", access: .full)
+        func post(_ text: String, _ phone: UUID?) -> BotAuthor? {
+            _ = m.phoneBots(["cmd": "bot-post", "room": bot.id.uuidString, "text": text, "author": "Alex", "from": "Alex", "by": mine.id.uuidString], from: nil, phone: phone)
+            return bots.store.messages(BotPlace(room: bot.id)).last { $0.notice != true }?.author
+        }
+        func seen(_ phone: UUID?) -> [String?] {
+            let messages = m.phoneBots(["cmd": "bot-chat", "room": bot.id.uuidString], from: nil, phone: phone)?["messages"] as? [[String: Any]] ?? []
+            let people = messages.filter { $0["notice"] == nil && $0["bot"] == nil }
+            return people.map { $0["author"] as? String }
+        }
+        // Nobody else has one: it can only be the user.
+        #expect(post("a", mine.id) == nil && post("b", nil) == nil)
+        let kims = m.addPhone(key: PhoneTests.key(2), name: "Alex", access: .full, person: "Kim")
+        #expect(post("c", kims.id) == BotAuthor(id: kims.id, name: "Kim") && post("d", mine.id) == nil)
+        #expect(post("e", UUID())?.id == nil && post("f", nil)?.name.contains("unknown") == true)
+        bots.setMyName(" Alex\n")
+        #expect(bots.store.state.myName == "Alex")
+        #expect(seen(mine.id) == [nil, nil, "Kim", nil, "Someone on an unknown iPhone", "Someone on an unknown iPhone"])
+        #expect(seen(kims.id).prefix(4) == ["Alex", "Alex", nil, "Alex"])
+        let row = BotMessageRow(try #require(bots.store.messages(BotPlace(room: bot.id)).first { $0.author?.name == "Kim" }), bot: nil, picture: nil, replies: 0, threads: false)
+        #expect(row.name.stringValue == "Kim")
+    }
+
     private static func page(_ i: Int, _ f: Fixture, kind: Int = 3) -> BotEditor {
         let form = BotEditor(f.manager.bots, bot: f.manager.bots.bots[0])
         if i == 3 {

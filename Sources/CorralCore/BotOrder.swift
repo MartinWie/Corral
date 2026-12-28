@@ -15,6 +15,8 @@ public struct BotOrder: Codable, Equatable, Sendable {
     public var places: [Place]
     /// It may write to the user first (`corral bot tell`).
     public var tells: Bool?
+    /// What bots call the user.
+    public var user: String?
     /// All its open sessions there: what it writes in any of them is its own doing.
     public var sessions: [UUID]
 
@@ -48,7 +50,8 @@ public struct BotOrder: Codable, Equatable, Sendable {
         }
     }
 
-    public init(bot: Bot, access: BotAccess, model: String?, control: Bool, triggers: [BotTrigger], places: [Place], sessions: [UUID] = [], tells: Bool? = nil) {
+    public init(bot: Bot, access: BotAccess, model: String?, control: Bool, triggers: [BotTrigger], places: [Place], sessions: [UUID] = [], tells: Bool? = nil, user: String? = nil) {
+        self.user = user
         self.tells = tells
         self.sessions = sessions
         self.bot = bot
@@ -192,9 +195,10 @@ public struct BotStart: Equatable, Sendable {
     /// Before the next message of a conversation that began with other instructions.
     public var changed: String
 
-    public init(_ bot: Bot, access: BotAccess, home: String, soul: String, memory: String, channel: BotChannel?, members: [Bot], corral: Bool, tells: Bool = false) {
+    public init(_ bot: Bot, access: BotAccess, home: String, soul: String, memory: String, channel: BotChannel?, members: [Bot], corral: Bool, tells: Bool = false,
+                user: String? = nil) {
         (extra, env) = Bot.launch(bot.agent, access: access, home: home, soul: bot.soulRule ?? .asked)
-        let rules = BotTalk.instructions(bot, home: home, soul: soul, memory: memory, channel: channel, members: members, corral: corral, tells: tells)
+        let rules = BotTalk.instructions(bot, home: home, soul: soul, memory: memory, channel: channel, members: members, corral: corral, tells: tells, user: user)
         preamble = ""
         // Last: the option before it may take several values.
         if bot.agent == .claude || bot.agent == .pi { extra += ["--append-system-prompt", rules] } else { preamble = rules + "\n\n---\n\n" }

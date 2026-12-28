@@ -36,7 +36,9 @@ struct ConnectionView: View {
                     ForEach(Array(given.enumerated()), id: \.element) { i, address in
                         AddressRow(remote: remote, address: address, place: own.count + i + 1)
                             .swipeActions {
-                                Button("Try First") { change { $0.insert(address, at: 0) } }.tint(.accentColor)
+                                if own.count < Machine.maxOwn {
+                                    Button("Try First") { change { $0.insert(address, at: 0) } }.tint(.accentColor)
+                                }
                             }
                     }
                 } header: {
@@ -56,7 +58,7 @@ struct ConnectionView: View {
             .navigationTitle(remote.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if own.count > 1 { ToolbarItem(placement: .topBarLeading) { EditButton() } }
+                if !own.isEmpty { ToolbarItem(placement: .topBarLeading) { EditButton() } }
                 ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
             }
             .alert(editing?.address == nil ? "Add Address" : "Change Address", isPresented: Binding { editing != nil } set: { if !$0 { editing = nil } }) {
@@ -88,7 +90,7 @@ struct ConnectionView: View {
             problem = "Enter only a hostname or an IP address, without a user or port."
             return
         }
-        guard new != editing.address else { return }
+        guard new != editing.address?.lowercased() else { return }
         guard !remote.machine.own.contains(where: { $0.lowercased() == new }) else {
             problem = "\(new) is already in your list."
             return

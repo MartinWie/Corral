@@ -203,6 +203,7 @@ def bots_app():
                 say(new(), "Nothing new since then.", 580, bot=scout, name="Scout")],
         helper: [say(new(), "Clean up the old branches", 300)],
         team: [say(root, "Who can look at the search?", 500, replies=2),
+               say(new(), "It got slow for me too.", 490, author="Kim"),
                say(new(), "I can. It slows down past 10k documents.", 480, bot=scout, name="Scout")],
     }
     threads = {root: [say(root, "Who can look at the search?", 500), say(new(), "Profile it first.", 450),

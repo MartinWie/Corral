@@ -297,7 +297,7 @@ final class PhonesPane: NSObject {
         }
         let grid = Self.wordGrid(key.words)
         // What Edit offers, asked now. Without Tailscale here, Tailscale only would leave it nothing to reach.
-        let choices = Self.choiceGrid(access: .full, expiryDays: 90,
+        let choices = Self.choiceGrid(access: .full, expiryDays: 90, person: nil,
                                       lan: manager.env.localAddresses().tailnet.isEmpty, width: grid.frame.width)
         let words = NSView(frame: NSRect(x: 0, y: 0, width: grid.frame.width, height: grid.frame.height + 20 + choices.grid.frame.height))
         grid.frame.origin.y = words.frame.height - grid.frame.height
@@ -317,7 +317,7 @@ final class PhonesPane: NSObject {
                 guard let self, ok else { return }
                 // The code waits for the servers' answers: it lists only machines that have the key.
                 self.manager.addPhone(key: key, name: name, lan: choices.network.indexOfSelectedItem == 1, access: access,
-                                      expiryDays: .some(days)) { [weak self] phone in
+                                      expiryDays: .some(days), person: Self.person(choices.person)) { [weak self] phone in
                     guard let self else { return }
                     self.refresh()
                     self.showCode(phone)
@@ -442,8 +442,8 @@ final class PhonesPane: NSObject {
     }
 
     /// Access, key time and networks, as pairing and Edit ask them.
-    static func choiceGrid(access: PairedPhone.Access, expiryDays: Int?, lan: Bool, width: CGFloat = 360)
-        -> (grid: NSGridView, access: NSPopUpButton, expiry: NSPopUpButton, network: NSPopUpButton) {
+    static func choiceGrid(access: PairedPhone.Access, expiryDays: Int?, person: String?, lan: Bool, width: CGFloat = 360)
+        -> (grid: NSGridView, access: NSPopUpButton, expiry: NSPopUpButton, network: NSPopUpButton, person: NSTextField) {
         func popup(_ titles: [String], _ selected: Int) -> NSPopUpButton {
             let b = NSPopUpButton(frame: .zero, pullsDown: false)
             b.addItems(withTitles: titles)
@@ -453,23 +453,34 @@ final class PhonesPane: NSObject {
         let a = popup(accessTitles, access == .approve ? 0 : 1)
         let e = popup(PairedPhone.expiryChoices.map(expiryTitle), PairedPhone.expiryChoices.firstIndex { $0 == expiryDays } ?? 1)
         let n = popup(networkTitles, lan ? 1 : 0)
+        let who = NSTextField(string: person ?? "")
+        who.placeholderString = "You"
+        who.setAccessibilityLabel("Used by")
+        who.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
         let grid = NSGridView(views: [[NSTextField(labelWithString: "Access"), a],
                                       [NSTextField(labelWithString: "Key works for"), e],
-                                      [NSTextField(labelWithString: "This Mac from"), n]])
+                                      [NSTextField(labelWithString: "This Mac from"), n],
+                                      [NSTextField(labelWithString: "Used by"), who]])
         grid.rowSpacing = 8
-        grid.frame = NSRect(x: 0, y: 0, width: width, height: 90)
-        return (grid, a, e, n)
+        grid.frame = NSRect(x: 0, y: 0, width: width, height: 120)
+        return (grid, a, e, n, who)
+    }
+
+    /// nil: the user themselves.
+    private static func person(_ field: NSTextField) -> String? {
+        let name = Bot.cleanName(field.stringValue)
+        return name.isEmpty ? nil : name
     }
 
     func edit(_ p: PairedPhone) {
-        let choices = Self.choiceGrid(access: p.access, expiryDays: p.expiryDays, lan: p.lan)
+        let choices = Self.choiceGrid(access: p.access, expiryDays: p.expiryDays, person: p.person, lan: p.lan)
         let grid = choices.grid, access = choices.access, expiry = choices.expiry, network = choices.network
-        let a = NSAlert("Edit \(p.name)", "Approve only lets it watch sessions and answer their prompts. A new key time counts from today.",
+        let a = NSAlert("Edit \(p.name)", "Bots are told who uses it when they get a message from it. Approve only lets it watch sessions and answer their prompts. A new key time counts from today.",
                         buttons: ["Save", "Cancel"])
         a.accessoryView = grid
         Presenter.alert(a, page.sheetWindow) { [weak self] r in
             guard let self, r == .alertFirstButtonReturn else { return }
-            let full = access.indexOfSelectedItem == 1, lan = network.indexOfSelectedItem == 1
+            let full = access.indexOfSelectedItem == 1, lan = network.indexOfSelectedItem == 1, person = Self.person(choices.person)
             let days = PairedPhone.expiryChoices[max(0, expiry.indexOfSelectedItem)]
             // Applied to the phone as it is then (a server may have answered meanwhile).
             let apply = { [weak self] in
@@ -480,6 +491,7 @@ final class PhonesPane: NSObject {
                     next.renewed = Date()
                 }
                 next.lan = lan
+                next.person = person
                 self.manager.updatePhone(next)
                 self.refresh()
             }
@@ -492,7 +504,8 @@ final class PhonesPane: NSObject {
             case (_, nil): false
             case let (n?, o?): n > o
             }
-            let widens = (full && p.access != .full) || later || (lan && !p.lan)
+            // So does speaking as someone else, or as the user.
+            let widens = (full && p.access != .full) || later || (lan && !p.lan) || (p.person != nil && person != p.person)
             guard widens else { return apply() }
             let confirm: () -> Void = { [weak self] in
                 self?.authenticate("let \(p.name) do more with your sessions") { ok in if ok { apply() } }

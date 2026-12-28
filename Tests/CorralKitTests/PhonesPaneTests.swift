@@ -91,7 +91,28 @@ struct PhonesPaneTests {
         authOK = true
         pane.edit(phone)
         let edited = try #require(f.manager.workspace.settings.phones.first)
-        #expect(edited.access == .full && edited.expiryDays == nil && edited.lan)
+        #expect(edited.access == .full && edited.expiryDays == nil && edited.lan && edited.person == nil)
+        // Someone else's: naming them is free, making it the user's again asks for Touch ID.
+        func used(by name: String) {
+            Presenter.alert = { a, w, done in
+                ((a.accessoryView as? NSGridView)?.cell(atColumnIndex: 1, rowIndex: 3).contentView as? NSTextField)?.stringValue = name
+                original(a, w, done)
+            }
+            pane.edit(edited)
+        }
+        let asks = authenticated
+        used(by: " Kim ")
+        #expect(f.manager.workspace.settings.phones.first?.person == "Kim" && authenticated == asks)
+        authOK = false
+        if let kims = f.manager.workspace.settings.phones.first {
+            Presenter.alert = { a, w, done in
+                ((a.accessoryView as? NSGridView)?.cell(atColumnIndex: 1, rowIndex: 3).contentView as? NSTextField)?.stringValue = ""
+                original(a, w, done)
+            }
+            pane.edit(kims)
+        }
+        #expect(f.manager.workspace.settings.phones.first?.person == "Kim" && authenticated == asks + 1)
+        authOK = true
         let full = try String(contentsOf: home.appendingPathComponent(".ssh/authorized_keys"), encoding: .utf8)
         #expect(!full.contains("--approve-only") && !full.contains("expiry-time") && full.contains("192.168.0.0/16"))
 

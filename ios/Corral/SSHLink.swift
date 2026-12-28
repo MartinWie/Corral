@@ -47,23 +47,26 @@ nonisolated final class SSHLink: @unchecked Sendable {
     }
 
     /// Tries the user's `own` addresses in order, then the Mac's (Tailscale ones first, then its name on the local network).
+    /// `report` answers whether the link is still wanted: no further address is tried once it isn't.
     static func open(to machine: PairingInfo.Machine, own: [String] = [], key: NIOSSHPrivateKey,
-                     report: @escaping @MainActor (String, AddressTry) -> Void = { _, _ in }) async throws -> SSHLink {
+                     report: @escaping @MainActor (String, AddressTry) -> Bool = { _, _ in true }) async throws -> SSHLink {
         guard !machine.hostKeys.isEmpty else { throw LinkError.noPinnedKeys }
         var last: Error = LinkError.unreachable("no address")
         for address in own + machine.addresses(besides: own) {
-            await report(address, .trying)
+            guard await report(address, .trying) else { throw CancellationError() }
             do {
                 let link = try await open(address: address, machine: machine, key: key)
-                await report(address, .connected)
+                _ = await report(address, .connected)
                 return link
             } catch let e as LinkError {
-                await report(address, .failed(e.short))
+                _ = await report(address, .failed(e.short))
                 // Another machine may go by that name here, or be where the user's own address leads.
                 guard own.contains(address) || machine.isMac && isLocalName(address) else { throw e }
+                // The right machine, at an address the Mac lists: another one gets the same answer.
+                if case .refused = e, !isLocalName(address), machine.addresses.contains(where: { $0.lowercased() == address.lowercased() }) { throw e }
                 last = e
             } catch {
-                await report(address, .failed(LinkError.unreachable("").short))
+                _ = await report(address, .failed(LinkError.unreachable("").short))
                 last = error
             }
         }

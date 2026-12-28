@@ -145,7 +145,7 @@ struct BotChatView: View {
     }
 }
 
-/// One message: the user's on the right, a bot's with its picture and name, Corral's own small and quiet.
+/// One message: the user's on the right, a bot's or another person's with picture and name, Corral's own small and quiet.
 private struct BotLineRow: View {
     let line: BotLine
     let face: BotFace?
@@ -161,6 +161,23 @@ private struct BotLineRow: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 24)
+        } else if let author = line.author {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "person.crop.circle.fill")
+                    .resizable()
+                    .frame(width: 32, height: 32)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(author).font(.subheadline.weight(.semibold))
+                        time
+                    }
+                    UserBubble(text: line.text)
+                    threadLink
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         } else if line.bot == nil {
             VStack(alignment: .trailing, spacing: 4) {
                 if let t = line.trigger {
@@ -177,15 +194,19 @@ private struct BotLineRow: View {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(line.name).font(.subheadline.weight(.semibold))
                         BotMark.Icon(mark: face?.mark)
-                        Text(line.date, format: Calendar.current.isDateInToday(line.date) ? .dateTime.hour().minute() : .dateTime.day().month().hour().minute())
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        time
                     }
                     AgentText(text: line.text)
                     threadLink
                 }
             }
         }
+    }
+
+    private var time: some View {
+        Text(line.date, format: Calendar.current.isDateInToday(line.date) ? .dateTime.hour().minute() : .dateTime.day().month().hour().minute())
+            .font(.caption)
+            .foregroundStyle(.secondary)
     }
 
     @ViewBuilder private var threadLink: some View {

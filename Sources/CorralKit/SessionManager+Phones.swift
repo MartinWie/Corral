@@ -11,7 +11,7 @@ extension SessionManager {
     /// `synced`: after every connected server answered (or `syncWait`), so its pairing code lists them.
     @discardableResult
     func addPhone(key: PhoneKey, name: String, lan: Bool = false, access: PairedPhone.Access = .approve, expiryDays: Int?? = nil,
-                  synced: ((PairedPhone) -> Void)? = nil) -> PairedPhone {
+                  person: String? = nil, synced: ((PairedPhone) -> Void)? = nil) -> PairedPhone {
         var removals = workspace.settings.phoneRemovals
         for old in workspace.settings.phones where old.key == key {
             for place in [PairingInfo.Machine.thisMac] + workspace.settings.hosts.map(\.id.uuidString) { removals[place, default: []].append(old.id) }
@@ -19,6 +19,7 @@ extension SessionManager {
         var phones = workspace.settings.phones.filter { $0.key != key }
         var phone = PairedPhone(name: name.isEmpty ? "iPhone" : name, key: key)
         phone.lan = lan
+        phone.person = person
         phone.access = access
         if let expiryDays { phone.expiryDays = expiryDays }
         phones.append(phone)
