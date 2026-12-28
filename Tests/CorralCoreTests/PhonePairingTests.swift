@@ -62,9 +62,13 @@ struct PhonePairingTests {
         let line = try #require(AuthorizedKeys.line(for: phone.grant, server: bin))
         #expect(line.contains(#"corral-server chats --phone \#(phone.id.uuidString.lowercased())""#) && !line.contains("stdio"))
         #expect(phone.rooms == [room: Date(timeIntervalSince1970: 5)])
-        #expect(!AuthorizedKeys.allows(line, as: watching + "\n", phone: phone.id) && !AuthorizedKeys.allows(line, as: "", phone: phone.id))
+        func rule(_ l: String) -> AuthorizedKeys.Rule? { AuthorizedKeys.rule(of: phone.id, in: "ssh-ed25519 AAAA me\n" + l + "\n") }
+        let now = try #require(rule(line)), before = try #require(rule(watching))
+        #expect(now != before && now.onlyChats && !now.onlyWatches && before.onlyWatches && !before.onlyChats && AuthorizedKeys.rule(of: UUID(), in: line) == nil)
+        // To the minute, as the line has it.
+        #expect(try abs(#require(now.expires).timeIntervalSince(#require(phone.expires))) < 61 && !AuthorizedKeys.Rule(text: "", expires: nil).isOver)
         let moved = try #require(AuthorizedKeys.line(for: phone.grant, server: "/Apps/corral-server"))
-        #expect(AuthorizedKeys.allows(moved, as: line + "\n", phone: phone.id))
+        #expect(rule(moved) == now)
         let back = try JSONDecoder().decode(PairedPhone.self, from: JSONEncoder().encode(phone))
         #expect(back.shared == phone.shared && back.access == .chats)
         phone.access = .full

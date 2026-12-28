@@ -319,7 +319,7 @@ final class PhonesPane: NSObject {
         Presenter.alert(a, page.sheetWindow) { [weak self] r in
             guard let self, r == .alertSecondButtonReturn else { return }
             let access = Self.accesses[max(0, choices.access.indexOfSelectedItem)]
-            let days = PairedPhone.expiryChoices[max(0, choices.expiry.indexOfSelectedItem)], who = choices.who()
+            let days = PairedPhone.expiryChoices[max(0, choices.expiry.indexOfSelectedItem)], who = choices.who(name)
             // Their own phone: what they are called, unless Settings › Bots says so already.
             let called = Bot.cleanName(choices.person.stringValue), mine = who == nil && !called.isEmpty && self.manager.bots.store.state.myName == nil ? called : nil
             guard access == .chats else { return self.pair(key, name, access, [], days, lan: choices.network.indexOfSelectedItem == 1, who, mine: mine) }
@@ -365,7 +365,7 @@ final class PhonesPane: NSObject {
         // A connected agent's access is its own.
         let advice = loose.contains { $0.connection == nil } ? " Set “Ask first” in a bot's settings before you share it." : ""
         let a = NSAlert("Which chats may \(who) use?",
-                        "They see what is written there from now on, by you too, and can write and send files. They reach no sessions and no terminal, and permission questions stay yours."
+                        "They see what is written there from now on, by you too, and can write and send files. A bot knows what you told it before and could mention it. They reach no sessions and no terminal, and permission questions stay yours."
                             + (free.isEmpty ? "" : "\n\n\(free.joined(separator: ", ")) \(free.count == 1 ? "works" : "work") without asking: anyone who writes there can have \(free.count == 1 ? "it" : "them") run commands and read files where \(free.count == 1 ? "it runs" : "they run").\(advice)"),
                         buttons: ["Share", "Cancel"])
         a.accessoryView = list
@@ -497,10 +497,11 @@ final class PhonesPane: NSObject {
         let access: NSPopUpButton, expiry: NSPopUpButton, network: NSPopUpButton, owner: NSPopUpButton
         let person: NSTextField
 
-        /// nil: the user themselves.
-        func who() -> String? {
+        /// nil: the user themselves. Someone else without a name goes by their phone's.
+        func who(_ phone: String) -> String? {
             let name = Bot.cleanName(person.stringValue)
-            return owner.indexOfSelectedItem == 0 && accesses[max(0, access.indexOfSelectedItem)] != .chats || name.isEmpty ? nil : name
+            if owner.indexOfSelectedItem == 0, accesses[max(0, access.indexOfSelectedItem)] != .chats { return nil }
+            return name.isEmpty ? Bot.cleanName(phone.isEmpty ? "iPhone" : phone) : name
         }
     }
 
@@ -542,12 +543,12 @@ final class PhonesPane: NSObject {
             guard let self, r == .alertFirstButtonReturn else { return }
             let wanted = Self.accesses[max(0, access.indexOfSelectedItem)], full = wanted == .full
             guard wanted == .chats else { return self.apply(p, wanted, [], full: full, choices) }
-            self.chooseChats(choices.who() ?? p.name, shared: p.shared) { [weak self] in self?.apply(p, wanted, $0, full: false, choices) }
+            self.chooseChats(choices.who(p.name) ?? p.name, shared: p.shared) { [weak self] in self?.apply(p, wanted, $0, full: false, choices) }
         }
     }
 
     private func apply(_ p: PairedPhone, _ wanted: PairedPhone.Access, _ shared: [PairedPhone.Shared], full: Bool, _ choices: Choices) {
-        let expiry = choices.expiry, lan = choices.network.indexOfSelectedItem == 1, person = choices.who()
+        let expiry = choices.expiry, lan = choices.network.indexOfSelectedItem == 1, person = choices.who(p.name)
         let days = PairedPhone.expiryChoices[max(0, expiry.indexOfSelectedItem)]
         // Applied to the phone as it is then (a server may have answered meanwhile).
         let apply = { [weak self] in

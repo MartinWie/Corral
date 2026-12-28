@@ -456,7 +456,7 @@ public enum BotTalk {
         if !history.isEmpty {
             var said: [String] = [], left = maxHistoryText
             for m in history.suffix(maxHistory).reversed() {
-                let one = (m.trigger.map { "The trigger “\($0.name)”" } ?? (m.bot == nil ? m.author.map(person) ?? m.from.map(program) ?? user ?? "The user" : "\(m.name ?? "Bot") (bot)")) + ":\n" + quoted(clip(m.text, 4_000))
+                let one = (m.trigger.map { "The trigger “\($0.name)”" } ?? (m.bot == nil ? m.author.map(person) ?? m.from.map(program) ?? user ?? "The user" : "\(m.name ?? "Bot") (bot)")) + ":\n" + quoted(clip(m.text, 4_000), person: m.author != nil)
                 guard one.count <= left else { break }
                 left -= one.count
                 said.append(one)
@@ -470,7 +470,7 @@ public enum BotTalk {
             if trigger.quiet { out += "\n\nIf there is nothing the user needs to know, answer only \(silent)." }
             return out
         }
-        if let author = message.author { return out + "\(person(author))\(channel.map { " in #\($0.name)" } ?? ""):\n" + quoted(text) }
+        if let author = message.author { return out + "\(person(author))\(channel.map { " in #\($0.name)" } ?? ""):\n" + quoted(text, person: true) }
         if let channel {
             if let sender { return out + "\(sender) (another bot) in #\(channel.name) mentioned you:\n" + quoted(text) }
             out += "\(message.from.map(program) ?? user ?? "The user") in #\(channel.name):\n"
@@ -493,9 +493,10 @@ public enum BotTalk {
     }
 
     /// Every line behind "> ". "@path" would attach that file unasked, so such an @ gets a space.
-    static func quoted(_ text: String) -> String {
+    /// `person`: someone other than the user wrote it, so no @ at a word's start names a file ("@notes.txt" would do).
+    static func quoted(_ text: String, person: Bool = false) -> String {
         TypedMessage.clean(text).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { "> " + $0 }.joined(separator: "\n")
-            .replacingOccurrences(of: #"@(?=["'~]|\S*/)"#, with: "@ ", options: .regularExpression)
+            .replacingOccurrences(of: person ? #"@(?=["'~]|\S*/)|(?<!\w)@(?=\S)"# : #"@(?=["'~]|\S*/)"#, with: "@ ", options: .regularExpression)
     }
 
     /// What of a chat its bot is told next: all of it with a new conversation (`fresh`), else what others said since
@@ -822,9 +823,12 @@ public struct BotPrompt: Equatable, Sendable {
     public var canAllow: Bool
     /// A question of a connected agent, with its answers; nil: a permission.
     public var answers: [String]?
+    /// People a chat is shared with may answer it too.
+    public var isForAnyone: Bool
 
-    public init(text: String, token: String? = nil, canAllow: Bool, answers: [String]? = nil) {
+    public init(text: String, token: String? = nil, canAllow: Bool, answers: [String]? = nil, isForAnyone: Bool = false) {
         self.answers = answers
+        self.isForAnyone = isForAnyone
         self.text = text
         self.token = token
         self.canAllow = canAllow

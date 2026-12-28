@@ -243,7 +243,9 @@ struct PushTests {
         #expect(open(f).count { $0.room == ada.id } == 1 && !open(f).contains { $0.room == ben.id })
         let order = PushOrder(relay: URL(string: "https://a.b")!, settings: PushSettings(), machine: "m",
                               phones: [.init(id: owner, target: target, full: true)], guests: [.init(id: guest.id, target: target, full: false, rooms: [ada.id])])
-        #expect(Array(order.guests(of: ada.id).keys) == [guest.id] && order.guests(of: ben.id).isEmpty && order.guests(of: nil).isEmpty)
+        func note(_ room: UUID?, thread: UUID? = nil) -> PushNote { PushNote(title: "", body: "", room: room, thread: thread) }
+        #expect(Array(order.guests(of: note(ada.id)).keys) == [guest.id] && order.guests(of: note(ben.id)).isEmpty && order.guests(of: note(nil)).isEmpty)
+        #expect(order.guests(of: note(ada.id, thread: UUID())).isEmpty)
         #expect(Array(order.targets(bots: false).keys) == [owner])
     }
 }

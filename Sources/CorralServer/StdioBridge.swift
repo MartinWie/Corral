@@ -49,7 +49,7 @@ public enum StdioBridge {
         signal(SIGPIPE, SIG_IGN)
         var early = Data()
         if let phone {
-            let frame = ServerWire.json(["t": "seen", "phone": phone.uuidString])
+            let frame = ServerWire.json(["t": "seen", "phone": phone.uuidString, "reach": reach.rawValue])
             guard frame.withUnsafeBytes({ write(sock, $0.baseAddress, $0.count) }) == frame.count else { return 2 }
         }
         if reach != .everything {

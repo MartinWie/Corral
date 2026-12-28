@@ -157,23 +157,35 @@ public enum AuthorizedKeys {
         var options = ["restrict", "command=\"\(command)\""]
         if !phone.anywhere { options.append("from=\"\((tailnet + (phone.lan ? privateNetworks : [])).joined(separator: ","))\"") }
         if let expires = phone.expires {
-            let f = DateFormatter()
-            f.locale = Locale(identifier: "en_US_POSIX")
-            f.timeZone = timeZone
-            f.dateFormat = "yyyyMMddHHmm"
-            options.append("expiry-time=\"\(f.string(from: expires))\"")
+            options.append("expiry-time=\"\(expiry(timeZone).string(from: expires))\"")
         }
         return options.joined(separator: ",") + " " + phone.key.openSSH + " " + comment(phone.id)
     }
 
-    /// Whether `line` lets `phone` in as its line in `text` does, whatever server binary runs it; false: it has none there.
-    public static func allows(_ line: String, as text: String, phone: UUID) -> Bool {
-        func rule(_ l: String) -> String? {
-            // From the subcommand on: the path in front moves with the app.
-            [" stdio --phone ", " chats --phone "].lazy.compactMap { l.range(of: $0) }.first.map { String(l[$0.lowerBound...]) }
-        }
-        guard let old = text.split(separator: "\n").last(where: { $0.hasSuffix(" " + comment(phone)) }) else { return false }
-        return rule(String(old)) == rule(line)
+    /// What a phone's line says, however it names the server binary (that moves with the app).
+    public struct Rule: Equatable, Sendable {
+        let text: String
+        public let expires: Date?
+        public var isOver: Bool { expires.map { $0 <= Date() } ?? false }
+        public var onlyChats: Bool { text.contains(" chats ") }
+        public var onlyWatches: Bool { text.contains(" --approve-only") }
+    }
+
+    /// `phone`'s in `text`; nil: it has no line there.
+    public static func rule(of phone: UUID, in text: String) -> Rule? {
+        guard let line = text.split(separator: "\n").last(where: { $0.hasSuffix(" " + comment(phone)) }) else { return nil }
+        var rest = line
+        if let command = line.range(of: "command=\""), let end = line[command.upperBound...].firstIndex(where: { $0 == " " || $0 == "\"" }) { rest = line[end...] }
+        let expires = line.range(of: "expiry-time=\"").flatMap { expiry(nil).date(from: String(line[$0.upperBound...].prefix(12))) }
+        return Rule(text: String(rest), expires: expires)
+    }
+
+    private static func expiry(_ zone: TimeZone?) -> DateFormatter {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = zone ?? .current
+        f.dateFormat = "yyyyMMddHHmm"
+        return f
     }
 
     /// `text` with the lines of `set` (by phone) in place of their old ones, `remove`d phones' lines gone,

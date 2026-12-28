@@ -34,12 +34,9 @@ extension SessionManager {
     func updatePhone(_ phone: PairedPhone) {
         var phones = workspace.settings.phones
         guard let i = phones.firstIndex(where: { $0.id == phone.id }) else { return }
-        let old = phones[i]
         phones[i] = phone
         setPhones(phones, removals: workspace.settings.phoneRemovals)
         syncPhoneKeys()
-        // What is open was let in as before.
-        if old.access != phone.access { dropPhones([phone.id]) }
         push.changed()
     }
 
@@ -48,9 +45,6 @@ extension SessionManager {
         guard workspace.settings.phones.contains(where: { $0.access != .approve }) else { return }
         botNews.run(after: 0.2) { [weak self] in self?.subscription?.send(["t": "bots-changed"]) }
     }
-
-    /// Ends their connections to this Mac's server; other servers do it as their lines change.
-    private func dropPhones(_ ids: [UUID]) { subscription?.send(["t": "phones-drop", "phones": ids.map(\.uuidString)]) }
 
     /// Its lines go here at once and on each server now or when it next connects.
     func removePhone(_ id: UUID) {
@@ -64,7 +58,6 @@ extension SessionManager {
         }
         setPhones(workspace.settings.phones.filter { $0.id != id }, removals: removals.mapValues { Array(Set($0)) })
         syncPhoneKeys()
-        dropPhones([id])
         if workspace.settings.phones.isEmpty {
             metaSent = [:]
             metaRetries = [:]
@@ -129,7 +122,11 @@ extension SessionManager {
         } catch {
             Diag.log("Corral: can't write authorized_keys: \(error.localizedDescription)")
         }
+        checkOpenPhones()
     }
+
+    /// What iPhones have open here was let in by their lines as they were.
+    private func checkOpenPhones() { subscription?.send(["t": "phones-check", "id": 0]) }
 
     /// A server's answer: which phones have a line there now; removals it confirmed are done.
     private func notePhones(installed: Set<UUID>, at place: String, removed: Set<UUID>) {
@@ -208,6 +205,7 @@ extension SessionManager {
     /// A new connection to this Mac's server (it may be a new run, which knows nothing).
     func phonesServerConnected() {
         machinesSent = nil
+        checkOpenPhones()
         push.connected(nil)
         schedulePhoneMachines()
         metaSent = metaSent.filter { workspace.sessions[$0.key]?.host != nil }

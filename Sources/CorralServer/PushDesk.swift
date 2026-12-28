@@ -92,7 +92,7 @@ final class PushDesk {
         guard !server.desk.isRunning(id) else { return }
         server.lastAnswer(id) { [weak self] text in
             guard let self, let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, text != BotTalk.silent else { return }
-            var note = PushNote(title: bot ?? "", body: text)
+            var note = PushNote(title: bot ?? "", body: BotFiles.plain(text))
             self.place(&note, meta)
             self.offer(note, owner, bots: true, said: true, sound: true) { true }
         }
@@ -155,7 +155,7 @@ final class PushDesk {
         guard let order = orders[owner] else { return }
         var note = note
         if !order.settings.details { note.body = note.room == nil ? "" : "New message" }
-        queue.send(note, to: order.targets(bots: bots).merging(said ? order.guests(of: note.room) : [:]) { $1 }, relay: order.relay, sound: sound, on: server.queue) { [weak self] phone, target, outcome in
+        queue.send(note, to: order.targets(bots: bots).merging(said ? order.guests(of: note) : [:]) { $1 }, relay: order.relay, sound: sound, on: server.queue) { [weak self] phone, target, outcome in
             switch outcome {
             case .sent: break
             case .failed(let why): Diag.log("corral-server: a notification wasn't sent: \(why)")

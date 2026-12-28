@@ -27,6 +27,8 @@ public final class ACPClient {
         public var canAllow: Bool
         /// Not a permission but a question: its answers. nil: a permission.
         public var answers: [String]?
+        /// It only asks something: nothing runs with an answer.
+        public var isHarmless = false
     }
 
     public enum Answer: Equatable, Sendable {
@@ -380,8 +382,10 @@ public final class ACPClient {
         // Several answers, or Hermes' question: a yes would pick one of them.
         let asks = yes.count > 1 || input["question"] is String
         let shown = Self.describe(call, input, asks: asks)
-        let ask = Ask(session: session, text: shown.text, whole: shown.whole, token: UUID().uuidString, canAllow: shown.whole && !asks && yes.count == 1,
+        var ask = Ask(session: session, text: shown.text, whole: shown.whole, token: UUID().uuidString, canAllow: shown.whole && !asks && yes.count == 1,
                       answers: asks ? yes.map { $0.name } : nil)
+        // As Hermes asks: nothing in it but the question. A tool that takes one ("ask the database") has a title of its own.
+        if let q = input["question"] as? String, Set(input.keys).isSubset(of: ["question", "choices"]), call["title"] as? String == q { ask.isHarmless = asks }
         self.asks.append(Question(ask: ask, id: id, call: call["toolCallId"] as? String, allow: yes.map { $0.id }, deny: options("reject_once").first?.id))
         onChange()
     }

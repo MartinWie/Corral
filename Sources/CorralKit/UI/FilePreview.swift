@@ -28,9 +28,14 @@ enum FilePreview {
         }
     }
 
+    /// Well within a wire frame, also as base64.
+    static let maxPNG = 2 << 20
+
     static func png(_ path: String, pixels: Int, _ done: @escaping (Data?) -> Void) {
         make(path, side: CGFloat(pixels), scale: 1, keep: false) { image in
-            done(image?.cgImage(forProposedRect: nil, context: nil, hints: nil).flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) })
+            let data = image?.cgImage(forProposedRect: nil, context: nil, hints: nil).flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
+            if let data, data.count > maxPNG, pixels > 64 { return png(path, pixels: pixels / 2, done) }
+            done(data)
         }
     }
 }

@@ -15,6 +15,10 @@ extension SessionManager {
         let cmd = request["cmd"] as? String ?? ""
         // Whoever only chats: by this Mac's list, and by how their connection was let in. Either is enough to hold them to it.
         let record = host == nil ? workspace.settings.phones.first { $0.id == phone } : nil
+        // Removed, paired again or over: what it still has open counts for nothing.
+        if host == nil, phone != nil, record.map({ $0.expires.map { $0 <= Date() } ?? false }) ?? true {
+            return fail("This iPhone’s access has ended.")
+        }
         let viewer = PhoneViewer(author: author(phone), rooms: record?.rooms)
         if chats || viewer.rooms != nil {
             guard viewer.rooms != nil, cmd == PushOrder.feature || cmd == "bots" || cmd.hasPrefix("bot-") else {

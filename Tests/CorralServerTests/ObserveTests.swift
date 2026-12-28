@@ -358,7 +358,7 @@ struct ObserveTests {
         #expect(phone.waitReply(phone.request(["t": "restrict", "to": "everything"]))?["to"] as? String == "chats")
         let hello = try #require(phone.waitReply(phone.request(["t": "hello"])))
         #expect(hello["reach"] as? String == "chats" && hello["restricted"] as? Bool == true && hello["sessions"] == nil && hello["home"] == nil && hello["agents"] == nil)
-        for t in ["list", "observe", "attach", "text", "answer", "choose", "conversation", "spawn", "media", "media-read", "bot-file", "phones", "phones-drop", "subscribe", "kill", "input", "meta"] {
+        for t in ["list", "observe", "attach", "text", "answer", "choose", "conversation", "spawn", "media", "media-read", "bot-file", "phones", "phones-check", "subscribe", "kill", "input", "meta"] {
             #expect(phone.waitReply(phone.request(["t": t, "session": id.uuidString, "path": "/etc/hosts"]))?["t"] as? String == "error", "\(t)")
         }
         let asked = phone.request(["t": "app", "request": ["cmd": "bots"]])
@@ -375,12 +375,33 @@ struct ObserveTests {
         #expect(app.until { _ in !app.pushed("exited").isEmpty })
         _ = phone.waitReply(phone.request(["t": "ping"]))
         #expect(phone.pushed("exited").isEmpty)
-        // Its access changed: out. Only the app may say so.
-        let other = try TestClient(path: s.path)
-        #expect(other.waitReply(other.request(["t": "phones-drop", "phones": [guest.uuidString]]))?["t"] as? String == "error")
+        // Its line says the same: it stays. Changed, it is out, and one let in by the old line doesn't get back.
+        func check() { _ = app.waitReply(app.request(["t": "phones-check"])) }
+        check()
         #expect(s.sync { s.phoneClients(guest) } == 1)
-        #expect(app.waitReply(app.request(["t": "phones-drop", "phones": [guest.uuidString]]))?["t"] as? String == "phones-drop")
+        let keys = home + "/.ssh/authorized_keys", tail = " ecdsa-sha2-nistp256 AAAA " + AuthorizedKeys.comment(guest) + "\n"
+        try ("restrict,command=\"/x/corral-server chats --phone 1\"" + tail).write(toFile: keys, atomically: true, encoding: .utf8)
+        check()
         #expect(s.sync { s.phoneClients(guest) } == 0)
+        func connect(_ reach: String) throws -> TestClient {
+            let c = try TestClient(path: s.path)
+            c.send(ServerWire.json(["t": "seen", "phone": guest.uuidString, "reach": reach]))
+            _ = c.waitReply(c.request(["t": "ping"]))
+            return c
+        }
+        let late = try connect("everything")
+        #expect(s.sync { s.phoneClients(guest) } == 0)
+        // Its key ends while it is connected.
+        let f = DateFormatter()
+        (f.locale, f.dateFormat) = (Locale(identifier: "en_US_POSIX"), "yyyyMMddHHmm")
+        func over(_ date: Date) throws { try ("restrict,command=\"/x/corral-server chats --phone 1\",expiry-time=\"\(f.string(from: date))\"" + tail).write(toFile: keys, atomically: true, encoding: .utf8) }
+        try over(Date(timeIntervalSinceNow: -120))
+        let last = try connect("chats")
+        #expect(s.sync { s.phoneClients(guest) } == 1)
+        let deadline = Date().addingTimeInterval(5)
+        while s.sync({ s.phoneClients(guest) }) > 0, Date() < deadline { usleep(50_000) }
+        #expect(s.sync { s.phoneClients(guest) } == 0)
+        withExtendedLifetime((late, last)) {}
     }
 
     /// Without Corral connected a server lists its agents and starts a session itself; the Mac's own server doesn't.

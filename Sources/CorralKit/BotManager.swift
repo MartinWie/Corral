@@ -123,11 +123,11 @@ final class BotManager {
         return store.messages(room).reversed().prefix(200).count { $0.bot != nil && $0.notice != true && $0.date > seen }
     }
     func markSeen(_ room: UUID, by phone: UUID) {
-        guard let last = store.last(room)?.date, store.state.seenBy[phone.uuidString]?[room.uuidString] != last else { return }
-        let phones = Set(manager.workspace.settings.phones.map(\.id.uuidString))
+        guard let last = store.messages(room).last?.date, store.state.seenBy[phone.uuidString]?[room.uuidString] != last else { return }
+        let phones = Set(manager.workspace.settings.phones.map(\.id.uuidString)), rooms = Set((bots.map(\.id) + channels.map(\.id)).map(\.uuidString))
         store.change {
             $0.seenBy[phone.uuidString, default: [:]][room.uuidString] = last
-            $0.seenBy = $0.seenBy.filter { phones.contains($0.key) }
+            $0.seenBy = $0.seenBy.filter { phones.contains($0.key) }.mapValues { $0.filter { rooms.contains($0.key) } }
         }
     }
     /// Agents a bot can run on `host` (nil: this Mac).
@@ -251,7 +251,7 @@ final class BotManager {
     }
 
     private static func prompt(_ ask: ACPClient.Ask) -> BotPrompt {
-        BotPrompt(text: SessionManager.shown(ask.text, limit: .max), token: ask.token, canAllow: ask.canAllow, answers: ask.answers?.map { SessionManager.shown($0, limit: 200) })
+        BotPrompt(text: SessionManager.shown(ask.text, limit: .max), token: ask.token, canAllow: ask.canAllow, answers: ask.answers?.map { SessionManager.shown($0, limit: 200) }, isForAnyone: ask.isHarmless)
     }
 
     private func prompt(_ id: UUID, _ s: LiveStatus) -> BotPrompt? {
@@ -516,7 +516,7 @@ final class BotManager {
             case .answered(let a) where run.isTold: told(a.text, by: bot, in: place, id: a.id, date: a.date)
             case .answered(let a): over(run, bot, place, known) { seat in
                 guard !store.messages(place).contains(where: { $0.id == a.id }) else { return }
-                if a.text.isEmpty { if !run.trigger.quiet { notice("Finished without a message.", in: place, bot: bot.id) } } else { say(a.text, seat, turn, id: a.id, date: a.date) }
+                if a.text.isEmpty { if !run.trigger.quiet { notice(Self.finished, in: place, bot: bot.id) } } else { say(a.text, seat, turn, id: a.id, date: a.date) }
             }
             case .failed(let why, let date): over(run, bot, place, known) { _ in
                 notice(why, in: place, bot: bot.id, date: date)
@@ -698,7 +698,7 @@ final class BotManager {
         let to: [UUID]
         if let channel = channel(place.room) {
             to = BotTalk.answering(text, in: channel, bots: bots, thread: place.thread == nil ? [] : before)
-            if to.isEmpty { notice("Nobody was asked. Mention a bot with @, or give the channel a lead.", in: place) }
+            if to.isEmpty { notice(Self.nobody, in: place) }
         } else {
             to = [place.room]
         }
@@ -711,6 +711,10 @@ final class BotManager {
         let roots = Set(store.state.seats.flatMap { ($0.queue + [$0.current].compactMap { $0 }).map(\.root) })
         handed = handed.filter { roots.contains($0.key) }
     }
+
+    /// Notices that say the same to people a chat is shared with.
+    static let openNotices: Set = ["Stopped.", finished, nobody]
+    private static let finished = "Finished without a message.", nobody = "Nobody was asked. Mention a bot with @, or give the channel a lead."
 
     private func notice(_ text: String, in place: BotPlace, bot: UUID? = nil, date: Date = Date()) {
         // A trigger that fails again and again says so once.
@@ -921,7 +925,7 @@ final class BotManager {
             case .answered(let text):
                 let quiet = self.isQuiet(turn, place), seen = self.seen(turn, now)
                 self.edit(bot.id, place) { $0.phase = .idle; $0.seen = seen; $0.setup = mark }
-                if !text.isEmpty { self.say(text, now, turn) } else if !quiet { self.notice("Finished without a message.", in: place, bot: bot.id) }
+                if !text.isEmpty { self.say(text, now, turn) } else if !quiet { self.notice(Self.finished, in: place, bot: bot.id) }
                 self.changed()
                 DispatchQueue.main.async { self.pumpWaiting(bot.id) }
             }
@@ -952,12 +956,12 @@ final class BotManager {
     private func withdraw(_ notes: [String]) { if manager.env.notifications, !notes.isEmpty { manager.env.notifier.withdraw(notes) } }
 
     /// On the iPhones. `ask`: it waits for the user.
-    private func tellPhones(_ bot: UUID, _ place: BotPlace, _ text: String, ask: (kind: NotificationKind, token: String)? = nil) {
+    private func tellPhones(_ bot: UUID, _ place: BotPlace, _ text: String, ask: (kind: NotificationKind, token: String)? = nil, said: Bool = true) {
         guard let bot = self.bot(bot), !text.isEmpty, ask.map({ manager.push.settings.wants($0.kind) }) ?? manager.push.settings.bots else { return }
         let headline = ask.map { $0.kind == .permission ? "Needs permission" : "Asks you" } ?? channel(place.room).map { "#\($0.name)" }
         let key = Self.note(bot.id, place)
         manager.push.offer(PushNote(title: bot.name, subtitle: headline ?? "", body: BotFiles.plain(text), room: place.room, thread: place.thread,
-                                    about: PushNote.about(bot: bot.id, room: place.room, thread: place.thread)), bots: true, said: ask == nil, sound: true) { [weak self] untouched in
+                                    about: PushNote.about(bot: bot.id, room: place.room, thread: place.thread)), bots: true, said: said && ask == nil, sound: true) { [weak self] untouched in
             guard let self else { return false }
             return if let ask { self.told[key] == ask.token } else { untouched || self.store.state.unread[place.room.uuidString, default: 0] > 0 }
         }
@@ -1555,7 +1559,7 @@ final class BotManager {
         let quiet = isQuiet(turn, seat.place), seen = seen(turn, seat)
         edit(seat.bot, seat.place) { $0.phase = next; $0.seen = seen }
         if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if !quiet { notice("Finished without a message.", in: seat.place, bot: seat.bot) }
+            if !quiet { notice(Self.finished, in: seat.place, bot: seat.bot) }
         } else {
             say(raw, seat, turn)
         }
@@ -1612,7 +1616,7 @@ final class BotManager {
             let own = store.home(bot).path
             return [workFolder(bot, place) ?? own, own]
         }
-        if case .ready(let home)? = files[bot.id] { return [home.directory, home.path].compactMap { $0 } }
+        // Its server adds its own folder there (`BotFiles.reply`).
         return seats(place).first { $0.bot == bot.id }?.session.flatMap { manager.workspace.sessions[$0]?.cwd }.map { [$0] } ?? []
     }
 
@@ -1644,7 +1648,7 @@ final class BotManager {
         }
         notice(why, in: place, bot: bot)
         if !isShown(place) { store.change { $0.unread[place.room.uuidString, default: 0] += 1 } }
-        if why != "Stopped." { tellPhones(bot, place, why) }
+        if why != "Stopped." { tellPhones(bot, place, why, said: false) }
         if let id = seat.session { settle(id, seat) } else { DispatchQueue.main.async { [weak self] in self?.pump(bot, place) } }
         changed()
     }

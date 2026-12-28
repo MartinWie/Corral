@@ -60,8 +60,8 @@ import Foundation
 ///   something happened to them (`BotDesk`)
 ///   restrict {to: watching | chats} → restricted {to}: from now on only `watchingRequests` (`stdio --approve-only` sends it
 ///   first) or `chatRequests` (`chats`); input frames are dropped
-///   phones-drop {phones}: ends those iPhones' connections (removed, or their access changed) · bots-changed: from the app,
-///   pushed to the iPhones, which then ask again
+///   phones-check: ends the connections of iPhones whose authorized_keys line is gone, over or says something else now ·
+///   bots-changed: from the app, pushed to the iPhones, which then ask again
 /// Pushed: exited {session, code} to every client. Input frames carry keyboard bytes for a session.
 /// Hooks: its sessions' CORRAL_SOCKET is `hookPath` (the app's line protocol, `EventServer`); lines
 /// wait here while no app is subscribed, so a status change while Corral is closed isn't lost.
@@ -167,6 +167,10 @@ public final class SessionServer {
     public var skills = SkillFolders.standard()
     /// Folders of the bots that run here.
     public var botHomes = BotHomes()
+    private var phoneExpiry: DispatchWorkItem?
+    /// What each phone that only chats has uploaded in the last day.
+    private var guestUploads: [UUID: (since: Date, bytes: Int)] = [:]
+    static let maxGuestUploads = 1 << 30
     /// Where the bots' triggers are kept; nil: only while it runs.
     public var botOrders: URL?
     private(set) lazy var desk = BotDesk(self, file: botOrders)
@@ -392,19 +396,16 @@ public final class SessionServer {
             }
             let remove = Set((m["remove"] as? [String] ?? []).compactMap(UUID.init(uuidString:)))
             do {
-                let before = (try? String(contentsOfFile: home + "/.ssh/authorized_keys", encoding: .utf8)) ?? ""
                 try AuthorizedKeys.apply(home: home, set: set, remove: remove)
                 phoneSeen.forget(remove)
-                drop(remove.union(set.filter { id, line in !AuthorizedKeys.allows(line, as: before, phone: id) }.keys))
-                let text = (try? String(contentsOfFile: home + "/.ssh/authorized_keys", encoding: .utf8)) ?? ""
-                reply(["t": "phones", "installed": AuthorizedKeys.phones(in: text).map(\.uuidString)])
+                checkPhones()
+                reply(["t": "phones", "installed": AuthorizedKeys.phones(in: phoneLines).map(\.uuidString)])
             } catch {
                 fail("can't write ~/.ssh/authorized_keys: \(error.localizedDescription)")
             }
-        case "phones-drop":
-            guard client.subscribed, !client.isPhone else { return fail("Only the app's connection may end iPhones' connections") }
-            drop(Set((m["phones"] as? [String] ?? []).compactMap(UUID.init(uuidString:))))
-            reply(["t": "phones-drop"])
+        case "phones-check":
+            checkPhones()
+            reply(["t": "phones-check"])
         case "bots-changed":
             guard client.subscribed, client.isApp, !client.isPhone else { return }
             let news = ServerWire.json(["t": "bots-changed"])
@@ -412,10 +413,13 @@ public final class SessionServer {
         case "seen":
             // The stdio bridge of an iPhone's line sends it first; only phones with a line here. No reply.
             guard first, let phone = (m["phone"] as? String).flatMap(UUID.init(uuidString:)),
-                  let text = try? String(contentsOfFile: home + "/.ssh/authorized_keys", encoding: .utf8),
-                  AuthorizedKeys.phones(in: text).contains(phone) else { return }
+                  let rule = AuthorizedKeys.rule(of: phone, in: phoneLines) else { return }
+            // Let in by a line that was changed a moment ago.
+            if let reach = m["reach"] as? String, reach != (rule.onlyChats ? ClientReach.chats : rule.onlyWatches ? .watching : .everything).rawValue { return client.close() }
             client.isPhone = true
             client.phone = phone
+            client.rule = rule
+            awaitExpiry()
             phoneSeen.record(phone)
             return
         case "machines-set":
@@ -726,9 +730,16 @@ public final class SessionServer {
         case BotFiles.feature:
             // For the Mac whose bot it is; phones get it from there.
             guard !client.isPhone else { return fail("Ask the Mac for it.") }
-            let home = home
-            attachmentQueue.async { later(BotFiles.reply(m, home: home), bulk: true) }
+            let home = home, homes = botHomes
+            attachmentQueue.async { later(BotFiles.reply(m, home: home, homes: homes), bulk: true) }
         case AttachedFile.feature:
+            if client.reach == .chats {
+                guard let phone = client.phone else { return fail("This connection may only use the chats shared with it.") }
+                var used: (since: Date, bytes: Int) = guestUploads[phone].flatMap { $0.since.timeIntervalSinceNow > -86_400 ? $0 : nil } ?? (Date(), 0)
+                used.bytes += (m["data"] as? String)?.utf8.count ?? 0
+                guard used.bytes <= Self.maxGuestUploads else { return fail("That is enough for today. Try again tomorrow.") }
+                guestUploads[phone] = used
+            }
             let agent = (m["session"] as? String).flatMap(UUID.init(uuidString:)).map { conversation($0).agent }
             attachmentQueue.async { [attachments] in
                 var o = attachments.reply(m)
@@ -961,9 +972,26 @@ public final class SessionServer {
         return (l, dir)
     }
 
-    /// iPhones whose line is gone or says something else now: what is open was let in by the old one.
-    private func drop(_ phones: Set<UUID>) {
-        for c in clients.values where c.phone.map(phones.contains) == true { c.close() }
+    private var phoneLines: String { (try? String(contentsOfFile: home + "/.ssh/authorized_keys", encoding: .utf8)) ?? "" }
+
+    /// sshd reads a line only as a connection begins: one whose line is gone, over or changed since ends here.
+    private func checkPhones() {
+        let text = phoneLines
+        for c in clients.values {
+            guard let phone = c.phone, let rule = c.rule else { continue }
+            if rule.isOver || AuthorizedKeys.rule(of: phone, in: text) != rule { c.close() }
+        }
+        awaitExpiry()
+    }
+
+    /// Looks again when the next open one's key ends.
+    private func awaitExpiry() {
+        phoneExpiry?.cancel()
+        phoneExpiry = nil
+        guard let next = clients.values.compactMap({ $0.rule?.expires }).min() else { return }
+        let work = DispatchWorkItem { [weak self] in self?.checkPhones() }
+        phoneExpiry = work
+        queue.asyncAfter(wallDeadline: .now() + max(1, next.timeIntervalSinceNow + 1), execute: work)
     }
 
     /// How many connections `phone` has.
@@ -1673,6 +1701,8 @@ final class Client {
     var reach = ClientReach.everything
     /// Sent a request already (`seen` counts only as the first).
     var spoke = false
+    /// The line that let it in, as it was then.
+    var rule: AuthorizedKeys.Rule?
     /// An iPhone's line opened it (`seen`).
     var isPhone = false
     /// Which phone (`seen`), fixed by its authorized_keys line.

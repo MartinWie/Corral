@@ -102,6 +102,11 @@ struct PhonesPaneTests {
             }
             pane.edit(edited)
         }
+        used(by: "")
+        #expect(f.manager.workspace.settings.phones.first?.person == "Test Phone", "someone else, whatever they are called")
+        var mine = edited
+        mine.person = nil
+        f.manager.updatePhone(mine)
         let asks = authenticated
         used(by: " Kim ")
         #expect(f.manager.workspace.settings.phones.first?.person == "Kim" && authenticated == asks)

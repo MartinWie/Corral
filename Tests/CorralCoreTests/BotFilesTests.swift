@@ -28,16 +28,31 @@ struct BotFilesTests {
         try fm.createSymbolicLink(at: own.appendingPathComponent("link"), withDestinationURL: other.appendingPathComponent("key"))
         mkfifo(own.appendingPathComponent("pipe").path, 0o600)
         func resolve(_ path: String, _ reach: BotFiles.Reach) -> String? {
-            (try? BotFiles.resolve(path, folder: own.path, home: root.path, reach: reach)).map { ($0 as NSString).lastPathComponent }
+            (try? BotFiles.resolve(path, folder: own.path, home: root.path, reach: reach)).map { ($0.path as NSString).lastPathComponent }
         }
         let only = BotFiles.Reach.folders([own.path])
         #expect(resolve("a.txt", only) == "a.txt" && resolve("~/own/a.txt", only) == "a.txt")
         for path in ["link", other.path + "/key", "../own-other/key", "~/own-other/key"] { #expect(resolve(path, only) == nil && resolve(path, .anywhere) == "key", "\(path)") }
         #expect(resolve("a.txt", .folders([])) == nil && resolve("a.txt", .folders(["/"])) == nil)
         #expect(resolve("pipe", .anywhere) == nil && resolve("none", .anywhere) == nil && resolve(own.path, .anywhere) == nil)
-        let r = BotFiles.reply(["path": "link", "folder": own.path, "within": [own.path], "offset": 0], home: root.path)
+        // A folder exchanged for a link after the check leads nowhere.
+        let sub = own.appendingPathComponent("sub")
+        try fm.createDirectory(at: sub, withIntermediateDirectories: true)
+        try Data("mine".utf8).write(to: sub.appendingPathComponent("key"))
+        let place = try BotFiles.resolve("sub/key", folder: own.path, home: root.path, reach: only)
+        #expect(try place.read(offset: 0).data == Data("mine".utf8))
+        try fm.moveItem(at: sub, to: root.appendingPathComponent("moved"))
+        try fm.createSymbolicLink(at: sub, withDestinationURL: other)
+        #expect(throws: BotFiles.Refusal.self) { try place.read(offset: 0) }
+
+        let homes = BotHomes(root: root)
+        func ask(_ m: [String: Any]) -> [String: Any] { BotFiles.reply(m.merging(["offset": 0]) { $1 }, home: root.path, homes: homes) }
+        // Its own folder there counts, whatever the Mac knows of it.
+        #expect(ask(["path": "a.txt", "bot": "own", "within": [String]()])["data"] as? String == Data("hi".utf8).base64EncodedString())
+        #expect(ask(["path": "a.txt", "bot": "../own"])["t"] as? String == "error")
+        let r = ask(["path": "link", "bot": "own", "folder": own.path, "within": [own.path]])
         #expect(r["t"] as? String == "error" && r["data"] == nil && (r["error"] as? String)?.contains("asks first") == true)
-        #expect(BotFiles.reply(["path": "a.txt", "folder": own.path, "offset": 0], home: root.path)["data"] as? String == Data("hi".utf8).base64EncodedString())
+        #expect(ask(["path": "a.txt", "bot": "own", "folder": own.path])["data"] as? String == Data("hi".utf8).base64EncodedString())
     }
 
     @Test func aCopyIsKept() throws {
@@ -47,12 +62,13 @@ struct BotFilesTests {
         let from = root.appendingPathComponent("a.txt"), store = AttachmentStore(root: root.appendingPathComponent("attachments"))
         try Data("one".utf8).write(to: from)
         let file = try #require(AttachedFile(root: store.root, id: AttachedFile.newId(), name: "a.txt"))
-        try store.adopt(from.path, as: file)
+        func place(_ u: URL) throws -> BotFiles.Place { try BotFiles.resolve(u.path, folder: "/", home: "/", reach: .anywhere) }
+        try store.adopt(place(from), as: file)
         try Data("two".utf8).write(to: from)
-        try store.adopt(from.path, as: file)
+        try store.adopt(place(from), as: file)
         #expect(fm.contents(atPath: file.path) == Data("one".utf8) && store.find(file) == file)
         try Data().write(to: from)
-        #expect(throws: BotFiles.Refusal.self) { try store.adopt(from.path, as: AttachedFile(root: store.root, id: AttachedFile.newId(), name: "a.txt")!) }
+        #expect(throws: BotFiles.Refusal.self) { try store.adopt(place(from), as: AttachedFile(root: store.root, id: AttachedFile.newId(), name: "a.txt")!) }
     }
 
     /// The script a container runs, with a `docker` that only runs it.

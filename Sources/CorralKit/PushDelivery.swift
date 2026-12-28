@@ -60,10 +60,14 @@ final class PushDelivery {
         Dictionary(phones.compactMap { p in p.push.flatMap { p.access == .chats || bots && p.access != .full ? nil : (p.id, $0) } }) { $1 }
     }
 
-    /// The people `room` is shared with.
-    private func guests(of room: UUID?) -> [UUID: PushTarget] {
-        guard let room else { return [:] }
-        return Dictionary(phones.compactMap { p in p.rooms?[room] == nil ? nil : p.push.map { (p.id, $0) } }) { $1 }
+    /// The people who see what a note is about: its chat is shared with them, and a thread began since then.
+    private func guests(of note: PushNote) -> [UUID: PushTarget] {
+        guard let room = note.room else { return [:] }
+        let began = note.thread.map { t in manager.bots.store.messages(room).first { $0.id == t }?.date ?? .distantPast }
+        return Dictionary(phones.compactMap { p in
+            guard let since = p.rooms?[room], began.map({ $0 >= since }) ?? true else { return nil }
+            return p.push.map { (p.id, $0) }
+        }) { $1 }
     }
 
     var isOn: Bool { settings.on && settings.url != nil && !phones.isEmpty }
@@ -73,7 +77,7 @@ final class PushDelivery {
     func offer(_ note: PushNote, bots: Bool = false, said: Bool = false, sound: Bool, isNews: @escaping (_ untouched: Bool) -> Bool) {
         waiting[note.collapse] = nil
         guard isOn else { return }
-        if said { send(note, to: guests(of: note.room), sound: sound) }
+        if said { send(note, to: guests(of: note), sound: sound) }
         let w = Waiting(note: note, bots: bots, sound: sound, isNews: isNews)
         waiting[note.collapse] = w
         look(note.collapse, w.id)

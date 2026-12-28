@@ -27,7 +27,7 @@ final class BotInbox {
             guard let file = AttachedFile(root: store.root, id: AttachedFile.newId(), name: AttachedFile.clean((path as NSString).lastPathComponent)) else { continue }
             files.append(file)
             coming.append(BotIncoming(file: file.id, name: file.name, bot: bot.id, room: place.room, thread: place.thread, path: path,
-                                      folder: home.first ?? "~", host: bot.host, connection: bot.connection, within: bots.access(bot) == .ask ? home : nil))
+                                      folder: home.first, host: bot.host, connection: bot.connection, within: bots.access(bot) == .ask ? home : nil))
         }
         bots.store.change { $0.incoming += coming }
         // Once the message is there: a failure is told below it.
@@ -52,7 +52,7 @@ final class BotInbox {
         let store = store, home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
         Self.queue.async { [weak self] in
             let r = Result {
-                try store.adopt(BotFiles.resolve(f.path, folder: f.folder, home: home, reach: f.within.map(BotFiles.Reach.folders) ?? .anywhere), as: file)
+                try store.adopt(BotFiles.resolve(f.path, folder: f.folder ?? "~", home: home, reach: f.within.map(BotFiles.Reach.folders) ?? .anywhere), as: file)
             }
             DispatchQueue.main.async { self?.end(f, r) }
         }
@@ -100,7 +100,9 @@ final class BotInbox {
 
     /// Every part from the same version of the file; written as uploads are.
     private func part(_ f: BotIncoming, _ file: AttachedFile, _ host: UUID, offset: Int64, version: (size: Int64, modified: Double)?, stuck: Int) {
-        var m: [String: Any] = ["t": BotFiles.feature, "path": f.path, "folder": f.folder, "offset": offset]
+        guard let bot = bots.bot(f.bot) else { return end(f, .failure(BotFiles.Refusal.missing)) }
+        var m: [String: Any] = ["t": BotFiles.feature, "path": f.path, "bot": BotHomes.name(bot), "offset": offset]
+        m["folder"] = f.folder
         m["within"] = f.within
         bots.manager.hosts.request(host, m, timeout: 60) { [weak self] r in
             guard let self else { return }
@@ -121,6 +123,7 @@ final class BotInbox {
             }
             let store = self.store
             Self.queue.async {
+                if version == nil { store.startOver(file) }
                 let r = store.reply(["file": file.id, "name": file.name, "size": size, "offset": offset, "data": data])
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }

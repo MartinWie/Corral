@@ -691,7 +691,8 @@ this Mac or on a server, and need Corral running to pass messages on.
   OpenClaw's own way), not in code, 10 per message. The message shows at once, its files as on their way; they are copied into
   `attachments/` from this Mac, in parts from the bot's server (`bot-file`, never for phones) or out of the container (64 MB at
   most). What still comes is in `BotStore.State.incoming`, so it goes on after a restart; a failure is a notice in the chat. A
-  bot that asks first sends only from its own folder and the one it works in (`Reach`, links resolved). The chats show previews
+  bot that asks first sends only from its own folder and the one it works in (`Reach`; `Place` opens every folder on the way
+  without following links, so nothing can be exchanged after the check; a server adds the bot's own folder there itself). The chats show previews
   (Quick Look); a file is never opened with an app from there. Another bot's turn waits for files it is to see.
 - Live check: `CORRAL_LIVE_BOTS=1 CORRAL_LIVE_HOOK=$PWD/.build/debug/corral-hook scripts/test.sh --filter LiveBotTests`
   (real Claude, the user's login, smallest model).
@@ -852,9 +853,12 @@ question counts only sessions that end with the app (`endsWithApp`).
   until exactly that is confirmed. `ClientReach.chats` allows `chatRequests` only; hello says nothing of the machine. Corral
   holds such a phone to its rooms twice, by its own list and by how the connection was let in (`PhoneViewer`): messages,
   threads, files and pictures from the sharing on, no sessions, folders or bot descriptions. Permission questions stay the
-  owner's ("Waits for …"); a question with answers to pick may be answered. Its unread counts are its own
-  (`BotStore.State.seenBy`). Changing a phone's access or removing it ends its open connections (`phones-drop`, and a changed
-  line on servers). `bots-changed` tells phones to ask again. Sharing more takes Touch ID.
+  owner's ("Waits for …"); only a connected agent's plain question may be answered (`Ask.isHarmless`). Notices, which may name
+  folders and servers, show as "Something here needs …" (`openNotices` aside). Its unread counts are its own
+  (`BotStore.State.seenBy`). They upload 1 GB a day at most (`maxGuestUploads`). `bots-changed` tells phones to ask again. Sharing more takes Touch ID.
+- sshd reads a line only when a connection begins. The server keeps the line that let a phone in (`AuthorizedKeys.rule`, without
+  the binary's path) and ends the connection once it is gone, over (a timer for the next expiry) or says something else
+  (`phones-check`, after every change and when Corral connects; `phones` on servers). The app refuses phones it doesn't list too.
 - Addresses on the phone (`ConnectionView`, a machine's menu › Connection): the user's own (`Machine.own`, tried first,
   kept through the Mac's updates and a new pairing), then the Mac's. Each connect notes how every address did
   (`Remote.tries`). Another host key or a refusal ends the attempts, except at an address of the user's own or a `.local`
@@ -999,7 +1003,8 @@ Off by default, on the Mac (Settings › Notifications › iPhone, `PushSettings
   (`pushStale`, answer `renew`). Forgetting a Mac in the app tells that Mac first (`Push.leave`).
 - **Bots' answers** come from their chats (`BotManager.tellPhones`), not from their sessions; an answer a server gave
   while the Mac was away was told by that server. Approve-only phones hear nothing of bots. People with shared chats
-  (`PushOrder.guests`) hear what bots say there, whether or not the user is at the Mac, and nothing else.
+  (`PushOrder.guests`) hear what bots say there, whether or not the user is at the Mac, and nothing else: no notices, no
+  threads from before the sharing (a server, which can't tell, leaves threads out).
 - **Bots write first**: `corral bot tell`, from a bot's own session, 20 an hour (`BotTells`), while Settings › Bots
   allows it (`botsTell`: follows the iPhone switch until set) and the `corral` command is on. A bot
   that a server runs is always heard there first (`BotDesk.tell`, an answered run its Mac picks up): asking a sleeping

@@ -379,9 +379,13 @@ final class GestureTests: XCTestCase {
         file.tap()
         XCTAssertTrue(file.waitForNonExistence(timeout: 10))
         shot("bots-file")
-        // Quick Look hides its buttons over a picture.
-        app.swipeDown(velocity: .fast)
-        XCTAssertTrue(file.waitForExistence(timeout: 5))
+        // Quick Look shows its buttons with a tap.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let close = app.buttons["QLOverlayDoneButtonAccessibilityIdentifier"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(file.waitForExistence(timeout: 5) && file.isHittable)
         let field = app.textViews["Message"]
         field.tap()
         field.typeText("Thanks")

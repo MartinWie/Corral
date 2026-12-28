@@ -83,7 +83,7 @@ extension SessionManager {
                   let (seat, prompt) = bots.seats(place).lazy.compactMap({ seat -> (BotSeat, BotPrompt)? in
                       guard case .waiting(let p)? = self.bots.work(seat), Self.phoneId(p, seat) == asked else { return nil }
                       return (seat, p)
-                  }).first, viewer.rooms == nil || prompt.answers != nil, pick.map({ bots.answer(seat, prompt, .pick($0)) }) ?? bots.answer(seat, prompt, allow: allow) else { return fail("That prompt isn’t up anymore.") }
+                  }).first, viewer.rooms == nil || prompt.isForAnyone, pick.map({ bots.answer(seat, prompt, .pick($0)) }) ?? bots.answer(seat, prompt, allow: allow) else { return fail("That prompt isn’t up anymore.") }
         default:
             return fail("Corral on the Mac doesn't know “\(cmd)”. Update it.")
         }
@@ -107,7 +107,7 @@ extension SessionManager {
         }
         guard let offset = (request["offset"] as? NSNumber)?.int64Value, offset >= 0 else { return fail("That file can’t be read.") }
         DispatchQueue.global(qos: .userInitiated).async {
-            let part = try? BotFiles.read(file.path, offset: offset)
+            let part = try? BotFiles.resolve(file.path, folder: "/", home: "/", reach: .anywhere).read(offset: offset)
             DispatchQueue.main.async {
                 guard let part else { return fail("That file can’t be read.") }
                 answer(["ok": true, "data": part.data.base64EncodedString(), "size": part.size])
@@ -117,7 +117,15 @@ extension SessionManager {
 
     /// Who wrote a message of a person's, for `viewer`'s iPhone; nil: they did.
     private func writer(_ m: BotMessage, _ viewer: BotAuthor?) -> String? {
-        m.author?.name == viewer?.name ? nil : m.author?.name ?? bots.store.state.myName ?? "Owner"
+        let mine = if let a = m.author?.id, let b = viewer?.id { a == b } else { m.author?.name == viewer?.name }
+        return mine ? nil : m.author?.name ?? bots.store.state.myName ?? "Owner"
+    }
+
+    /// A message's text for `viewer`. Notices are the user's: they may name folders and servers.
+    private func text(_ m: BotMessage, _ viewer: PhoneViewer) -> String {
+        guard viewer.rooms != nil else { return m.text }
+        if m.notice == true, !BotManager.openNotices.contains(m.text) { return "Something here needs \(bots.store.state.myName ?? "the owner")." }
+        return AttachedFile.split(m.text).text
     }
 
     private func phoneRooms(_ viewer: PhoneViewer) -> [String: Any] {
@@ -129,7 +137,7 @@ extension SessionManager {
             // Someone else's turn only when it asks what they may answer.
             let theirs = viewer.rooms == nil || bots.store.state.seats.contains { seat in
                 guard seat.place.room == id, case .waiting(let p)? = bots.work(seat) else { return false }
-                return p.answers != nil
+                return p.isForAnyone
             }
             o["activity"] = switch bots.activity(id) {
             case .needsInput: theirs ? "needsInput" : "working"
@@ -137,7 +145,7 @@ extension SessionManager {
             default: "idle"
             }
             if let last = bots.store.last(id), viewer.sees(last, in: id) {
-                o["last"] = ["text": String(AttachedFile.plain(last.text).prefix(200)), "ts": last.date.timeIntervalSince1970,
+                o["last"] = ["text": String((last.notice == true ? text(last, viewer) : AttachedFile.plain(last.text)).prefix(200)), "ts": last.date.timeIntervalSince1970,
                              "name": last.bot == nil ? last.trigger?.name ?? last.from ?? writer(last, viewer.author) ?? "You" : bots.bot(last.bot)?.name ?? last.name ?? ""]
             }
             return o
@@ -172,7 +180,7 @@ extension SessionManager {
                 full = true
                 break
             }
-            var o: [String: Any] = ["id": m.id.uuidString, "text": BotTalk.clip(viewer.rooms == nil ? m.text : AttachedFile.split(m.text).text, Self.maxPhonePost), "ts": m.date.timeIntervalSince1970]
+            var o: [String: Any] = ["id": m.id.uuidString, "text": BotTalk.clip(text(m, viewer), Self.maxPhonePost), "ts": m.date.timeIntervalSince1970]
             if let bot = m.bot {
                 o["bot"] = bot.uuidString
                 o["name"] = bots.bot(bot)?.name ?? m.name ?? "Deleted bot"
@@ -216,7 +224,7 @@ extension SessionManager {
         var o: [String: Any] = ["bot": seat.bot.uuidString]
         if viewer.rooms != nil {
             // What it may do is the user's to decide, and what it asks them may be private.
-            let asksUser = switch work { case .asking: true; case .waiting(let p): p.answers == nil; default: false }
+            let asksUser = switch work { case .asking: true; case .waiting(let p): !p.isForAnyone; default: false }
             if asksUser { return o.merging(["state": "owner", "text": bots.store.state.myName ?? "the owner"]) { $1 } }
         }
         if viewer.rooms == nil, let s = seat.session.flatMap(phoneSession) { o.merge(s) { _, new in new } }
@@ -226,7 +234,7 @@ extension SessionManager {
         case .working: o["state"] = "working"
         case .offline(let server):
             o["state"] = "offline"
-            o["text"] = server
+            o["text"] = viewer.rooms == nil ? server : "its server"
         case .asking(let what):
             o["state"] = "asking"
             o["text"] = what

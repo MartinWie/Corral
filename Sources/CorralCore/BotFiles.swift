@@ -72,15 +72,50 @@ public enum BotFiles {
         public static let missing = Refusal("it isn't there")
     }
 
-    /// The file itself, wherever links lead; `folder`: what a relative path starts from.
-    public static func resolve(_ path: String, folder: String, home: String, reach: Reach) throws -> String {
+    /// Where a file is, links followed: `parts` beneath `root`, opened one by one, so nothing swapped for a link since leads out.
+    public struct Place: Equatable, Sendable {
+        let root: String
+        let parts: [String]
+        public var path: String { root + (root == "/" ? "" : "/") + parts.joined(separator: "/") }
+
+        /// Open while `body` runs; nil: it can't be, or isn't a file of a size to send.
+        func open<T>(_ body: (Int32, _ size: Int64, _ modified: Double) throws -> T) throws -> T {
+            var result: Result<T, Error> = .failure(Refusal("it can't be read"))
+            _ = Beneath.open(root: root, parts: parts) { _, _, fd, st -> Bool? in
+                guard st.st_mode & S_IFMT == S_IFREG else { return nil }
+                let size = Int64(st.st_size)
+                result = Result {
+                    guard size > 0 else { throw Refusal("it is empty") }
+                    guard size <= AttachedFile.maxSize else { throw Refusal("it is larger than \(AttachedFile.maxSize >> 20) MB") }
+                    return try body(fd, size, Beneath.modified(st))
+                }
+                return true
+            }
+            return try result.get()
+        }
+
+        /// Up to a part of it from `offset`.
+        public func read(offset: Int64) throws -> Part {
+            try open { fd, size, modified in
+                guard let data = Beneath.read(fd, count: AttachedFile.maxPart, at: offset) else { throw Refusal("it can't be read") }
+                return Part(data: data, size: size, modified: modified)
+            }
+        }
+    }
+
+    /// `folder`: what a relative path starts from.
+    public static func resolve(_ path: String, folder: String, home: String, reach: Reach) throws -> Place {
         let asked = path.hasPrefix("/") || path.hasPrefix("~") ? TerminalEnvironment.resolve(path, home: home)
             : TerminalEnvironment.resolve(folder + "/" + path, home: home)
         guard let real = real(asked), AttachmentStore.size(real) != nil else { throw Refusal.missing }
-        if case .folders(let folders) = reach, !folders.compactMap(Self.real).contains(where: { $0 != "/" && real.hasPrefix($0 + "/") }) {
+        guard case .folders(let folders) = reach else {
+            let url = URL(fileURLWithPath: real)
+            return Place(root: url.deletingLastPathComponent().path, parts: [url.lastPathComponent])
+        }
+        guard let root = folders.compactMap(Self.real).first(where: { $0 != "/" && real.hasPrefix($0 + "/") }) else {
             throw Refusal("this bot asks first, so it can only send files from its own folder and the one it works in")
         }
-        return real
+        return Place(root: root, parts: real.dropFirst(root.count + 1).split(separator: "/").map(String.init))
     }
 
     private static func real(_ path: String) -> String? {
@@ -89,27 +124,15 @@ public enum BotFiles {
         return String(cString: r)
     }
 
-    /// Up to a part of it from `offset`.
-    public static func read(_ real: String, offset: Int64) throws -> Part {
-        let url = URL(fileURLWithPath: real)
-        let part = Beneath.open(root: url.deletingLastPathComponent().path, parts: [url.lastPathComponent]) { _, _, fd, st -> Part? in
-            guard st.st_mode & S_IFMT == S_IFREG, let data = Beneath.read(fd, count: AttachedFile.maxPart, at: offset) else { return nil }
-            return Part(data: data, size: Int64(st.st_size), modified: Beneath.modified(st))
-        }
-        guard let part else { throw Refusal("it can't be read") }
-        guard part.size > 0 else { throw Refusal("it is empty") }
-        guard part.size <= AttachedFile.maxSize else { throw Refusal("it is larger than \(AttachedFile.maxSize >> 20) MB") }
-        return part
-    }
-
-    /// On a server, for the Mac: {path, folder, within?, offset} → {data, size, modified}.
-    public static func reply(_ m: [String: Any], home: String) -> [String: Any] {
-        guard let path = m["path"] as? String, let folder = m["folder"] as? String, let offset = (m["offset"] as? NSNumber)?.int64Value, offset >= 0 else {
+    /// On a server, for the Mac: {path, bot, folder?, within?, offset} → {data, size, modified}. `bot`: its folder's name there.
+    public static func reply(_ m: [String: Any], home: String, homes: BotHomes) -> [String: Any] {
+        guard let path = m["path"] as? String, let bot = m["bot"] as? String, BotHomes.isName(bot), let offset = (m["offset"] as? NSNumber)?.int64Value, offset >= 0 else {
             return ["t": "error", "error": "bad file"]
         }
+        let own = homes.root.appendingPathComponent(bot, isDirectory: true).path
         do {
             let within = (m["within"] as? [String])?.map { TerminalEnvironment.resolve($0, home: home) }
-            let part = try read(resolve(path, folder: folder, home: home, reach: within.map(Reach.folders) ?? .anywhere), offset: offset)
+            let part = try resolve(path, folder: m["folder"] as? String ?? own, home: home, reach: within.map { .folders($0 + [own]) } ?? .anywhere).read(offset: offset)
             return ["t": feature, "data": part.data.base64EncodedString(), "size": part.size, "modified": part.modified]
         } catch { return ["t": "error", "error": error.localizedDescription] }
     }
@@ -125,14 +148,14 @@ public struct BotIncoming: Codable, Equatable, Sendable {
     public var thread: UUID?
     /// As the bot wrote it, for the machine it ran on.
     public var path: String
-    /// Where a relative one starts.
-    public var folder: String
+    /// Where a relative one starts; nil: the bot's own folder on its server.
+    public var folder: String?
     public var host: UUID?
     public var connection: BotConnection?
     /// Only from these; nil: from anywhere.
     public var within: [String]?
 
-    public init(file: String, name: String, bot: UUID, room: UUID, thread: UUID?, path: String, folder: String, host: UUID?,
+    public init(file: String, name: String, bot: UUID, room: UUID, thread: UUID?, path: String, folder: String?, host: UUID?,
                 connection: BotConnection?, within: [String]?) {
         (self.file, self.name, self.bot, self.room, self.thread) = (file, name, bot, room, thread)
         (self.path, self.folder, self.host, self.connection, self.within) = (path, folder, host, connection, within)

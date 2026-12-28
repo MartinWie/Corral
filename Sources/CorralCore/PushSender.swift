@@ -195,9 +195,9 @@ public struct PushOrder: Codable, Equatable, Sendable {
         self.phones = phones
     }
 
-    /// The people a chat is shared with, for what a bot said there.
-    public func guests(of room: UUID?) -> [UUID: PushTarget] {
-        guard let room else { return [:] }
+    /// The people a chat is shared with, for what a bot said there. Not in threads: only the Mac knows whether they see one.
+    public func guests(of note: PushNote) -> [UUID: PushTarget] {
+        guard note.thread == nil, let room = note.room else { return [:] }
         return Dictionary((guests ?? []).filter { $0.rooms?.contains(room) == true && $0.expires.map { $0 > Date() } ?? true }.map { ($0.id, $0.target) }) { $1 }
     }
 

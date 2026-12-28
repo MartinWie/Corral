@@ -146,6 +146,19 @@ import Testing
         // Servers hear nothing of it but to drop its line.
         let wire = SessionManager.phonesMessage([kim, mine], reach: .tailnet, remove: [])
         #expect((wire["set"] as? [[String: Any]])?.count == 1 && wire["remove"] as? [String] == [kim.id.uuidString])
+        // A thread from before is theirs neither to read nor to hear of; notices may name folders.
+        bots.store.append(BotMessage(bot: scout.id, name: "Scout", text: "No folder /Users/x/secret there.", notice: true), to: scout.id)
+        let lines = (ask("bot-chat", ["room": scout.id.uuidString])["messages"] as? [[String: Any]])?.compactMap { $0["text"] as? String } ?? []
+        #expect(lines.last == "Something here needs the owner." && !lines.contains { $0.contains("/Users") })
+        // Over, or paired again: what is still open counts for nothing.
+        var over = kim
+        (over.expiryDays, over.renewed) = (1, Date(timeIntervalSinceNow: -2 * 86_400))
+        m.updatePhone(over)
+        #expect(ask("bots")["ok"] as? Bool == false)
+        m.updatePhone(kim)
+        #expect(ask("bots")["ok"] as? Bool == true)
+        let again = m.addPhone(key: PhoneTests.key(4), name: "Mine", access: .chats, shared: [.init(room: scout.id)])
+        #expect(ask("bots", phone: mine.id, chats: false)["ok"] as? Bool == false && ask("bots", phone: again.id)["ok"] as? Bool == true)
         // No longer shared.
         var none = kim
         none.shared = []

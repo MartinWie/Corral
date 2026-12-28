@@ -204,7 +204,7 @@ import Testing
             async let end = say(c, text)
             #expect(await until { c.ask(in: "s1") != nil })
             let ask = try #require(c.ask(in: "s1"))
-            #expect(ask.text == shown && ask.canAllow == whole && ask.answers == nil, "\(text)")
+            #expect(ask.text == shown && ask.canAllow == whole && ask.answers == nil && !ask.isHarmless, "\(text)")
             tokens.insert(ask.token)
             #expect(c.answer(ask, .deny))
             _ = await end
@@ -215,7 +215,7 @@ import Testing
         async let end = say(c, "which")
         #expect(await until { c.ask(in: "s1") != nil })
         let ask = try #require(c.ask(in: "s1"))
-        #expect(ask.text == "Which one?" && ask.answers == ["A", "B"] && !ask.canAllow)
+        #expect(ask.text == "Which one?" && ask.answers == ["A", "B"] && !ask.canAllow && ask.isHarmless)
         #expect(!c.answer(ask, .allow) && !c.answer(ask, .pick(2)) && c.answer(ask, .pick(1)))
         guard case .answered(let said) = await end else { Issue.record("no answer"); return }
         #expect(said.contains("\"c1\""))
