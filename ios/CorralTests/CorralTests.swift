@@ -331,6 +331,37 @@ struct ModelTests {
         #expect(machines.all.first { $0.info.id == "b" }?.info.hostKeys == ["SHA256:evil"])
     }
 
+    /// Addresses of the user's own: kept through the Mac's updates, a new pairing and a restart.
+    @Test func ownAddressesStay() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var mac = PairingInfo.Machine(id: "mac", name: "Mac", user: "u", port: 22, addresses: ["100.64.0.1", "Mac.local"], hostKeys: ["SHA256:x"])
+        let a = UUID(), machines = Machines(directory: dir)
+        machines.add(PairingInfo(phone: a, machines: [mac]))
+        let id = try #require(machines.all.first?.id)
+        machines.setOwn(["mac.example.com", "mac.local"], of: id)
+        #expect(machines.all[0].given == ["100.64.0.1"])
+        mac.addresses = ["100.64.0.9"]
+        _ = machines.sync(PairingInfo(phone: a, machines: [mac]), known: ["mac"])
+        #expect(machines.all[0].own == ["mac.example.com", "mac.local"] && machines.all[0].given == ["100.64.0.9"])
+        machines.add(PairingInfo(phone: UUID(), machines: [mac]))
+        #expect(Machines(directory: dir).all.map(\.own) == [["mac.example.com", "mac.local"]])
+        // Saved by an earlier version.
+        let old = try JSONEncoder().encode(["pairing": a.uuidString])
+        var o = try #require(try JSONSerialization.jsonObject(with: old) as? [String: Any])
+        o["info"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(mac))
+        #expect(try JSONDecoder().decode(Machine.self, from: JSONSerialization.data(withJSONObject: o)).own.isEmpty)
+    }
+
+    @Test func whatCountsAsAnAddress() {
+        for (typed, address) in [(" Mac.Example.com ", "mac.example.com"), ("mac", "mac"), ("192.168.1.20", "192.168.1.20"), ("fd7a:115c:a1e0::1", "fd7a:115c:a1e0::1")] {
+            #expect(Machine.address(typed) == address)
+        }
+        for bad in ["", "me@mac", "mac:22", "https://mac", "a b", "-x", "a..b", "192.168.1", "192.168.1.300", "fe80::1%en0", "ma\u{0308}c", String(repeating: "a", count: 64)] {
+            #expect(Machine.address(bad) == nil, "\(bad)")
+        }
+    }
+
     @Test func conversationPagesMerge() {
         func page(_ range: Range<Int64>, size: Int64, file: String = "a") -> ConversationPage {
             ConversationPage(messages: range.map { ChatMessage(id: "@\($0)", role: "user", text: "\($0)", date: nil, at: $0, asked: nil) },
@@ -493,8 +524,20 @@ struct LinkTests {
         machine.id = PairingInfo.Machine.thisMac
         machine.addresses.insert("corral-nobody-has-this.local", at: 0)
         let client = WireClient()
-        try await client.connect(to: machine, key: try Self.key())
+        // The user's own go first, once each.
+        var tried: [String] = [], result: [String: AddressTry] = [:]
+        try await client.connect(to: machine, own: ["corral-nor-this.local", "127.0.0.1"], key: try Self.key()) {
+            if $1 == .trying { tried.append($0) }
+            result[$0] = $1
+        }
         client.close()
+        #expect(tried == ["corral-nor-this.local", "127.0.0.1"])
+        #expect(result == ["corral-nor-this.local": .failed("No answer"), "127.0.0.1": .connected])
+        tried = []
+        let second = WireClient()
+        try await second.connect(to: machine, key: try Self.key()) { if $1 == .trying { tried.append($0) } }
+        second.close()
+        #expect(tried == ["corral-nobody-has-this.local", "127.0.0.1"])
     }
 
     @Test(.enabled(if: configured)) func watchesASessionThroughSSH() async throws {

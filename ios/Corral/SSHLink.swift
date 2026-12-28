@@ -12,6 +12,14 @@ import Synchronization
 nonisolated final class SSHLink: @unchecked Sendable {
     enum LinkError: LocalizedError {
         case unknownHostKey(String), noPinnedKeys, unreachable(String), refused
+        /// Next to its address.
+        var short: String {
+            switch self {
+            case .unknownHostKey, .noPinnedKeys: "Other host key"
+            case .unreachable: "No answer"
+            case .refused: "Refused"
+            }
+        }
         var errorDescription: String? {
             switch self {
             case .unknownHostKey(let fp): "This machine’s host key (\(fp)) isn’t the one that was paired, so Corral won’t connect. Pair again if you reinstalled it."
@@ -38,18 +46,24 @@ nonisolated final class SSHLink: @unchecked Sendable {
         self.unread = unread
     }
 
-    /// Tries the addresses in order (the Mac lists Tailscale ones first, then its name on the local network).
-    static func open(to machine: PairingInfo.Machine, key: NIOSSHPrivateKey) async throws -> SSHLink {
+    /// Tries the user's `own` addresses in order, then the Mac's (Tailscale ones first, then its name on the local network).
+    static func open(to machine: PairingInfo.Machine, own: [String] = [], key: NIOSSHPrivateKey,
+                     report: @escaping @MainActor (String, AddressTry) -> Void = { _, _ in }) async throws -> SSHLink {
         guard !machine.hostKeys.isEmpty else { throw LinkError.noPinnedKeys }
         var last: Error = LinkError.unreachable("no address")
-        for address in machine.addresses {
+        for address in own + machine.addresses(besides: own) {
+            await report(address, .trying)
             do {
-                return try await open(address: address, machine: machine, key: key)
+                let link = try await open(address: address, machine: machine, key: key)
+                await report(address, .connected)
+                return link
             } catch let e as LinkError {
-                // Another machine may go by that name here.
-                guard machine.isMac, isLocalName(address) else { throw e }
+                await report(address, .failed(e.short))
+                // Another machine may go by that name here, or be where the user's own address leads.
+                guard own.contains(address) || machine.isMac && isLocalName(address) else { throw e }
                 last = e
             } catch {
+                await report(address, .failed(LinkError.unreachable("").short))
                 last = error
             }
         }

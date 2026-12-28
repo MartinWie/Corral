@@ -99,6 +99,18 @@ final class AppModel {
         forget(remote.machine)
     }
 
+    /// Used from the next connect on; at once where there is none.
+    func setAddresses(_ own: [String], of remote: Remote) {
+        machines.setOwn(own, of: remote.id)
+        rebuild()
+        if remote.state != .ready { reconnect(remote) }
+    }
+
+    func reconnect(_ remote: Remote) {
+        remote.disconnect()
+        Task { await remote.connect() }
+    }
+
     private func forget(_ machine: Machine) {
         machines.remove(machine.id)
         rebuild()

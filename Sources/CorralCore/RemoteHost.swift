@@ -233,6 +233,6 @@ public struct HostInfo: Equatable, Sendable {
         features = Set(m["features"] as? [String] ?? [])
         agents = m["agents"] as? [String]
         hostKeys = (m["hostKeys"] as? [String] ?? []).filter { SSHHostKeys.fingerprint($0) != nil }
-        tailnet = (m["tailnet"] as? [String] ?? []).filter(NetworkAddresses.isTailnet)
+        tailnet = (m["tailnet"] as? [String] ?? []).filter { AddressKind($0) == .tailscale }
     }
 }

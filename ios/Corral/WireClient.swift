@@ -53,8 +53,9 @@ final class WireClient {
 
     /// Returns the server's hello.
     @discardableResult
-    func connect(to machine: PairingInfo.Machine, key: NIOSSHPrivateKeyBox) async throws -> Message {
-        let link = try await SSHLink.open(to: machine, key: key.key)
+    func connect(to machine: PairingInfo.Machine, own: [String] = [], key: NIOSSHPrivateKeyBox,
+                 report: @escaping @MainActor (String, AddressTry) -> Void = { _, _ in }) async throws -> Message {
+        let link = try await SSHLink.open(to: machine, own: own, key: key.key, report: report)
         self.link = link
         // The reader holds only the stream, so dropping this client drops the link (its deinit closes it).
         let bytes = link.bytes

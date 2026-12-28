@@ -188,6 +188,58 @@ final class GestureTests: XCTestCase {
         XCTAssertEqual(remove.count, 0)
     }
 
+    /// The addresses of a machine: one of the user's own that doesn't answer, then the Mac's.
+    @MainActor func testTheConnectionPage() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
+            throw XCTSkip("no demo environment")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        app.launch()
+        func shot(_ name: String) {
+            guard let dir = env["CORRAL_SHOTS"] else { return }
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+        }
+        func add(_ address: String) {
+            app.buttons["Add Address"].tap()
+            let field = app.alerts.textFields.firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            field.typeText(address)
+            app.alerts.buttons["Save"].tap()
+        }
+        let options = app.buttons["MacBook Pro options"]
+        XCTAssertTrue(app.cells.firstMatch.waitForExistence(timeout: 20))
+        for _ in 0..<6 where !options.waitForExistence(timeout: 2) || !options.isHittable { app.swipeUp(velocity: .slow) }
+        options.tap()
+        if app.buttons["Scan Updated Code"].waitForExistence(timeout: 3) {
+            app.buttons["Scan Updated Code"].tap()
+            Thread.sleep(forTimeInterval: 2)
+            shot("rescan")
+            app.swipeDown(velocity: .fast)
+            Thread.sleep(forTimeInterval: 1)
+            options.tap()
+        }
+        app.buttons["Connection"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["In use"].firstMatch.waitForExistence(timeout: 15) || app.buttons["Reconnect Now"].exists)
+        shot("connection")
+        add("me@mac")
+        XCTAssertTrue(app.alerts["Not saved"].waitForExistence(timeout: 5))
+        app.alerts.buttons["OK"].tap()
+        add("corral-nobody.local")
+        app.buttons["Reconnect Now"].tap()
+        let failed = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'corral-nobody.local' AND label CONTAINS 'No answer'")).firstMatch
+        XCTAssertTrue(failed.waitForExistence(timeout: 15))
+        let used = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '127.0.0.1' AND label CONTAINS 'In use'")).firstMatch
+        XCTAssertTrue(used.waitForExistence(timeout: 15))
+        shot("connection-own")
+        add("192.168.1.20")
+        Thread.sleep(forTimeInterval: 1)
+        shot("connection-two")
+        app.buttons["Done"].tap()
+    }
+
     func testEveryStopShowsOneWholeImage() throws {
         let env = ProcessInfo.processInfo.environment
         guard env["CORRAL_SWIPES"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {

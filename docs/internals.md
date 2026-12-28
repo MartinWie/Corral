@@ -832,6 +832,11 @@ question counts only sessions that end with the app (`endsWithApp`).
   scans `PairingInfo` (addresses, for this Mac on the local network its `.local` name before its IPs, which change; the
   phone takes that name over IPv4 only, as `from=` refuses public IPv6 addresses; user, port, host-key fingerprints from hello's `hostKeys`/`tailnet`, pinned only
   where this Mac's known_hosts, user and global, agrees and ssh checks them; others are left out and the Mac says so).
+- Addresses on the phone (`ConnectionView`, a machine's menu › Connection): the user's own (`Machine.own`, tried first,
+  kept through the Mac's updates and a new pairing), then the Mac's. Each connect notes how every address did
+  (`Remote.tries`). Another host key or a refusal ends the attempts, except at an address of the user's own or a `.local`
+  name, which may lead elsewhere; the host key is checked at every one. Sheets of the machine list hang on a section's
+  header: on the section itself none opens.
 - With a phone paired the app sends `meta` (title, name, folder, agent, conversation, order, hidden for Undo Close
   holds) to servers; observers (`observe`) get `StatusBoard`'s status per session (it stores every reducer step,
   pushing only what observers see). `--approve-only` limits a connection to watching and `answer`. `--phone` makes

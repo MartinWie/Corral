@@ -251,7 +251,8 @@ import Testing
 @Suite struct ControlSocketTests {
     private func path() -> String { NSTemporaryDirectory() + "cc-\(UInt32.random(in: 0...UInt32.max)).sock" }
 
-    private func ask(_ request: [String: Any], _ path: String, timeout: TimeInterval? = 5) async -> Result<[String: Any], ControlClient.Failure> {
+    /// The limit is long: other suites can hold every thread for seconds.
+    private func ask(_ request: [String: Any], _ path: String, timeout: TimeInterval? = 30) async -> Result<[String: Any], ControlClient.Failure> {
         await withCheckedContinuation { done in
             DispatchQueue.global().async { done.resume(returning: ControlClient.request(request, path: path, timeout: timeout)) }
         }

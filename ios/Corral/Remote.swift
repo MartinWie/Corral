@@ -137,6 +137,8 @@ final class Remote: Identifiable {
     var name: String { nickname ?? machine.info.name }
     private(set) var state = State.idle
     private(set) var sessions: [SessionStatus] = []
+    /// How each address did in the latest connect; not there: not needed.
+    private(set) var tries: [String: AddressTry] = [:]
     /// Bumped by every connection that becomes ready: open terminals attach again then.
     private(set) var connection = 0
     /// Full access: this phone's line on that machine isn't approve-only, so it may type.
@@ -175,6 +177,7 @@ final class Remote: Identifiable {
         generation += 1
         let gen = generation
         state = .connecting
+        tries = [:]
         let client = WireClient()
         client.onPush = { [weak self, weak client] m in
             guard let self, let client, self.client === client else { return }
@@ -194,7 +197,9 @@ final class Remote: Identifiable {
         do {
             let key = try await PhoneIdentity.unlock(reason: "Connect to \(machine.info.name)")
             guard gen == generation else { return }
-            let hello = try await client.connect(to: machine.info, key: key)
+            let hello = try await client.connect(to: machine.info, own: machine.own, key: key) { [weak self] address, how in
+                if let self, gen == self.generation { self.tries[address] = how }
+            }
             guard gen == generation else { return client.close() }
             canType = hello["restricted"] as? Bool == false
             features = Set(hello["features"] as? [String] ?? [])

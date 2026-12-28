@@ -326,21 +326,12 @@ public enum NetworkAddresses {
             let len = socklen_t(family == AF_INET ? MemoryLayout<sockaddr_in>.size : MemoryLayout<sockaddr_in6>.size)
             guard getnameinfo(sa, len, &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
             let ip = String(cString: host).split(separator: "%").first.map(String.init) ?? ""
-            if isTailnet(ip) { tailnet.append(ip) } else if isPrivate(ip) { lan.append(ip) }
+            switch AddressKind(ip) {
+            case .tailscale: tailnet.append(ip)
+            case .localNetwork: lan.append(ip)
+            default: break
+            }
         }
         return (tailnet, lan)
-    }
-
-    public static func isTailnet(_ ip: String) -> Bool {
-        if ip.lowercased().hasPrefix("fd7a:115c:a1e0:") { return true }
-        let o = ip.split(separator: ".").compactMap { Int($0) }
-        return o.count == 4 && o[0] == 100 && (64...127).contains(o[1])
-    }
-
-    public static func isPrivate(_ ip: String) -> Bool {
-        let o = ip.split(separator: ".").compactMap { Int($0) }
-        if o.count == 4 { return o[0] == 10 || (o[0] == 172 && (16...31).contains(o[1])) || (o[0] == 192 && o[1] == 168) }
-        let l = ip.lowercased()
-        return l.hasPrefix("fc") || l.hasPrefix("fd")
     }
 }

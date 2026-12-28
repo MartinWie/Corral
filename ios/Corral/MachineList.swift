@@ -335,7 +335,11 @@ private struct MachineSection: View {
     @Environment(AppModel.self) private var model
     let remote: Remote
     @State private var confirmForget = false
-    @State private var rescanning = false
+    private enum Sheet: String, Identifiable {
+        case connection, rescan
+        var id: Self { self }
+    }
+    @State private var sheet: Sheet?
     @State private var renaming = false
     @State private var newName = ""
 
@@ -355,7 +359,7 @@ private struct MachineSection: View {
                         Text("Connecting…").foregroundStyle(.secondary)
                     }
                 case .failed(let why):
-                    Failure(why: why) { Task { await remote.connect() } }
+                    Failure(why: why, connection: { sheet = .connection }) { Task { await remote.connect() } }
                 case .ready:
                     Text(remote.shown.isEmpty ? "No sessions" : "Nothing else running").foregroundStyle(.secondary)
                 }
@@ -372,7 +376,7 @@ private struct MachineSection: View {
                     }
                 }
                 if case .failed(let why) = remote.state {
-                    Failure(why: why) { Task { await remote.connect() } }
+                    Failure(why: why, connection: { sheet = .connection }) { Task { await remote.connect() } }
                 }
             }
         } header: {
@@ -406,13 +410,11 @@ private struct MachineSection: View {
                         newName = remote.name
                         renaming = true
                     }
-                    Button("Reconnect", systemImage: "arrow.clockwise") {
-                        remote.disconnect()
-                        Task { await remote.connect() }
-                    }
+                    Button("Reconnect", systemImage: "arrow.clockwise") { model.reconnect(remote) }
+                    Button("Connection", systemImage: "network") { sheet = .connection }
                     if remote.machine.info.isMac {
                         // Picked up by itself while this Mac is reachable; this is for when it isn't.
-                        Button("Scan Updated Code", systemImage: "qrcode.viewfinder") { rescanning = true }
+                        Button("Scan Updated Code", systemImage: "qrcode.viewfinder") { sheet = .rescan }
                     }
                     Button("Forget This Machine", systemImage: "trash", role: .destructive) { confirmForget = true }
                 } label: {
@@ -427,35 +429,48 @@ private struct MachineSection: View {
                 .accessibilityLabel("\(remote.name) options")
             }
             .textCase(nil)
+            // On one view: a section hands them to each of its rows, and then none opens.
+            .sheet(item: $sheet) { sheet in
+                switch sheet {
+                case .connection: ConnectionView(remote: remote)
+                case .rescan: PairView(updating: remote.machine.pairing).onDisappear { model.connectAll() }
+                }
+            }
+            .alert("Rename \(remote.name)", isPresented: $renaming) {
+                TextField(remote.machine.info.name, text: $newName)
+                Button("Cancel", role: .cancel) {}
+                Button("Rename") { model.rename(remote, to: newName) }
+            } message: {
+                Text("Only on this iPhone. Leave it empty for the Mac’s name.")
+            }
+            .confirmationDialog("Forget \(remote.name)?", isPresented: $confirmForget, titleVisibility: .visible) {
+                Button("Forget", role: .destructive) { Task { await model.leave(remote) } }
+            } message: {
+                Text(model.remotes.count == 1
+                     ? "Also remove this iPhone in Corral on the Mac. It’s the last machine, so this iPhone makes a new key when you pair again."
+                     : "Also remove this iPhone in Corral on the Mac, so its key stops working there.")
+            }
         }
         .animation(.snappy, value: sessions.map { "\($0.id)\($0.asksPermission)" })
         .animation(.easeInOut(duration: 0.2), value: ready)
-        .sheet(isPresented: $rescanning, onDismiss: { model.connectAll() }) { PairView(updating: remote.machine.pairing) }
-        .alert("Rename \(remote.name)", isPresented: $renaming) {
-            TextField(remote.machine.info.name, text: $newName)
-            Button("Cancel", role: .cancel) {}
-            Button("Rename") { model.rename(remote, to: newName) }
-        } message: {
-            Text("Only on this iPhone. Leave it empty for the Mac’s name.")
-        }
-        .confirmationDialog("Forget \(remote.name)?", isPresented: $confirmForget, titleVisibility: .visible) {
-            Button("Forget", role: .destructive) { Task { await model.leave(remote) } }
-        } message: {
-            Text(model.remotes.count == 1
-                 ? "Also remove this iPhone in Corral on the Mac. It’s the last machine, so this iPhone makes a new key when you pair again."
-                 : "Also remove this iPhone in Corral on the Mac, so its key stops working there.")
-        }
     }
 }
 
 private struct Failure: View {
     let why: String
+    let connection: () -> Void
     let retry: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(why).font(.callout).foregroundStyle(.secondary)
-            Button("Try Again", action: retry).font(.callout.weight(.semibold))
+            HStack(spacing: 20) {
+                Button("Try Again", action: retry)
+                Button("Connection", action: connection)
+            }
+            .font(.callout.weight(.semibold))
+            // In a list row one tap would press both.
+            .buttonStyle(.borderless)
         }
         .padding(.vertical, 4)
     }
