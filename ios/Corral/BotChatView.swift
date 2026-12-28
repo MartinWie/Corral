@@ -255,6 +255,11 @@ private struct BotWorkRow: View {
                 }
                 .frame(minHeight: 32)
                 .accessibilityElement(children: .combine)
+            case .owner(let name):
+                Label("Waits for \(name) to answer", systemImage: "hourglass")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(minHeight: 32)
             case .asking(let what):
                 card("Needs an answer") {
                     if !what.isEmpty { Text(what).font(.subheadline) }

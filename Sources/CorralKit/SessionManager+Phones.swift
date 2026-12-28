@@ -11,7 +11,7 @@ extension SessionManager {
     /// `synced`: after every connected server answered (or `syncWait`), so its pairing code lists them.
     @discardableResult
     func addPhone(key: PhoneKey, name: String, lan: Bool = false, access: PairedPhone.Access = .approve, expiryDays: Int?? = nil,
-                  person: String? = nil, synced: ((PairedPhone) -> Void)? = nil) -> PairedPhone {
+                  shared: [PairedPhone.Shared] = [], person: String? = nil, synced: ((PairedPhone) -> Void)? = nil) -> PairedPhone {
         var removals = workspace.settings.phoneRemovals
         for old in workspace.settings.phones where old.key == key {
             for place in [PairingInfo.Machine.thisMac] + workspace.settings.hosts.map(\.id.uuidString) { removals[place, default: []].append(old.id) }
@@ -21,6 +21,7 @@ extension SessionManager {
         phone.lan = lan
         phone.person = person
         phone.access = access
+        phone.shared = shared
         if let expiryDays { phone.expiryDays = expiryDays }
         phones.append(phone)
         setPhones(phones, removals: removals)
@@ -33,10 +34,23 @@ extension SessionManager {
     func updatePhone(_ phone: PairedPhone) {
         var phones = workspace.settings.phones
         guard let i = phones.firstIndex(where: { $0.id == phone.id }) else { return }
+        let old = phones[i]
         phones[i] = phone
         setPhones(phones, removals: workspace.settings.phoneRemovals)
         syncPhoneKeys()
+        // What is open was let in as before.
+        if old.access != phone.access { dropPhones([phone.id]) }
+        push.changed()
     }
+
+    /// A chat changed: iPhones on this Mac's server ask again. Says nothing of what.
+    func tellPhonesOfBots() {
+        guard workspace.settings.phones.contains(where: { $0.access != .approve }) else { return }
+        botNews.run(after: 0.2) { [weak self] in self?.subscription?.send(["t": "bots-changed"]) }
+    }
+
+    /// Ends their connections to this Mac's server; other servers do it as their lines change.
+    private func dropPhones(_ ids: [UUID]) { subscription?.send(["t": "phones-drop", "phones": ids.map(\.uuidString)]) }
 
     /// Its lines go here at once and on each server now or when it next connects.
     func removePhone(_ id: UUID) {
@@ -50,6 +64,7 @@ extension SessionManager {
         }
         setPhones(workspace.settings.phones.filter { $0.id != id }, removals: removals.mapValues { Array(Set($0)) })
         syncPhoneKeys()
+        dropPhones([id])
         if workspace.settings.phones.isEmpty {
             metaSent = [:]
             metaRetries = [:]
@@ -89,7 +104,9 @@ extension SessionManager {
 
     /// A server's `phones` request: each phone's line from where that server lets iPhones in.
     static func phonesMessage(_ phones: [PairedPhone], reach: PhoneReach, remove: [UUID]) -> [String: Any] {
-        ["t": "phones", "set": phones.map { $0.grant(on: reach).wire }, "remove": remove.map(\.uuidString)]
+        // Whoever only chats has nothing to do on a server, and may have had more before.
+        let chats = phones.filter { $0.access == .chats }.map(\.id)
+        return ["t": "phones", "set": phones.filter { $0.access != .chats }.map { $0.grant(on: reach).wire }, "remove": Array(Set(remove + chats)).map(\.uuidString)]
     }
 
     /// This Mac's file holds the paired phones' lines; it drops only lines of phones removed here (another
@@ -333,8 +350,9 @@ extension SessionManager {
         // Resolving servers can take seconds: an older pass finishing late is dropped.
         pairingInfos(for: workspace.settings.phones) { [weak self] infos in
             guard let self, generation == self.machinesGeneration else { return }
+            let chats = Set(self.workspace.settings.phones.filter { $0.access == .chats }.map(\.id))
             let lists: [[String: Any]] = infos.keys.sorted { $0.uuidString < $1.uuidString }.map {
-                ["phone": $0.uuidString, "code": infos[$0]!.qr, "known": known]
+                ["phone": $0.uuidString, "code": infos[$0]!.qr, "known": chats.contains($0) ? [PairingInfo.Machine.thisMac] : known]
             }
             let data = try? JSONSerialization.data(withJSONObject: lists, options: .sortedKeys)
             guard data != self.machinesSent else { return }
@@ -385,7 +403,7 @@ extension SessionManager {
                 if !keys.isEmpty, !here.isEmpty {
                     machines.append(.init(id: PairingInfo.Machine.thisMac, name: name, user: NSUserName(), port: 22, addresses: here, hostKeys: keys))
                 }
-                infos[phone.id] = PairingInfo(phone: phone.id, machines: machines + remote.filter { phone.installed.contains($0.id) })
+                infos[phone.id] = PairingInfo(phone: phone.id, machines: machines + remote.filter { phone.access != .chats && phone.installed.contains($0.id) })
             }
             DispatchQueue.main.async { done(infos) }
         }

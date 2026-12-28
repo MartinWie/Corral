@@ -687,6 +687,12 @@ this Mac or on a server, and need Corral running to pass messages on.
   made with `scripts/make-avatars.swift`, which drops the generator's metadata), `file:<name>` in `bots/pictures` (the user's
   image as a 256 px square), else a creature by the bot's id. The user's (`BotStore.State.me`, set in Settings › Bots or by clicking it in a
   chat) is a gray figure until chosen.
+- Files from bots (`BotFiles`, `BotInbox`): a line of its own in what a bot says, `![](path)` or `MEDIA:path` (Hermes' and
+  OpenClaw's own way), not in code, 10 per message. The message shows at once, its files as on their way; they are copied into
+  `attachments/` from this Mac, in parts from the bot's server (`bot-file`, never for phones) or out of the container (64 MB at
+  most). What still comes is in `BotStore.State.incoming`, so it goes on after a restart; a failure is a notice in the chat. A
+  bot that asks first sends only from its own folder and the one it works in (`Reach`, links resolved). The chats show previews
+  (Quick Look); a file is never opened with an app from there. Another bot's turn waits for files it is to see.
 - Live check: `CORRAL_LIVE_BOTS=1 CORRAL_LIVE_HOOK=$PWD/.build/debug/corral-hook scripts/test.sh --filter LiveBotTests`
   (real Claude, the user's login, smallest model).
 - Connected agents (`Bot.connection`, `BotConnection`): a Hermes or OpenClaw that runs on its own, on this Mac or a saved
@@ -838,6 +844,17 @@ question counts only sessions that end with the app (`endsWithApp`).
   scans `PairingInfo` (addresses, for this Mac on the local network its `.local` name before its IPs, which change; the
   phone takes that name over IPv4 only, as `from=` refuses public IPv6 addresses; user, port, host-key fingerprints from hello's `hostKeys`/`tailnet`, pinned only
   where this Mac's known_hosts, user and global, agrees and ssh checks them; others are left out and the Mac says so).
+- The app asks for the user's name first (skippable); it comes with the QR as a suggestion (`PhoneQR`). The Mac's user says
+  whether the phone is theirs or someone else's; only that counts.
+- **Shared chats** (`PairedPhone.Access.chats`, `shared`: rooms and since when): for someone else's phone. Its line runs
+  `corral-server chats --phone <id>`, a command of its own, so an older binary lets it in nowhere instead of everywhere, and
+  is written on this Mac only; servers are told to drop it. The bridge asks for `restrict {to: chats}` and passes nothing on
+  until exactly that is confirmed. `ClientReach.chats` allows `chatRequests` only; hello says nothing of the machine. Corral
+  holds such a phone to its rooms twice, by its own list and by how the connection was let in (`PhoneViewer`): messages,
+  threads, files and pictures from the sharing on, no sessions, folders or bot descriptions. Permission questions stay the
+  owner's ("Waits for …"); a question with answers to pick may be answered. Its unread counts are its own
+  (`BotStore.State.seenBy`). Changing a phone's access or removing it ends its open connections (`phones-drop`, and a changed
+  line on servers). `bots-changed` tells phones to ask again. Sharing more takes Touch ID.
 - Addresses on the phone (`ConnectionView`, a machine's menu › Connection): the user's own (`Machine.own`, tried first,
   kept through the Mac's updates and a new pairing), then the Mac's. Each connect notes how every address did
   (`Remote.tries`). Another host key or a refusal ends the attempts, except at an address of the user's own or a `.local`
@@ -873,11 +890,14 @@ question counts only sessions that end with the app (`endsWithApp`).
   server relays acts on that server only; on this Mac `new`, `open` and reopening need what the phone can see; nothing
   takes the Mac's selection. `machines-set` (debounced `schedulePhoneMachines`) hands the server each phone's current
   code; the phone asks `machines` after connecting and `Machines.sync` updates its list.
+- Without Corral connected a server answers `places` and `new` itself (`SessionServer.standIn`, full access only), so sessions
+  start while the Mac sleeps; the Mac lists them once it is back. It knows no per-agent settings (model, arguments). The
+  Mac's own server doesn't: Corral there ends what it doesn't know.
 - `conversation`: the server reads the transcript tail (`Conversation`: Claude and Codex by `transcript_path` or id, PI
   by its file, only beneath each agent's folder, links not followed; OpenCode through `opencode export`, one at a time
   per session, reused for 3 s, 10 s while it works, never past a state change; its newest 1 MB of text); `since` answers
   `unchanged` or the last 80 messages, which the phone merges; else pages of 250, `before` pages back (5000 at most), stepping over up to 16 windows without messages (a tool result can be longer than one).
-- Attachments (full connections only): photos, videos and documents picked for a message go to the machine at once, in parts
+- Attachments (not with approve-only): photos, videos and documents picked for a message go to the machine at once, in parts
   (`attach-file`, `AttachmentStore`, up to 200 MB each, 10 per message), into `attachments/<id>/<name>` in Corral's own folder, never into
   the project. An upload cut short goes on where it stopped; one nobody went on with goes after a week, nothing else is deleted. The
   message then begins with the paths (`AttachedFile`), worded by the server for the session's agent: Claude reads what `@"…"` names
@@ -921,7 +941,7 @@ question counts only sessions that end with the app (`endsWithApp`).
   well after going back. The Bots chip behind them shows or hides the bots (`showsBots`, kept); one without a session that
   asks something shows all the same.
 - Bots (`BotsModel`, `BotChatView`): the Mac app answers `bots` and `bot-…` requests (`SessionManager+PhoneBots`) through its
-  own connection with full access only, never a server's relay. The phone lists rooms instead of the bots' sessions (one
+  own connection only (full access, or shared chats), never a server's relay. The phone lists rooms instead of the bots' sessions (one
   that needs an answer stays under Needs You), asks again when any session's state changes (`AppModel.pulse`) and every 2 s
   while a chat on screen has a bot at work. A chat's `version` answers `unchanged`; an answer to a prompt names the one shown
   (`phoneId`). Without Corral running on the Mac there is no Bots section and their sessions are listed.
@@ -978,7 +998,8 @@ Off by default, on the Mac (Settings › Notifications › iPhone, `PushSettings
   Settings is told to forget the phones; as it knew their keys, each phone is asked for a new one when it next connects
   (`pushStale`, answer `renew`). Forgetting a Mac in the app tells that Mac first (`Push.leave`).
 - **Bots' answers** come from their chats (`BotManager.tellPhones`), not from their sessions; an answer a server gave
-  while the Mac was away was told by that server. Approve-only phones hear nothing of bots.
+  while the Mac was away was told by that server. Approve-only phones hear nothing of bots. People with shared chats
+  (`PushOrder.guests`) hear what bots say there, whether or not the user is at the Mac, and nothing else.
 - **Bots write first**: `corral bot tell`, from a bot's own session, 20 an hour (`BotTells`), while Settings › Bots
   allows it (`botsTell`: follows the iPhone switch until set) and the `corral` command is on. A bot
   that a server runs is always heard there first (`BotDesk.tell`, an answered run its Mac picks up): asking a sleeping

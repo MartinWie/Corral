@@ -58,8 +58,10 @@ import Foundation
 ///   conversation {agent, messages: [{role, text, ts?}] | unchanged, size?, note?}: the transcript's end (`Conversation`)
 ///   bots {op: pull | done | set, owner, …} → bots (`BotWire`): the bots that run here for one Mac, pushed as bots when
 ///   something happened to them (`BotDesk`)
-///   restrict: from now on only hello, list, observe, attach, detach, text, answer, ping, machines, app, conversation and restrict (`stdio --approve-only`
-///   sends it first); input frames are dropped
+///   restrict {to: watching | chats} → restricted {to}: from now on only `watchingRequests` (`stdio --approve-only` sends it
+///   first) or `chatRequests` (`chats`); input frames are dropped
+///   phones-drop {phones}: ends those iPhones' connections (removed, or their access changed) · bots-changed: from the app,
+///   pushed to the iPhones, which then ask again
 /// Pushed: exited {session, code} to every client. Input frames carry keyboard bytes for a session.
 /// Hooks: its sessions' CORRAL_SOCKET is `hookPath` (the app's line protocol, `EventServer`); lines
 /// wait here while no app is subscribed, so a status change while Corral is closed isn't lost.
@@ -146,7 +148,9 @@ public final class SessionServer {
     /// Between keys `choose` types: Claude's menu reads a burst as one input.
     static let keyGap: TimeInterval = 0.12
     /// What a restricted client (`restrict`) may ask.
-    static let restrictedRequests: Set<String> = ["hello", "ping", "list", "observe", "attach", "detach", "text", "answer", "choose", "restrict", "machines", "app", "conversation"]
+    static let watchingRequests: Set<String> = ["hello", "ping", "list", "observe", "attach", "detach", "text", "answer", "choose", "restrict", "machines", "app", "conversation"]
+    /// What one that only chats may ask: Corral on the Mac answers `app`, and knows which chats are its.
+    static let chatRequests: Set<String> = ["hello", "ping", "restrict", "machines", "app", AttachedFile.feature]
     /// Backlog of a client that shows only the screen (`viewport` attaches): past it a fresh, small snapshot
     /// beats replaying stale output.
     public var viewportBacklog = 1 << 20
@@ -323,7 +327,7 @@ public final class SessionServer {
     private func handle(_ frame: ServerWire.Frame, from client: Client) {
         switch frame.kind {
         case .input:
-            guard !client.restricted, let (id, bytes) = ServerWire.parseInput(frame.payload), let s = sessions[id] else { return }
+            guard client.reach == .everything, let (id, bytes) = ServerWire.parseInput(frame.payload), let s = sessions[id] else { return }
             s.input(bytes)
             typed(bytes, into: id)
         case .json:
@@ -356,8 +360,13 @@ public final class SessionServer {
             let frame = ServerWire.json(o)
             serverQueue.async { [weak client] in bulk ? client?.sendBulk(frame) : client?.send(frame) }
         }
-        if client.restricted, !Self.restrictedRequests.contains(m["t"] as? String ?? "") {
+        switch client.reach {
+        case .everything: break
+        case .watching where !Self.watchingRequests.contains(m["t"] as? String ?? ""):
             return fail("This connection may only watch sessions and answer their prompts.")
+        case .chats where !Self.chatRequests.contains(m["t"] as? String ?? ""):
+            return fail("This connection may only use the chats shared with it.")
+        default: break
         }
         let first = !client.spoke
         client.spoke = true
@@ -365,8 +374,10 @@ public final class SessionServer {
         case "ping":
             reply(["t": "pong"])
         case "restrict":
-            client.restricted = true
-            reply(["t": "restricted"])
+            let to = (m["to"] as? String).flatMap(ClientReach.init(rawValue:)) ?? .watching
+            // Once, and never to more.
+            if client.reach == .everything, to != .everything { client.reach = to }
+            reply(["t": "restricted", "to": client.reach.rawValue])
         case "phones":
             // Not a phone's own connection either (full access): its key would outlast its removal.
             guard client.subscribed, !client.isPhone else { return fail("Only the app's connection may change iPhone keys") }
@@ -381,13 +392,23 @@ public final class SessionServer {
             }
             let remove = Set((m["remove"] as? [String] ?? []).compactMap(UUID.init(uuidString:)))
             do {
+                let before = (try? String(contentsOfFile: home + "/.ssh/authorized_keys", encoding: .utf8)) ?? ""
                 try AuthorizedKeys.apply(home: home, set: set, remove: remove)
                 phoneSeen.forget(remove)
+                drop(remove.union(set.filter { id, line in !AuthorizedKeys.allows(line, as: before, phone: id) }.keys))
                 let text = (try? String(contentsOfFile: home + "/.ssh/authorized_keys", encoding: .utf8)) ?? ""
                 reply(["t": "phones", "installed": AuthorizedKeys.phones(in: text).map(\.uuidString)])
             } catch {
                 fail("can't write ~/.ssh/authorized_keys: \(error.localizedDescription)")
             }
+        case "phones-drop":
+            guard client.subscribed, !client.isPhone else { return fail("Only the app's connection may end iPhones' connections") }
+            drop(Set((m["phones"] as? [String] ?? []).compactMap(UUID.init(uuidString:))))
+            reply(["t": "phones-drop"])
+        case "bots-changed":
+            guard client.subscribed, client.isApp, !client.isPhone else { return }
+            let news = ServerWire.json(["t": "bots-changed"])
+            for c in clients.values where c.isPhone && c.reach != .watching { c.send(news) }
         case "seen":
             // The stdio bridge of an iPhone's line sends it first; only phones with a line here. No reply.
             guard first, let phone = (m["phone"] as? String).flatMap(UUID.init(uuidString:)),
@@ -469,6 +490,11 @@ public final class SessionServer {
             }
             reply(["t": "chosen"])
         case "hello":
+            if client.reach == .chats {
+                // Nothing about the machine and its sessions.
+                return reply(["t": "hello", "version": ServerWire.version, "server": "corral-server", "instance": instance, "features": Self.features,
+                              "restricted": true, "reach": client.reach.rawValue])
+            }
             if m["client"] as? String == "app" { client.isApp = true }
             reply(["t": "hello", "version": ServerWire.version, "server": "corral-server", "pid": Int(getpid()),
                    "instance": instance, "sessions": sessions.count, "memory": Self.footprintMB(), "os": Self.os,
@@ -477,7 +503,7 @@ public final class SessionServer {
                    "build": manifest?.build ?? NSNull(), "app": manifest?.version ?? NSNull(),
                    "logoutEnds": Logind.logoutEndsServer(user: NSUserName()) ?? NSNull(),
                    "hostKeys": SSHHostKeys.local(), "tailnet": NetworkAddresses.local().tailnet,
-                   "restricted": client.restricted])
+                   "restricted": client.reach != .everything, "reach": client.reach.rawValue])
         case "subscribe":
             client.subscribed = true
             reply(["t": "subscribed"])
@@ -509,12 +535,13 @@ public final class SessionServer {
             guard let request = m["request"] as? [String: Any] else { return fail("Nothing asked.") }
             // Corral's own connection, never a phone's.
             guard let app = clients.values.first(where: { $0.subscribed && $0.isApp && !$0.isPhone }) else {
-                return fail("Corral on your Mac isn't connected here right now.")
+                guard client.reach == .everything, let answer = standIn(request) else { return fail("Corral on your Mac isn't connected here right now.") }
+                return reply(answer)
             }
             guard phoneAsks.count < Self.maxControls else { return fail("Too many requests at once.") }
             nextControl += 1
             phoneAsks[nextControl] = (ObjectIdentifier(client), id, ObjectIdentifier(app))
-            app.send(ServerWire.json(["t": "phone", "phone": nextControl, "request": request, "restricted": client.restricted,
+            app.send(ServerWire.json(["t": "phone", "phone": nextControl, "request": request, "restricted": client.reach != .everything, "reach": client.reach.rawValue,
                                        "by": client.phone?.uuidString ?? ""]))
         case "phoneReply":
             guard let n = m["phone"] as? Int, let ask = phoneAsks[n], ask.app == ObjectIdentifier(client) else { return }
@@ -804,7 +831,7 @@ public final class SessionServer {
             self.pushDesk.gone(s.id)
             self.desk.gone(s.id)
             let note = ServerWire.json(["t": "exited", "session": s.id.uuidString, "code": Int(code)])
-            for c in self.clients.values { c.forget(s.id); c.send(note, after: s.id) }
+            for c in self.clients.values where c.reach != .chats { c.forget(s.id); c.send(note, after: s.id) }
             self.scheduleIdleCheck()
         }
         sessions[id] = s
@@ -934,6 +961,45 @@ public final class SessionServer {
         return (l, dir)
     }
 
+    /// iPhones whose line is gone or says something else now: what is open was let in by the old one.
+    private func drop(_ phones: Set<UUID>) {
+        for c in clients.values where c.phone.map(phones.contains) == true { c.close() }
+    }
+
+    /// How many connections `phone` has.
+    func phoneClients(_ phone: UUID) -> Int { clients.values.count { $0.phone == phone } }
+
+    /// A phone's request while no Corral is connected here: a new session starts all the same, and the Mac lists it once
+    /// it is back. Not on the Mac itself, whose Corral ends what it doesn't know.
+    private func standIn(_ request: [String: Any]) -> [String: Any]? {
+        guard let machine = request["machine"] as? String, machine != PairingInfo.Machine.thisMac else { return nil }
+        let agents = AgentKind.allCases.filter { $0.launchCommand.map(AgentCommands.present(home: home, path: searchPath).contains) ?? true }
+        switch request["cmd"] as? String {
+        case "places":
+            var dirs: [String] = []
+            for s in sessions.values.sorted(by: { $0.started > $1.started }) where board.metas[s.id]?["bot"] == nil && !dirs.contains(s.cwd) { dirs.append(s.cwd) }
+            return ["t": "app", "ok": true, "agents": agents.filter { $0 != .shell }.map(\.rawValue) + ["shell"], "dirs": Array(dirs.prefix(20))]
+        case "new":
+            guard let agent = (request["agent"] as? String).flatMap(AgentKind.init(rawValue:)), agents.contains(agent) else {
+                return ["t": "error", "error": "That agent isn't available there."]
+            }
+            let asked = (request["cwd"] as? String ?? "").trimmingCharacters(in: .whitespaces), cwd = TerminalEnvironment.resolve(asked.isEmpty ? "~" : asked, home: home)
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir), isDir.boolValue else { return ["t": "error", "error": "There is no folder \(asked) there."] }
+            let conversation = agent == .claude ? UUID().uuidString.lowercased() : nil
+            let env = agent == .claude ? [AgentLaunch.claudeFullscreen: "1"] : [:]
+            let id = UUID()
+            let input = agent.startInput(sessionId: conversation)
+            let (launch, dir) = terminalLaunch(["command": input.map(AgentLaunch.remoteCommand(input:)) ?? "", "env": env], terminal: [:], session: id, cwd: cwd)
+            do { _ = try open(id, launch, cwd: dir, cols: 100, rows: 40) } catch { return ["t": "error", "error": "It couldn't start: \(error)"] }
+            var meta = ["title": agent.displayName, "agent": agent.rawValue]
+            meta["conversation"] = conversation
+            _ = board.setMeta(meta, for: id)
+            return ["t": "app", "ok": true, "session": id.uuidString]
+        default: return nil
+        }
+    }
+
     /// Gone at once, so the same id can start again (undo close) while its process still ends.
     func end(_ s: Session) {
         sessions[s.id] = nil
@@ -951,7 +1017,7 @@ public final class SessionServer {
             self.scheduleIdleCheck()
         }
         let note = ServerWire.json(["t": "exited", "session": s.id.uuidString, "code": 128 + Int(SIGHUP)])
-        for c in clients.values { c.forget(s.id); c.send(note, after: s.id) }
+        for c in clients.values where c.reach != .chats { c.forget(s.id); c.send(note, after: s.id) }
         s.terminate()
     }
 
@@ -1603,8 +1669,8 @@ final class Client {
     var subscribed = false
     /// Gets `status` pushes (`observe`).
     var observing = false
-    /// Only watches and answers prompts (`restrict`); never undone.
-    var restricted = false
+    /// Narrowed by `restrict`; never undone.
+    var reach = ClientReach.everything
     /// Sent a request already (`seen` counts only as the first).
     var spoke = false
     /// An iPhone's line opened it (`seen`).

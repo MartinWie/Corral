@@ -140,6 +140,8 @@ struct BotLine: Identifiable, Equatable {
 struct BotWork: Identifiable, Equatable {
     enum State: Equatable {
         case busy(String)
+        /// For whoever shared the chat to answer.
+        case owner(String)
         /// Only its terminal can answer.
         case asking(String)
         case waiting(text: String, prompt: String, canAllow: Bool)
@@ -164,6 +166,7 @@ struct BotWork: Identifiable, Equatable {
         case "queued": state = .busy("Waiting for its turn…")
         case "starting": state = .busy("Starting…")
         case "offline": state = .busy("Waiting for \(text) to connect…")
+        case "owner": state = .owner(text)
         case "asking": state = .asking(text)
         case "waiting" where m["answers"] is [String]: state = .question(text: text, prompt: m["prompt"] as? String ?? "", answers: m["answers"] as? [String] ?? [])
         case "waiting": state = .waiting(text: text, prompt: m["prompt"] as? String ?? "", canAllow: m["canAllow"] as? Bool == true)
@@ -215,6 +218,8 @@ final class BotsModel {
     private var homes: [UUID: Home] = [:]
     private var pictures: [String: UIImage] = [:]
     let files = ChatFiles()
+    /// Counts what Macs say changed.
+    var changes = 0
     /// On their way.
     @ObservationIgnored private var asked: Set<String> = []
 
@@ -232,7 +237,7 @@ final class BotsModel {
         if homes.keys.contains(where: { !known.contains($0) }) { homes = homes.filter { known.contains($0.key) } }
         for mac in model.remotes where mac.machine.info.isMac && mac.state == .ready {
             // Narrowed to approve-only since.
-            guard mac.canType else {
+            guard mac.reach != .watching else {
                 homes[mac.machine.pairing] = nil
                 continue
             }
@@ -266,16 +271,20 @@ final class BotsModel {
 }
 
 extension Remote {
-    /// The Mac itself, with full access: bots answer nowhere else.
-    var hasBots: Bool { machine.info.isMac && canType && reachesApp }
+    /// The Mac itself, unless the phone only watches: bots answer nowhere else.
+    var hasBots: Bool { machine.info.isMac && reach != .watching && reachesApp }
 }
 
 extension AppModel {
+    /// Someone else's Macs share chats with this phone, and nothing more.
+    var onlyChats: Bool { !remotes.isEmpty && remotes.allSatisfy(\.onlyChats) }
+
     func mac(_ pairing: UUID) -> Remote? { remotes.first { $0.machine.pairing == pairing && $0.machine.info.isMac } }
 
     /// Changes when a session's state or a connection does.
     var pulse: Int {
         var h = Hasher()
+        h.combine(bots.changes)
         for r in remotes {
             h.combine(r.connection)
             h.combine(r.state == .ready)

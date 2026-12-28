@@ -22,7 +22,7 @@ struct MachineList: View {
                 SearchResults(search: search)
             } else {
             let states = model.remotes.flatMap { r in listed(r).map(SessionFilter.of) } + rooms.compactMap(\.state)
-            if states.count > 1 || !filter.isEmpty || !allRooms.isEmpty {
+            if !model.onlyChats, states.count > 1 || !filter.isEmpty || !allRooms.isEmpty {
                 FilterBar(filter: $filter, showsBots: $showsBots, bots: allRooms.count, counts: Dictionary(states.map { ($0, 1) }, uniquingKeysWith: +), total: states.count)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
@@ -47,10 +47,7 @@ struct MachineList: View {
             }
             }
         }
-        .searchable(text: $search.query, prompt: "Search conversations")
-        .searchScopes($search.scope, activation: .onSearchPresentation) {
-            ForEach(SearchScope.allCases) { Text($0.title).tag($0) }
-        }
+        .modifier(ConversationSearch(search: search, offered: !model.onlyChats))
         .task(id: "\(search.query)\u{0}\(search.scope.rawValue)") { await search.run(model) }
         .listStyle(.insetGrouped)
         .listSectionSpacing(20)
@@ -84,6 +81,22 @@ struct MachineList: View {
     }
 }
 
+/// Not where only chats are shared: there is nothing to search.
+private struct ConversationSearch: ViewModifier {
+    @Bindable var search: SearchModel
+    let offered: Bool
+
+    func body(content: Content) -> some View {
+        if offered {
+            content
+                .searchable(text: $search.query, prompt: "Search conversations")
+                .searchScopes($search.scope, activation: .onSearchPresentation) {
+                    ForEach(SearchScope.allCases) { Text($0.title).tag($0) }
+                }
+        } else { content }
+    }
+}
+
 extension MachineList {
     /// Every Mac's chats, those with an unread answer or a question first.
     private var allRooms: [BotRoom] {
@@ -93,7 +106,7 @@ extension MachineList {
     }
 
     /// Hidden, one that asks still shows: nothing else would tell.
-    private var rooms: [BotRoom] { showsBots ? allRooms : allRooms.filter { $0.state == .needsYou } }
+    private var rooms: [BotRoom] { showsBots || model.onlyChats ? allRooms : allRooms.filter { $0.state == .needsYou } }
 
     private func listed(_ r: Remote) -> [SessionStatus] { r.listed.filter { !model.bots.hides($0, r.machine.pairing) } }
 
@@ -371,6 +384,8 @@ private struct MachineSection: View {
                     }
                 case .failed(let why):
                     Failure(why: why, connection: { open(.connection) }) { Task { await remote.connect() } }
+                case .ready where remote.onlyChats:
+                    Text(model.bots.rooms(remote.machine.pairing).isEmpty ? "No chats are shared with you right now" : "Chats are shared with you").foregroundStyle(.secondary)
                 case .ready:
                     Text(remote.shown.isEmpty ? "No sessions" : "Nothing else running").foregroundStyle(.secondary)
                 }

@@ -224,4 +224,26 @@ struct PushTests {
             }
         }
     }
+
+    /// People a chat is shared with hear what bots say there, and nothing else, wherever the user is.
+    @Test func sharedChatsNotifyTheirPeople() async throws {
+        let (f, owner) = fixture()
+        defer { f.cleanup() }
+        f.effects.away = false
+        let m = f.manager!, bots = m.bots
+        try bots.save(Bot(name: "Ada"), soul: "x")
+        try bots.save(Bot(name: "Ben"), soul: "x")
+        let (ada, ben) = (bots.bots[0], bots.bots[1])
+        let guest = m.addPhone(key: PhoneTests.key(2), name: "G", access: .chats, shared: [.init(room: ada.id)], person: "Kim")
+        m.setPush(target, phone: guest.id)
+        #expect(bots.tell("Not for them", from: ben.id, in: BotPlace(room: ben.id)))
+        #expect(bots.tell("Hello", from: ada.id, in: BotPlace(room: ada.id)))
+        await waitUntil { open(f).contains { $0.body.contains("Hello") } }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(open(f).count { $0.room == ada.id } == 1 && !open(f).contains { $0.room == ben.id })
+        let order = PushOrder(relay: URL(string: "https://a.b")!, settings: PushSettings(), machine: "m",
+                              phones: [.init(id: owner, target: target, full: true)], guests: [.init(id: guest.id, target: target, full: false, rooms: [ada.id])])
+        #expect(Array(order.guests(of: ada.id).keys) == [guest.id] && order.guests(of: ben.id).isEmpty && order.guests(of: nil).isEmpty)
+        #expect(Array(order.targets(bots: false).keys) == [owner])
+    }
 }

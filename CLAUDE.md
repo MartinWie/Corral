@@ -249,6 +249,8 @@ Xcode; `scripts/ios-project.sh` generates the xcodegen project, builds pass
 - The phone knows no agent: the server describes each prompt with generic fields (`terminalPrompt`,
   `promptGeneration`, `prompt`, `request`, `choices`, `canAllow`). Agent knowledge (PI's `PiConfirmation`) stays in
   the server, which updates faster than the app. PI answers go as a private CSI with a one-use ID, never bare Return.
+- Someone else's phone gets shared chats only (`PairedPhone.Access.chats`, `corral-server chats`): new bot requests go through
+  `PhoneViewer`, and nothing about sessions, folders or this Mac goes into their answers.
 - Approve-only connections (`restrict`) watch and `answer`; also `choose`, `machines`, `conversation` and `app`
   search; never `media`.
 - `ios-e2e.sh` never touches the real ~/.ssh, Remote Login or server. UI tests never tap Dictation (the simulator would

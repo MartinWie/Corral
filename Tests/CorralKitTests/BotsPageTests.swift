@@ -106,6 +106,53 @@ import Testing
         #expect(bots.store.pictureFile("file:../x") == nil && BotPictures.square(f.dir.appendingPathComponent("none.png")) == nil)
     }
 
+    /// Someone a chat is shared with: that chat from then on, and nothing else of the Mac.
+    @Test func sharedChatsShowOnlyThemselves() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let m = f.manager!, bots = m.bots
+        try bots.save(Bot(name: "Scout"), soul: "x")
+        try bots.save(Bot(name: "Secret"), soul: "x")
+        let (scout, secret) = (bots.bots[0], bots.bots[1]), place = BotPlace(room: scout.id)
+        #expect(bots.tell("Before", from: scout.id, in: place))
+        try await Task.sleep(nanoseconds: 20_000_000)
+        let kim = m.addPhone(key: PhoneTests.key(3), name: "Kim's", access: .chats, shared: [.init(room: scout.id)], person: "Kim")
+        func ask(_ cmd: String, _ fields: [String: Any] = [:], phone: UUID? = nil, chats: Bool = true) -> [String: Any] {
+            var out: [String: Any] = [:]
+            m.phoneRequest(fields.merging(["cmd": cmd]) { $1 }, from: nil, phone: phone ?? kim.id, restricted: true, chats: chats) { out = $0 }
+            return out
+        }
+        #expect(bots.tell("After", from: scout.id, in: place))
+        let home = ask("bots"), rooms = home["rooms"] as? [[String: Any]] ?? []
+        #expect(rooms.map { $0["name"] as? String } == ["Scout"] && rooms[0]["about"] as? String == "" && rooms[0]["unread"] as? Int == 1)
+        #expect((home["sessions"] as? [String])?.isEmpty == true)
+        let chat = ask("bot-chat", ["room": scout.id.uuidString, "seen": true])
+        #expect((chat["messages"] as? [[String: Any]])?.map { $0["text"] as? String } == ["After"] && (chat["sessions"] as? [[String: Any]])?.isEmpty == true)
+        // Read by them; the user still has theirs to read.
+        #expect((ask("bots")["rooms"] as? [[String: Any]])?.first?["unread"] as? Int == 0 && bots.unread(scout.id) == 2)
+        #expect(ask("bot-post", ["room": scout.id.uuidString, "text": "Hi"])["ok"] as? Bool == true)
+        #expect(bots.store.messages(place).last { $0.notice != true }?.author == BotAuthor(id: kim.id, name: "Kim"))
+        #expect(ask("bot-picture", ["picture": BotPictures.picture(scout)])["ok"] as? Bool == true)
+        for (cmd, fields) in [("bot-chat", ["room": secret.id.uuidString]), ("bot-post", ["room": secret.id.uuidString, "text": "x"]), ("bot-stop", ["room": secret.id.uuidString]),
+                              ("bot-picture", ["picture": BotPictures.picture(secret)]), ("search", ["query": "a"]), ("places", [:]), ("new", ["agent": "shell"]), ("open", [:]), ("close", [:])] {
+            #expect(ask(cmd, fields)["ok"] as? Bool == false, "\(cmd)")
+        }
+        // An unknown phone, or one that isn't held to chats by the Mac's list, gets nothing over such a connection.
+        #expect(ask("bots", phone: UUID())["ok"] as? Bool == false)
+        let mine = m.addPhone(key: PhoneTests.key(4), name: "Mine", access: .full)
+        #expect(ask("bots", phone: mine.id)["ok"] as? Bool == false)
+        // The list holds it to chats however its connection was let in.
+        #expect(ask("search", ["query": "a"], chats: false)["ok"] as? Bool == false)
+        // Servers hear nothing of it but to drop its line.
+        let wire = SessionManager.phonesMessage([kim, mine], reach: .tailnet, remove: [])
+        #expect((wire["set"] as? [[String: Any]])?.count == 1 && wire["remove"] as? [String] == [kim.id.uuidString])
+        // No longer shared.
+        var none = kim
+        none.shared = []
+        m.updatePhone(none)
+        #expect((ask("bots")["rooms"] as? [[String: Any]])?.isEmpty == true && ask("bot-chat", ["room": scout.id.uuidString])["ok"] as? Bool == false)
+    }
+
     /// The name comes from the Mac's list, by the iPhone the server saw: nothing in the request changes it.
     @Test func botsLearnWhoWrites() throws {
         let f = Fixture()

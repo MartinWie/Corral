@@ -766,7 +766,7 @@ extension SessionManager {
     func hostControl(_ host: UUID, _ message: [String: Any]) {
         if message["t"] as? String == "phone", let n = message["phone"] as? Int {
             let restricted = message["restricted"] as? Bool != false
-            return phoneRequest(message["request"] as? [String: Any] ?? [:], from: host, restricted: restricted) { [weak self] reply in
+            return phoneRequest(message["request"] as? [String: Any] ?? [:], from: host, restricted: restricted, chats: message["reach"] as? String == "chats") { [weak self] reply in
                 self?.hosts.post(host, ["t": "phoneReply", "phone": n, "reply": reply])
             }
         }

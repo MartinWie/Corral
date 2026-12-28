@@ -214,6 +214,7 @@ final class AppModel {
             let r = Remote(machine: m)
             r.nickname = nicknames[m.id]
             r.onReady = { [weak r] in if let r { Task { await Push.shared.tell(r) } } }
+            r.onChats = { [weak self] in self?.bots.changes += 1 }
             r.onMachines = { [weak self] info, known in self?.synced(info, known: known) }
             return r
         }
@@ -279,9 +280,11 @@ struct RootView: View {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Settings", systemImage: "gearshape") { settings = true }
                     }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("New Session", systemImage: "plus") { creating = true }
-                            .accessibilityIdentifier("newSession")
+                    if !model.onlyChats {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("New Session", systemImage: "plus") { creating = true }
+                                .accessibilityIdentifier("newSession")
+                        }
                     }
                 }
             }

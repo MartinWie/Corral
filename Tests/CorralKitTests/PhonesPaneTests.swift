@@ -95,7 +95,9 @@ struct PhonesPaneTests {
         // Someone else's: naming them is free, making it the user's again asks for Touch ID.
         func used(by name: String) {
             Presenter.alert = { a, w, done in
-                ((a.accessoryView as? NSGridView)?.cell(atColumnIndex: 1, rowIndex: 3).contentView as? NSTextField)?.stringValue = name
+                let grid = a.accessoryView as? NSGridView
+                (grid?.cell(atColumnIndex: 1, rowIndex: 3).contentView as? NSPopUpButton)?.selectItem(at: 1)
+                (grid?.cell(atColumnIndex: 1, rowIndex: 4).contentView as? NSTextField)?.stringValue = name
                 original(a, w, done)
             }
             pane.edit(edited)
@@ -106,7 +108,7 @@ struct PhonesPaneTests {
         authOK = false
         if let kims = f.manager.workspace.settings.phones.first {
             Presenter.alert = { a, w, done in
-                ((a.accessoryView as? NSGridView)?.cell(atColumnIndex: 1, rowIndex: 3).contentView as? NSTextField)?.stringValue = ""
+                ((a.accessoryView as? NSGridView)?.cell(atColumnIndex: 1, rowIndex: 3).contentView as? NSPopUpButton)?.selectItem(at: 0)
                 original(a, w, done)
             }
             pane.edit(kims)
@@ -156,6 +158,52 @@ struct PhonesPaneTests {
         let now = Date()
         p.lastSeen = now.addingTimeInterval(-3 * 3600)
         #expect(pane.caption(p, now: now).contains("Last connected 3 hours ago"))
+    }
+
+    /// Someone else's phone: "Only some chats", then which; more chats later ask for Touch ID, fewer don't.
+    @Test(.ownsGlobals) func sharingSomeChats() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("cpz-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let f = fixture(home)
+        defer { f.cleanup() }
+        let bots = f.manager.bots, pane = PhonesPane(manager: f.manager)
+        try bots.save(Bot(name: "Scout", access: .full), soul: "x")
+        try bots.save(Bot(name: "Helper", access: .ask), soul: "x")
+        bots.setMyName("Alex")
+        var reasons: [String] = [], picks = [true, false], warning = "", owner = -1, name = ""
+        pane.authenticate = { r, done in reasons.append(r); done(true) }
+        let original = Presenter.alert
+        defer { Presenter.alert = original }
+        Presenter.alert = { a, _, done in
+            let grid = a.accessoryView as? NSGridView ?? a.accessoryView?.subviews.compactMap { $0 as? NSGridView }.first
+            if let grid {
+                (grid.cell(atColumnIndex: 1, rowIndex: 0).contentView as? NSPopUpButton)?.selectItem(at: 2)
+                owner = (grid.cell(atColumnIndex: 1, rowIndex: 3).contentView as? NSPopUpButton)?.indexOfSelectedItem ?? -1
+                name = (grid.cell(atColumnIndex: 1, rowIndex: 4).contentView as? NSTextField)?.stringValue ?? ""
+            }
+            if a.messageText.hasPrefix("Which chats"), let list = a.accessoryView as? NSStackView {
+                warning = a.informativeText
+                for (b, on) in zip(list.arrangedSubviews.compactMap { $0 as? NSButton }, picks) { b.state = on ? .on : .off }
+            }
+            done(a.messageText.hasPrefix("Do these words") ? .alertSecondButtonReturn : .alertFirstButtonReturn)
+        }
+        pane.confirm(try #require(PhoneKey(point: P256.Signing.PrivateKey().publicKey.x963Representation)), name: "K's iPhone", person: "Kim")
+        let phone = try #require(f.manager.workspace.settings.phones.first)
+        #expect(owner == 1 && name == "Kim" && phone.person == "Kim" && phone.access == .chats && phone.shared.map(\.room) == [bots.bots[0].id])
+        #expect(warning.contains("Scout works without asking") && !warning.contains("Helper") && reasons == ["share these chats with Kim"])
+        #expect(pane.caption(phone).hasPrefix("Only Scout · Used by Kim"))
+        #expect(try String(contentsOf: home.appendingPathComponent(".ssh/authorized_keys"), encoding: .utf8).contains("corral-server chats --phone"))
+        let since = phone.shared[0].since
+        picks = [true, true]
+        pane.edit(phone)
+        let more = try #require(f.manager.workspace.settings.phones.first)
+        #expect(more.shared.count == 2 && more.shared[0].since == since && reasons.count == 2)
+        picks = [false, true]
+        pane.edit(more)
+        #expect(f.manager.workspace.settings.phones.first?.shared.map(\.room) == [bots.bots[1].id] && reasons.count == 2)
+        picks = [false, false]
+        pane.edit(try #require(f.manager.workspace.settings.phones.first))
+        #expect(f.manager.workspace.settings.phones.first?.shared.count == 1, "nothing chosen changes nothing")
     }
 
     /// Pairing asks what Edit offers: access, key time and networks are set from the start.

@@ -103,6 +103,7 @@ final class BotManager {
         servers.changed()
         checkWaiting()
         manager.botsChanged()
+        manager.tellPhonesOfBots()
         observers.forEach { $0() }
     }
 
@@ -116,6 +117,19 @@ final class BotManager {
     /// A connected agent does what its own settings let it: nothing here holds it back.
     func access(_ bot: Bot) -> BotAccess { bot.connection == nil && Bot.asks(bot.agent) ? bot.access ?? manager.workspace.settings.botAccess : .full }
     func unread(_ room: UUID) -> Int { store.state.unread[room.uuidString] ?? 0 }
+    /// For someone a chat is shared with: what bots said since they looked.
+    func unread(_ room: UUID, by phone: UUID, since: Date?) -> Int {
+        let seen = max(since ?? .distantPast, store.state.seenBy[phone.uuidString]?[room.uuidString] ?? .distantPast)
+        return store.messages(room).reversed().prefix(200).count { $0.bot != nil && $0.notice != true && $0.date > seen }
+    }
+    func markSeen(_ room: UUID, by phone: UUID) {
+        guard let last = store.last(room)?.date, store.state.seenBy[phone.uuidString]?[room.uuidString] != last else { return }
+        let phones = Set(manager.workspace.settings.phones.map(\.id.uuidString))
+        store.change {
+            $0.seenBy[phone.uuidString, default: [:]][room.uuidString] = last
+            $0.seenBy = $0.seenBy.filter { phones.contains($0.key) }
+        }
+    }
     /// Agents a bot can run on `host` (nil: this Mac).
     func agents(on host: UUID?) -> [AgentKind] {
         let offered = manager.agents(on: host)
@@ -943,7 +957,7 @@ final class BotManager {
         let headline = ask.map { $0.kind == .permission ? "Needs permission" : "Asks you" } ?? channel(place.room).map { "#\($0.name)" }
         let key = Self.note(bot.id, place)
         manager.push.offer(PushNote(title: bot.name, subtitle: headline ?? "", body: BotFiles.plain(text), room: place.room, thread: place.thread,
-                                    about: PushNote.about(bot: bot.id, room: place.room, thread: place.thread)), bots: true, sound: true) { [weak self] untouched in
+                                    about: PushNote.about(bot: bot.id, room: place.room, thread: place.thread)), bots: true, said: ask == nil, sound: true) { [weak self] untouched in
             guard let self else { return false }
             return if let ask { self.told[key] == ask.token } else { untouched || self.store.state.unread[place.room.uuidString, default: 0] > 0 }
         }

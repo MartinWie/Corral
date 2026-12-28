@@ -551,6 +551,8 @@ public final class BotStore {
         public var owner: UUID?
         /// Files their messages name that aren't here yet.
         public var incoming: [BotIncoming] = []
+        /// Up to where people with shared chats have read them: by phone, then room.
+        public var seenBy: [String: [String: Date]] = [:]
         public init() {}
 
         public init(from decoder: Decoder) throws {
@@ -565,6 +567,7 @@ public final class BotStore {
             triggers = try c.decodeIfPresent([BotTrigger].self, forKey: .triggers) ?? []
             owner = try c.decodeIfPresent(UUID.self, forKey: .owner)
             incoming = try c.decodeIfPresent([BotIncoming].self, forKey: .incoming) ?? []
+            seenBy = try c.decodeIfPresent([String: [String: Date]].self, forKey: .seenBy) ?? [:]
         }
     }
 

@@ -11,6 +11,9 @@ struct PairView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @AppStorage("phoneName") private var name = "iPhone"
+    /// What bots and other people in a chat call this phone's user.
+    @AppStorage("userName") private var person = ""
+    @FocusState private var naming: Bool
     @State private var step: Step
     @State private var key: PhoneKey?
     @State private var error: String?
@@ -22,20 +25,21 @@ struct PairView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    enum Step: Int { case showKey, compare, scanMac }
+    enum Step: Int { case name, showKey, compare, scanMac }
 
     init(updating: UUID? = nil) {
         self.updating = updating
-        _step = State(initialValue: updating == nil ? .showKey : .scanMac)
+        _step = State(initialValue: updating == nil ? .name : .scanMac)
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if updating == nil { Progress(step: step.rawValue, of: 3).padding(.top, 4) }
+                if updating == nil { Progress(step: step.rawValue, of: 4).padding(.top, 4) }
                 ScrollView {
                     VStack(spacing: 24) {
                         switch step {
+                        case .name: askName.transition(stepTransition)
                         case .showKey: showKey.transition(stepTransition)
                         case .compare: compare.transition(stepTransition)
                         case .scanMac: scanMac.transition(stepTransition)
@@ -55,9 +59,9 @@ struct PairView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { Button("Cancel") { dismiss() } }
-                if step != .showKey, updating == nil {
+                if step != .name, updating == nil {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button("Back", systemImage: "chevron.left") { go(Step(rawValue: step.rawValue - 1) ?? .showKey) }
+                        Button("Back", systemImage: "chevron.left") { go(Step(rawValue: step.rawValue - 1) ?? .name) }
                     }
                 }
             }
@@ -65,7 +69,7 @@ struct PairView: View {
             .sensoryFeedback(.success, trigger: copied) { _, now in now }
         }
         // A swipe doesn't drop a pairing halfway.
-        .interactiveDismissDisabled(step != .showKey && updating == nil)
+        .interactiveDismissDisabled(step.rawValue > Step.showKey.rawValue && updating == nil)
         .onChange(of: error) { _, now in
             if let now { AccessibilityNotification.Announcement(now).post() }
         }
@@ -81,6 +85,8 @@ struct PairView: View {
     @ViewBuilder private var actions: some View {
         VStack(spacing: 4) {
             switch step {
+            case .name:
+                Primary(called.isEmpty ? "Skip" : "Next") { go(.showKey) }
             case .showKey:
                 Primary("Next") { go(.compare) }.disabled(key == nil)
             case .compare:
@@ -117,12 +123,33 @@ struct PairView: View {
         withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.4)) { step = next }
     }
 
+    private var called: String { person.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    @ViewBuilder private var askName: some View {
+        Heading(title: "What’s your name?",
+                text: "Bots and the people you share chats with see who is writing.",
+                note: "Confirmed on the Mac when you pair")
+        TextField("Your name", text: $person)
+            .textContentType(.givenName)
+            .textInputAutocapitalization(.words)
+            .submitLabel(.next)
+            .onSubmit { go(.showKey) }
+            .focused($naming)
+            .multilineTextAlignment(.center)
+            .font(.title2.weight(.semibold))
+            .padding(.vertical, 14)
+            .padding(.horizontal, 16)
+            .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 18))
+            .accessibilityIdentifier("userName")
+            .onAppear { naming = person.isEmpty }
+    }
+
     @ViewBuilder private var showKey: some View {
         Heading(title: "Show this to your Mac",
                 text: "On your Mac, open:\nSettings › Mobile › Add Device",
                 note: "Needs Local Network or Tailscale")
         if let key {
-            let code = PhoneQR.encode(point: key.point, name: name)
+            let code = PhoneQR.encode(point: key.point, name: name, person: called)
             QRView(text: code)
                 .padding(18)
                 .background(.white, in: .rect(cornerRadius: 28))

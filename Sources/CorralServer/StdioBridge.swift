@@ -35,10 +35,10 @@ public enum StdioBridge {
         #endif
     }
 
-    /// `approveOnly`: the connection is restricted (`restrict`, sent before any byte from stdin) to
-    /// watching sessions and answering their prompts; an iPhone's authorized_keys line forces it.
+    /// `reach`: the connection is restricted to it (`restrict`, sent before any byte from stdin); an iPhone's
+    /// authorized_keys line forces it.
     /// `phone`: the iPhone whose authorized_keys line runs this (`--phone`), reported as `seen` first.
-    public static func run(socketPath: String, binary: String?, approveOnly: Bool = false, phone: UUID? = nil) -> Int32 {
+    public static func run(socketPath: String, binary: String?, reach: ClientReach = .everything, phone: UUID? = nil) -> Int32 {
         if !UnixSocket.answers(socketPath) {
             guard let binary else { return 2 }
             if !startUnderUserManager(binary: binary, socket: socketPath) {
@@ -52,8 +52,8 @@ public enum StdioBridge {
             let frame = ServerWire.json(["t": "seen", "phone": phone.uuidString])
             guard frame.withUnsafeBytes({ write(sock, $0.baseAddress, $0.count) }) == frame.count else { return 2 }
         }
-        if approveOnly {
-            switch restrict(sock) {
+        if reach != .everything {
+            switch restrict(sock, to: reach) {
             case .restricted(let rest): early = rest
             case .refused:
                 close(sock)
@@ -93,9 +93,9 @@ public enum StdioBridge {
         case failed
     }
 
-    static func restrict(_ sock: Int32, timeout: Int32 = 5000) -> Restriction {
+    static func restrict(_ sock: Int32, to reach: ClientReach = .watching, timeout: Int32 = 5000) -> Restriction {
         let id = "restrict"
-        let frame = ServerWire.json(["t": "restrict", "id": id])
+        let frame = ServerWire.json(["t": "restrict", "id": id, "to": reach.rawValue])
         guard frame.withUnsafeBytes({ write(sock, $0.baseAddress, $0.count) }) == frame.count else { return .failed }
         var buffer = Data(), at = 0, forward = Data()
         var chunk = [UInt8](repeating: 0, count: 65536)
@@ -110,6 +110,8 @@ public enum StdioBridge {
                 at += 4 + length
                 if buffer[raw.startIndex + 4] == ServerWire.Kind.json.rawValue,
                    let m = ServerWire.parseJSON(Data(raw.dropFirst(5))), m["id"] as? String == id {
+                    // One from before `chats` would let it watch every session.
+                    if m["t"] as? String == "restricted", reach == .chats, m["to"] as? String != reach.rawValue { return .refused }
                     return m["t"] as? String == "restricted" ? .restricted(forward + buffer[at...]) : m["t"] as? String == "error" ? .refused : .failed
                 }
                 forward += raw

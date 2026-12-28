@@ -1282,6 +1282,7 @@ final class SessionManager: TerminalActionHandler {
     /// The phones' machine lists last handed to this Mac's server (`syncPhoneMachines`); nil: send again.
     var machinesSent: Data?
     let machinesSync = Coalesced()
+    let botNews = Coalesced()
     var machinesGeneration = 0
     var heldCloseTimer: DispatchWorkItem?
 

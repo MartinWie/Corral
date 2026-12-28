@@ -167,8 +167,11 @@ public struct PushOrder: Codable, Equatable, Sendable {
         public var full: Bool
         /// Its access ends then, and its notes too.
         public var expires: Date?
+        /// Only what bots say in these chats.
+        public var rooms: Set<UUID>?
 
-        public init(id: UUID, target: PushTarget, full: Bool, expires: Date? = nil) {
+        public init(id: UUID, target: PushTarget, full: Bool, expires: Date? = nil, rooms: Set<UUID>? = nil) {
+            self.rooms = rooms
             self.expires = expires
             self.id = id
             self.target = target
@@ -181,12 +184,21 @@ public struct PushOrder: Codable, Equatable, Sendable {
     /// The machine as the phones know it.
     public var machine: String
     public var phones: [Phone]
+    /// People with shared chats. On their own: a server that doesn't know them would tell them of sessions.
+    public var guests: [Phone]?
 
-    public init(relay: URL, settings: PushSettings, machine: String, phones: [Phone]) {
+    public init(relay: URL, settings: PushSettings, machine: String, phones: [Phone], guests: [Phone]? = nil) {
+        self.guests = guests
         self.relay = relay
         self.settings = settings
         self.machine = machine
         self.phones = phones
+    }
+
+    /// The people a chat is shared with, for what a bot said there.
+    public func guests(of room: UUID?) -> [UUID: PushTarget] {
+        guard let room else { return [:] }
+        return Dictionary((guests ?? []).filter { $0.rooms?.contains(room) == true && $0.expires.map { $0 > Date() } ?? true }.map { ($0.id, $0.target) }) { $1 }
     }
 
     public func targets(bots: Bool) -> [UUID: PushTarget] {

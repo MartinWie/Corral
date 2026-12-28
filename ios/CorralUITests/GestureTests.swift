@@ -317,6 +317,40 @@ final class GestureTests: XCTestCase {
         XCTAssertTrue(closed(), "a swipe to the right on the first")
     }
 
+    /// Someone else's phone: the chats shared with it and nothing of sessions; permissions wait for their owner.
+    func testSharedChats() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else { throw XCTSkip("no demo environment") }
+        let app = XCUIApplication()
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        app.launch()
+        func shot(_ name: String) {
+            Thread.sleep(forTimeInterval: 0.8)
+            guard let dir = env["CORRAL_SHOTS"] else { return }
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+        }
+        func row(_ name: String) -> XCUIElement { app.descendants(matching: .any)["bot-" + name].firstMatch }
+        XCTAssertTrue(row("Scout").waitForExistence(timeout: 20) && row("Harbor").exists)
+        XCTAssertFalse(row("team").exists || app.buttons["newSession"].exists || app.searchFields.firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["Your turn"].exists)
+        shot("shared-list")
+        row("Harbor").tap()
+        XCTAssertTrue(app.staticTexts["Waits for Alex to answer"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Allow"].exists || app.buttons["botSession"].exists)
+        shot("shared-waits")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(row("Scout").waitForExistence(timeout: 5))
+        row("Scout").tap()
+        let field = app.textViews["Message"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("Hello")
+        app.buttons["botSend"].tap()
+        XCTAssertTrue(app.staticTexts["On it."].firstMatch.waitForExistence(timeout: 12))
+        shot("shared-chat")
+    }
+
     /// The Mac's bots: their chats, an answer, a permission, a channel's thread.
     func testChatsWithBots() throws {
         let env = ProcessInfo.processInfo.environment

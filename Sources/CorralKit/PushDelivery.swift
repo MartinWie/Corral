@@ -57,15 +57,23 @@ final class PushDelivery {
     }
 
     private func targets(bots: Bool) -> [UUID: PushTarget] {
-        Dictionary(phones.compactMap { p in p.push.flatMap { bots && p.access != .full ? nil : (p.id, $0) } }) { $1 }
+        Dictionary(phones.compactMap { p in p.push.flatMap { p.access == .chats || bots && p.access != .full ? nil : (p.id, $0) } }) { $1 }
+    }
+
+    /// The people `room` is shared with.
+    private func guests(of room: UUID?) -> [UUID: PushTarget] {
+        guard let room else { return [:] }
+        return Dictionary(phones.compactMap { p in p.rooms?[room] == nil ? nil : p.push.map { (p.id, $0) } }) { $1 }
     }
 
     var isOn: Bool { settings.on && settings.url != nil && !phones.isEmpty }
 
-    /// `isNews`: still worth telling.
-    func offer(_ note: PushNote, bots: Bool = false, sound: Bool, isNews: @escaping (_ untouched: Bool) -> Bool) {
+    /// `isNews`: still worth telling. `said`: a bot's message, for the people its chat is shared with too; whether the user
+    /// sits at this Mac is nothing to them.
+    func offer(_ note: PushNote, bots: Bool = false, said: Bool = false, sound: Bool, isNews: @escaping (_ untouched: Bool) -> Bool) {
         waiting[note.collapse] = nil
         guard isOn else { return }
+        if said { send(note, to: guests(of: note.room), sound: sound) }
         let w = Waiting(note: note, bots: bots, sound: sound, isNews: isNews)
         waiting[note.collapse] = w
         look(note.collapse, w.id)
@@ -117,11 +125,13 @@ final class PushDelivery {
         }
     }
 
-    private func send(_ note: PushNote, bots: Bool, sound: Bool) {
-        guard isOn, let relay = settings.url else { return }
+    private func send(_ note: PushNote, bots: Bool, sound: Bool) { send(note, to: targets(bots: bots), sound: sound) }
+
+    private func send(_ note: PushNote, to targets: [UUID: PushTarget], sound: Bool) {
+        guard isOn, let relay = settings.url, !targets.isEmpty else { return }
         var note = note
         if !settings.details { note.body = note.room == nil ? "" : "New message" }
-        queue.send(note, to: targets(bots: bots), relay: relay, sound: sound, on: .main) { [weak self] in self?.over($0, $1, $2) }
+        queue.send(note, to: targets, relay: relay, sound: sound, on: .main) { [weak self] in self?.over($0, $1, $2) }
     }
 
     private func over(_ phone: UUID, _ target: PushTarget, _ outcome: PushSender.Outcome) {
@@ -164,8 +174,12 @@ final class PushDelivery {
 
     private func order(_ host: UUID?) -> PushOrder? {
         guard isOn, let relay = settings.url else { return nil }
+        func listed(_ which: (PairedPhone) -> Bool) -> [PushOrder.Phone] {
+            phones.filter(which).compactMap { p in p.push.map { .init(id: p.id, target: $0, full: p.access == .full, expires: p.expires, rooms: p.rooms.map { Set($0.keys) }) } }
+        }
+        let guests = listed { $0.access == .chats }
         return PushOrder(relay: relay, settings: settings, machine: host?.uuidString ?? PairingInfo.Machine.thisMac,
-                         phones: phones.compactMap { p in p.push.map { .init(id: p.id, target: $0, full: p.access == .full, expires: p.expires) } })
+                         phones: listed { $0.access != .chats }, guests: guests.isEmpty ? nil : guests)
     }
 
     private func tellServers() {

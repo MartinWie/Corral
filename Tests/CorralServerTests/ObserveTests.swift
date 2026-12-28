@@ -335,6 +335,79 @@ struct ObserveTests {
         #expect(phone.waitReply(pending)?["t"] as? String == "error")
     }
 
+    /// A connection with shared chats: Corral's `app` requests, marked so, and nothing of the machine or its sessions.
+    @Test func sharedChatsReachNothingElse() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("cpg-\(UUID().uuidString)").path
+        try FileManager.default.createDirectory(atPath: home + "/.ssh", withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let guest = UUID()
+        try ("restrict ecdsa-sha2-nistp256 AAAA " + AuthorizedKeys.comment(guest) + "\n").write(toFile: home + "/.ssh/authorized_keys", atomically: true, encoding: .utf8)
+        let s = try base.hookServer()
+        s.home = home
+        defer { s.stop() }
+        defer { try? FileManager.default.removeItem(atPath: s.phoneSeen.path) }
+        let app = try TestClient(path: s.path)
+        _ = app.waitReply(app.request(["t": "hello", "client": "app"]))
+        _ = app.waitReply(app.request(["t": "subscribe"]))
+        let id = try base.spawnShell(app)
+        let phone = try TestClient(path: s.path)
+        phone.send(ServerWire.json(["t": "seen", "phone": guest.uuidString]))
+        #expect(phone.waitReply(phone.request(["t": "restrict", "to": "chats"]))?["to"] as? String == "chats")
+        // Not lifted, nor widened to watching.
+        #expect(phone.waitReply(phone.request(["t": "restrict", "to": "watching"]))?["to"] as? String == "chats")
+        #expect(phone.waitReply(phone.request(["t": "restrict", "to": "everything"]))?["to"] as? String == "chats")
+        let hello = try #require(phone.waitReply(phone.request(["t": "hello"])))
+        #expect(hello["reach"] as? String == "chats" && hello["restricted"] as? Bool == true && hello["sessions"] == nil && hello["home"] == nil && hello["agents"] == nil)
+        for t in ["list", "observe", "attach", "text", "answer", "choose", "conversation", "spawn", "media", "media-read", "bot-file", "phones", "phones-drop", "subscribe", "kill", "input", "meta"] {
+            #expect(phone.waitReply(phone.request(["t": t, "session": id.uuidString, "path": "/etc/hosts"]))?["t"] as? String == "error", "\(t)")
+        }
+        let asked = phone.request(["t": "app", "request": ["cmd": "bots"]])
+        app.until { _ in !app.pushed("phone").isEmpty }
+        let forwarded = try #require(app.pushed("phone").first)
+        #expect(forwarded["reach"] as? String == "chats" && forwarded["restricted"] as? Bool == true)
+        #expect((forwarded["by"] as? String).flatMap(UUID.init(uuidString:)) == guest)
+        app.send(ServerWire.json(["t": "phoneReply", "phone": forwarded["phone"] as Any, "reply": ["ok": true]]))
+        #expect(phone.waitReply(asked)?["t"] as? String == "app")
+        // It hears that a chat changed, never of a session's end.
+        app.send(ServerWire.json(["t": "bots-changed"]))
+        #expect(phone.until { _ in !phone.pushed("bots-changed").isEmpty })
+        _ = app.waitReply(app.request(["t": "close", "session": id.uuidString]))
+        #expect(app.until { _ in !app.pushed("exited").isEmpty })
+        _ = phone.waitReply(phone.request(["t": "ping"]))
+        #expect(phone.pushed("exited").isEmpty)
+        // Its access changed: out. Only the app may say so.
+        let other = try TestClient(path: s.path)
+        #expect(other.waitReply(other.request(["t": "phones-drop", "phones": [guest.uuidString]]))?["t"] as? String == "error")
+        #expect(s.sync { s.phoneClients(guest) } == 1)
+        #expect(app.waitReply(app.request(["t": "phones-drop", "phones": [guest.uuidString]]))?["t"] as? String == "phones-drop")
+        #expect(s.sync { s.phoneClients(guest) } == 0)
+    }
+
+    /// Without Corral connected a server lists its agents and starts a session itself; the Mac's own server doesn't.
+    @Test func sessionsStartWithoutTheMac() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("cpn-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("work"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let s = try base.hookServer()
+        s.home = home.path
+        defer { s.stop() }
+        let phone = try TestClient(path: s.path)
+        func ask(_ request: [String: Any]) -> [String: Any]? { phone.waitReply(phone.request(["t": "app", "request": request])) }
+        let box = UUID().uuidString
+        #expect((ask(["cmd": "places", "machine": box])?["agents"] as? [String])?.last == "shell")
+        #expect(ask(["cmd": "new", "agent": "shell", "cwd": "~", "machine": "mac"])?["t"] as? String == "error")
+        #expect(ask(["cmd": "new", "agent": "shell", "cwd": "~/none", "machine": box])?["t"] as? String == "error")
+        #expect(ask(["cmd": "new", "agent": "nope", "cwd": "~", "machine": box])?["t"] as? String == "error")
+        #expect(ask(["cmd": "search", "machine": box])?["t"] as? String == "error")
+        let started = ask(["cmd": "new", "agent": "shell", "cwd": "~/work", "machine": box])?["session"] as? String
+        let id = try #require(UUID(uuidString: started ?? ""))
+        #expect(s.sync { s.sessions[id]?.cwd } == home.appendingPathComponent("work").path && s.sync { s.board.metas[id]?["agent"] } == "shell")
+        #expect((ask(["cmd": "places", "machine": box])?["dirs"] as? [String]) == [home.appendingPathComponent("work").path])
+        // One that only watches starts nothing.
+        _ = phone.waitReply(phone.request(["t": "restrict"]))
+        #expect(ask(["cmd": "new", "agent": "shell", "cwd": "~", "machine": box])?["t"] as? String == "error")
+    }
+
     /// `conversation`: the transcript the session's hooks named, beneath the agent's folder only; asking
     /// with the size it had answers `unchanged`.
     @Test func conversationReadsTheReportedTranscript() throws {
@@ -681,6 +754,14 @@ struct ObserveTests {
         let after = ServerWire.json(["t": "exited", "session": UUID().uuidString])
         put(d, push + ServerWire.json(["t": "restricted", "id": "restrict"]) + after)
         #expect(StdioBridge.restrict(c, timeout: 2000) == .restricted(push + after))
+
+        // One that knows only the older restriction would let shared chats watch every session.
+        let (g, h) = pair()
+        defer { close(g); close(h) }
+        put(h, ServerWire.json(["t": "restricted", "id": "restrict"]))
+        #expect(StdioBridge.restrict(g, to: .chats, timeout: 2000) == .refused)
+        put(h, ServerWire.json(["t": "restricted", "id": "restrict", "to": "chats"]))
+        #expect(StdioBridge.restrict(g, to: .chats, timeout: 2000) == .restricted(Data()))
 
         let (e, f) = pair()
         defer { close(e); close(f) }
