@@ -307,7 +307,7 @@ public enum BotTalk {
     public static let compact = "/compact"
     public static let maxHistory = 40
     /// Raised when `instructions` or `introduction` say something new: running conversations are told.
-    public static let edition = "2"
+    public static let edition = "3"
     static let maxHistoryText = 10_000, maxMemory = 8_000
 
     /// The bots `text` names as `@Name` (any case, the longest name that fits; `@everyone` is all of them),
@@ -372,7 +372,7 @@ public enum BotTalk {
 
     /// Standing instructions for the agent: who it is, its files, how the chat works.
     public static func instructions(_ bot: Bot, home: String, soul: String, memory: String, channel: BotChannel?,
-                                    members: [Bot], corral: Bool, tells: Bool = false, user: String? = nil) -> String {
+                                    members: [Bot], corral: Bool, tells: Bool = false, asks: Bool = false, user: String? = nil) -> String {
         let soulRule = switch bot.soulRule ?? .asked {
         case .asked: "Change it only when the user asks."
         case .own: "Improve it when you find a better way to do your job, and say in your message what you changed and why."
@@ -405,6 +405,8 @@ public enum BotTalk {
                 + "its own, and report what it did."
         }
         out += "\n\nReaching the user: your final message is posted in this chat, and Corral can notify them of it on their Mac and iPhone."
+        out += " To send pictures, videos or documents with it, put `![](/absolute/path)` on a line of its own for each (up to \(BotFiles.maxFiles)): they see the file, not the path. "
+            + "Show what you did that way: a screenshot, a chart, the finished PDF." + (asks ? " Only from your own folder and the one you work in." : "")
         if corral, tells {
             out += " You may also write before your turn ends: `~/.local/bin/corral bot tell \"TEXT\"`. Only for what they "
                 + "would want to know at once, such as something urgent or a long job's result while you go on; don't say it again in your final message."
@@ -438,6 +440,7 @@ public enum BotTalk {
             + "and Corral can notify the user of it on their Mac and iPhone."
             + (others.isEmpty ? "" : " Other bots here: \(others.joined(separator: ", ")). Writing @Name wakes that bot, so do it only to hand it work or ask it something.")
             + (channel == nil ? "" : " If you have nothing to add, answer only \(silent).")
+            + " To send a picture, video or document with it, put MEDIA:/absolute/path on a line of its own."
             + " To reach the user here later or regularly, suggest a trigger: they add it in your settings in Corral, it wakes you with a prompt, and your answer is posted. "
             + people(user) + "\n\n---\n\n"
     }
@@ -546,6 +549,8 @@ public final class BotStore {
         public var triggers: [BotTrigger] = []
         /// Whose bots these are, to servers that several Macs share.
         public var owner: UUID?
+        /// Files their messages name that aren't here yet.
+        public var incoming: [BotIncoming] = []
         public init() {}
 
         public init(from decoder: Decoder) throws {
@@ -559,6 +564,7 @@ public final class BotStore {
             retired = try c.decodeIfPresent([Retired].self, forKey: .retired) ?? []
             triggers = try c.decodeIfPresent([BotTrigger].self, forKey: .triggers) ?? []
             owner = try c.decodeIfPresent(UUID.self, forKey: .owner)
+            incoming = try c.decodeIfPresent([BotIncoming].self, forKey: .incoming) ?? []
         }
     }
 

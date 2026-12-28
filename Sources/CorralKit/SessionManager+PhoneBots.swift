@@ -66,6 +66,31 @@ extension SessionManager {
         return ["ok": true]
     }
 
+    /// A file of a chat, in parts ({offset} → {data, size}) or as a preview ({pixels} → {png}). Only one a message
+    /// there names: its place comes from its id.
+    func phoneFile(_ request: [String: Any], from host: UUID?, answer: @escaping ([String: Any]) -> Void) {
+        func fail(_ message: String) { answer(["ok": false, "error": message]) }
+        guard host == nil else { return fail("Bots answer through the Mac’s own connection.") }
+        guard let room = (request["room"] as? String).flatMap(UUID.init(uuidString:)), let id = request["file"] as? String,
+              let named = bots.store.messages(room).lazy.flatMap({ AttachedFile.split($0.text).files }).first(where: { $0.id == id }) else {
+            return fail("That file isn’t in this chat anymore.")
+        }
+        guard let file = bots.attachments.find(named) else { return fail(bots.inbox.isComing(named) ? "It’s still on its way to your Mac." : "It isn’t on your Mac anymore.") }
+        if let pixels = request["pixels"] as? Int {
+            return FilePreview.png(file.path, pixels: min(max(32, pixels), 1_200)) { png in
+                if let png { answer(["ok": true, "png": png.base64EncodedString()]) } else { fail("No preview.") }
+            }
+        }
+        guard let offset = (request["offset"] as? NSNumber)?.int64Value, offset >= 0 else { return fail("That file can’t be read.") }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let part = try? BotFiles.read(file.path, offset: offset)
+            DispatchQueue.main.async {
+                guard let part else { return fail("That file can’t be read.") }
+                answer(["ok": true, "data": part.data.base64EncodedString(), "size": part.size])
+            }
+        }
+    }
+
     /// Who wrote a message of a person's, for `viewer`'s iPhone; nil: they did.
     private func writer(_ m: BotMessage, _ viewer: BotAuthor?) -> String? {
         m.author?.name == viewer?.name ? nil : m.author?.name ?? bots.store.state.myName ?? "Owner"
@@ -122,6 +147,15 @@ extension SessionManager {
             // Neither is the user: shown alike.
             if let name = m.trigger?.name ?? m.from { o["trigger"] = name } else if m.bot == nil, m.notice != true, let name = writer(m, viewer) { o["author"] = name }
             if let n = replies[m.id] { o["replies"] = n }
+            let files = AttachedFile.split(m.text).files
+            if !files.isEmpty {
+                // Without a size: not here (yet).
+                o["files"] = files.map { f in
+                    var e: [String: Any] = ["file": f.id, "name": f.name]
+                    if let here = bots.attachments.find(f) { e["size"] = AttachmentStore.size(here.path) } else if bots.inbox.isComing(f) { e["coming"] = true }
+                    return e
+                }
+            }
             messages.append(o)
         }
         messages.reverse()

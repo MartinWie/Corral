@@ -1,0 +1,206 @@
+import CorralWire
+import QuickLook
+import SwiftUI
+
+/// A file of a bot's chat, kept on the Mac.
+struct ChatFile: Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    /// nil: not on the Mac (yet).
+    let size: Int64?
+    let isComing: Bool
+    var kind: AttachedFile.Kind { AttachedFile.kind(name) }
+
+    init?(_ m: [String: Any]) {
+        guard let id = m["file"] as? String, let name = m["name"] as? String, name == AttachedFile.clean(name),
+              id.utf8.count == 12, id.allSatisfy(\.isHexDigit) else { return nil }
+        self.id = id
+        self.name = name
+        size = (m["size"] as? NSNumber)?.int64Value
+        isComing = m["coming"] as? Bool == true
+    }
+}
+
+/// Files of the chats, asked for through the Mac: previews made there, and whole ones into a temporary folder
+/// (emptied when the app starts).
+@Observable
+final class ChatFiles {
+    private(set) var progress: [String: Double] = [:]
+    private(set) var problems: [String: String] = [:]
+    @ObservationIgnored private var fetches: [String: Task<URL?, Never>] = [:]
+    @ObservationIgnored private let previews: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 80
+        return c
+    }()
+
+    func preview(_ file: ChatFile, room: UUID, from mac: Remote?) async -> UIImage? {
+        if let hit = previews.object(forKey: file.id as NSString) { return hit }
+        guard file.size != nil, let r = try? await mac?.app(["cmd": "bot-file", "room": room.uuidString, "file": file.id, "pixels": 720], timeout: .seconds(30)),
+              let png = r["png"] as? String, let image = await Self.image(png) else { return nil }
+        previews.setObject(image, forKey: file.id as NSString)
+        return image
+    }
+
+    /// The whole file; nil: it failed (`problems`) or was called off.
+    func open(_ file: ChatFile, room: UUID, from mac: Remote?) async -> URL? {
+        if let running = fetches[file.id] { return await running.value }
+        problems[file.id] = nil
+        let task = Task { () -> URL? in
+            do { return try await fetch(file, room, mac) } catch {
+                if !(error is CancellationError) { problems[file.id] = (error as? LocalizedError)?.errorDescription ?? Remote.describe(error) }
+                return nil
+            }
+        }
+        fetches[file.id] = task
+        defer {
+            fetches[file.id] = nil
+            progress[file.id] = nil
+        }
+        return await task.value
+    }
+
+    func stop(_ file: ChatFile) { fetches[file.id]?.cancel() }
+
+    private func fetch(_ file: ChatFile, _ room: UUID, _ mac: Remote?) async throws -> URL {
+        let folder = MediaStore.folder.appending(path: "chats").appending(path: file.id, directoryHint: .isDirectory), target = folder.appending(path: file.name)
+        if FileManager.default.fileExists(atPath: target.path) { return target }
+        guard let mac else { throw WireClient.Closed() }
+        let part = folder.appending(path: ".part")
+        try await Self.begin(folder, part)
+        var offset: Int64 = 0, size: Int64 = 1
+        progress[file.id] = 0
+        while offset < size {
+            try Task.checkCancellation()
+            let r = try await mac.app(["cmd": "bot-file", "room": room.uuidString, "file": file.id, "offset": offset], timeout: .seconds(60))
+            guard let data = r["data"] as? String, let all = (r["size"] as? NSNumber)?.int64Value, all > 0, all <= AttachedFile.maxSize else { throw WireClient.ServerError(message: "That file can’t be read.") }
+            let n = try await Self.append(data, to: part)
+            guard n > 0 else { throw WireClient.ServerError(message: "That file can’t be read.") }
+            offset += Int64(n)
+            size = all
+            progress[file.id] = Double(offset) / Double(size)
+        }
+        try await Self.finish(part, target)
+        return target
+    }
+
+    @concurrent private static func image(_ base64: String) async -> UIImage? { Data(base64Encoded: base64).flatMap(UIImage.init(data:))?.preparingForDisplay() }
+    @concurrent private static func begin(_ folder: URL, _ part: URL) async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data().write(to: part)
+    }
+    @concurrent private static func append(_ base64: String, to part: URL) async throws -> Int {
+        guard let data = Data(base64Encoded: base64) else { return 0 }
+        let h = try FileHandle(forWritingTo: part)
+        defer { try? h.close() }
+        try h.seekToEnd()
+        try h.write(contentsOf: data)
+        return data.count
+    }
+    @concurrent private static func finish(_ part: URL, _ target: URL) async throws { try FileManager.default.moveItem(at: part, to: target) }
+}
+
+/// The files of one message: images and videos as pictures, others by name. A tap opens them.
+struct ChatFilesView: View {
+    let files: [ChatFile]
+    let link: BotLink
+    @State private var shown: URL?
+
+    var body: some View {
+        let pictures = files.filter { $0.kind != .document }
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(files.filter { $0.kind == .document }) { ChatFileTile(file: $0, link: link, large: false, shown: $shown) }
+            if pictures.count == 1 {
+                ChatFileTile(file: pictures[0], link: link, large: true, shown: $shown)
+            } else if !pictures.isEmpty {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible())], spacing: 6) {
+                    ForEach(pictures) { ChatFileTile(file: $0, link: link, large: false, shown: $shown) }
+                }
+            }
+        }
+        .quickLookPreview($shown)
+    }
+}
+
+private struct ChatFileTile: View {
+    @Environment(AppModel.self) private var model
+    let file: ChatFile
+    let link: BotLink
+    let large: Bool
+    @Binding var shown: URL?
+    @State private var image: UIImage?
+
+    private struct Need: Equatable { let here: Bool; let ready: Bool }
+
+    private var store: ChatFiles { model.bots.files }
+    private var about: String {
+        if let p = store.problems[file.id] { return p }
+        if file.isComing { return "On its way…" }
+        return file.size?.formatted(.byteCount(style: .file)) ?? "Not on your Mac anymore"
+    }
+
+    var body: some View {
+        Button {
+            if store.progress[file.id] != nil { return store.stop(file) }
+            Task { if let url = await store.open(file, room: link.room, from: model.mac(link.pairing)) { shown = url } }
+        } label: {
+            if file.kind == .document { document } else { picture }
+        }
+        .buttonStyle(.plain)
+        .disabled(file.size == nil)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(file.name), \(about)")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("chatFile-" + file.name)
+        .task(id: Need(here: file.size != nil, ready: model.mac(link.pairing)?.hasBots == true)) {
+            guard file.kind != .document, image == nil else { return }
+            image = await store.preview(file, room: link.room, from: model.mac(link.pairing))
+        }
+    }
+
+    private var document: some View {
+        HStack(spacing: 10) {
+            Image(systemName: file.kind.symbol).font(.title3).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(file.name).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                Text(about).font(.caption).foregroundStyle(store.problems[file.id] == nil ? Color.secondary : Theme.failed)
+            }
+            if let p = store.progress[file.id] { ProgressView(value: p).progressViewStyle(.circular).controlSize(.small) }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 14))
+        .contentShape(.rect)
+    }
+
+    /// The same size with and without its picture: what is read must not move when that comes.
+    private var picture: some View {
+        Color.clear
+            .frame(height: large ? 220 : 120)
+            .frame(maxWidth: .infinity)
+            .overlay {
+                if let image {
+                    Image(uiImage: image).resizable().aspectRatio(contentMode: large ? .fit : .fill).transition(.opacity)
+                } else {
+                    VStack(spacing: 6) {
+                        Image(systemName: file.kind.symbol).font(.title2)
+                        Text(file.name).font(.caption).lineLimit(1).truncationMode(.middle)
+                        if image == nil, file.size == nil || store.problems[file.id] != nil { Text(about).font(.caption2) }
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(8)
+                }
+            }
+            .overlay {
+                if let p = store.progress[file.id] {
+                    ProgressView(value: p).progressViewStyle(.circular).padding(10).background(.regularMaterial, in: .circle)
+                } else if file.kind == .video, image != nil {
+                    Image(systemName: "play.fill").font(.title3).padding(12).background(.regularMaterial, in: .circle)
+                }
+            }
+            .background(.quaternary.opacity(0.35))
+            .clipShape(.rect(cornerRadius: 14))
+            .contentShape(.rect)
+            .animation(.easeOut(duration: 0.2), value: image != nil)
+    }
+}

@@ -196,11 +196,16 @@ def bots_app():
     faces = [{"id": scout, "name": "Scout", "picture": "art:octopus", **hermes}, {"id": helper, "name": "Harbor", "picture": "art:crab", **claw}]
     def say(i, text, ago, **more): return dict({"id": i, "text": text, "ts": now - ago}, **more)
     def new(): return str(uuid.uuid4()).upper()
+    shots = {"a1b2c3d4e5f6": "octopus", "b1b2c3d4e5f6": "crab"}
+    def shot(i):
+        with open(os.path.join(art, shots[i] + ".png"), "rb") as f: return f.read()
+    sent = [{"file": i, "name": name + ".png", "size": len(shot(i))} for i, name in (("a1b2c3d4e5f6", "login-before"), ("b1b2c3d4e5f6", "login-after"))]
+    sent.append({"file": "c1b2c3d4e5f6", "name": "report.pdf", "coming": True})
     rooms = {
         scout: [say(new(), "What came in overnight?", 900),
                 say(new(), "Two things:\n\n- The nightly build is **green** again\n- One new issue about the login redirect", 860, bot=scout, name="Scout"),
                 say(new(), "Every morning, 9:00", 600, trigger="Morning check"),
-                say(new(), "Nothing new since then.", 580, bot=scout, name="Scout")],
+                say(new(), "Fixed the login page. Before and after:", 580, bot=scout, name="Scout", files=sent)],
         helper: [say(new(), "Clean up the old branches", 300)],
         team: [say(root, "Who can look at the search?", 500, replies=2),
                say(new(), "It got slow for me too.", 490, author="Kim"),
@@ -226,6 +231,10 @@ def bots_app():
                 row(helper, "bot", "Harbor", "OpenClaw", picture="art:crab", **claw), row(team, "channel", "team", "Scout, Harbor")]}
         if cmd == "bot-picture":
             with open(os.path.join(art, q["picture"][4:] + ".png"), "rb") as f: return {"ok": True, "png": base64.b64encode(f.read()).decode()}
+        if cmd == "bot-file":
+            data = shot(q["file"])
+            if "pixels" in q: return {"ok": True, "png": base64.b64encode(data).decode()}
+            return {"ok": True, "size": len(data), "data": base64.b64encode(data[q["offset"]:q["offset"] + (256 << 10)]).decode()}
         if cmd == "bot-chat":
             unread.pop(room, None)
             version = f"{n}-{len(lines)}-{room}-{thread}"

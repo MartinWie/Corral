@@ -92,7 +92,7 @@ struct BotChatView: View {
                     .task(id: chat.lines.first?.id) { count = max(count, chat.lines.count) + Self.page }
             }
         } row: { line in
-            BotLineRow(line: line, face: chat.bots.first { $0.id == line.bot }, pairing: link.pairing,
+            BotLineRow(line: line, face: chat.bots.first { $0.id == line.bot }, link: link,
                        thread: room?.channel == true && link.thread == nil && !line.notice ? BotLink(pairing: link.pairing, room: link.room, thread: line.id) : nil)
         } bottom: {
             ForEach(chat.work) { w in
@@ -149,7 +149,7 @@ struct BotChatView: View {
 private struct BotLineRow: View {
     let line: BotLine
     let face: BotFace?
-    let pairing: UUID
+    let link: BotLink
     let thread: BotLink?
     @Environment(AppModel.self) private var model
 
@@ -173,7 +173,7 @@ private struct BotLineRow: View {
                         Text(author).font(.subheadline.weight(.semibold))
                         time
                     }
-                    UserBubble(text: line.text)
+                    sent
                     threadLink
                 }
             }
@@ -183,24 +183,31 @@ private struct BotLineRow: View {
                 if let t = line.trigger {
                     Label(t, systemImage: "bolt.fill").font(.caption).foregroundStyle(.secondary)
                 }
-                UserBubble(text: line.text)
+                sent
                 threadLink
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         } else {
             HStack(alignment: .top, spacing: 10) {
-                BotAvatar(pairing: pairing, picture: face?.picture, size: 32)
+                BotAvatar(pairing: link.pairing, picture: face?.picture, size: 32)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(line.name).font(.subheadline.weight(.semibold))
                         BotMark.Icon(mark: face?.mark)
                         time
                     }
-                    AgentText(text: line.text)
+                    if !line.text.isEmpty { AgentText(text: line.text) }
+                    if !line.files.isEmpty { ChatFilesView(files: line.files, link: link).padding(.top, 2) }
                     threadLink
                 }
             }
         }
+    }
+
+    /// A person's: their files on top, as they were picked.
+    @ViewBuilder private var sent: some View {
+        if !line.files.isEmpty { ChatFilesView(files: line.files, link: link).frame(maxWidth: 260) }
+        if !line.text.isEmpty { UserBubble(text: line.text) }
     }
 
     private var time: some View {

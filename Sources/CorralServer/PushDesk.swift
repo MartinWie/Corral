@@ -108,7 +108,7 @@ final class PushDesk {
     /// A bot wrote here.
     func wrote(_ bot: Bot, _ text: String, room: UUID, channel: String?, owner: String) {
         guard orders[owner]?.settings.bots == true else { return }
-        offer(PushNote(title: bot.name, subtitle: channel.map { "#\($0)" } ?? "", body: text, room: room, about: PushNote.about(bot: bot.id, room: room, thread: nil)),
+        offer(PushNote(title: bot.name, subtitle: channel.map { "#\($0)" } ?? "", body: BotFiles.plain(text), room: room, about: PushNote.about(bot: bot.id, room: room, thread: nil)),
               owner, bots: true, sound: true) { true }
     }
 

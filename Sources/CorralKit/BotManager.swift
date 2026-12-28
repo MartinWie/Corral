@@ -75,6 +75,8 @@ final class BotManager {
     private(set) lazy var links = BotLinks(self)
     /// Files that came with messages, here and on their way to servers.
     private(set) lazy var attachments = AttachmentStore(root: store.root.deletingLastPathComponent().appendingPathComponent(AttachedFile.folder, isDirectory: true))
+    /// Those bots send, on their way here.
+    private(set) lazy var inbox = BotInbox(self)
     private lazy var parcels = BotParcels(manager, attachments) { [weak self] host in
         self?.pumpAll(on: host)
         self?.changed()
@@ -337,6 +339,7 @@ final class BotManager {
         store.change { s in
             s.bots.removeAll { $0.id == id }
             s.triggers.removeAll { $0.bot == id }
+            s.incoming.removeAll { $0.bot == id || $0.room == id }
             s.unread[id.uuidString] = nil
             for i in s.channels.indices {
                 s.channels[i].members.removeAll { $0 == id }
@@ -582,6 +585,7 @@ final class BotManager {
         dropSeats { $0.place.room == id }
         store.change { s in
             s.channels.removeAll { $0.id == id }
+            s.incoming.removeAll { $0.room == id }
             s.unread[id.uuidString] = nil
         }
         store.retire(room: id)
@@ -776,6 +780,8 @@ final class BotManager {
         }
         // The message goes once it is back (`hostsChanged`), and has said what it did meanwhile.
         guard missing(bot) == nil else { return }
+        // Another bot's files, that it is to work with.
+        guard all[at].bot == nil || !AttachedFile.split(all[at].text).files.contains(where: inbox.isComing) else { return }
         if let connection = bot.connection { return talk(bot, connection, seat, turn, all, at) }
         guard bot.host.map(servers.isReady) ?? true else { return }
         if let host = bot.host {
@@ -936,7 +942,7 @@ final class BotManager {
         guard let bot = self.bot(bot), !text.isEmpty, ask.map({ manager.push.settings.wants($0.kind) }) ?? manager.push.settings.bots else { return }
         let headline = ask.map { $0.kind == .permission ? "Needs permission" : "Asks you" } ?? channel(place.room).map { "#\($0.name)" }
         let key = Self.note(bot.id, place)
-        manager.push.offer(PushNote(title: bot.name, subtitle: headline ?? "", body: text, room: place.room, thread: place.thread,
+        manager.push.offer(PushNote(title: bot.name, subtitle: headline ?? "", body: BotFiles.plain(text), room: place.room, thread: place.thread,
                                     about: PushNote.about(bot: bot.id, room: place.room, thread: place.thread)), bots: true, sound: true) { [weak self] untouched in
             guard let self else { return false }
             return if let ask { self.told[key] == ask.token } else { untouched || self.store.state.unread[place.room.uuidString, default: 0] > 0 }
@@ -949,7 +955,7 @@ final class BotManager {
         let kind: NotificationKind, body: String
         switch end {
         case nil: (kind, body) = (ask?.answers == nil ? .permission : .question, ask?.text ?? "")
-        case .answered(let text): (kind, body) = (.finished, text)
+        case .answered(let text): (kind, body) = (.finished, BotFiles.plain(text))
         case .failed(let why): (kind, body) = (.failed, why)
         case .stopped, .gone: return
         }
@@ -1020,7 +1026,7 @@ final class BotManager {
         return nil
     }
 
-    private func isSaved(_ host: UUID) -> Bool { manager.workspace.settings.hosts.contains { $0.id == host } }
+    func isSaved(_ host: UUID) -> Bool { manager.workspace.settings.hosts.contains { $0.id == host } }
 
     /// A server its next start needs that isn't connected: the one it runs on, or the one its files are on.
     private func missing(_ bot: Bot) -> UUID? {
@@ -1297,6 +1303,7 @@ final class BotManager {
     private func hostsChanged() {
         servers.hostsChanged()
         links.hostsChanged()
+        inbox.start()
         getReady()
         for seat in store.state.seats {
             guard case .onServer(_, let host) = seat.phase, !isSaved(host) else { continue }
@@ -1378,7 +1385,7 @@ final class BotManager {
 
     /// Files that came with the message at `at` and with those told along with it.
     private func files(_ all: [BotMessage], at: Int, seat: BotSeat, bot: Bot, fresh: Bool) -> [AttachedFile] {
-        (BotTalk.history(all[..<at], seen: seat.seen, bot: bot.id, fresh: fresh).suffix(BotTalk.maxHistory) + [all[at]]).flatMap { AttachedFile.split($0.text).files }
+        (BotTalk.history(all[..<at], seen: seat.seen, bot: bot.id, fresh: fresh).suffix(BotTalk.maxHistory) + [all[at]]).filter { $0.bot != bot.id }.flatMap { AttachedFile.split($0.text).files }
     }
 
     /// It finds files where Corral puts them. A connected agent does only on this Mac, outside a container.
@@ -1544,12 +1551,13 @@ final class BotManager {
     private func say(_ raw: String, _ seat: BotSeat, _ turn: BotSeat.Turn, id: UUID = UUID(), date: Date = Date()) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines), place = seat.place
         guard !text.isEmpty, text != BotTalk.silent else { return }
-        let reply = BotMessage(id: id, bot: seat.bot, name: bot(seat.bot)?.name, text: text, date: date, thread: place.thread)
+        let posted = bot(seat.bot).map { inbox.take(text, from: $0, in: place) } ?? text
+        let reply = BotMessage(id: id, bot: seat.bot, name: bot(seat.bot)?.name, text: posted, date: date, thread: place.thread)
         store.append(reply, to: place.room)
         if !isShown(place) { store.change { $0.unread[place.room.uuidString, default: 0] += 1 } }
         if Self.isFresh(date) { tellPhones(seat.bot, place, text) }
         guard let channel = channel(place.room) else { return changed() }
-        let next = BotTalk.handoffs(text, from: seat.bot, in: channel, bots: bots, left: BotTalk.maxHandoffs - handed[turn.root, default: 0])
+        let next = BotTalk.handoffs(BotFiles.split(text).text, from: seat.bot, in: channel, bots: bots, left: BotTalk.maxHandoffs - handed[turn.root, default: 0])
         // A bot that asks first can't have one with full access do it unasked.
         let asks = bot(seat.bot).map { access($0) == .ask } ?? true
         let held = next.to.compactMap { bot($0) }.filter { asks && access($0) == .full }
@@ -1576,11 +1584,35 @@ final class BotManager {
 
     private func told(_ text: String, by bot: Bot, in place: BotPlace, id: UUID = UUID(), date: Date = Date()) {
         guard !store.messages(place).contains(where: { $0.id == id }) else { return }
-        store.append(BotMessage(id: id, bot: bot.id, name: bot.name, text: text, date: date, thread: place.thread), to: place.room)
+        store.append(BotMessage(id: id, bot: bot.id, name: bot.name, text: inbox.take(text, from: bot, in: place), date: date, thread: place.thread), to: place.room)
         if !isShown(place) { store.change { $0.unread[place.room.uuidString, default: 0] += 1 } }
         notify(bot, place, .answered(text))
         if Self.isFresh(date) { tellPhones(bot.id, place, text) }
         changed()
+    }
+
+    /// What a bot's relative paths start from, and all one that asks first may send files from.
+    func sendingFolders(_ bot: Bot, _ place: BotPlace) -> [String] {
+        if let c = bot.connection { return [c.folder] }
+        if bot.host == nil {
+            let own = store.home(bot).path
+            return [workFolder(bot, place) ?? own, own]
+        }
+        if case .ready(let home)? = files[bot.id] { return [home.directory, home.path].compactMap { $0 } }
+        return seats(place).first { $0.bot == bot.id }?.session.flatMap { manager.workspace.sessions[$0]?.cwd }.map { [$0] } ?? []
+    }
+
+    /// A file is here now: the chat shows it, and a bot may have waited for it.
+    func arrived() {
+        changed()
+        for seat in store.state.seats where seat.running == nil && !seat.queue.isEmpty { pump(seat.bot, seat.place) }
+    }
+
+    func didNotArrive(_ f: BotIncoming, _ why: String) {
+        if bot(f.room) != nil || channel(f.room) != nil {
+            notice("“\(f.name)” couldn't be sent: \(why).", in: BotPlace(room: f.room, thread: f.thread), bot: f.bot)
+        }
+        arrived()
     }
 
     /// An older one its server has told already.
@@ -1746,6 +1778,7 @@ final class BotManager {
             notice("Interrupted when Corral quit. Send it again to go on.", in: seat.place, bot: seat.bot)
         }
         triggers.start()
+        inbox.start()
         // Once they are attached: a turn may have ended as Corral quit, and open ones close when nobody writes.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }

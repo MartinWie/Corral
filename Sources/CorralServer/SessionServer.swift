@@ -696,6 +696,11 @@ public final class SessionServer {
                     client?.sendBulk(ServerWire.json(o))
                 }
             }
+        case BotFiles.feature:
+            // For the Mac whose bot it is; phones get it from there.
+            guard !client.isPhone else { return fail("Ask the Mac for it.") }
+            let home = home
+            attachmentQueue.async { later(BotFiles.reply(m, home: home), bulk: true) }
         case AttachedFile.feature:
             let agent = (m["session"] as? String).flatMap(UUID.init(uuidString:)).map { conversation($0).agent }
             attachmentQueue.async { [attachments] in

@@ -118,11 +118,14 @@ struct BotLine: Identifiable, Equatable {
     /// Another person who wrote it, as the Mac knows them; nil: this iPhone's.
     let author: String?
     let replies: Int
+    let files: [ChatFile]
 
     init?(_ m: [String: Any]) {
         guard let id = (m["id"] as? String).flatMap(UUID.init(uuidString:)), let text = m["text"] as? String else { return nil }
         self.id = id
-        self.text = text
+        files = (m["files"] as? [[String: Any]] ?? []).compactMap(ChatFile.init)
+        // Shown as files, not by their paths on the Mac.
+        self.text = files.isEmpty ? text : AttachedFile.split(text).text
         bot = (m["bot"] as? String).flatMap(UUID.init(uuidString:))
         name = m["name"] as? String ?? ""
         date = Date(timeIntervalSince1970: m["ts"] as? Double ?? 0)
@@ -211,6 +214,7 @@ final class BotsModel {
     /// By pairing; kept while its Mac is out of reach.
     private var homes: [UUID: Home] = [:]
     private var pictures: [String: UIImage] = [:]
+    let files = ChatFiles()
     /// On their way.
     @ObservationIgnored private var asked: Set<String> = []
 

@@ -135,6 +135,64 @@ import Testing
         #expect(row.name.stringValue == "Kim")
     }
 
+    /// A bot's file is in the chat at once, then here; the phone gets it through the chat it is in, and only that.
+    @Test func botsSendFiles() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let m = f.manager!, bots = m.bots
+        try bots.save(Bot(name: "Scout", access: .ask), soul: "x")
+        try bots.save(Bot(name: "Other"), soul: "x")
+        let scout = bots.bots[0], place = BotPlace(room: scout.id), own = bots.store.home(scout)
+        let picture = NSImage(size: NSSize(width: 60, height: 40), flipped: false) { NSColor.red.setFill(); $0.fill(); return true }
+        let png = try #require(picture.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))?.representation(using: .png, properties: [:]))
+        try png.write(to: own.appendingPathComponent("a chart.png"))
+        let outside = f.dir.appendingPathComponent("secret.txt")
+        try Data("s".utf8).write(to: outside)
+        #expect(bots.tell("Look:\n![](a chart.png)\nMEDIA:\(outside.path)", from: scout.id, in: place))
+        let said = try #require(bots.messages(place).last), files = AttachedFile.split(said.text)
+        #expect(files.text == "Look:" && files.files.map(\.name) == ["a-chart.png", "secret.txt"] && bots.inbox.isWaiting)
+        let view = BotChatView(bots)
+        view.show(place)
+        #expect(view.rows.last?.fileStates == [.coming, .coming])
+        await waitUntil(timeout: 10) { !bots.inbox.isWaiting }
+        #expect(bots.attachments.find(files.files[0]) != nil && bots.attachments.find(files.files[1]) == nil)
+        #expect(bots.messages(place).last?.text.contains("asks first") == true && bots.messages(place).last?.notice == true)
+        view.refresh()
+        let row = try #require(view.rows.first { !$0.tiles.isEmpty })
+        #expect(row.fileStates == [.here(files.files[0].path), .gone])
+        await confirmation { shown in
+            let show = BotFileLook.show
+            defer { BotFileLook.show = show }
+            BotFileLook.show = { shown() }
+            #expect(row.tiles[0].open() && !row.tiles[1].open())
+        }
+        #expect(view.look.paths == [files.files[0].path])
+
+        func ask(_ fields: [String: Any], restricted: Bool = false, from host: UUID? = nil) async -> [String: Any] {
+            await withCheckedContinuation { c in
+                m.phoneRequest(["cmd": "bot-file", "room": scout.id.uuidString, "file": files.files[0].id].merging(fields) { $1 }, from: host, restricted: restricted) { r in
+                    nonisolated(unsafe) let r = r
+                    c.resume(returning: r)
+                }
+            }
+        }
+        let part = await ask(["offset": 0])
+        #expect(part["data"] as? String == png.base64EncodedString() && part["size"] as? Int64 == Int64(png.count))
+        #expect(await ask(["pixels": 40])["png"] as? String != nil)
+        for no in [["room": bots.bots[1].id.uuidString, "offset": 0], ["file": files.files[1].id, "offset": 0], ["file": "../../../etc", "offset": 0], ["offset": -1]] as [[String: Any]] {
+            #expect(await ask(no)["ok"] as? Bool == false, "\(no)")
+        }
+        #expect(await ask(["offset": 0], restricted: true)["ok"] as? Bool == false)
+        #expect(await ask(["offset": 0], from: UUID())["ok"] as? Bool == false)
+        let chat = m.phoneBots(["cmd": "bot-chat", "room": scout.id.uuidString], from: nil)?["messages"] as? [[String: Any]]
+        let listed = try #require(chat?.first?["files"] as? [[String: Any]])
+        #expect(listed.map { $0["size"] != nil } == [true, false] && listed[1]["coming"] == nil)
+        // With the bot, what was still to come goes.
+        #expect(bots.tell("MEDIA:/nowhere/x.png", from: scout.id, in: place))
+        bots.delete(bot: scout.id)
+        #expect(!bots.inbox.isWaiting)
+    }
+
     private static func page(_ i: Int, _ f: Fixture, kind: Int = 3) -> BotEditor {
         let form = BotEditor(f.manager.bots, bot: f.manager.bots.bots[0])
         if i == 3 {

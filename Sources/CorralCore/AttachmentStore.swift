@@ -48,6 +48,33 @@ public struct AttachmentStore: Sendable {
         }
     }
 
+    /// Takes a copy of a file on this machine (`BotFiles.resolve`).
+    public func adopt(_ real: String, as file: AttachedFile) throws {
+        guard let mine = AttachedFile(root: root, id: file.id, name: file.name), Self.size(mine.path) == nil else { return }
+        _ = try BotFiles.read(real, offset: 0)
+        let folder = root.appendingPathComponent(file.id, isDirectory: true).path, partial = folder + "/" + Self.part
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        unlink(partial)
+        try FileManager.default.copyItem(atPath: real, toPath: partial)
+        // Exchanged for something else meanwhile.
+        guard let size = Self.size(partial), size > 0, size <= AttachedFile.maxSize else {
+            unlink(partial)
+            throw BotFiles.Refusal("it changed while it was sent")
+        }
+        chmod(partial, 0o600)
+        guard rename(partial, mine.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    }
+
+    /// The same, from bytes that came another way.
+    public func adopt(_ data: Data, as file: AttachedFile) throws {
+        guard let mine = AttachedFile(root: root, id: file.id, name: file.name), Self.size(mine.path) == nil else { return }
+        let folder = root.appendingPathComponent(file.id, isDirectory: true).path, partial = folder + "/" + Self.part
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        unlink(partial)
+        try Self.append(data, to: partial, at: 0)
+        guard rename(partial, mine.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    }
+
     /// The file here, if it is all here. Its place comes from its id, never from a path in a message.
     public func find(_ file: AttachedFile) -> AttachedFile? {
         AttachedFile(root: root, id: file.id, name: file.name).flatMap { Self.size($0.path) == nil ? nil : $0 }

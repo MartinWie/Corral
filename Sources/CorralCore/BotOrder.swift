@@ -198,7 +198,7 @@ public struct BotStart: Equatable, Sendable {
     public init(_ bot: Bot, access: BotAccess, home: String, soul: String, memory: String, channel: BotChannel?, members: [Bot], corral: Bool, tells: Bool = false,
                 user: String? = nil) {
         (extra, env) = Bot.launch(bot.agent, access: access, home: home, soul: bot.soulRule ?? .asked)
-        let rules = BotTalk.instructions(bot, home: home, soul: soul, memory: memory, channel: channel, members: members, corral: corral, tells: tells, user: user)
+        let rules = BotTalk.instructions(bot, home: home, soul: soul, memory: memory, channel: channel, members: members, corral: corral, tells: tells, asks: access == .ask, user: user)
         preamble = ""
         // Last: the option before it may take several values.
         if bot.agent == .claude || bot.agent == .pi { extra += ["--append-system-prompt", rules] } else { preamble = rules + "\n\n---\n\n" }

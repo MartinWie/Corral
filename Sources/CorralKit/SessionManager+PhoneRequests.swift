@@ -15,6 +15,7 @@ extension SessionManager {
         let cmd = request["cmd"] as? String ?? ""
         if cmd == PushOrder.feature { return answer(phonePush(request, phone: phone, from: host)) }
         guard !restricted || cmd == "search" else { return fail("This phone may only watch sessions and answer their prompts.") }
+        if cmd == "bot-file" { return phoneFile(request, from: host, answer: answer) }
         if let reply = phoneBots(request, from: host, phone: phone) { return answer(reply) }
         // The machine it names, else the one it asked through.
         let machine: UUID?

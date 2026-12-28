@@ -179,6 +179,28 @@ import Testing
         #expect(FileManager.default.contents(atPath: b.home.path + "/support/attachments/\(video.id)/clip.mov") == data)
     }
 
+    /// What a bot on a server sends is read there, goes on after a restart of Corral, and never comes from this Mac.
+    @Test func itsFilesComeFromTheServer() async throws {
+        let b = try box()
+        defer { b.stop() }
+        let bots = b.bots
+        try bots.save(Bot(name: "Ada", host: b.host.id), soul: "x")
+        let ada = bots.bots[0], place = BotPlace(room: ada.id), data = Data((0..<700_000).map { UInt8(truncatingIfNeeded: $0 / 5) })
+        let there = b.home.appendingPathComponent("clip.mov"), here = b.f.dir.appendingPathComponent("only-here.txt")
+        try data.write(to: there)
+        try Data("x".utf8).write(to: here)
+        #expect(bots.tell("Watch\n![](~/clip.mov)", from: ada.id, in: place))
+        let file = try #require(AttachedFile.split(bots.messages(place)[0].text).files.first)
+        await waitUntil(timeout: 1) { !bots.inbox.isWaiting }
+        #expect(bots.inbox.isComing(file) && BotStore(root: bots.store.root).state.incoming.map(\.file) == [file.id])
+        await connect(b)
+        await waitUntil(timeout: 15) { !bots.inbox.isWaiting }
+        #expect(FileManager.default.contents(atPath: file.path) == data && bots.messages(place).count == 1, "\(bots.messages(place).map(\.text))")
+        #expect(bots.tell("MEDIA:~/none.txt", from: ada.id, in: place))
+        await waitUntil(timeout: 15) { !bots.inbox.isWaiting }
+        #expect(bots.messages(place).last?.text.contains("isn't there") == true)
+    }
+
     /// One that can't go there fails its own message only.
     @Test func aFileThatCantGoHoldsNothingUp() async throws {
         let b = try box()

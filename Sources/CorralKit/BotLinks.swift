@@ -64,6 +64,14 @@ final class BotLinks {
         return ACPClient(h.command(running: command), environment: manager.hosts.environment(for: h), askpass: h.askpassHost)
     }
 
+    /// Runs `script` where a connected agent is, for what it prints; nil: its server is gone.
+    func reader(_ script: String, on host: UUID?) -> ((TimeInterval) async -> (status: Int32, data: Data?))? {
+        guard let host else { return { [environment = environment()] in await BotConnection.output(["/bin/sh", "-c", script], environment: environment, askpass: nil, timeout: $0) } }
+        guard let manager, let h = saved(host) else { return nil }
+        let environment = manager.hosts.environment(for: h)
+        return { await BotConnection.output(h.command(running: script), environment: environment, askpass: h.askpassHost, timeout: $0) }
+    }
+
     private func link(_ bot: Bot, _ connection: BotConnection) -> Link? {
         if let known = links[bot.id] {
             // Set otherwise now: taken up once it is done with what it is at.

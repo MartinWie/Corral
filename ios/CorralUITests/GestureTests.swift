@@ -338,8 +338,16 @@ final class GestureTests: XCTestCase {
         app.swipeUp(velocity: .slow)
         shot("bots-list")
         row("Scout").tap()
-        XCTAssertTrue(says("Nothing new since then."))
+        XCTAssertTrue(says("Fixed the login page. Before and after:"))
+        let file = app.buttons["chatFile-login-after.png"]
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
         shot("bots-chat")
+        file.tap()
+        XCTAssertTrue(file.waitForNonExistence(timeout: 10))
+        shot("bots-file")
+        // Quick Look hides its buttons over a picture.
+        app.swipeDown(velocity: .fast)
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
         let field = app.textViews["Message"]
         field.tap()
         field.typeText("Thanks")
