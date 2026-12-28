@@ -205,6 +205,8 @@ final class MessageListView<ID: Hashable>: UIScrollView, UIScrollViewDelegate {
     /// The rows there are, with what they show now; one that takes another height says so itself.
     func refresh() {
         for (key, row) in rows { if let i = order[key] { row.host.rootView = made(items[i]) } }
+        // What it shows isn't among the messages, and a size it takes during a layout pass goes unheard (`grew`).
+        measured.remove(.bottom)
         setNeedsLayout()
     }
 

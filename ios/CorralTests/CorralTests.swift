@@ -895,6 +895,21 @@ struct LinkTests {
         #expect(below < 2, "\(below)")
     }
 
+    /// A message and the line that shows work come together: both have their room.
+    @Test func theLineBelowGrowsWithAMessage() async throws {
+        defer { window.isHidden = true }
+        log.lines = Self.lines(1...3)
+        try await settle()
+        let before = scroll.contentSize.height
+        log.lines += Self.lines(4...4)
+        log.working = true
+        try await settle()
+        #expect(abs(scroll.contentSize.height - before - Self.height(4) - 30 - 28) < 1 && below < 2, "\(scroll.contentSize.height - before)")
+        log.working = false
+        try await settle()
+        #expect(abs(scroll.contentSize.height - before - Self.height(4) - 14) < 1)
+    }
+
     /// Only near the top: a long chat otherwise loads all of itself, page after page.
     @Test func earlierMessagesLoadOnlyNearTheTop() async throws {
         defer { window.isHidden = true }

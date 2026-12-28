@@ -377,20 +377,23 @@ final class GestureTests: XCTestCase {
         XCTAssertTrue(file.waitForExistence(timeout: 5))
         shot("bots-chat")
         file.tap()
-        XCTAssertTrue(file.waitForNonExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertFalse(file.isHittable)
         shot("bots-file")
-        // Quick Look shows its buttons with a tap.
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        // Quick Look hides its buttons after a moment; a tap brings them back.
         let close = app.buttons["QLOverlayDoneButtonAccessibilityIdentifier"]
-        XCTAssertTrue(close.waitForExistence(timeout: 5))
-        close.tap()
-        Thread.sleep(forTimeInterval: 1)
-        XCTAssertTrue(file.waitForExistence(timeout: 5) && file.isHittable)
+        for _ in 0..<6 where !file.isHittable {
+            if close.exists, close.isHittable { close.tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+            Thread.sleep(forTimeInterval: 1)
+        }
+        XCTAssertTrue(file.isHittable)
         let field = app.textViews["Message"]
         field.tap()
         field.typeText("Thanks")
         app.buttons["botSend"].tap()
         XCTAssertTrue(says("Thanks") && app.buttons["botStop"].waitForExistence(timeout: 5))
+        // All of the last row is above what floats over the end.
+        XCTAssertLessThanOrEqual(app.staticTexts["Working…"].firstMatch.frame.maxY, app.buttons["botStop"].frame.minY)
         shot("bots-working")
         XCTAssertTrue(says("On it.") && app.buttons["botStop"].waitForNonExistence(timeout: 5))
         app.navigationBars.buttons.firstMatch.tap()

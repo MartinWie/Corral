@@ -8,6 +8,8 @@ struct BotChatView: View {
     let link: BotLink
     @State private var chat: BotChat?
     @State private var count = Self.page
+    /// Counts what was sent from here.
+    @State private var told = 0
     @State private var failure: String?
     /// The Mac said no (the chat is gone): asked again only when something changes.
     @State private var refused = false
@@ -68,7 +70,7 @@ struct BotChatView: View {
                 }
             }
         }
-        .task(id: Refresh(pulse: model.pulse, count: count)) {
+        .task(id: Refresh(pulse: model.pulse, count: count, told: told)) {
             var after = ConversationView.settling[...]
             repeat {
                 await load()
@@ -83,6 +85,7 @@ struct BotChatView: View {
     private struct Refresh: Equatable {
         let pulse: Int
         let count: Int
+        let told: Int
     }
 
     private func messages(_ chat: BotChat) -> some View {
@@ -142,6 +145,8 @@ struct BotChatView: View {
         guard let mac else { throw WireClient.Closed() }
         _ = try await mac.app(place.merging(fields) { _, new in new }.merging(["cmd": cmd]) { _, new in new })
         await load()
+        // Its answer is asked for, however long the chat was quiet.
+        told += 1
     }
 }
 
