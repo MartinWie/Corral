@@ -255,10 +255,11 @@ final class ConnectedBotEditor: BotForm {
 
 /// The small icon behind a bot's name: which agent it is.
 enum BotMark {
+    /// A system symbol, or `builtin:` and the logo's name (the iPhone app has the same ones).
     static func symbol(_ bot: Bot) -> String {
         switch bot.connection?.kind {
-        case .hermes: "bird.fill"
-        case .openclaw: "fish.fill"
+        case .hermes: "builtin:hermes"
+        case .openclaw: "builtin:openclaw"
         case nil: GlyphCache.agentSymbol(bot.agent)
         }
     }
@@ -266,7 +267,9 @@ enum BotMark {
     static func show(_ bot: Bot?, in view: NSImageView, size: CGFloat, color: NSColor) {
         view.isHidden = bot == nil
         guard let bot else { return }
-        view.image = GlyphCache.image(symbol(bot), size: size, weight: .medium, colors: [color])
+        // A symbol is drawn larger than its point size; a logo fills its own.
+        view.image = AppIcons.image(symbol(bot), size: (size * 1.6).rounded(), tint: color)
+            ?? GlyphCache.image(symbol(bot), size: size, weight: .medium, colors: [color])
         view.toolTip = bot.kindName
         view.setAccessibilityLabel(bot.kindName)
     }

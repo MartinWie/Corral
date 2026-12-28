@@ -358,7 +358,7 @@ import Testing
         popup.selectItem(at: 2)
         #expect(form.save() == nil)
         let b = try #require(bots.bots.first)
-        #expect(b.name == "Hermes" && b.connection?.options == ["effort": "high"] && BotMark.symbol(b) == "bird.fill")
+        #expect(b.name == "Hermes" && b.connection?.options == ["effort": "high"] && BotMark.symbol(b) == "builtin:hermes")
 
         // One it no longer offers goes with the next save.
         var old = b

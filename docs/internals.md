@@ -699,7 +699,8 @@ this Mac or on a server, and need Corral running to pass messages on.
   questions, and questions with answers to pick (`BotPrompt.answers`), show in the chat, and Allow is offered only for "just this once" and when the whole input is shown. Settings:
   `ConnectedBotEditor`, with a page of the options the agent reports (`configOptions`); chosen ones are set for each
   conversation it opens, and one it refuses or no longer offers fails the message. Triggers go off on this Mac, while Corral is open; a server can't add ones that watch files or run commands. The icon
-  behind a bot's name is `BotMark`; the phone gets its symbol.
+  behind a bot's name is `BotMark`: Hermes' and OpenClaw's own logos (`AppIcons`), a symbol for the rest. The phone gets
+  its name and has the same logos in its assets.
 
 ## Session server
 

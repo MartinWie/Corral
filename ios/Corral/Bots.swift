@@ -52,7 +52,7 @@ struct BotRoom: Identifiable, Equatable {
     }
 }
 
-/// Which agent a bot is, as the Mac draws it: a system symbol and its name.
+/// Which agent a bot is, as the Mac draws it: a system symbol, or `builtin:` and a logo in the assets.
 struct BotMark: Equatable {
     let symbol: String
     let name: String
@@ -62,11 +62,23 @@ struct BotMark: Equatable {
         (self.symbol, self.name) = (symbol, name)
     }
 
+    var logo: String? { symbol.hasPrefix("builtin:") ? String(symbol.dropFirst(8)) : nil }
+
     /// Behind the bot's name.
     struct Icon: View {
         let mark: BotMark?
+        @ScaledMetric(relativeTo: .caption2) private var side = 15.0
         var body: some View {
-            if let mark { Image(systemName: mark.symbol).font(.caption2).foregroundStyle(.secondary).accessibilityLabel(mark.name) }
+            if let mark {
+                if let logo = mark.logo {
+                    Image(logo).resizable().scaledToFit().frame(width: side, height: side)
+                        .alignmentGuide(.firstTextBaseline) { $0.height * 0.85 }
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel(mark.name)
+                } else {
+                    Image(systemName: mark.symbol).font(.caption2).foregroundStyle(.secondary).accessibilityLabel(mark.name)
+                }
+            }
         }
     }
 }

@@ -446,7 +446,11 @@ struct ModelTests {
         #expect(chat.work.first?.state == .waiting(text: "Bash", prompt: "p", canAllow: true) && chat.work.first?.session?.session == seat)
         #expect(BotWork(["bot": bot.uuidString, "state": "waiting", "text": "Which?", "prompt": "p", "canAllow": false, "answers": ["A", "B"]])?.state
             == .question(text: "Which?", prompt: "p", answers: ["A", "B"]))
-        #expect(BotMark(["mark": "bird.fill", "kindName": "Hermes"])?.name == "Hermes" && BotMark(["kindName": "Hermes"]) == nil)
+        #expect(BotMark(["mark": "sparkle", "kindName": "Claude"])?.logo == nil && BotMark(["kindName": "Hermes"]) == nil)
+        for name in ["hermes", "openclaw"] {
+            let logo = BotMark(["mark": "builtin:" + name, "kindName": name])?.logo
+            #expect(logo == name && UIImage(named: name) != nil)
+        }
         #expect(BotChat(["unchanged": true, "version": "a"]) == nil)
     }
 

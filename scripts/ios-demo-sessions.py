@@ -192,7 +192,8 @@ def bots_app():
     scout, helper, team, root = (str(uuid.uuid5(uuid.NAMESPACE_DNS, n)).upper() for n in ("scout", "helper", "team", "root"))
     art = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Resources", "app", "avatars")
     now = time.time()
-    faces = [{"id": scout, "name": "Scout", "picture": "art:octopus"}, {"id": helper, "name": "Harbor", "picture": "art:crab"}]
+    hermes, claw = {"mark": "builtin:hermes", "kindName": "Hermes"}, {"mark": "builtin:openclaw", "kindName": "OpenClaw"}
+    faces = [{"id": scout, "name": "Scout", "picture": "art:octopus", **hermes}, {"id": helper, "name": "Harbor", "picture": "art:crab", **claw}]
     def say(i, text, ago, **more): return dict({"id": i, "text": text, "ts": now - ago}, **more)
     def new(): return str(uuid.uuid4()).upper()
     rooms = {
@@ -220,8 +221,8 @@ def bots_app():
                              "activity": "idle" if not busy else "needsInput" if busy[0]["state"] == "waiting" else "working",
                              "last": {"text": last["text"], "ts": last["ts"], "name": last.get("name", "You")}}, **more)
             return {"ok": True, "sessions": [], "rooms": [
-                row(scout, "bot", "Scout", "Claude · Full access", picture="art:octopus"),
-                row(helper, "bot", "Harbor", "Claude · Asks first", picture="art:crab"), row(team, "channel", "team", "Scout, Harbor")]}
+                row(scout, "bot", "Scout", "Hermes", picture="art:octopus", **hermes),
+                row(helper, "bot", "Harbor", "OpenClaw", picture="art:crab", **claw), row(team, "channel", "team", "Scout, Harbor")]}
         if cmd == "bot-picture":
             with open(os.path.join(art, q["picture"][4:] + ".png"), "rb") as f: return {"ok": True, "png": base64.b64encode(f.read()).decode()}
         if cmd == "bot-chat":

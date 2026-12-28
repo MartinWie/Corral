@@ -61,7 +61,7 @@ struct ApplicationsTests {
     }
 
     @Test func iconsDrawAndPickedImagesAreKept() throws {
-        for name in AppIcons.builtins { #expect(AppIcons.image("builtin:\(name)", size: 16)?.cgImage(forProposedRect: nil, context: nil, hints: nil) != nil) }
+        for name in AppIcons.builtins + BotConnection.Kind.allCases.map(\.rawValue) { #expect(AppIcons.image("builtin:\(name)", size: 16)?.cgImage(forProposedRect: nil, context: nil, hints: nil) != nil) }
         #expect(AppIcons.image("symbol:terminal", size: 16) != nil && AppIcons.image("text:🦊", size: 16) != nil)
         #expect(AppIcons.image("builtin:nope", size: 16) == nil && AppIcons.image("bogus", size: 16) == nil)
         #expect(AppIcons.image("image:../x.png", size: 16) == nil)

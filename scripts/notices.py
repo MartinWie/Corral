@@ -97,11 +97,11 @@ COMPONENTS = [
      "https://github.com/mbadolato/iTerm2-Color-Schemes", None,
      ["inline:Copyright (c) Mark Badolato and the iTerm2-Color-Schemes contributors; each theme is credited to "
       "its author in the upstream repository.\n\n" + MIT_BODY]),
-    ("Application logos (Settings › Applications)", "MIT, GPL, CC BY 3.0 (see text)", "https://github.com/lobehub/lobe-icons",
-     None, ["inline:The names and logos of Claude Code, Pi, OpenCode, Vim, Neovim and Grok are trademarks of their\n"
+    ("Logos of applications and agents", "MIT, GPL, CC BY 3.0 (see text)", "https://github.com/lobehub/lobe-icons",
+     None, ["inline:The names and logos of Claude Code, Pi, OpenCode, Vim, Neovim, Grok, Hermes and OpenClaw are trademarks of their\n"
             "owners and identify those programs only; Corral is not affiliated with or endorsed by them.\n\n"
             "- Pi: the mark from https://pi.dev\n"
-            "- Claude Code, OpenCode, Grok: Lobe Icons, https://github.com/lobehub/lobe-icons\n"
+            "- Claude Code, OpenCode, Grok, Hermes, OpenClaw: Lobe Icons, https://github.com/lobehub/lobe-icons\n"
             "  MIT License, Copyright (c) 2023 LobeHub\n"
             "- Vim: Vimlogo.svg by D0ktorz, Wikimedia Commons, GNU General Public License\n"
             "  https://commons.wikimedia.org/wiki/File:Vimlogo.svg\n"
