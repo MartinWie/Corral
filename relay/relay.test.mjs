@@ -98,8 +98,11 @@ test('nobody gets more than their share', async (t) => {
   assert.equal((await one.post({ ...note, token: 'cd'.repeat(32) })).status, 200)
   // Behind a proxy each caller counts alone, and can't pose as another.
   const two = await relay(t, { hosts, perAddress: 1, trustProxy: true })
+  const other = { ...note, token: 'ef'.repeat(32) }
   assert.equal((await two.post(note, { 'x-forwarded-for': '1.1.1.1' })).status, 200)
-  assert.equal((await two.post(note, { 'x-forwarded-for': '9.9.9.9, 1.1.1.1' })).status, 429)
+  assert.equal((await two.post(other, { 'x-forwarded-for': '9.9.9.9, 1.1.1.1' })).status, 429)
+  // An iPhone Apple knows isn't shut out by the others at its address.
+  assert.equal((await two.post(note, { 'x-forwarded-for': '1.1.1.1' })).status, 200)
   assert.equal((await two.post(note, { 'x-forwarded-for': '2.2.2.2' })).status, 200)
   // Made-up iPhones are cut off early, and take nobody's place.
   const none = await apple(() => [400, 'BadDeviceToken'])
@@ -108,6 +111,15 @@ test('nobody gets more than their share', async (t) => {
   const tries = []
   for (const n of ['11', '22', '33']) tries.push((await three.post({ ...note, token: n.repeat(32) })).status)
   assert.deepEqual(tries, [410, 410, 429])
+  const mixed = await apple(() => (mixed.known-- > 0 ? [200] : [400, 'BadDeviceToken']))
+  mixed.known = 1
+  t.after(mixed.close)
+  const four = await relay(t, { hosts: { live: mixed.url, sandbox: mixed.url }, perBad: 1 })
+  assert.equal((await four.post(note)).status, 200)
+  assert.equal((await four.post({ ...note, token: '11'.repeat(32) })).status, 410)
+  assert.equal((await four.post({ ...note, token: '22'.repeat(32) })).status, 429)
+  mixed.known = 1
+  assert.equal((await four.post(note)).status, 200)
   const small = new Limit(1, 1000, () => 0, 2)
   assert.deepEqual(['a', 'b', 'c', 'c', 'a'].map((k) => small.take(k)), [true, true, true, false, true])
   assert.equal(small.size, 2)

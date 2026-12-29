@@ -14,5 +14,5 @@ services:
       APNS_KEY_ID: ${APNS_KEY_ID:-}
       APNS_TEAM_ID: ${APNS_TEAM_ID:-}
       APNS_TOPIC: ${APNS_TOPIC:-dev.corral.Corral}
-      # "1" behind a reverse proxy that sets X-Forwarded-For.
-      TRUST_PROXY: ${TRUST_PROXY:-0}
+      # The reverse proxy in front (the port above is for this machine only) sets X-Forwarded-For.
+      TRUST_PROXY: ${TRUST_PROXY:-1}

@@ -45,6 +45,7 @@ export class Limit {
     this.#counts.set(key, n)
     return true
   }
+  has(key) { return this.left(key) && this.#counts.has(key) }
   /** Whether it has any, without taking it. */
   left(key) {
     const window = Math.floor(this.now() / this.span)
@@ -173,6 +174,8 @@ export function createRelay(config) {
   const perToken = new Limit(config.perToken ?? 30, 60_000), perDay = new Limit(config.perDay ?? 1000, DAY), perAddress = new Limit(config.perAddress ?? 120, 60_000)
   /** Addresses Apple doesn't know: someone makes them up. */
   const bad = new Limit(config.perBad ?? 30, 3_600_000)
+  /** Tokens Apple took lately: an address many share, such as another relay's, isn't shut for them by one who makes them up. */
+  const good = new Limit(Infinity, 7 * DAY)
 
   function address(req) {
     // The last one is the proxy's own word, those before it the caller's.
@@ -185,7 +188,6 @@ export function createRelay(config) {
     if (req.url !== '/v1/push') return { status: 404, error: 'Nothing here.' }
     if (req.method !== 'POST') return { status: 405, error: 'POST only.' }
     const from = address(req)
-    if (!bad.left(from) || !perAddress.take(from)) return { status: 429, error: 'Too many notes.' }
     let body = '', size = 0
     req.setEncoding('utf8')
     for await (const part of req) {
@@ -194,10 +196,11 @@ export function createRelay(config) {
       body += part
     }
     const note = parseNote(body)
-    if (!note) return { status: 400, error: 'Not a note.' }
+    if (!note) return { status: perAddress.take(from) ? 400 : 429, error: 'Not a note.' }
+    if (!good.has(note.token) && (!bad.left(from) || !perAddress.take(from))) return { status: 429, error: 'Too many notes.' }
     if (!perDay.left(note.token) || !perToken.take(note.token)) return { status: 429, error: 'Too many notes.' }
     const answer = await out.send(note)
-    if (answer.status === 200) perDay.take(note.token)
+    if (answer.status === 200) { perDay.take(note.token); good.take(note.token) }
     if (answer.status === 410) bad.take(from)
     return answer
   }
