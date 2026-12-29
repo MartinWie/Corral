@@ -35,7 +35,7 @@ struct ConversationCopyTests {
         let home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("ccc-\(UUID().uuidString)")
         let socket = NSTemporaryDirectory() + "ccc-\(UInt32.random(in: 0...UInt32.max)).sock"
         let remote = RemoteHost(name: "box", target: "box",
-                                via: "exec env -i HOME=\(shellQuote(home.path)) PATH=/usr/bin:/bin \(shellQuote(binary.path)) stdio --socket \(shellQuote(socket))")
+                                via: "exec env -i HOME=\(shellQuote(home.path)) CORRAL_SUPPORT_DIR=\(shellQuote(home.path + "/support")) PATH=/usr/bin:/bin \(shellQuote(binary.path)) stdio --socket \(shellQuote(socket))")
         let h = Host(home: home, socket: socket, remote: remote)
         for (url, text) in [(h.claude, Self.claudeLine("deploy the walrus service")),
                             (h.pi, Self.line(["type": "session", "id": "p1", "cwd": "/srv/app", "timestamp": "2026-11-02T10:00:00.000Z"])

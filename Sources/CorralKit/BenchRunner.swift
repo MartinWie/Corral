@@ -197,7 +197,7 @@ final class BenchRunner {
         let socket = Self.benchDirectory.appendingPathComponent("copy.sock").path
         let files = Self.writeConversations(home: home, count: copyFiles)
         let host = RemoteHost(name: "bench", target: "bench",
-                              via: "exec env -i HOME=\(shellQuote(home.path)) PATH=/usr/bin:/bin \(shellQuote(binary)) stdio --socket \(shellQuote(socket))")
+                              via: "exec env -i HOME=\(shellQuote(home.path)) CORRAL_SUPPORT_DIR=\(shellQuote(home.path + "/support")) PATH=/usr/bin:/bin \(shellQuote(binary)) stdio --socket \(shellQuote(socket))")
         let mirrors = manager.mirrors
         let memory0 = Self.footprintMB()
         let quiet = manager.foundQuiet

@@ -33,6 +33,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
     var configureBench: (BenchRunner) -> Void = { _ in }
     var onBenchFinished: () -> Void = { NSApp.terminate(nil) }
 
+    /// Before anything starts: what a bench and its server write by default goes to its throwaway folder too.
+    public static func isolateBench() {
+        let dir = BenchRunner.benchDirectory.appendingPathComponent("support")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        setenv("CORRAL_SUPPORT_DIR", dir.path, 1)
+    }
+
     /// `makeTerminals` returns nil when the terminal engine can't start.
     public init(makeTerminals: @escaping () -> TerminalFactory?,
                 environment: @escaping () -> ManagerEnvironment = { .app() },
