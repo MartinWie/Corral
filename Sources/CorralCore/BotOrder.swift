@@ -131,8 +131,12 @@ public struct BotRun: Codable, Identifiable, Equatable, Sendable {
         }
     }
 
-    /// As the bot is told it.
-    public var message: BotMessage { BotMessage(id: id, text: prompt, date: date, trigger: trigger) }
+    /// As the bot is told it. `known`: the Mac's own trigger, whose word counts over the server's.
+    public func message(_ known: BotTrigger? = nil) -> BotMessage {
+        var mark = trigger
+        if let known { mark = .init(id: known.id, name: known.name, quiet: known.quiet, data: trigger.data) }
+        return BotMessage(id: id, text: known?.prompt ?? prompt, date: date, trigger: mark)
+    }
 }
 
 /// The Mac's words with a server about its bots, `bots {op}` on the wire. The server says `bots` when there is

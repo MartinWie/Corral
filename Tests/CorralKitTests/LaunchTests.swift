@@ -356,6 +356,7 @@ struct LaunchTests {
         // Looked at while macOS still asks: not started either.
         m.select(first)
         #expect(m.live[first] == nil && w.container.placeholder.page == .waiting(first))
+        #expect(w.window?.subtitle.hasSuffix("locked") == true)
         blocked.withLock { $0 = [] }
         await waitUntil { m.live[first] != nil && m.live[second] != nil }
         #expect(m.live[first] != nil && m.live[second] != nil && m.pendingRestore.isEmpty)

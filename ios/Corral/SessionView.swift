@@ -457,12 +457,14 @@ struct InputBar: View {
         draft.notice = nil
         // Cleared at once; back in the field if it didn't go out after all.
         if remote.send(message: sent.message, to: session, screen: screen, failed: { [$draft] in
+            dictation.cancel()
             $draft.wrappedValue.bring(back: sent)
             failed += 1
         }, withheld: { [$draft] in
             $draft.wrappedValue.notice = "Return not sent: the session changed. Check it, then tap return."
             failed += 1
         }, unsure: { [$draft] in
+            dictation.cancel()
             $draft.wrappedValue.bring(back: sent)
             $draft.wrappedValue.notice = "The connection dropped. Your message may not have arrived."
             failed += 1

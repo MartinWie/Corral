@@ -396,12 +396,13 @@ struct ObserveTests {
         (f.locale, f.dateFormat) = (Locale(identifier: "en_US_POSIX"), "yyyyMMddHHmm")
         func over(_ date: Date) throws { try ("restrict,command=\"/x/corral-server chats --phone 1\",expiry-time=\"\(f.string(from: date))\"" + tail).write(toFile: keys, atomically: true, encoding: .utf8) }
         try over(Date(timeIntervalSinceNow: -120))
+        // Over, or gone: an ssh connection it kept open gets it nothing.
         let last = try connect("chats")
-        #expect(s.sync { s.phoneClients(guest) } == 1)
-        let deadline = Date().addingTimeInterval(5)
-        while s.sync({ s.phoneClients(guest) }) > 0, Date() < deadline { usleep(50_000) }
-        #expect(s.sync { s.phoneClients(guest) } == 0)
-        withExtendedLifetime((late, last)) {}
+        #expect(last.waitReply(last.request(["t": "ping"])) == nil && s.sync { s.phoneClients(guest) } == 0)
+        try "".write(toFile: keys, atomically: true, encoding: .utf8)
+        let gone = try connect("everything")
+        #expect(gone.waitReply(gone.request(["t": "list"])) == nil)
+        withExtendedLifetime(late) {}
     }
 
     /// Without Corral connected a server lists its agents and starts a session itself; the Mac's own server doesn't.
@@ -824,6 +825,7 @@ struct ObserveTests {
         #expect(phone.waitReply(phone.request(["t": "seen", "phone": late.uuidString]))?["t"] as? String == "error")
         let stranger = try TestClient(path: s.path)
         stranger.send(ServerWire.json(["t": "seen", "phone": other.uuidString]))
+        #expect(stranger.waitReply(stranger.request(["t": "ping"])) == nil)
         let app = try TestClient(path: s.path)
         _ = app.waitReply(app.request(["t": "hello"]))
         app.send(ServerWire.json(["t": "seen", "phone": late.uuidString]))

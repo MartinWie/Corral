@@ -8,9 +8,15 @@ final class BotInbox {
     private var store: AttachmentStore { bots.attachments }
     /// Being fetched now (`AttachedFile.id`).
     private var active: Set<String> = []
+    /// Out of containers one at a time: each is a connection of its own, and all of it in memory.
+    private var unpacking: String?
+    /// How often a server's connection failed on one.
+    private var dropped: [String: Int] = [:]
     private static let queue = DispatchQueue(label: "corral.bots.inbox", qos: .userInitiated)
     /// Out of a container.
     var timeout: TimeInterval = 120
+    /// `BotLinks.reader`; tests set their own.
+    lazy var reader: (String, UUID?) -> ((TimeInterval) async -> (status: Int32, data: Data?))? = { [unowned bots] in bots.links.reader($0, on: $1) }
 
     init(_ bots: BotManager) { self.bots = bots }
 
@@ -59,12 +65,18 @@ final class BotInbox {
     }
 
     private func contained(_ f: BotIncoming, _ file: AttachedFile, _ script: String) {
-        guard let run = bots.links.reader(script, on: f.host) else { return end(f, .failure(BotFiles.Refusal("its server was removed"))) }
+        guard unpacking == nil else { return }
+        guard let run = reader(script, f.host) else { return end(f, .failure(BotFiles.Refusal("its server was removed"))) }
         if let host = f.host, !bots.manager.hosts.state(host).isConnected { return }
         active.insert(f.file)
+        unpacking = f.file
         let store = store, timeout = timeout
         Task { [weak self] in
             let r = await run(timeout)
+            // ssh's own failure, or no end to it: the server is away, not the file.
+            if f.host != nil, r.data == nil, r.status == 255 || r.status < 0 {
+                return DispatchQueue.main.async { self?.again(f) }
+            }
             let result: Result<Void, Error> = await withCheckedContinuation { done in
                 Self.queue.async {
                     done.resume(returning: Result {
@@ -82,6 +94,13 @@ final class BotInbox {
             }
             DispatchQueue.main.async { self?.end(f, result) }
         }
+    }
+
+    private func again(_ f: BotIncoming) {
+        dropped[f.file, default: 0] += 1
+        guard dropped[f.file]! < 3 else { return end(f, .failure(BotFiles.Refusal("\(f.host.map(bots.manager.serverName) ?? "its server") didn't send it"))) }
+        (active, unpacking) = (active.subtracting([f.file]), nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + BotManager.askAgain) { [weak self] in self?.start() }
     }
 
     private func remote(_ f: BotIncoming, _ file: AttachedFile, _ host: UUID) {
@@ -140,6 +159,11 @@ final class BotInbox {
 
     private func end(_ f: BotIncoming, _ result: Result<Void, Error>) {
         active.remove(f.file)
+        dropped[f.file] = nil
+        if unpacking == f.file {
+            unpacking = nil
+            DispatchQueue.main.async { [weak self] in self?.start() }
+        }
         guard bots.store.state.incoming.contains(f) else { return }
         bots.store.change { $0.incoming.removeAll { $0 == f } }
         if case .failure(let e) = result { bots.didNotArrive(f, e.localizedDescription) } else { bots.arrived() }

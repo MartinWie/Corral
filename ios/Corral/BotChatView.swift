@@ -36,10 +36,10 @@ struct BotChatView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .opacity(ready || chat == nil ? 1 : 0.45)
+        .opacity(chat == nil || ready && !refused ? 1 : 0.45)
         .overlay(alignment: .top) {
-            if !ready {
-                Label("Not connected to your Mac", systemImage: "wifi.exclamationmark")
+            if !ready || refused && chat != nil {
+                Label(ready ? failure ?? "Can’t load the chat" : "Not connected to your Mac", systemImage: ready ? "exclamationmark.bubble" : "wifi.exclamationmark")
                     .font(.footnote.weight(.medium))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
@@ -74,7 +74,7 @@ struct BotChatView: View {
             var after = ConversationView.settling[...]
             repeat {
                 await load()
-                guard let wait = chat?.work.contains(where: \.runs) == true ? 2 : chat == nil && !refused ? 5 : after.popFirst(),
+                guard let wait = chat?.work.contains(where: \.runs) == true ? 2 : chat == nil && !refused ? 5 : after.popFirst() ?? (chat != nil && refused ? 20 : nil),
                       (try? await Task.sleep(for: .seconds(wait))) != nil else { return }
             } while !Task.isCancelled
         }
@@ -123,6 +123,8 @@ struct BotChatView: View {
 
     private func load() async {
         guard let mac, ready else { return }
+        // Opened from a notification: the list hasn't asked for the rooms yet.
+        if room == nil { await model.bots.refresh(model) }
         do {
             var ask = place
             ask["cmd"] = "bot-chat"
@@ -426,6 +428,8 @@ private struct BotComposer: View {
     }
 
     private func mention(_ name: String) {
+        // Its next word would take the field back.
+        dictation.cancel()
         let gap = draft.text.isEmpty || draft.text.last?.isWhitespace == true ? "" : " "
         draft.text += gap + "@" + name + " "
     }
@@ -445,6 +449,7 @@ private struct BotComposer: View {
             do {
                 try await send(sent.message)
             } catch {
+                dictation.cancel()
                 $draft.wrappedValue.bring(back: sent)
                 // An answer that never came may mean it arrived.
                 $draft.wrappedValue.notice = error is WireClient.ServerError ? error.localizedDescription

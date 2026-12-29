@@ -81,7 +81,7 @@ public struct PushSender: Sendable {
     public func send(_ note: PushNote, to target: PushTarget, relay: URL, sound: Bool) async -> Outcome {
         guard let sealed = note.sealed(target.key),
               let body = try? JSONSerialization.data(withJSONObject: ["token": target.token, "sandbox": target.sandbox, "sealed": sealed,
-                                                                      "collapse": note.collapse, "sound": sound] as [String: Any]) else { return .failed("The note couldn’t be sealed.") }
+                                                                      "collapse": PushSeal.mark(note.collapse, key: target.key), "sound": sound] as [String: Any]) else { return .failed("The note couldn’t be sealed.") }
         let url = relay.appendingPathComponent("v1/push")
         var why = ""
         for pause in [0] + pauses {

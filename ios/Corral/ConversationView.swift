@@ -204,9 +204,12 @@ struct ConversationView: View {
     /// The page before; its new start runs this again while the spinner shows (also after one without messages).
     private func loadEarlier() async {
         while !Task.isCancelled, let end = log.earliest {
-            if remote.state == .ready, let r = try? await remote.conversation(session, before: end) {
-                return log.prepend(r, before: end)
-            }
+            do {
+                if remote.state == .ready { return log.prepend(try await remote.conversation(session, before: end), before: end) }
+            } catch is WireClient.ServerError {
+                // Its last word: asking again gets the same.
+                return
+            } catch {}
             try? await Task.sleep(for: .seconds(3))
         }
     }
@@ -299,7 +302,15 @@ struct AgentText: View {
 
     static func markdown(_ text: String) -> AttributedString {
         if let known = parsed.object(forKey: text as NSString) { return known.text }
-        let made = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        let read = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        var made = AttributedString()
+        for run in read.runs {
+            var part = AttributedString(read[run.range])
+            if let link = run.link {
+                if !WebLink.isWeb(link) { part.link = nil } else if let host = WebLink.realHost(String(part.characters), link) { part.characters.append(contentsOf: " (\(host))") }
+            }
+            made += part
+        }
         parsed.setObject(Parsed(made), forKey: text as NSString)
         return made
     }

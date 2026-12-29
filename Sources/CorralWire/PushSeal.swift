@@ -29,6 +29,13 @@ public enum PushSeal {
         #endif
     }
 
+    /// The same for the same `text` and phone, and nothing anyone else can tell from another (HMAC-SHA256).
+    public static func mark(_ text: String, key: Data) -> String {
+        func pad(_ x: UInt8) -> [UInt8] { (0..<64).map { ($0 < key.count ? [UInt8](key)[$0] : 0) ^ x } }
+        let inner = SHA256Digest.hash(pad(0x36) + Array(text.utf8))
+        return String(SHA256Digest.hex(pad(0x5c) + inner).prefix(32))
+    }
+
     #if canImport(CryptoKit)
     public static func open(_ sealed: String, key: Data) -> Data? {
         guard key.count == keySize, let data = Data(base64Encoded: sealed), let box = try? ChaChaPoly.SealedBox(combined: data) else { return nil }

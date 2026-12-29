@@ -9,6 +9,7 @@ and the sidebar shows which agent is working, done or waiting for input.
 - **Search everything.** ⌘K finds any Claude Code, Codex CLI, OpenCode or PI conversation, recent ones first. Resume it, or continue it in another agent.
 - **Side by side.** Two sessions on one card, splits, folders per project.
 - **Your servers.** Run agents on Linux or Mac servers over SSH from the same sidebar.
+- **Bots to chat with.** Agents with their own job and memory, alone or in channels, on your Mac or a server.
 - **Agents can start agents.** A `corral` command for sessions and scripts.
 
 ## Install
@@ -37,6 +38,7 @@ relay, which you can [host yourself](relay/README.md).
 | ⌘I | Next session waiting for input |
 | ⌘K | Search all sessions and conversations |
 | ⌘1 … ⌘9 | Go to a session |
+| ⇧⌘B | Bots |
 | ⌘D | Split the terminal |
 | ⌘W | Close the session |
 | ⌘/ | All shortcuts (change them in Settings › Shortcuts) |
@@ -75,6 +77,23 @@ agent arguments other than `--permission-mode plan`, `--append-system-prompt` an
 
 `easy`, `medium` and `high` are the models you set per agent in Settings. The command is the app
 itself (`~/.local/bin/corral`), so there is nothing else to install.
+
+## Bots
+
+A bot is an agent you chat with. Make one in the sidebar's **Bots** section or in **Settings › Bots**, and say what its
+job is. It keeps a memory, can share channels with other bots, and runs on this Mac or on a server. A Hermes or OpenClaw
+that already runs somewhere can be added too.
+
+**Triggers** send it a prompt by themselves: at a time, every few minutes, when a file or a command's output changes, or
+when a script calls it:
+
+```sh
+corral trigger Ada "Deploy failed" "$(tail -20 deploy.log)"
+corral bot say Ada "What changed since yesterday?" --wait
+```
+
+New bots have **full access**: they run commands and edit files without asking. **Settings › Bots › Bot access** changes
+that for all of them, a bot's own settings for one.
 
 ## Copy files and forward ports
 

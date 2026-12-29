@@ -88,7 +88,7 @@ struct PushTests {
             ask(f, id)
             f.effects.away = true
             await waitUntil { !f.effects.pushes.isEmpty }
-            #expect(open(f).map(\.body) == [""] && f.effects.pushes[0]["collapse"] as? String == id.uuidString)
+            #expect(open(f).map(\.body) == [""] && f.effects.pushes[0]["collapse"] as? String == PushSeal.mark(id.uuidString, key: target.key))
             f.effects.pushes = []
             f.manager.apply(.userSubmitted, to: id)
         }
@@ -123,7 +123,7 @@ struct PushTests {
         push.didWake()
         #expect(push.takes)
         ask(f, a, "Bash: three")
-        push.toldElsewhere(b.uuidString)
+        push.toldElsewhere(b.uuidString, nil)
         try await Task.sleep(nanoseconds: 200_000_000)
         #expect(f.effects.pushes.count == 1)
         await waitUntil { f.effects.pushes.count == 2 }
@@ -223,6 +223,63 @@ struct PushTests {
                 #expect(f.effects.pushes.isEmpty)
             }
         }
+    }
+
+    /// A server's word on what it told may come before this Mac learns of it itself. Another message still goes out.
+    @Test(.ownsGlobals) func whatAServerToldIsntToldTwice() async throws {
+        PushDelivery.settle = 0.3
+        defer { PushDelivery.settle = 8 }
+        let (f, _) = fixture()
+        defer { f.cleanup() }
+        f.effects.away = true
+        let m = f.manager!, bots = m.bots, push = m.push
+        try bots.save(Bot(name: "Ada"), soul: "x")
+        let ada = bots.bots[0], place = BotPlace(room: ada.id), about = PushNote.about(bot: ada.id, room: ada.id, thread: nil)
+        let guest = m.addPhone(key: PhoneTests.key(2), name: "G", access: .chats, shared: [.init(room: ada.id)], person: "Kim")
+        m.setPush(target, phone: guest.id)
+        push.toldElsewhere(about, PushNote(title: "", body: "Done").mark)
+        #expect(bots.tell("Done", from: ada.id, in: place))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(f.effects.pushes.isEmpty)
+        // The next with the same words is another.
+        #expect(bots.tell("Done", from: ada.id, in: place))
+        await waitUntil { f.effects.pushes.count == 2 }
+        #expect(f.effects.pushes.count == 2)
+        // Asleep: the server tells the guests too.
+        push.willSleep()
+        f.effects.pushes = []
+        #expect(bots.tell("Night", from: ada.id, in: place))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(f.effects.pushes.isEmpty)
+        push.didWake()
+        push.toldElsewhere(about, PushNote(title: "", body: "Night").mark)
+        try await Task.sleep(nanoseconds: 600_000_000)
+        #expect(f.effects.pushes.isEmpty)
+        // Asleep again before it had settled: told to all of them now.
+        push.didWake()
+        #expect(bots.tell("Late", from: ada.id, in: place))
+        push.willSleep()
+        await waitUntil { f.effects.pushes.count == 2 }
+        #expect(f.effects.pushes.count == 2)
+    }
+
+    /// One raised while the connection was gone: told here, unless its server did.
+    @Test(.ownsGlobals) func aPromptFromWhileItWasAway() async throws {
+        PushDelivery.settle = 0.2
+        defer { PushDelivery.settle = 8 }
+        let (f, _) = fixture()
+        defer { f.cleanup() }
+        f.effects.away = true
+        let (a, b) = try notes.twoSessions(f), m = f.manager!
+        m.push.toldElsewhere(b.uuidString, nil)
+        for id in [a, b] {
+            for e in [HookEvent(agent: .claude, event: "UserPromptSubmit"), HookEvent(agent: .claude, event: "PermissionRequest", message: "Bash: ls", tool: "Bash")] {
+                m.handleHook(HookWire.Message(surface: id, event: e), held: true)
+            }
+        }
+        #expect(m.status(a)?.activity == .needsInput && f.effects.pushes.isEmpty)
+        try await Task.sleep(nanoseconds: 600_000_000)
+        #expect(f.effects.pushes.map { $0["collapse"] as? String } == [PushSeal.mark(a.uuidString, key: target.key)])
     }
 
     /// People a chat is shared with hear what bots say there, and nothing else, wherever the user is.

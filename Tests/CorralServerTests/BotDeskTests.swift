@@ -159,7 +159,8 @@ struct BotDeskTests {
         let mac = try b.mac(), news = try #require(b.pull(mac))
         #expect(news.runs.map { $0.phase == .taken } == [false, true] && news.places.first?.alive == true)
         _ = b.ask(mac, "done", ["runs": news.runs.map(\.id.uuidString), "count": news.count])
-        #expect(b.runs.count == 1 && b.set(mac, [order])["behind"] as? Bool == true)
+        // Nothing new for it to fetch while the bot is at it.
+        #expect(b.runs.count == 1 && b.set(mac, [order])["behind"] == nil)
         b.touch("go")
         #expect(await eventually(20) { answered(b.runs.first) == "done with it" })
         let session = try #require(b.server.sync { b.server.sessions.values.first })
@@ -322,6 +323,7 @@ struct BotDeskTests {
         private let lock = NSLock()
         private var got: [[String: Any]] = []
         var all: [[String: Any]] { lock.withLock { got } }
+        func drop(_ n: Int) { lock.withLock { got.removeLast(n) } }
         var sender: PushSender {
             PushSender { [self] _, body in
                 lock.withLock { got.append((try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]) }
@@ -367,6 +369,7 @@ struct BotDeskTests {
         #expect(await eventually(5) { relay.all.count == 2 })
         // It hears so when it wakes, and doesn't tell them again.
         #expect(c!.until { _ in c!.pushed("push-sent").first?["collapse"] as? String == id.uuidString })
+        #expect(c!.pushed("push-sent").first?["said"] as? String == PushNote(title: "", body: "Bash: rm x").mark)
         #if canImport(CryptoKit)
         #expect(pushed(relay, key).allSatisfy { $0.title == "Fix login" && $0.session == id && $0.machine == "box" && $0.body == "Bash: rm x" })
         #endif
@@ -377,7 +380,20 @@ struct BotDeskTests {
         #expect(await eventually(5) { b.server.sync { b.server.botClient(b.owner) == nil } })
         #expect(b.call() == nil)
         #expect(await eventually(20) { relay.all.count == 3 })
-        #expect(relay.all.last?["token"] as? String == full.target.token && relay.all.last?["collapse"] as? String == PushNote.about(bot: b.bot.id, room: b.bot.id, thread: nil))
+        #expect(relay.all.last?["token"] as? String == full.target.token && relay.all.last?["collapse"] as? String == PushSeal.mark(PushNote.about(bot: b.bot.id, room: b.bot.id, thread: nil), key: key))
+        // Nothing to say, or a failure: neither is for the people a chat is shared with, the first for nobody.
+        var shared = order
+        shared.guests = [.init(id: UUID(), target: .init(token: String(repeating: "ef", count: 32), sandbox: false, key: key), full: false, rooms: [b.bot.id])]
+        b.server.sync {
+            let desk = b.server.pushDesk
+            desk.set(shared, owner: b.owner)
+            desk.wrote(b.bot, BotTalk.silent, room: b.bot.id, channel: nil, owner: b.owner)
+            desk.wrote(b.bot, "It broke in /a/b.", room: b.bot.id, channel: nil, owner: b.owner, said: false)
+            desk.set(order, owner: b.owner)
+        }
+        #expect(await eventually(5) { relay.all.count == 4 })
+        #expect(relay.all.last?["token"] as? String == full.target.token)
+        relay.drop(1)
         // The bot writes by itself.
         let session = try #require(b.server.sync { b.server.sessions.keys.first { $0 != id } })
         func tell(_ text: String, _ caller: UUID?) -> String? { b.server.sync { b.server.desk.tell(text, caller: caller) } }

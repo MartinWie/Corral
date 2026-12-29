@@ -788,6 +788,60 @@ struct LinkTests {
 
 /// The chat as it scrolls, in a window of its own.
 @MainActor
+@Suite struct ReviewedTests {
+    func folder() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appending(path: "reviewed-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    @Test func linksOnlyLeadToTheWeb() {
+        func links(_ text: String) -> [URL] { AgentText.markdown(text).runs.compactMap(\.link) }
+        #expect(links("[a](shortcuts://run) [b](tel:123) [c](https://a.example/x)") == [URL(string: "https://a.example/x")!])
+        #expect(String(AgentText.markdown("[bank.example](https://evil.example)").characters) == "bank.example (evil.example)")
+    }
+
+    /// iOS may start the app before the iPhone is unlocked: what can't be read isn't none.
+    @Test func whatCantBeReadStays() throws {
+        let dir = try folder(), file = dir.appending(path: "machines.json"), drafts = dir.appending(path: "drafts.json"), fm = FileManager.default
+        defer { try? fm.removeItem(at: dir) }
+        let machine = Machine(pairing: UUID(), info: .init(id: "mac", name: "Mac", user: "u", port: 22, addresses: ["a.example"], hostKeys: ["k"]))
+        try JSONEncoder().encode([machine]).write(to: file)
+        let session = UUID(), first = Drafts(directory: dir)
+        first[machine.id, session].text = "unsent"
+        first.save()
+        for f in [file, drafts] { try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: f.path) }
+        let machines = Machines(directory: dir), later = Drafts(directory: dir)
+        #expect(machines.isLocked && machines.all.isEmpty)
+        machines.remove("x")
+        later[machine.id, UUID()].text = "new"
+        later.save()
+        for f in [file, drafts] { try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: f.path) }
+        machines.load()
+        later.load()
+        #expect(!machines.isLocked && machines.all == [machine] && later[machine.id, session].text == "unsent")
+        // Paired again: the same Mac under a new id.
+        let code = PairingInfo(phone: UUID(), machines: [machine.info]), ids = machines.add(code)
+        #expect(ids == [machine.id: machines.all[0].id])
+        later.rename(ids)
+        later.keep(machines: [machines.all[0].id])
+        #expect(later[machines.all[0].id, session].text == "unsent")
+    }
+
+    @Test func oldFilesMakeRoom() async throws {
+        let dir = try folder(), fm = FileManager.default
+        defer { try? fm.removeItem(at: dir) }
+        for (i, name) in ["old", "newer", "now"].enumerated() {
+            let f = dir.appending(path: name, directoryHint: .isDirectory)
+            try fm.createDirectory(at: f, withIntermediateDirectories: true)
+            try Data(count: 100).write(to: f.appending(path: "a"))
+            try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: Double(i) * 10 - 100)], ofItemAtPath: f.appending(path: "a").path)
+        }
+        await ChatFiles.trim(dir.appending(path: "old"), to: 250)
+        #expect(try fm.contentsOfDirectory(atPath: dir.path).sorted() == ["now", "old"])
+    }
+}
+
 @Suite struct MessageScrollTests {
     struct Line: Identifiable, Equatable { let id: Int; var height: CGFloat = 0 }
     @Observable final class Log {
@@ -908,6 +962,25 @@ struct LinkTests {
         log.working = false
         try await settle()
         #expect(abs(scroll.contentSize.height - before - Self.height(4) - 14) < 1)
+    }
+
+    /// Read further up, and then nothing of it is left, or less is below: never an empty screen.
+    @Test func whatIsReadCanGo() async throws {
+        defer { window.isHidden = true }
+        log.working = true
+        try await up(4000)
+        #expect(below > 3000)
+        log.lines = Self.lines(1000...1010)
+        try await settle()
+        #expect(below < 2 && scroll.contentOffset.y >= -scroll.adjustedContentInset.top, "\(below)")
+        log.lines = Self.lines(1000...1040)
+        try await settle()
+        log.lines[log.lines.count - 1].height += 600
+        try await settle()
+        try await up(500)
+        log.lines[log.lines.count - 1].height -= 600
+        try await settle()
+        #expect(below > -1, "\(below)")
     }
 
     /// Only near the top: a long chat otherwise loads all of itself, page after page.

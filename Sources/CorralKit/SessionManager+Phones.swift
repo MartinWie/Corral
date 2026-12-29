@@ -195,7 +195,6 @@ extension SessionManager {
     /// A server came back: its keys and what its sessions are.
     func phonesHostConnected(_ host: UUID) {
         syncPhoneKeys(host: host)
-        push.connected(host)
         schedulePhoneMachines()
         metaSent = metaSent.filter { workspace.sessions[$0.key]?.host != host }
         metaRetries = metaRetries.filter { workspace.sessions[$0.key]?.host != host }

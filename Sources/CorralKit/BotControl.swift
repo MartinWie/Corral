@@ -61,7 +61,7 @@ struct BotControl {
     private func owns(_ maker: UUID?) -> Bool { !isBot && (caller == nil || settings.controlAll || made(maker)) }
 
     /// Runs commands without asking anyone.
-    private func isFree(_ bot: Bot) -> Bool { Bot.asks(bot.agent) && bots.access(bot) == .full }
+    private func isFree(_ bot: Bot) -> Bool { bots.access(bot) == .full }
 
     /// `gated`: what the setting decides on; `confirm`: what only the user does. `apply` runs once allowed, and checks
     /// again what may have changed meanwhile.
@@ -477,7 +477,10 @@ struct BotControl {
             guard bots.bot(place.room) != nil || bots.channel(place.room) != nil, let id = bots.post(text, in: place, from: from) else { throw refuse("That chat is gone.") }
             guard request["wait"] as? Bool == true else { return ["note": "Sent."] }
             var timer: DispatchWorkItem?
-            let cancel = bots.waitForAnswer(to: id, in: place) { answers in
+            let cancel = bots.waitForAnswer(to: id, in: place, ended: {
+                timer?.cancel()
+                reply(["ok": false, "error": SessionManager.controlOff])
+            }) { answers in
                 timer?.cancel()
                 reply(["ok": true, "state": "done", "failed": answers.isEmpty || answers.contains { $0.notice == true }, "messages": answers.map(wire)])
             }

@@ -20,6 +20,15 @@ public final class FSWatcher {
     private let paths: [String]
     /// A root went, maybe replaced, or the kernel dropped events: all is looked at anew.
     private var stale = false
+    /// Below a big folder are many: listed beside the queue, which may be the one that serves terminals.
+    private static let walking = DispatchQueue(label: "corral.watch", qos: .utility)
+    /// The walk under way; an earlier one's folders are no longer wanted.
+    private var walk = 0
+    private var walks = 0
+    /// Something happened in a folder the walk hadn't told of yet.
+    private var early = false
+    /// Watches that ended before the walk told of them.
+    private var ended: Set<Int32> = []
 
     /// `deep`: folders below the given ones too.
     public init(paths: [String], latency: TimeInterval = 2.0, queue: DispatchQueue = .main, deep: Bool = true,
@@ -53,7 +62,7 @@ public final class FSWatcher {
         guard stale, let fd else { return }
         stale = false
         for wd in folders.keys { inotify_rm_watch(fd.fd, wd) }
-        (folders, only) = ([:], [])
+        (folders, only, walk) = ([:], [], walk + 1)
         addAll()
     }
 
@@ -68,19 +77,46 @@ public final class FSWatcher {
         if wd >= 0 { folders[wd] = folder }
     }
 
-    /// The folder and, when `deep`, those below it. `found` gets the files there already.
-    private func add(_ folder: String, found: ((String) -> Void)? = nil) {
-        var next = [folder]
-        while let dir = next.popLast(), folders.count < Self.maxFolders {
-            watch(dir)
-            guard deep else { return }
-            for name in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] {
-                let path = dir + "/" + name
-                var st = stat()
-                guard lstat(path, &st) == 0 else { continue }
-                if st.st_mode & S_IFMT == S_IFDIR { next.append(path) } else { found?(path) }
+    /// The folder and, when `deep`, those below it. `found`: files there already are news.
+    private func add(_ folder: String, found: Bool = false) {
+        watch(folder)
+        guard deep, let fd else { return }
+        let number = walk, room = Self.maxFolders - folders.count
+        walks += 1
+        // Holds on to itself, and the descriptor, until it is through.
+        Self.walking.async { [self] in
+            var next = [folder], new: [Int32: String] = [:], files: [String] = [], isRoot = true, isFull = false
+            while let dir = next.popLast() {
+                // Before it is listed: what comes meanwhile is heard of.
+                if !isRoot {
+                    guard new.count < room else {
+                        isFull = true
+                        break
+                    }
+                    let wd = inotify_add_watch(fd.fd, dir, Self.events)
+                    if wd >= 0 { new[wd] = dir }
+                }
+                isRoot = false
+                for name in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] {
+                    let path = dir + "/" + name
+                    var st = stat()
+                    guard lstat(path, &st) == 0 else { continue }
+                    if st.st_mode & S_IFMT == S_IFDIR { next.append(path) } else if found, files.count < 200 { files.append(path) }
+                }
             }
+            queue.async { [new, files, isFull] in self.walked(number, new, files, isFull: isFull) }
         }
+    }
+
+    private func walked(_ number: Int, _ new: [Int32: String], _ files: [String], isFull: Bool) {
+        walks -= 1
+        defer { if walks == 0 { (early, ended) = (false, []) } }
+        guard number == walk else { return }
+        folders.merge(new.filter { !ended.contains($0.key) }) { $1 }
+        if isFull { Diag.log("Corral: a watched folder has too many folders; changes in some go unseen") }
+        files.forEach(note)
+        if early, files.isEmpty { paths.forEach(note) }
+        tellSoon()
     }
 
     private func read() {
@@ -101,6 +137,10 @@ public final class FSWatcher {
                 }
             }
         }
+        tellSoon()
+    }
+
+    private func tellSoon() {
         guard !changed.isEmpty, !waiting else { return }
         waiting = true
         queue.asyncAfter(deadline: .now() + latency) { [weak self] in
@@ -117,7 +157,12 @@ public final class FSWatcher {
             stale = true
             return paths.forEach(note)
         }
-        guard let folder = folders[wd] else { return }
+        guard let folder = folders[wd] else {
+            guard walks > 0 else { return }
+            // Also what follows when `renew` lets go of one.
+            if mask & UInt32(IN_IGNORED) != 0 { ended.insert(wd) } else { early = true }
+            return
+        }
         // Its folder is gone or elsewhere now. A watch follows that one, not the path.
         if mask & UInt32(IN_IGNORED | IN_DELETE_SELF | IN_MOVE_SELF) != 0 {
             folders[wd] = nil
@@ -128,7 +173,7 @@ public final class FSWatcher {
         let path = name.isEmpty ? folder : folder + "/" + name
         if deep, only.isEmpty, mask & UInt32(IN_ISDIR) != 0, mask & UInt32(IN_CREATE | IN_MOVED_TO) != 0 {
             // What was written into it before its watch was there.
-            add(path) { [self] in note($0) }
+            add(path, found: true)
         }
         if only.isEmpty || only.contains(path) { note(path) }
     }

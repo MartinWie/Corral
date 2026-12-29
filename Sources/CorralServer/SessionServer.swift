@@ -412,8 +412,9 @@ public final class SessionServer {
             for c in clients.values where c.isPhone && c.reach != .watching { c.send(news) }
         case "seen":
             // The stdio bridge of an iPhone's line sends it first; only phones with a line here. No reply.
-            guard first, let phone = (m["phone"] as? String).flatMap(UUID.init(uuidString:)),
-                  let rule = AuthorizedKeys.rule(of: phone, in: phoneLines) else { return }
+            guard first, let phone = (m["phone"] as? String).flatMap(UUID.init(uuidString:)) else { return }
+            // An ssh connection kept open runs its line again, also once that is gone or over.
+            guard let rule = AuthorizedKeys.rule(of: phone, in: phoneLines), !rule.isOver else { return client.close() }
             // Let in by a line that was changed a moment ago.
             if let reach = m["reach"] as? String, reach != (rule.onlyChats ? ClientReach.chats : rule.onlyWatches ? .watching : .everything).rawValue { return client.close() }
             client.isPhone = true
@@ -719,6 +720,8 @@ public final class SessionServer {
                 var o = Self.mediaReply(m, root: root, home: home, since: since, of: of)
                 o["id"] = id
                 self?.queue.async {
+                    // Closed meanwhile: what was read for it goes too.
+                    if self?.sessions[session] == nil { MediaMentions.forget(session) }
                     if let walk, let self {
                         self.mediaWalks[walk, default: 1] -= 1
                         if self.mediaWalks[walk] == 0 { self.mediaWalks[walk] = nil }
@@ -1183,8 +1186,8 @@ public final class SessionServer {
         let subscribers = clients.values.filter(\.subscribed)
         for (line, surface, event) in hooks where sessions[surface] != nil {
             if let event {
-                desk.note(event, in: surface)
                 if let s = board.statuses[surface], board.nested.covers(event, in: surface, running: s) { continue }
+                desk.note(event, in: surface)
                 if !holdEnd(event, of: surface) {
                     board.apply(.hook(event), to: surface)
                     // A hook that changes nothing (a compaction, a nested run's) leaves the end held.

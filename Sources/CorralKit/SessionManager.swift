@@ -395,6 +395,8 @@ final class SessionManager: TerminalActionHandler {
         }
         h.onState = { [weak self] host, state in
             guard let self else { return }
+            // First: its answer says what it told the phones, before the bots' news tells them again.
+            if case .connected = state { self.push.connected(host) }
             self.emit(.hosts)
             if case .connected = state {} else { self.dropHostControls(host) }
             if case .connected = state {
@@ -1954,8 +1956,19 @@ final class SessionManager: TerminalActionHandler {
         }
     }
 
+    /// A prompt from while no app was connected: its server tells the phones, unless Corral was back before it did.
+    private func promptHeld(_ id: UUID, _ before: LiveStatus, _ status: LiveStatus) {
+        guard status.activity == .needsInput, push.isOn else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + PushDelivery.settle) { [weak self] in
+            guard let self, let record = self.workspace.sessions[id], let now = self.live[id]?.status, now.activity == .needsInput, now.since == status.since,
+                  !self.controlWatched(id), !(self.workspace.settings.quietSpawned && record.spawned == true),
+                  let kind = Self.notificationKind(before: before, after: status) else { return }
+            self.pushNote(kind, session: id, record: record, status: now, unlessTold: true)
+        }
+    }
+
     private func notifyIfNeeded(_ id: UUID, before: LiveStatus, after: LiveStatus) {
-        guard !replayingHooks else { return }
+        guard !replayingHooks else { return promptHeld(id, before, after) }
         control.quiet.removeValue(forKey: id)?.cancel()
         let prefs = workspace.settings.notifications
         // Not for what an orchestrator is waiting to handle itself (`corral wait`).

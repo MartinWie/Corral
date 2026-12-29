@@ -70,10 +70,10 @@ struct MachineList: View {
                 answered = await model.bots.refresh(model)
             }
         }
-        .navigationDestination(for: BotLink.self) { BotChatView(link: $0) }
+        .navigationDestination(for: BotLink.self) { BotChatView(link: $0).id($0) }
         .navigationDestination(for: SessionLink.self) { link in
             if let remote = model.remote(link.machine) {
-                SessionView(remote: remote, session: link.session, drafts: model.drafts)
+                SessionView(remote: remote, session: link.session, drafts: model.drafts).id(link)
             } else {
                 ContentUnavailableView("Machine Removed", systemImage: "questionmark.circle")
             }

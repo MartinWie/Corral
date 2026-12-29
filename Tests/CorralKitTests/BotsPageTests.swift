@@ -549,6 +549,106 @@ import Testing
         #expect(page.chat.rows.map(\.message.text) == ["half a thought"])
     }
 
+    /// Its buttons act on the chat on screen, a long prompt leaves room for the rest, and what was sent isn't undone back.
+    @Test func eachChatHasItsOwn() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let bots = f.manager.bots
+        for n in ["Ada", "Ben"] { try bots.save(Bot(name: n), soul: "x") }
+        let (a, b) = (BotPlace(room: bots.bots[0].id), BotPlace(room: bots.bots[1].id)), w = Self.window(f), page = w.container.bots
+        for p in [a, b] { bots.post("go", in: p) }
+        w.showBots(a, focus: true)
+        let before = page.chat.activity.arrangedSubviews.first
+        #expect(before != nil)
+        w.showBots(b, focus: true)
+        #expect(page.chat.activity.arrangedSubviews.first !== before)
+        let stop = try #require((page.chat.activity.arrangedSubviews.last as? NSStackView)?.arrangedSubviews.compactMap { $0 as? BotActionButton }.first { $0.title == "Stop" })
+        stop.press()
+        #expect(bots.messages(b).last?.text == "Stopped." && bots.messages(a).last?.text == "go")
+
+        let field = page.chat.composer
+        field.insertText("secret", replacementRange: field.selectedRange())
+        #expect(page.chat.undoManager(for: field)?.canUndo == true)
+        page.chat.sendMessage()
+        #expect(page.chat.undoManager(for: field)?.canUndo == false)
+    }
+
+    @Test func aLongPromptScrolls() throws {
+        let f = Fixture.withHooks { $0.notifications = false }
+        defer { f.cleanup() }
+        let c = try Self.populate(f), w = Self.window(f), page = w.container.bots
+        w.window?.setContentSize(NSSize(width: 900, height: 480))
+        w.showBots(BotPlace(room: c.id), focus: true)
+        let seat = try #require(f.manager.bots.seats(BotPlace(room: c.id)).first { f.manager.bots.work($0).map { if case .waiting = $0 { true } else { false } } ?? false }), id = try #require(seat.session)
+        f.manager.apply(.hook(HookEvent(agent: .claude, event: "PermissionRequest", message: "Bash: " + String(repeating: "a long command that goes on\n", count: 200), tool: "Bash")), to: id)
+        page.refresh()
+        w.window?.layoutIfNeeded()
+        let box = try #require(page.chat.activity.arrangedSubviews.compactMap { $0 as? NSScrollView }.first)
+        #expect(box.frame.height <= page.chat.frame.height * 0.35 + 1 && box.frame.height > 10, "\(box.frame) \(page.chat.frame)")
+        #expect(page.chat.composer.enclosingScrollView!.frame.minY >= 0 && page.chat.scroll.frame.height > 40, "\(page.chat.scroll.frame)")
+    }
+
+    /// At the end it stays there, whatever changes around it; further up what is read stays.
+    @Test func itFollowsTheEnd() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let bots = f.manager.bots
+        try bots.save(Bot(name: "Ada"), soul: "x")
+        let place = BotPlace(room: bots.bots[0].id), view = BotChatView(bots)
+        func add(_ r: ClosedRange<Int>) { for i in r { bots.store.append(BotMessage(bot: place.room, name: "Ada", text: "Message \(i)\nand more"), to: place.room) } }
+        view.translatesAutoresizingMaskIntoConstraints = true
+        view.frame = NSRect(x: 0, y: 0, width: 600, height: 500)
+        add(1...BotChatView.shown)
+        view.show(place)
+        func below() -> CGFloat { view.scroll.documentView!.frame.height - view.scroll.contentView.bounds.maxY }
+        view.layoutSubtreeIfNeeded()
+        #expect(abs(below()) < 1)
+        for size in [NSSize(width: 300, height: 500), NSSize(width: 300, height: 250), NSSize(width: 700, height: 600)] {
+            view.setFrameSize(size)
+            view.layoutSubtreeIfNeeded()
+            #expect(abs(below()) < 1, "\(size): \(below())")
+        }
+        // As the user's hand does.
+        view.scroll.contentView.scroll(to: NSPoint(x: 0, y: 3000))
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: view.scroll)
+        #expect(!view.follows)
+        func read() -> (String, CGFloat)? {
+            let top = view.scroll.contentView.bounds.minY
+            return view.rows.first { $0.frame.minY > top }.map { ($0.message.text, $0.frame.minY - top) }
+        }
+        let was = try #require(read())
+        // The oldest leave for them.
+        add(1001...1012)
+        view.refresh()
+        view.layoutSubtreeIfNeeded()
+        let now = try #require(read())
+        #expect(now.0 == was.0 && abs(now.1 - was.1) < 1, "\(was) \(now)")
+    }
+
+    /// `corral`, a bot or another window changed it while the form was open.
+    @Test func aFormDoesntUndoWhatChangedMeanwhile() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let bots = f.manager.bots
+        try bots.save(Bot(name: "Ada", access: .ask), soul: "x")
+        let id = bots.bots[0].id, form = BotEditor(bots, bot: bots.bots[0]), gone = BotEditor(bots, bot: bots.bots[0])
+        bots.save(triggers: [BotTrigger(bot: id, name: "New", prompt: "p", when: .call)], of: id)
+        #expect(form.save()?.contains("was changed while this was open") == true && bots.triggers(of: id).count == 1)
+        #expect(form.save() == nil && bots.triggers(of: id).isEmpty)
+        try bots.save(Bot(name: "Ben"), soul: "x")
+        let channel = BotChannelEditor(bots, channel: nil)
+        channel.name.stringValue = "dev"
+        try bots.save(Bot(name: "Cleo"), soul: "x")
+        bots.delete(bot: id)
+        #expect(channel.save() == nil && bots.channels[0].members == [bots.bots.first { $0.name == "Ben" }!.id])
+        #expect(gone.save()?.contains("was deleted") == true && bots.bots.count == 2)
+        // The model typed stays with another place, and goes with another agent only.
+        let next = BotEditor(bots, bot: bots.bots[0])
+        next.model.model = "mine"
+        next.placeChanged()
+        #expect(next.model.model == "mine")
+    }
+
     @Test(.ownsGlobals) func formsCreateValidateAndDelete() async throws {
         let f = Fixture.withHooks()
         defer { f.cleanup() }

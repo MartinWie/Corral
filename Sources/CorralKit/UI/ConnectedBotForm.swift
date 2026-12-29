@@ -59,6 +59,7 @@ final class ConnectedBotEditor: BotForm {
     private let settingRows = NSStackView()
     private(set) var popups: [String: NSPopUpButton] = [:]
     static let settingsPage = 1
+    private var before: BotBefore
 
     init(_ bots: BotManager, bot: Bot?, kind: BotConnection.Kind) {
         self.bots = bots
@@ -73,6 +74,7 @@ final class ConnectedBotEditor: BotForm {
         triggers = BotTriggersForm(bot: id, bots.triggers(of: id), channels: bots.channels.filter { $0.members.contains(id) }, botName: self.bot.name,
                                    control: bots.manager.workspace.settings.control)
         settings = .unseen
+        before = BotBefore(id, bots)
         super.init()
         name.stringValue = self.bot.name
         name.placeholderString = kind.displayName
@@ -134,18 +136,19 @@ final class ConnectedBotEditor: BotForm {
             let was = self.chosen, own = self.chosenHost == self.bot.host ? self.bot.connection : nil
             // Its own stays, with what is set for it, also while it isn't running.
             self.found = [own].compactMap { $0 } + all.filter { a in own.map { !a.isSame($0) } ?? true }
-            self.fillAgents()
-            if let was, let i = self.found.firstIndex(where: { $0.isSame(was) }) { self.agent.selectItem(at: i) }
+            self.fillAgents(keeping: was)
             let here = own.map { o in all.contains { $0.isSame(o) } } ?? !all.isEmpty
             self.status.stringValue = here ? "" : own != nil ? "It isn't running on \(self.placeName) now."
                 : "No \(self.kind.displayName) found on \(self.placeName). It has to be installed there, or run in a Docker container."
         }
     }
 
-    private func fillAgents() {
+    /// `was`: chosen before; while it is still there, so is what is shown and picked for it.
+    private func fillAgents(keeping was: BotConnection? = nil) {
         agent.removeAllItems()
         for c in found { agent.menu?.addItem(NSMenuItem(title: c.container ?? RelativeTime.abbreviatePath(c.program), action: nil, keyEquivalent: "")) }
         agent.isEnabled = !found.isEmpty
+        if let was, let i = found.firstIndex(where: { $0.isSame(was) }) { return agent.selectItem(at: i) }
         agentChanged()
     }
 
@@ -243,12 +246,16 @@ final class ConnectedBotEditor: BotForm {
         }
         // All of them: one it no longer offers would keep it from answering.
         if case .shown = settings { connection.options = popups.compactMapValues { $0.selectedItem?.representedObject as? String } }
-        (bot.name, bot.host, bot.connection) = (clean, chosenHost, connection)
+        if let why = before.problem(bots) { return why }
+        let host = chosenHost
+        if let now = bots.bot(bot.id) { bot = now }
+        (bot.name, bot.host, bot.connection) = (clean, host, connection)
         do {
             bot.picture = try picture.save()
             try bots.save(bot)
             bots.save(triggers: triggers.triggers, of: bot.id)
         } catch { return "Couldn't save: \(error.localizedDescription)" }
+        before = BotBefore(bot.id, bots)
         return nil
     }
 }

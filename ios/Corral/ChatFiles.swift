@@ -67,6 +67,8 @@ final class ChatFiles {
         if FileManager.default.fileExists(atPath: target.path) { return target }
         guard let mac else { throw WireClient.Closed() }
         let part = folder.appending(path: ".part")
+        var isDone = false
+        defer { if !isDone { try? FileManager.default.removeItem(at: folder) } }
         try await Self.begin(folder, part)
         var offset: Int64 = 0, size: Int64 = 1
         progress[file.id] = 0
@@ -81,7 +83,28 @@ final class ChatFiles {
             progress[file.id] = Double(offset) / Double(size)
         }
         try await Self.finish(part, target)
+        isDone = true
+        await Self.trim(folder)
         return target
+    }
+
+    nonisolated static let kept: Int64 = 500 << 20
+
+    /// The app may live for days: the files opened longest ago go, never the one just fetched into `new`.
+    @concurrent static func trim(_ new: URL, to most: Int64 = kept) async {
+        let fm = FileManager.default, keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
+        let folders = (try? fm.contentsOfDirectory(at: new.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? []
+        var all = folders.map { folder -> (url: URL, date: Date, size: Int64) in
+            let files = ((try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))) ?? []).compactMap { try? $0.resourceValues(forKeys: keys) }
+            return (folder, files.compactMap(\.contentModificationDate).max() ?? .now, files.reduce(0) { $0 + Int64($1.fileSize ?? 0) })
+        }.sorted { $0.date < $1.date }
+        var size = all.reduce(0) { $0 + $1.size }
+        while size > most, let oldest = all.first {
+            all.removeFirst()
+            guard oldest.url.lastPathComponent != new.lastPathComponent else { continue }
+            try? fm.removeItem(at: oldest.url)
+            size -= oldest.size
+        }
     }
 
     @concurrent private static func image(_ base64: String) async -> UIImage? { Data(base64Encoded: base64).flatMap(UIImage.init(data:))?.preparingForDisplay() }

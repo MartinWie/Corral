@@ -34,6 +34,9 @@ public struct PushNote: Codable, Equatable, Sendable {
     /// A bot's notes in one chat: others there don't replace them.
     public static func about(bot: UUID, room: UUID, thread: UUID?) -> String { "\((thread ?? room).uuidString).\(bot.uuidString.prefix(8))" }
 
+    /// Tells what it says from another note's.
+    public var mark: String { String(SHA256Digest.hex(Array(body.utf8)).prefix(16)) }
+
     static let maxTitle = 120, maxBody = 600
 
     /// Cut to what fits, sealed for the phone with `key`.

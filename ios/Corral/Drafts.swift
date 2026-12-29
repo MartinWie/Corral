@@ -42,7 +42,16 @@ final class Drafts {
     init(directory: URL = Drafts.standard) {
         url = directory.appending(path: "drafts.json")
         outbox = Outbox(root: directory.appending(path: "outbox"))
-        if let data = try? Data(contentsOf: url), let saved = try? JSONDecoder().decode([String: Draft].self, from: data) {
+        load()
+    }
+
+    /// As `Machines.isLocked`.
+    @ObservationIgnored private(set) var isLocked = false
+
+    func load() {
+        let data = try? Data(contentsOf: url)
+        isLocked = data == nil && FileManager.default.fileExists(atPath: url.path)
+        if let data, let saved = try? JSONDecoder().decode([String: Draft].self, from: data) {
             all = saved
             // Not after a failed read: it would take every copy.
             outbox.keep(Set(all.values.flatMap { $0.files.map(\.id) }))
@@ -63,6 +72,17 @@ final class Drafts {
             if all.count > Self.most, let oldest = all.min(by: { $0.value.changed < $1.value.changed })?.key { outbox.drop(all.removeValue(forKey: oldest)?.files ?? []) }
             saveSoon()
         }
+    }
+
+    /// Paired again, a Mac's machines have new ids.
+    func rename(_ ids: [String: String]) {
+        for (key, draft) in all {
+            let parts = key.split(separator: "|", maxSplits: 1)
+            guard parts.count == 2, let new = ids[String(parts[0])] else { continue }
+            all[key] = nil
+            all[new + "|" + parts[1]] = draft
+        }
+        save()
     }
 
     /// Those of forgotten machines go.
@@ -86,6 +106,7 @@ final class Drafts {
     func save() {
         saving?.cancel()
         saving = nil
+        guard !isLocked else { return }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONEncoder().encode(all).write(to: url, options: [.atomic, .completeFileProtection])
     }

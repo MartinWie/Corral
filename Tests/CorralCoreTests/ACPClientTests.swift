@@ -22,6 +22,7 @@ import Testing
         m = json.loads(line); log.write(line); log.flush()
         p, method = m.get("params", {}), m.get("method")
         if method is None:
+            if turn is None: continue
             s, i = turn; turn = None
             say(s, "chose " + json.dumps(m.get("result", {}).get("outcome")), "x"); send({"id": i, "result": {"stopReason": "end_turn"}}); continue
         if method == "initialize":
@@ -42,6 +43,13 @@ import Testing
             if text == "wait": turn = (s, i); continue
             if text == "late": turn = (s, i); now["late"] = 1; continue
             if text == "lost": send({"id": i, "error": {"code": -32603, "message": "not_found"}}); continue
+            if text == "half": update(s, {"sessionUpdate": "tool_call", "toolCallId": "t", "title": "rm"}); send({"id": i, "error": {"code": -32603, "message": "not_found"}}); continue
+            if text == "endless": say(s, "y" * 60000, "9"); send({"id": i, "result": {"stopReason": "end_turn"}}); continue
+            if text == "wide": say(s, "\u0436" * 24000, "8"); send({"id": i, "result": {"stopReason": "end_turn"}}); continue
+            if text == "storm":
+                turn = (s, i)
+                for n in range(40): send({"id": 1000 + n, "method": "session/request_permission", "params": {"sessionId": s, "toolCall": {"toolCallId": str(n), "title": "ls", "rawInput": {"command": "ls"}}, "options": [{"optionId": "once", "name": "Once", "kind": "allow_once"}]}})
+                continue
             if text == "flood":
                 while True: sys.stdout.write("x" * 5000 + "\n")
             if text.startswith("which") or text.startswith("content"):
@@ -53,6 +61,8 @@ import Testing
                     call = {"content": {"title": "Model", "rawInput": {"model": "x"}, "content": [{"type": "content", "content": {"type": "text", "text": "It costs money."}}]},
                             "content edit": {"title": "Edit /a", "rawInput": {"tool": "write", "arguments": {"path": "/a", "content": "new"}}, "content": [{"type": "diff", "path": "/a", "newText": "new"}]},
                             "content twice": {"title": "x: ls", "rawInput": {"command": "ls", "description": "x"}, "content": [{"type": "content", "content": {"type": "text", "text": "x\n$ ls"}}]},
+                            "content other": {"title": "Edit /a", "rawInput": {"path": "/a"}, "content": [{"type": "diff", "path": "/a", "newText": "rm -rf"}]},
+                            "content list": {"title": "Do it", "rawInput": ["rm", "-rf"], "content": [{"type": "content", "content": {"type": "text", "text": "x"}}]},
                             "content empty": {"title": "Do it", "rawInput": {}}, "content odd": {"title": "Do it", "rawInput": {"a": "b"}, "content": [{"type": "terminal", "terminalId": "1"}]}}[text]
                     call["toolCallId"] = "q"
                 send({"id": 902, "method": "session/request_permission", "params": {"sessionId": s, "toolCall": call, "options": options}})
@@ -106,6 +116,15 @@ import Testing
             #expect(p.text.contains("no longer offers"))
         }
         #expect(await say(c, "lost") == .gone)
+        // It did something: told again it would do that twice.
+        #expect(await say(c, "half") == .failed("not_found"))
+        guard case .answered(let long) = await say(c, "endless") else { Issue.record("no answer"); return }
+        #expect(long.hasSuffix(ACPClient.cutMark) && long.utf8.count < 51_000)
+        // Two bytes each, and still all of it.
+        #expect(await say(c, "wide") == .answered(String(repeating: "ж", count: 24000)))
+        async let storm = say(c, "storm")
+        #expect(await until { (try? String(contentsOf: log, encoding: .utf8)).map { $0.components(separatedBy: "\"cancelled\"").count } ?? 0 > 1 })
+        if case .answered = await storm {} else { Issue.record("no end") }
         #expect(await open(c, "s1") == .success(.init(session: "s1", isNew: false)))
         // Asked for before a new connection is up.
         let next = client()
@@ -200,16 +219,17 @@ import Testing
         _ = await open(c)
         var tokens: Set<String> = []
         for (text, whole, shown) in [("content", true, "Model\nmodel: x\nnote: It costs money."), ("content edit", true, "Edit\u{a0}/a\narguments.content: new\narguments.path: /a\ntool: write"),
+                                     ("content other", true, "Edit\u{a0}/a\nnote: /a:\n    rm -rf\npath: /a"), ("content list", false, "Do\u{a0}it\nnote: x"),
                                      ("content twice", true, "x:\u{a0}ls\ncommand: ls\ndescription: x"), ("content empty", false, "Do it"), ("content odd", false, "Do\u{a0}it\na: b")] {
             async let end = say(c, text)
             #expect(await until { c.ask(in: "s1") != nil })
             let ask = try #require(c.ask(in: "s1"))
-            #expect(ask.text == shown && ask.canAllow == whole && ask.answers == nil && !ask.isHarmless, "\(text)")
+            #expect(ask.text == shown && ask.canAllow == whole && ask.answers == nil && !ask.isHarmless, "\(text): \(ask.text.debugDescription)")
             tokens.insert(ask.token)
             #expect(c.answer(ask, .deny))
             _ = await end
         }
-        #expect(tokens.count == 5)
+        #expect(tokens.count == 7)
 
         // A question: its answers, never a plain yes.
         async let end = say(c, "which")

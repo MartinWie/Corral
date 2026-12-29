@@ -104,6 +104,7 @@ final class BotManager {
         checkWaiting()
         manager.botsChanged()
         manager.tellPhonesOfBots()
+        manager.push.changed()
         observers.forEach { $0() }
     }
 
@@ -471,7 +472,7 @@ final class BotManager {
             let record = seat?.session.flatMap { manager.workspace.sessions[$0] }.flatMap { $0.host == bot.host && $0.agent == bot.agent ? $0 : nil }
             let conversation: String? = if case .copied(let id)? = seat?.carried { id } else { record?.agentSessionId }
             let known = messages(place)
-            return .init(room: room, channel: channel, members: channel.map(members) ?? [], title: title(bot, place),
+            return .init(room: room, channel: channel, members: channel.map(members)?.map { $0.id == bot.id ? $0 : Bot(id: $0.id, name: $0.name) } ?? [], title: title(bot, place),
                          session: record == nil ? nil : seat?.session, conversation: conversation, setup: setup,
                          renewed: seat?.setup.map { $0 != setup } ?? false,
                          history: BotTalk.brief(BotTalk.history(known[...], seen: seat?.seen, bot: bot.id, fresh: conversation == nil)))
@@ -483,7 +484,9 @@ final class BotManager {
 
     /// What waited for the news of a server that is back.
     func pumpAll(on host: UUID) {
-        for seat in store.state.seats where seat.running == nil && !seat.queue.isEmpty && bot(seat.bot)?.host == host { pump(seat.bot, seat.place) }
+        let left = Set(bots.filter { hasLeft($0, host) }.map(\.id))
+        for seat in store.state.seats where seat.running == nil && !seat.queue.isEmpty && (bot(seat.bot)?.host == host || left.contains(seat.bot)) { pump(seat.bot, seat.place) }
+        if !left.isEmpty { servers.changed() }
     }
 
     /// What its server did with the triggers while Corral was away, or didn't take them.
@@ -495,7 +498,9 @@ final class BotManager {
             manager.hosts.request(host, ["t": "close", "session": id.uuidString]) { _ in }
         }
         for run in news.runs {
-            guard let bot = bot(run.bot) else { continue }
+            // A bot that left there: only what it is still at, and the end of that.
+            let isStarted = if case .running = run.phase { true } else { !run.isPending }
+            guard let bot = bot(run.bot), bot.host == host || isStarted && (hasLeft(bot, host) || isAt(run, host)) else { continue }
             let place = BotPlace(room: run.room == bot.id || channel(run.room)?.members.contains(bot.id) == true ? run.room : bot.id)
             let known = store.messages(place).contains { $0.id == run.id }, turn = BotSeat.Turn(message: run.id)
             // Taken before, then done there after all.
@@ -504,19 +509,20 @@ final class BotManager {
             case .offered, .waiting: break
             case .taken:
                 // Switched off or removed meanwhile, or still at the last time: only calls are told each.
-                guard let t = store.state.triggers.first(where: { $0.id == run.trigger.id }), t.on, t.when == .call || !isPending(t) else { break }
-                if !known { say(run.message, to: bot.id, in: place) }
+                guard let t = store.state.triggers.first(where: { $0.id == run.trigger.id && $0.bot == bot.id }), t.on, t.when == .call || !isPending(t) else { break }
+                if !known { say(run.message(t), to: bot.id, in: place) }
             case .running(let session, _, _):
-                if !known { store.append(run.message, to: place.room, saved: !run.trigger.quiet) }
+                if !known { store.append(run.message(), to: place.room, saved: !run.trigger.quiet) }
                 // One that is at something else here ends that first.
-                if let i = index(bot.id, place), store.state.seats[i].running == nil, store.state.seats[i].session == session {
+                if let i = index(bot.id, place), store.state.seats[i].running == nil, store.state.seats[i].session == session || bot.host != host {
                     if store.state.seats[i].tidying != nil { forget(session) }
                     edit(bot.id, place) { $0.phase = .onServer(turn, host: host) }
                 }
-            case .answered(let a) where run.isTold: told(a.text, by: bot, in: place, id: a.id, date: a.date)
+            // Files it sends are looked for where it runs now: an earlier server's word doesn't pick them.
+            case .answered(let a) where run.isTold: told(bot.host == host ? a.text : BotFiles.plain(a.text), by: bot, in: place, id: a.id, date: a.date)
             case .answered(let a): over(run, bot, place, known) { seat in
                 guard !store.messages(place).contains(where: { $0.id == a.id }) else { return }
-                if a.text.isEmpty { if !run.trigger.quiet { notice(Self.finished, in: place, bot: bot.id) } } else { say(a.text, seat, turn, id: a.id, date: a.date) }
+                if a.text.isEmpty { if !run.trigger.quiet { notice(Self.finished, in: place, bot: bot.id) } } else { say(bot.host == host ? a.text : BotFiles.plain(a.text), seat, turn, id: a.id, date: a.date) }
             }
             case .failed(let why, let date): over(run, bot, place, known) { _ in
                 notice(why, in: place, bot: bot.id, date: date)
@@ -537,8 +543,15 @@ final class BotManager {
         if !news.runs.isEmpty { changed() }
     }
 
+    /// It moves away from there, and hasn't started elsewhere yet.
+    private func hasLeft(_ bot: Bot, _ host: UUID) -> Bool { if case .moved(let from?, _)? = bot.unsent { from == host } else { false } }
+
+    private func isAt(_ run: BotRun, _ host: UUID) -> Bool {
+        store.state.seats.contains { s in if case .onServer(let t, host) = s.phase { s.bot == run.bot && t.message == run.id } else { false } }
+    }
+
     private func over(_ run: BotRun, _ bot: Bot, _ place: BotPlace, _ known: Bool, _ say: (BotSeat) -> Void) {
-        if !known, !run.trigger.quiet { store.append(run.message, to: place.room) }
+        if !known, !run.trigger.quiet { store.append(run.message(), to: place.room) }
         if known, run.trigger.quiet { store.drop(run.id, from: place.room) }
         let all = store.messages(place), from = seats(place).first { $0.bot == bot.id }?.seen.flatMap { id in all.firstIndex { $0.id == id } }.map { $0 + 1 } ?? 0
         let later = all[from...].contains { $0.id != run.id && $0.date > run.date && $0.bot != bot.id && $0.notice != true && !$0.isQuiet }
@@ -660,15 +673,23 @@ final class BotManager {
     private struct Waiting {
         let message: UUID, place: BotPlace
         let done: ([BotMessage]) -> Void
+        let ended: () -> Void
     }
     private var waiting: [UUID: Waiting] = [:]
 
     /// `done` gets each bot's last word (or why there is none) once nobody is at `message` any more. Returns how to stop that.
-    func waitForAnswer(to message: UUID, in place: BotPlace, _ done: @escaping ([BotMessage]) -> Void) -> () -> Void {
+    /// `ended`: `corral` was switched off meanwhile.
+    func waitForAnswer(to message: UUID, in place: BotPlace, ended: @escaping () -> Void = {}, _ done: @escaping ([BotMessage]) -> Void) -> () -> Void {
         let id = UUID()
-        waiting[id] = Waiting(message: message, place: place, done: done)
+        waiting[id] = Waiting(message: message, place: place, done: done, ended: ended)
         checkWaiting()
         return { [weak self] in self?.waiting[id] = nil }
+    }
+
+    func stopWaiting() {
+        let all = waiting.values
+        waiting = [:]
+        all.forEach { $0.ended() }
     }
 
     private func checkWaiting() {
@@ -1010,6 +1031,8 @@ final class BotManager {
         }
         // A turn still at work where it ran before may note something: it moves after that (`settle`).
         if case .moved? = bot.unsent, store.state.seats.contains(where: { $0.bot == bot.id && ($0.running != nil || $0.tidying != nil) }) { return nil }
+        // Nor before it is known whether there is one.
+        if case .moved(let from?, _)? = bot.unsent, !servers.isReady(from) { return nil }
         let ask = UUID()
         files[bot.id] = .asking(ask)
         fetch(bot, ask) { [weak self] result in
@@ -1686,7 +1709,8 @@ final class BotManager {
 
     /// Its memory is brought up to date, its conversation compacted, its session closed.
     private func tidy(_ id: UUID, _ seat: BotSeat, _ ls: LiveSession) {
-        guard ls.launch == nil, takesMessage(ls.status), ls.status.activity != .error, ls.status.hooksSeen, !manager.control.quit.contains(id),
+        // It has moved: what it would note there now is lost.
+        guard manager.workspace.sessions[id]?.host == bot(seat.bot)?.host, ls.launch == nil, takesMessage(ls.status), ls.status.activity != .error, ls.status.hooksSeen, !manager.control.quit.contains(id),
               let last = lastSaid(seat.place), last != seat.tidied else { return manager.close(id) }
         edit(seat.bot, seat.place) { $0.phase = .tidying(.memory(turns: ls.status.turn)) }
         limitTidy(id, tidyLimit)

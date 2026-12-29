@@ -438,7 +438,8 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
         guard let host = host(for: sender, { $0.remove }) else { return }
         let a = NSAlert("Remove \(host.name)?", "Corral stops connecting to it, and its sessions there end. Uninstall also deletes "
             + "Corral's server, hooks and sockets there." + (manager.bots.hasTriggers(on: host.id) && !manager.hosts.state(host.id).isConnected
-                ? " It isn't connected, so its bots' triggers go on there. Connect it first to end them." : ""),
+                ? " It isn't connected, so its bots' triggers go on there. Connect it first to end them." : "")
+            + (manager.push.isOn && !manager.hosts.state(host.id).isConnected ? " It may also go on notifying your iPhones until it is connected once more." : ""),
             buttons: ["Remove", "Uninstall and Remove", "Cancel"])
         let here = NSButton(checkboxWithTitle: "Remove its sessions from this Mac (Closed, search, copies)", target: nil, action: nil)
         let there = NSButton(checkboxWithTitle: "Delete its Claude and PI conversations on \(host.name)", target: nil, action: nil)

@@ -32,8 +32,9 @@ public struct AttachmentStore: Sendable {
         let have = min(Self.size(partial) ?? 0, size - 1)
         guard let data = (m["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { return there(have) }
         let offset = (m["offset"] as? NSNumber)?.int64Value ?? 0
-        guard !data.isEmpty, data.count <= AttachedFile.maxPart, offset + Int64(data.count) <= size else { return fail("bad part") }
+        // First: any number may come in, and adding to it could overflow.
         guard offset == have else { return there(have) }
+        guard !data.isEmpty, data.count <= AttachedFile.maxPart, Int64(data.count) <= size - have else { return fail("bad part") }
         do {
             if offset == 0 {
                 dropAbandoned()

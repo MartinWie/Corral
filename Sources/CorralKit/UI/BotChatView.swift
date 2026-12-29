@@ -48,7 +48,7 @@ final class BotMessageRow: NSView {
         avatar.setAccessibilityElement(false)
         name.stringValue = message.trigger?.name ?? message.from ?? message.author?.name ?? (message.bot == nil ? (notice ? "" : "You") : bot?.name ?? message.name ?? "Bot")
         name.font = Fonts.rowTitleStrong
-        time.stringValue = Self.clock.string(from: message.date)
+        refreshTime()
         time.font = Fonts.rowTime
         body.isSelectable = true
         // Keeps the rendered attributes and makes links clickable.
@@ -137,6 +137,12 @@ final class BotMessageRow: NSView {
     }()
 
     var markName: String? { bot?.kindName }
+
+    /// "Today" is over at midnight.
+    func refreshTime() {
+        let now = Self.clock.string(from: message.date)
+        if time.stringValue != now { time.stringValue = now }
+    }
 
     func applyColors() {
         let r = Theme.ramp(.card)
@@ -244,6 +250,10 @@ final class BotChatView: NSView, NSTextViewDelegate {
     var onTerminal: ((UUID) -> Void)?
     var onMe: (() -> Void)?
     let look = BotFileLook()
+    /// At the end by the user's last scrolling: kept there, whatever grows or shrinks around it.
+    private(set) var follows = true
+    /// The message field's own: the window's would bring back what was sent, or another chat's draft.
+    private let undo = UndoManager()
 
     init(_ bots: BotManager, bar: String? = nil) {
         self.bots = bots
@@ -326,6 +336,12 @@ final class BotChatView: NSView, NSTextViewDelegate {
             send.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             send.bottomAnchor.constraint(equalTo: field.bottomAnchor, constant: -3),
         ])
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(userScrolled), name: NSScrollView.didLiveScrollNotification, object: scroll)
+        for v in [list, scroll.contentView] as [NSView] {
+            v.postsFrameChangedNotifications = true
+            nc.addObserver(self, selector: #selector(sizeChanged), name: NSView.frameDidChangeNotification, object: v)
+        }
         applyColors()
     }
 
@@ -347,8 +363,11 @@ final class BotChatView: NSView, NSTextViewDelegate {
         self.place = place
         rows.forEach { $0.removeFromSuperview() }
         rows = []
+        // Its buttons act on the chat they were made for.
+        activityKey = []
+        follows = true
         composer.string = place.flatMap { drafts[$0] } ?? ""
-        composer.undoManager?.removeAllActions(withTarget: composer)
+        undo.removeAllActions()
         resize()
         refresh()
         scrollToEnd()
@@ -356,7 +375,6 @@ final class BotChatView: NSView, NSTextViewDelegate {
 
     func refresh() {
         guard let place else { return }
-        let atEnd = isAtEnd
         let threads = place.thread == nil && bots.channel(place.room) != nil
         var replies: [UUID: Int] = [:]
         let messages = Array(bots.shownMessages(place).suffix(Self.shown))
@@ -370,7 +388,11 @@ final class BotChatView: NSView, NSTextViewDelegate {
             let picture = m.notice == true ? nil : m.trigger != nil || m.from != nil ? Self.triggerIcon : m.author != nil ? BotPictures.image(nil, bots.store, size: BotMessageRow.pictureSize) : m.bot == nil ? BotPictures.me(bots.store, size: BotMessageRow.pictureSize)
                 : BotPictures.image(bots.bot(m.bot), bots.store, size: BotMessageRow.pictureSize)
             if let row = known[m.id], row.replies == replies[m.id] ?? 0, row.picture === picture, row.markName == (m.notice == true ? nil : bots.bot(m.bot)?.kindName),
-               row.tiles.isEmpty || row.fileStates == row.tiles.map({ self.state($0.file) }) { return row }
+               m.bot == nil || m.trigger != nil || row.name.stringValue == bots.bot(m.bot)?.name ?? m.name ?? "Bot",
+               row.tiles.isEmpty || row.fileStates == row.tiles.map({ self.state($0.file) }) {
+                row.refreshTime()
+                return row
+            }
             let row = BotMessageRow(m, bot: bots.bot(m.bot), picture: picture, replies: replies[m.id] ?? 0, threads: threads, state: state)
             for tile in row.tiles {
                 tile.onOpen = { [weak self, weak row] in
@@ -384,6 +406,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
             return row
         }
         if next.count != rows.count || !zip(next, rows).allSatisfy({ $0 === $1 }) {
+            let read = follows ? nil : beingRead()
             let keep = Set(next.map(ObjectIdentifier.init))
             for row in rows where !keep.contains(ObjectIdentifier(row)) { row.removeFromSuperview() }
             for (i, row) in next.enumerated() where list.arrangedSubviews.count <= i || list.arrangedSubviews[i] !== row {
@@ -391,10 +414,11 @@ final class BotChatView: NSView, NSTextViewDelegate {
                 row.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
             }
             rows = next
+            if let read { hold(read) }
         }
         refreshActivity(place)
         refreshMentions(place)
-        if atEnd { scrollToEnd() }
+        if follows { scrollToEnd() }
     }
 
     private func state(_ file: AttachedFile) -> BotFileTile.State {
@@ -471,8 +495,23 @@ final class BotChatView: NSView, NSTextViewDelegate {
         label.isSelectable = true
         row.removeArrangedSubview(label)
         label.removeFromSuperview()
-        activity.addArrangedSubview(label)
-        label.widthAnchor.constraint(equalTo: activity.widthAnchor).isActive = true
+        // A long one scrolls: the messages, the buttons and the field keep their room.
+        let box = NSScrollView()
+        box.drawsBackground = false
+        box.hasVerticalScroller = true
+        box.autohidesScrollers = true
+        box.scrollerStyle = .overlay
+        label.translatesAutoresizingMaskIntoConstraints = false
+        box.documentView = label
+        activity.addArrangedSubview(box)
+        let whole = box.heightAnchor.constraint(equalTo: label.heightAnchor)
+        whole.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            box.widthAnchor.constraint(equalTo: activity.widthAnchor), whole,
+            box.heightAnchor.constraint(lessThanOrEqualTo: heightAnchor, multiplier: 0.35),
+            label.topAnchor.constraint(equalTo: box.contentView.topAnchor), label.leadingAnchor.constraint(equalTo: box.contentView.leadingAnchor),
+            label.widthAnchor.constraint(equalTo: box.contentView.widthAnchor),
+        ])
         label.textColor = Theme.tokens.isCardDark == Theme.tokens.isChromeDark ? Theme.tokens.status.needsInput.text : Theme.ramp(.card).primary
     }
 
@@ -499,10 +538,13 @@ final class BotChatView: NSView, NSTextViewDelegate {
         guard let place, !composer.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let text = composer.string
         composer.string = ""
+        undo.removeAllActions()
         composer.didChangeText()
         bots.post(text, in: place)
         scrollToEnd()
     }
+
+    func undoManager(for view: NSTextView) -> UndoManager? { undo }
 
     func textDidChange(_ notification: Notification) {
         resize()
@@ -522,10 +564,32 @@ final class BotChatView: NSView, NSTextViewDelegate {
     }
 
     func scrollToEnd() {
+        follows = true
         layoutSubtreeIfNeeded()
-        let end = max(0, list.frame.height - scroll.contentView.bounds.height)
-        scroll.contentView.scroll(to: NSPoint(x: 0, y: end))
+        toEnd()
+    }
+
+    private func toEnd() { scroll(to: list.frame.height - scroll.contentView.bounds.height) }
+
+    private func scroll(to y: CGFloat) {
+        let y = max(0, y)
+        guard abs(scroll.contentView.bounds.minY - y) > 0.5 else { return }
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
         scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    @objc private func userScrolled() { follows = isAtEnd }
+    @objc private func sizeChanged() { if follows { toEnd() } }
+
+    /// The messages in view, and where: the first one that stays holds the others.
+    private func beingRead() -> [(id: UUID, y: CGFloat)] {
+        let top = scroll.contentView.bounds.minY
+        return rows.drop { $0.frame.maxY <= top }.prefix(30).map { ($0.message.id, $0.frame.minY - top) }
+    }
+
+    private func hold(_ read: [(id: UUID, y: CGFloat)]) {
+        layoutSubtreeIfNeeded()
+        for (id, y) in read { if let row = rows.first(where: { $0.message.id == id }) { return scroll(to: row.frame.minY - y) } }
     }
 }
 

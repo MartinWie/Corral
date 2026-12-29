@@ -56,12 +56,12 @@ final class BotLinks {
     init(_ bots: BotManager) { self.bots = bots }
 
     private func client(_ command: String, on host: UUID?) -> ACPClient? {
+        // No script of the user's: `corral` takes it for a bot.
         guard let host else {
-            // No script of the user's: `corral` takes it for a bot.
             return ACPClient(["/bin/sh", "-c", command], environment: environment().merging([CorralCLI.sessionVariable: UUID().uuidString]) { $1 })
         }
         guard let manager, let h = saved(host) else { return nil }
-        return ACPClient(h.command(running: command), environment: manager.hosts.environment(for: h), askpass: h.askpassHost)
+        return ACPClient(h.command(running: "export \(CorralCLI.sessionVariable)=\(UUID().uuidString); " + command), environment: manager.hosts.environment(for: h), askpass: h.askpassHost)
     }
 
     /// Runs `script` where a connected agent is, for what it prints; nil: its server is gone.

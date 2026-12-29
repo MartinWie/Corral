@@ -105,11 +105,14 @@ enum BotText {
             }
             if intent.contains(.strikethrough) { a[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             // Web links only: a bot's text must not open files or other apps with a click.
-            if let link = run.link, ["http", "https"].contains(link.scheme?.lowercased() ?? "") {
+            let text = String(parsed[run.range].characters)
+            var real: String?
+            if let link = run.link, WebLink.isWeb(link) {
+                real = WebLink.realHost(text, link)
                 a[.link] = link
                 a[.underlineStyle] = NSUnderlineStyle.single.rawValue
             }
-            out.append(NSAttributedString(string: String(parsed[run.range].characters), attributes: a))
+            out.append(NSAttributedString(string: text + (real.map { " (\($0))" } ?? ""), attributes: a))
         }
         return out
     }
