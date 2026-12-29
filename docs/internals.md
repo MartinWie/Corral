@@ -402,7 +402,8 @@ release zip right then and adds a "last now" column: the Mac's state moves every
 and terminal free vs rest. A warm-up `Corral help` runs first (macOS checks a freshly signed binary once, ~600 ms).
 Idle is measured after `settle`: idle CPU, `idle_watch_events` (must be 0: catches self-triggering watchers like
 0.2.8's OpenCode -shm loop, which the bench's WAL database reproduces), `idle_state_writes` (0), `hidden_frames_held`, `memory_settled`,
-`iosurface_settled`. Key-path checks: `tab_completion_key`, `tab_menu_lists_matches`, `find_counts_matches` and
+`iosurface_settled`, `idle_wakeups`; then eight sessions started and never clicked, as after a restart, while the window
+is resized: `iosurface_background`, `background_wakeups`. Key-path checks: `tab_completion_key`, `tab_menu_lists_matches`, `find_counts_matches` and
 `server_find_counts_matches` (⌘F through the window must count text scrolled out of view, in the app and in a server
 session), `agent_launch_orphans` (must stay 0). A server-mode pass
 (`measureServerMode`, its own socket, its server killed after): `server_session_ready`, `server_command_round_trip`,
@@ -473,7 +474,10 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   `frameDropDelay` (5 s); one shown with no frame draws inside `setVisible(true)`, before the pass commits. A
   covered window keeps the shown terminal's frame. Never `setNeedsDisplay` on a terminal's layer: Ghostty's
   IOSurfaceLayer draws in `display` whatever the surface's visibility, so a display after a fast hide rebuilt the
-  released frames for good (280 MB under load in the bench). A shown view squeezed to zero size is logged with its
+  released frames for good (280 MB under load in the bench). Core Animation does it by itself when a hidden terminal's
+  layer is resized (a restart, the window's size), so the Ghostty patch skips `displayCallback` while hidden (each
+  session never clicked kept three frames). A new surface is told at once that it has no focus: Ghostty takes it for
+  focused and polls its tty every 200 ms. A shown view squeezed to zero size is logged with its
   call stack (diagnostics on) and the blank check gives it its container's size back.
 - Display id: the display link is bound to a display, and a hidden surface draws again only through it.
   `TerminalView` re-sends the id on window screen changes and whenever it becomes visible.
@@ -748,7 +752,8 @@ question counts only sessions that end with the app (`endsWithApp`).
   closed arrives at the next launch, marked held (no notifications). A hook that has to ask the server first
   (`holdForBackground`) queues the session's later hooks behind it (`WaitingHooks`). Quitting unsubscribes first (a
   handshake), and hooks an app never read go back to the held ones. Attached sessions keep working and needsInput
-  across a restart when hooks drive them (`keptAttached`). An app's subscription alone doesn't keep an empty server.
+  across a restart when hooks drive them (`keptAttached`). The subscription of the app on the same machine doesn't keep an empty server; a Mac's
+  over ssh does (`subscribe {stays}`): without it that server quit every 60 s, and the Mac logged in and started the next.
 - Turning the setting off with server sessions asks: keep them or `endServerSessions`. Settings › Sessions ›
   Background sessions › Server shows its state and restarts it (`quit`: sockets first, then sessions). Agent
   detection asks the server for the foreground pid. `SessionRecord.serverHosted` marks sessions run there. The app starts the server detached (`ServerLauncher`, setsid),

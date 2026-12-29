@@ -428,7 +428,7 @@ public final class HostConnection: @unchecked Sendable {
         connected = true
         failures = 0
         // After the checks: subscribing hands over the hooks the host held.
-        send(ServerWire.json(["t": "subscribe", "id": "subscribe"]))
+        send(ServerWire.json(["t": "subscribe", "id": "subscribe", "stays": true]))
         set(.connected(info))
         relay?.connected()
         // Asked for while it was connecting.

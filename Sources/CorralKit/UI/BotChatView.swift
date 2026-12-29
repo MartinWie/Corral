@@ -244,6 +244,11 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private var activityKey: [String] = []
     /// Newest messages shown; the rest stay in the room's file.
     static let shown = 200
+    /// Rows made at once: a full chat took most of a second to open. Older ones follow on the way up.
+    static let step = 30
+    private var limit = BotChatView.step
+    /// Older rows are due (`fill`), once for all scrolling until then.
+    private var filling = false
     private static let triggerIcon = NSImage(systemSymbolName: "clock.badge", accessibilityDescription: nil)?
         .withSymbolConfiguration(.init(pointSize: 18, weight: .regular))
     var onThread: ((UUID) -> Void)?
@@ -342,6 +347,8 @@ final class BotChatView: NSView, NSTextViewDelegate {
             v.postsFrameChangedNotifications = true
             nc.addObserver(self, selector: #selector(sizeChanged), name: NSView.frameDidChangeNotification, object: v)
         }
+        scroll.contentView.postsBoundsChangedNotifications = true
+        nc.addObserver(self, selector: #selector(moved), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         applyColors()
     }
 
@@ -366,6 +373,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
         // Its buttons act on the chat they were made for.
         activityKey = []
         follows = true
+        limit = Self.step
         composer.string = place.flatMap { drafts[$0] } ?? ""
         undo.removeAllActions()
         resize()
@@ -377,7 +385,10 @@ final class BotChatView: NSView, NSTextViewDelegate {
         guard let place else { return }
         let threads = place.thread == nil && bots.channel(place.room) != nil
         var replies: [UUID: Int] = [:]
-        let messages = Array(bots.shownMessages(place).suffix(Self.shown))
+        let all = bots.shownMessages(place).suffix(Self.shown)
+        // What is read further up doesn't leave for what comes in, up to `shown`.
+        if !follows, let first = rows.first?.message.id, let i = all.firstIndex(where: { $0.id == first }) { limit = max(limit, all.endIndex - i) }
+        let messages = Array(all.suffix(limit))
         if threads { for m in messages { replies[m.id] = 0 } }
         if threads { for m in bots.store.messages(place.room) { if let t = m.thread, replies[t] != nil { replies[t]! += 1 } } }
         // Rows are kept while their message and reply count stay the same.
@@ -419,6 +430,8 @@ final class BotChatView: NSView, NSTextViewDelegate {
         refreshActivity(place)
         refreshMentions(place)
         if follows { scrollToEnd() }
+        // Rows that don't fill the view leave nothing to scroll.
+        moved()
     }
 
     private func state(_ file: AttachedFile) -> BotFileTile.State {
@@ -579,7 +592,33 @@ final class BotChatView: NSView, NSTextViewDelegate {
     }
 
     @objc private func userScrolled() { follows = isAtEnd }
-    @objc private func sizeChanged() { if follows { toEnd() } }
+    @objc private func sizeChanged() {
+        if follows { toEnd() }
+        moved()
+    }
+
+    /// Less than a page is left above: the next older ones, before the top is reached.
+    @objc private func moved() {
+        guard needsOlder, !filling else { return }
+        filling = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.filling = false
+            self.fill()
+        }
+    }
+
+    private var needsOlder: Bool {
+        rows.count >= limit && limit < Self.shown && scroll.contentView.bounds.minY < scroll.contentView.bounds.height
+    }
+
+    func fill() {
+        guard needsOlder else { return }
+        // Scrolled without a hand on it (keys, VoiceOver): what is read stays then too.
+        follows = follows && isAtEnd
+        limit += Self.step
+        refresh()
+    }
 
     /// The messages in view, and where: the first one that stays holds the others.
     private func beingRead() -> [(id: UUID, y: CGFloat)] {

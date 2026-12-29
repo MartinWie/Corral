@@ -574,6 +574,25 @@ struct SessionServerTests {
         #expect(!FileManager.default.fileExists(atPath: path) && !FileManager.default.fileExists(atPath: ServerWire.hookPath(forSocket: path)))
     }
 
+    /// A Mac connected from elsewhere does, for as long as it is: it would start the next one at once, every minute.
+    @Test func aConnectedMacKeepsAnEmptyServer() throws {
+        let path = NSTemporaryDirectory() + "cs-\(UInt32.random(in: 0...UInt32.max)).sock"
+        let s = SessionServer(path: path)
+        s.idleExit = 0.2
+        var quit = false
+        s.onExit = { quit = true }
+        try s.start()
+        defer { s.stop() }
+        var mac: TestClient? = try TestClient(path: s.path)
+        _ = mac.map { $0.waitReply($0.request(["t": "subscribe", "stays": true])) }
+        usleep(800_000)
+        #expect(!s.sync { quit })
+        mac = nil
+        let deadline = Date().addingTimeInterval(3)
+        while !s.sync({ quit }), Date() < deadline { usleep(50_000) }
+        #expect(s.sync { quit })
+    }
+
     /// Settings › Restart: quit ends every session and the server, its sockets first.
     /// Input for a program that never reads stays bounded.
     @Test func unreadInputIsCapped() throws {

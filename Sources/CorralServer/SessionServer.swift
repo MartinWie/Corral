@@ -24,7 +24,7 @@ import Foundation
 ///   agents' conversation files (paths relative to their folder), newest first
 ///   read {agent, path, offset, length} → read {data (base64), size, inode}: part of one of them
 ///   forget {files: [{agent, path}]} → forgot {count}: deletes them
-///   subscribe → subscribed, then the hooks held so far (hook {line, held}) and every new one (hook {line})
+///   subscribe {stays?} → subscribed, then the hooks held so far (hook {line, held}) and every new one (hook {line})
 ///   unsubscribe → unsubscribed: hooks are held again (the app quitting); every hook sent before comes first
 ///   quit → quitting: ends every session and the server (Settings › Restart)
 ///   skills → skills {present: [agent], skills: [{agent, name, description, enabled, source?, version?, corral, scripts}]}
@@ -511,6 +511,7 @@ public final class SessionServer {
                    "restricted": client.reach != .everything, "reach": client.reach.rawValue])
         case "subscribe":
             client.subscribed = true
+            client.stays = m["stays"] as? Bool == true
             reply(["t": "subscribed"])
             for line in held[heldHead...] { client.send(Self.hookFrame(line, held: true), hook: line) }
             held.removeAll()
@@ -1346,9 +1347,12 @@ public final class SessionServer {
 
     // MARK: Idle exit
 
-    /// Nothing to keep: no session, no bot's trigger, and no client but an app listening for hooks (it reconnects to
-    /// the next server it starts).
-    private var idle: Bool { !desk.isNeeded && sessions.isEmpty && closing.isEmpty && clients.values.allSatisfy(\.subscribed) }
+    /// Nothing to keep: no session, no bot's trigger, and no client but the app on this machine listening for hooks (it
+    /// starts the next server when it needs one). A Mac connected from elsewhere `stays`: it would log in and start one
+    /// again right away, every minute.
+    private var idle: Bool {
+        !desk.isNeeded && sessions.isEmpty && closing.isEmpty && clients.values.allSatisfy { $0.subscribed && !$0.stays }
+    }
 
     private func scheduleIdleCheck() {
         idleWork?.cancel()
@@ -1698,6 +1702,8 @@ final class Client {
     var attached: Set<UUID> = []
     /// An app listening for hooks.
     var subscribed = false
+    /// Subscribed over a connection the app keeps open (`idle`).
+    var stays = false
     /// Gets `status` pushes (`observe`).
     var observing = false
     /// Narrowed by `restrict`; never undone.

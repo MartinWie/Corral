@@ -14,6 +14,8 @@
   "hidden_frames_held":        {"stat": "p50", "equals": 0},
   "memory_settled":            {"stat": "p50", "max": 330},
   "iosurface_settled":         {"stat": "p50", "max": 80, "_measured": 53},
+  "iosurface_background":      {"stat": "p50", "max": 130, "_measured": 81, "_why": "8 sessions never clicked, the window resized: only the shown one keeps frames (317 before)"},
+  "background_wakeups":        {"stat": "p50", "max": 60, "_measured": 20, "_why": "/s; those sessions don't poll their tty (144 before)"},
   "agent_launch_ready":        {"stat": "p50", "max": 500, "_measured": 213},
   "agent_launch_clean":        {"stat": "p50", "equals": 1},
   "agent_exit_code":           {"stat": "p50", "equals": 3},

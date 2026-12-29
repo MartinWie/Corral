@@ -26,6 +26,13 @@ struct PerformanceTests {
         return BenchRunner.ms(since: t0)
     }
 
+    /// CPU time of this thread: what else the Mac is doing doesn't count.
+    func cpu(_ body: () -> Void) -> Double {
+        let t0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        body()
+        return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - t0) / 1e6
+    }
+
     /// Manager + sidebar + container + window, like the real app.
     func makeApp(sessions: Int, folders: Int = 10, closed: Int = 0) -> (Fixture, MainWindowController) {
         let f = Fixture()
@@ -86,6 +93,7 @@ struct PerformanceTests {
         for name in ["launch_to_ready", "memory_baseline", "session_create_sync", "session_shell_ready",
                      "memory_with_sessions", "command_round_trip", "switch_session", "status_update",
                      "idle_cpu", "idle_watch_events", "hidden_frames_held", "memory_settled", "iosurface_settled",
+                     "idle_wakeups", "iosurface_background", "background_wakeups",
                      "session_close", "memory_after_close"] {
             #expect(byName[name] != nil, "\(name) missing")
         }
@@ -310,6 +318,37 @@ struct PerformanceTests {
         }
         budget("settings open ms (every page built)", open, below: 200)
         budget("settings page switch p95 ms", p95(switches), below: 5)
+    }
+
+    /// A full chat opened, one more message, and a refresh that changes nothing.
+    @Test func botChatOpensAndGrows() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let bots = f.manager.bots
+        try bots.save(Bot(name: "Ada"), soul: "x")
+        let place = BotPlace(room: bots.bots[0].id), view = BotChatView(bots)
+        let text = "Here is **what** I found:\n\n- `one` thing\n- another\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n" + String(repeating: "More words. ", count: 30)
+        func add() { bots.store.append(BotMessage(bot: place.room, name: "Ada", text: text), to: place.room) }
+        for _ in 0..<BotChatView.shown { add() }
+        // In a window (never on screen): without one every layout pass starts from nothing.
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 700), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        view.translatesAutoresizingMaskIntoConstraints = true
+        view.frame = window.contentView!.bounds
+        view.autoresizingMask = [.width, .height]
+        window.contentView!.addSubview(view)
+        let open = cpu { view.show(place); window.layoutIfNeeded() }
+        var grown: [Double] = [], same: [Double] = []
+        for _ in 0..<10 {
+            add()
+            grown.append(cpu { view.refresh(); window.layoutIfNeeded() })
+            same.append(cpu { view.refresh(); window.layoutIfNeeded() })
+        }
+        let resized = [600, 1000, 700].map { w in cpu { window.setContentSize(NSSize(width: w, height: 700)); window.layoutIfNeeded() } }
+        budget("bot chat resized p95 ms", p95(resized), below: 60)
+        budget("bot chat open ms (200 messages)", open, below: 300)
+        budget("bot chat one more message p95 ms", p95(grown), below: 20)
+        budget("bot chat unchanged refresh p95 ms", p95(same), below: 3)
     }
 
     @Test func hookProcessOverhead() throws {

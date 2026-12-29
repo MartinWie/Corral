@@ -278,7 +278,7 @@ extension ConversationCopyTests {
             try Data((Self.line(["type": "session", "id": name, "cwd": cwd, "timestamp": now]) + Self.piLine("hello there", at: now)).utf8)
                 .write(to: pi.appendingPathComponent(name))
         }
-        f.manager.foundQuiet = 0.5
+        f.manager.foundQuiet = 2
         f.manager.start()
         f.manager.newSession(agent: .pi, cwd: "/busy")
         #expect(f.manager.workspace.sessions[try #require(f.selected)]?.agentSessionId == nil)

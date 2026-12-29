@@ -22,7 +22,8 @@ the repo.
 - `patches/ghostty-corral.patch` (regenerate: `git -C vendor/ghostty diff > patches/ghostty-corral.patch`): runtime
   Metal shader compile; plain static lib install; no forced `wait-after-command` for surfaces with a command (else a
   direct-launched session stays open as "Process exited"); 1 ms exit checks after SIGHUP on close (upstream's 10 ms
-  sleep blocked the main thread); a per-surface `generation` on surface messages (upstream let a child-exited message
+  sleep blocked the main thread); no draw for a hidden layer (`displayCallback`, else a resized hidden terminal keeps
+  three frames); a per-surface `generation` on surface messages (upstream let a child-exited message
   for a freed surface close the new one allocated at the same address). Never free a pane whose child exited and
   create its replacement in the same pass without that last part.
 - Package.swift drops the app target when `libghostty.a` is missing, so core tests always build. SwiftPM caches

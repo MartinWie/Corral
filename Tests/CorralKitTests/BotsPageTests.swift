@@ -608,14 +608,32 @@ import Testing
             view.layoutSubtreeIfNeeded()
             #expect(abs(below()) < 1, "\(size): \(below())")
         }
+        // The newest first; nothing older while the end is read.
+        view.fill()
+        #expect(view.rows.count == BotChatView.step && view.follows)
         // As the user's hand does.
-        view.scroll.contentView.scroll(to: NSPoint(x: 0, y: 3000))
-        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: view.scroll)
-        #expect(!view.follows)
+        func scroll(to y: CGFloat) {
+            view.scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+            NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: view.scroll)
+        }
         func read() -> (String, CGFloat)? {
             let top = view.scroll.contentView.bounds.minY
             return view.rows.first { $0.frame.minY > top }.map { ($0.message.text, $0.frame.minY - top) }
         }
+        // On the way up older ones join above, and what is read stays where it is.
+        while view.rows.count < BotChatView.shown {
+            let count = view.rows.count
+            scroll(to: 100)
+            #expect(!view.follows)
+            let was = try #require(read())
+            view.fill()
+            view.layoutSubtreeIfNeeded()
+            let now = try #require(read())
+            try #require(view.rows.count > count)
+            #expect(now.0 == was.0 && abs(now.1 - was.1) < 1, "\(was) \(now)")
+        }
+        #expect(view.rows.first?.message.text.hasPrefix("Message 1\n") == true)
+        scroll(to: 3000)
         let was = try #require(read())
         // The oldest leave for them.
         add(1001...1012)
@@ -623,6 +641,34 @@ import Testing
         view.layoutSubtreeIfNeeded()
         let now = try #require(read())
         #expect(now.0 == was.0 && abs(now.1 - was.1) < 1, "\(was) \(now)")
+    }
+
+    /// Older messages come by themselves: near the top, and where the newest don't fill the view.
+    @Test func olderMessagesLoadByThemselves() async throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let bots = f.manager.bots
+        try bots.save(Bot(name: "Ada"), soul: "x")
+        let place = BotPlace(room: bots.bots[0].id)
+        for i in 1...BotChatView.shown { bots.store.append(BotMessage(bot: place.room, name: "Ada", text: "Message \(i)"), to: place.room) }
+        func open(height: CGFloat) -> BotChatView {
+            let view = BotChatView(bots)
+            view.translatesAutoresizingMaskIntoConstraints = true
+            view.frame = NSRect(x: 0, y: 0, width: 600, height: height)
+            view.show(place)
+            view.layoutSubtreeIfNeeded()
+            return view
+        }
+        let view = open(height: 400)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(view.rows.count == BotChatView.step)
+        view.scroll.contentView.scroll(to: NSPoint(x: 0, y: 50))
+        await waitUntil(timeout: 5) { view.rows.count > BotChatView.step }
+        #expect(view.rows.count > BotChatView.step && !view.follows)
+        // Taller than what it opens with.
+        let tall = open(height: 3000)
+        await waitUntil(timeout: 5) { tall.scroll.documentView!.frame.height > 3000 }
+        #expect(tall.scroll.documentView!.frame.height > 3000 && tall.follows)
     }
 
     /// `corral`, a bot or another window changed it while the form was open.

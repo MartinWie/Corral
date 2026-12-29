@@ -521,17 +521,38 @@ final class BenchRunner {
     private func measureIdle(done: @escaping () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + settle) { [weak self] in
             guard let self else { return }
-            let cpu0 = Self.cpuSeconds(), events0 = self.manager.watcherEvents, writes0 = self.manager.stateWrites
+            let cpu0 = Self.cpuSeconds(), wakes0 = Self.wakeups(), events0 = self.manager.watcherEvents, writes0 = self.manager.stateWrites
             let t0 = Self.now()
             DispatchQueue.main.asyncAfter(deadline: .now() + self.idleSeconds) { [weak self] in
                 guard let self else { return }
                 let wall = Double(Self.now() - t0) / 1e9
                 self.record("idle_cpu", "%", [100 * (Self.cpuSeconds() - cpu0) / max(wall, 0.001)])
+                self.record("idle_wakeups", "/s", [Double(Self.wakeups() - wakes0) / max(wall, 0.001)])
                 self.record("idle_watch_events", "count", [Double(self.manager.watcherEvents - events0)])
                 self.record("idle_state_writes", "count", [Double(self.manager.stateWrites - writes0)])
                 self.record("hidden_frames_held", "count", [Double(self.hiddenFramesHeld())])
                 self.record("memory_settled", "MB", [Self.footprintMB()])
                 self.record("iosurface_settled", "MB", [Self.iosurfaceMB()])
+                self.measureBackground(done: done)
+            }
+        }
+    }
+
+    /// Sessions never clicked, as after a restart: hidden terminals must not poll or keep frames, also
+    /// not for a window that changes its size.
+    private func measureBackground(done: @escaping () -> Void) {
+        let ids = (0..<8).map { _ in manager.newSession(agent: .shell, select: false) }
+        window?.window?.setContentSize(NSSize(width: Self.windowSize.width - 40, height: Self.windowSize.height - 30))
+        window?.window?.displayIfNeeded()
+        DispatchQueue.main.asyncAfter(deadline: .now() + min(settle, 3)) { [weak self] in
+            guard let self else { return }
+            self.record("iosurface_background", "MB", [Self.iosurfaceMB()])
+            let wakes0 = Self.wakeups(), t0 = Self.now(), seconds = min(self.idleSeconds, 3)
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+                guard let self else { return }
+                self.record("background_wakeups", "/s", [Double(Self.wakeups() - wakes0) / max(Self.ms(since: t0) / 1000, 0.001)])
+                ids.forEach { self.manager.close($0) }
+                self.window?.window?.setContentSize(Self.windowSize)
                 done()
             }
         }
@@ -942,6 +963,15 @@ final class BenchRunner {
             address += size
         }
         return Double(total) / 1_048_576
+    }
+
+    /// Times this process woke the CPU so far.
+    static func wakeups() -> UInt64 {
+        var info = rusage_info_v4()
+        let ok = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0) }
+        }
+        return ok == 0 ? info.ri_interrupt_wkups + info.ri_pkg_idle_wkups : 0
     }
 
     static func cpuSeconds() -> Double {
