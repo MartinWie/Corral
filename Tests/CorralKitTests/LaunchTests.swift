@@ -271,7 +271,7 @@ struct LaunchTests {
         m.probeLaunches(now: start + 0.2)
         m.probeLaunches(now: start + 0.3)
         #expect(m.launchKind(resumed) == .resuming)  // one unchanged probe isn't settled yet
-        m.probeLaunches(now: start + 0.4)
+        for _ in 1..<f.env.launchSettleTicks { m.probeLaunches(now: start + 0.4) }
         #expect(m.launchKind(resumed) == nil)
 
         // Fresh start: first output (or a hook) is enough.

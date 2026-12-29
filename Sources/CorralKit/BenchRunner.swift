@@ -544,7 +544,8 @@ final class BenchRunner {
         let ids = (0..<8).map { _ in manager.newSession(agent: .shell, select: false) }
         window?.window?.setContentSize(NSSize(width: Self.windowSize.width - 40, height: Self.windowSize.height - 30))
         window?.window?.displayIfNeeded()
-        DispatchQueue.main.asyncAfter(deadline: .now() + min(settle, 3)) { [weak self] in
+        // Past `frameDropDelay`: until then each may keep its last frame.
+        DispatchQueue.main.asyncAfter(deadline: .now() + settle) { [weak self] in
             guard let self else { return }
             self.record("iosurface_background", "MB", [Self.iosurfaceMB()])
             let wakes0 = Self.wakeups(), t0 = Self.now(), seconds = min(self.idleSeconds, 3)

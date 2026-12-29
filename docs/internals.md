@@ -425,7 +425,7 @@ full reload < 32 ms [1.0], sidebar diff plan < 1.5 ms [0.3], close incl. 10k-lin
 Real terminals (`scripts/perf.sh --app`, 20 zsh sessions with p10k/zinit, release): launch
 0.5–0.8 s, new session 12 ms p50 / 19 ms p95 on the main thread then shell prompt after
 ~300 ms (zsh startup; varies with machine load), command round trip 26–44 ms p50, switch
-0.1–0.3 ms p50 / 2 ms p95, close 14 ms, ~13 MB per live terminal, idle CPU 0.06% with 20
+0.1–0.3 ms p50 / 2 ms p95, close 14 ms, about 2 MB per hidden terminal (2026-12-29: 1.2–2.3 from run to run; 6.4 before), idle CPU 0.06% with 20
 terminals open once switching has settled (2026-11-30: 10 s window after 6.5 s), no file-watch
 events while idle, no frames held by hidden terminals, 53 MB of IOSurfaces (the shown terminal's). Direct agent launch with a stub agent: first agent output after
 ~255 ms, cover gone ~310 ms (probe granularity), nothing on screen before the agent (the typed
@@ -478,7 +478,9 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   IOSurfaceLayer draws in `display` whatever the surface's visibility, so a display after a fast hide rebuilt the
   released frames for good (280 MB under load in the bench). Core Animation does it by itself when a hidden terminal's
   layer is resized (a restart, the window's size), so the Ghostty patch skips `displayCallback` while hidden (each
-  session never clicked kept three frames). A new surface is told at once that it has no focus: Ghostty takes it for
+  session never clicked kept three frames). Hiding also frees Ghostty's copy of the screen and the row buffers' spare
+  room, but not the drawn cells: the main thread draws those as soon as the terminal shows, before the render thread
+  has rebuilt anything. A new surface is told at once that it has no focus: Ghostty takes it for
   focused and polls its tty every 200 ms. A shown view squeezed to zero size is logged with its
   call stack (diagnostics on) and the blank check gives it its container's size back.
 - Display id: the display link is bound to a display, and a hidden surface draws again only through it.
@@ -487,9 +489,9 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
 ## Status details
 
 - Launch probe (`SessionManager.scheduleLaunchProbe`): reads a launching terminal's viewport (never the scrollback)
-  every 100 ms, only while some session is launching, at most 4 s per fresh start / 8 s per resume, one-shot
+  every 35 ms, only while some session is launching, at most 4 s per fresh start / 8 s per resume, one-shot
   re-armed per tick (libghostty's Metal renderer has no output callback). Resumes and attaches replay their
-  transcript, so they reveal once the screen is unchanged for 2 probes; hooks and titles reveal fresh starts only.
+  transcript, so they reveal once the screen is unchanged for 6 probes (0.2 s); hooks and titles reveal fresh starts only.
   App start restores the selected session first, then agent resumes `restoreConcurrency` (2) at a time; a restored
   terminal is placed in the window at once (a resume at the default size would redraw everything when shown).
 - Resuming waits for the folder: macOS can block Documents, Desktop or a volume until the user allows it (it may ask

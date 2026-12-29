@@ -23,8 +23,9 @@ the repo.
   Metal shader compile; plain static lib install; no forced `wait-after-command` for surfaces with a command (else a
   direct-launched session stays open as "Process exited"); 1 ms exit checks after SIGHUP on close (upstream's 10 ms
   sleep blocked the main thread); no draw for a hidden layer (`displayCallback`, else a resized hidden terminal keeps
-  three frames); a per-surface `generation` on surface messages (upstream let a child-exited message
-  for a freed surface close the new one allocated at the same address). Never free a pane whose child exited and
+  three frames); hidden terminals keep little (no copy of the screen, spare row buffers given back), all share
+  one Metal command queue and threads have no crash-handler stack (6.4 → about 2 MB per hidden terminal); a per-surface
+  `generation` on surface messages (upstream let a child-exited message for a freed surface close the new one allocated at the same address). Never free a pane whose child exited and
   create its replacement in the same pass without that last part.
 - Package.swift drops the app target when `libghostty.a` is missing, so core tests always build. SwiftPM caches
   manifest evaluation: building the app needs `--manifest-cache none` (bundle.sh does it).
@@ -88,7 +89,7 @@ the repo.
   `SessionManager.setLayout`; workspace changes via `Workspace` methods (a value type, so tests cover it).
 - Status is event-driven only: hooks over the Unix socket, Ghostty actions, FSEvents, kqueue. No polling timers (the
   30 s sidebar timer only re-renders relative times). The only exceptions are bounded, start- or key-triggered screen
-  reads; never widen them into a poll: the launch probe (`scheduleLaunchProbe`, viewport only, every 100 ms while
+  reads; never widen them into a poll: the launch probe (`scheduleLaunchProbe`, viewport only, every 35 ms while
   launching, ≤ 4 s fresh / 8 s resume), Claude's folder trust check (`checkTrustPrompt`, twice after a start;
   `confirmTrust` while answering), blocked folders (`recheckFolders`, every 0.5 s for 2 min after a start, or when
   Corral comes forward or a waiting session is selected, only while a session waits for one), the interrupt check

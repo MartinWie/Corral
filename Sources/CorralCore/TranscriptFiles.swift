@@ -87,14 +87,16 @@ public struct TranscriptFiles: Sendable {
             func append(_ rel: String, name: String, in dirFD: Int32) {
                 guard Self.isTranscript(rel, flat: agent == "pi" && piFlat) else { return }
                 var st = stat()
-                if agent == "pi" {
+                // A known header needs no look: opening is what a listing would spend its time on.
+                let known = fstatat(dirFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0 && st.st_mode & S_IFMT == S_IFREG && agent == "pi" && Self.knownPi(st)
+                if agent == "pi", !known {
                     let fd = openat(dirFD, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
                     guard fd >= 0 else { return }
                     defer { close(fd) }
-                    guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, Self.knownPi(st) || Self.piHeader(fd) else { return }
+                    guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, Self.piHeader(fd) else { return }
                     Self.notePi(st)
-                } else {
-                    guard fstatat(dirFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0, st.st_mode & S_IFMT == S_IFREG else { return }
+                } else if agent != "pi" {
+                    guard st.st_mode & S_IFMT == S_IFREG else { return }
                 }
                 out.append(Entry(agent: agent, path: rel, size: Int64(st.st_size), modified: Beneath.modified(st), inode: Int64(st.st_ino)))
             }
