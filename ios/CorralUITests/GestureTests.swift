@@ -8,6 +8,8 @@ final class GestureTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["CORRAL_NOTES"] != nil else { throw XCTSkip("CORRAL_NOTES=1 runs it") }
         let app = XCUIApplication(), home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         app.launchEnvironment["CORRAL_NOTES"] = "1"
+        // With a machine (CORRAL_LIVE=testNotificationTap scripts/ios-demo.sh) the tap also opens the session's page.
+        for key in ["CORRAL_DEMO_KEY", "CORRAL_DEMO_PAIRING"] { app.launchEnvironment[key] = ProcessInfo.processInfo.environment[key] }
         app.launch()
         let allow = home.buttons["Allow"]
         if allow.waitForExistence(timeout: 8) { allow.tap() }
@@ -17,6 +19,14 @@ final class GestureTests: XCTestCase {
         let note = home.staticTexts["Note to tap"]
         XCTAssertTrue(note.waitForExistence(timeout: 25))
         note.tap()
+        sleep(4)
+        XCTAssertEqual(app.state, .runningForeground)
+        // Not running at all: the tap starts it.
+        app.terminate()
+        let start = home.staticTexts["Note to start it"]
+        XCTAssertTrue(start.waitForExistence(timeout: 45))
+        start.tap()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20))
         sleep(4)
         XCTAssertEqual(app.state, .runningForeground)
     }

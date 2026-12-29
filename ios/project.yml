@@ -67,7 +67,7 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
-        NSCameraUsageDescription: Corral reads the pairing code your Mac shows.
+        NSCameraUsageDescription: Corral reads the pairing code your Mac shows, and takes photos you send in a message.
         NSMicrophoneUsageDescription: Corral listens while you dictate a message.
         NSSpeechRecognitionUsageDescription: Corral turns what you say into a message, on this iPhone where it can.
         NSPhotoLibraryAddUsageDescription: Corral saves the images and videos you choose to Photos.

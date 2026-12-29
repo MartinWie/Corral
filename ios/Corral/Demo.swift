@@ -9,14 +9,18 @@ import UserNotifications
 enum Demo {
     nonisolated static let env = ProcessInfo.processInfo.environment
 
-    /// Two notes, one while the app is open and one to tap (`testNotificationTap`).
+    /// A note while the app is open, one to tap from the Home Screen and one once the app was ended (`testNotificationTap`).
     static func postNotes() {
         guard env["CORRAL_NOTES"] != nil else { return }
+        // As the Mac sends them; the session is gone by now.
+        let info = ["pairing": machines()?.all.first?.pairing.uuidString ?? UUID().uuidString, "session": UUID().uuidString]
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in
-            for (name, wait) in [("Note while open", 4.0), ("Note to tap", 14.0)] {
+            for (name, wait) in [("Note while open", 4.0), ("Note to tap", 14.0), ("Note to start it", 45.0)] {
                 let note = UNMutableNotificationContent()
                 note.title = "Corral"
                 note.body = name
+                note.threadIdentifier = name
+                note.userInfo = info
                 UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: name, content: note, trigger: UNTimeIntervalNotificationTrigger(timeInterval: wait, repeats: false)))
             }
         }

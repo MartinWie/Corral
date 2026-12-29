@@ -1,3 +1,4 @@
+import AVFoundation
 import CorralWire
 import PhotosUI
 import SwiftUI
@@ -57,6 +58,26 @@ struct Outbox: Sendable {
         }
     }
 
+    /// A photo just taken, as an upright JPEG: agents don't turn one by its metadata, and none of it goes along.
+    nonisolated func add(photo: UIImage, taken: Date = .now) throws -> OutgoingFile {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        format.preferredRange = .standard
+        let size = CGSize(width: photo.size.width * photo.scale, height: photo.size.height * photo.scale)
+        let data = UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.85) { _ in
+            photo.draw(in: CGRect(origin: .zero, size: size))
+        }
+        let time = taken.formatted(.verbatim("\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits)-\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)).\(minute: .twoDigits).\(second: .twoDigits)",
+                                             locale: Locale(identifier: "en_US_POSIX"), timeZone: .current, calendar: Calendar(identifier: .gregorian)))
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "Photo-\(time).jpg")
+        try data.write(to: file)
+        return try add(file)
+    }
+
     func drop(_ files: [OutgoingFile]) {
         for f in files { try? FileManager.default.removeItem(at: root.appending(path: f.id)) }
     }
@@ -91,17 +112,49 @@ extension Outbox {
     nonisolated static var current: Outbox { Outbox(root: Drafts.standard.appending(path: "outbox")) }
 }
 
+/// The system's camera, for one photo.
+private struct Camera: UIViewControllerRepresentable {
+    let onPhoto: (UIImage) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let camera = UIImagePickerController()
+        camera.sourceType = .camera
+        camera.delegate = context.coordinator
+        return camera
+    }
+
+    func updateUIViewController(_ camera: UIImagePickerController, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let camera: Camera
+        init(_ camera: Camera) { self.camera = camera }
+
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let photo = info[.originalImage] as? UIImage { camera.onPhoto(photo) }
+            camera.dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { camera.dismiss() }
+    }
+}
+
 /// Adds photos, videos and documents to the message.
 struct AttachButton: View {
     @Binding var draft: Drafts.Draft
     @State private var photos = false
     @State private var documents = false
+    @State private var camera = false
     @State private var picked: [PhotosPickerItem] = []
     static let most = 10
     private var room: Int { max(0, Self.most - draft.files.count - draft.adding) }
 
     var body: some View {
         Menu {
+            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                Button("Take Photo", systemImage: "camera") { takePhoto() }
+            }
             Button("Photos and Videos", systemImage: "photo.on.rectangle") { photos = true }
             Button("Files", systemImage: "folder") { documents = true }
         } label: {
@@ -117,6 +170,12 @@ struct AttachButton: View {
         .disabled(room == 0)
         .accessibilityLabel("Attach")
         .accessibilityIdentifier("attach")
+        .fullScreenCover(isPresented: $camera) {
+            Camera { photo in
+                add([photo]) { photo in try await Task.detached { try Outbox.current.add(photo: photo) }.value }
+            }
+            .ignoresSafeArea()
+        }
         // Compatible: JPEG and H.264, which agents can read.
         .photosPicker(isPresented: $photos, selection: $picked, maxSelectionCount: max(1, room),
                       matching: .any(of: [.images, .videos]), preferredItemEncoding: .compatible)
@@ -140,6 +199,14 @@ struct AttachButton: View {
                 }
             case .failure(let error): draft.notice = error.localizedDescription
             }
+        }
+    }
+
+    /// Without access the camera would only show black.
+    private func takePhoto() {
+        Task {
+            if await AVCaptureDevice.requestAccess(for: .video) { camera = true }
+            else { draft.notice = "Corral may not use the camera. Allow it in iOS Settings › Apps › Corral." }
         }
     }
 

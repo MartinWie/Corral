@@ -700,6 +700,24 @@ struct LinkTests {
         await #expect(throws: WireClient.ServerError.self) { try await watcher.request("media", ["session": id]) }
     }
 
+    /// A photo from the camera, held sideways: its pixels are upright in the file, and no metadata says to turn it.
+    @Test func takenPhotosAreUpright() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let flat = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 20), format: format).image { c in
+            UIColor.red.setFill()
+            c.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+        }
+        let held = UIImage(cgImage: try #require(flat.cgImage), scale: 1, orientation: .right)
+        let outbox = Outbox(root: dir)
+        let file = try await Task.detached { try outbox.add(photo: held, taken: Date(timeIntervalSince1970: 0)) }.value
+        #expect(file.name.hasPrefix("Photo-19") && file.name.hasSuffix(".jpg") && !file.name.contains(":"))
+        let saved = try #require(UIImage(contentsOfFile: outbox.url(file).path))
+        #expect(saved.imageOrientation == .up && saved.cgImage?.width == 20 && saved.cgImage?.height == 40)
+    }
+
     /// A document goes to the session's machine as the app sends it, and goes on where a try before stopped.
     @Test(.enabled(if: configured)) func aFileGoesAlong() async throws {
         let remote = Remote(machine: Machine(pairing: UUID(), info: try Self.machine()))
