@@ -205,8 +205,14 @@ struct NotificationTests {
         let w = SettingsWindowController(manager: f.manager)
         let pane = try #require(w.notifications)
         #expect(w.pages[.notifications] === pane.page)
-        #expect(pane.page.header.arrangedSubviews.last === pane.testButton)
+        #expect(pane.testButton.isDescendant(of: pane.page) && !pane.testButton.isDescendant(of: pane.page.header))
         #expect(NotificationsPane.entries.map(\.kind) == NotificationKind.allCases)
+        // The page's color from the start, not only after the pointer was over it (images are cached: the same one).
+        let icon = try #require(pane.sounds[.permission]), image = icon.image
+        icon.setHovered(true)
+        #expect(icon.image !== image)
+        icon.setHovered(false)
+        #expect(icon.image === image)
         for kind in NotificationKind.allCases {
             #expect(pane.switches[kind]?.state == .on)
             #expect(pane.sounds[kind]?.symbol == (kind == .permission || kind == .question ? NotificationsPane.soundOn : NotificationsPane.soundOff))

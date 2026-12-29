@@ -2,11 +2,25 @@
 import CorralWire
 import CryptoKit
 import Foundation
+import UserNotifications
 
 /// Simulator only (screenshots, UI tests): a key and pairing codes from the environment
 /// (scripts/ios-demo.sh), kept apart from the simulator's own saved machines.
 enum Demo {
     nonisolated static let env = ProcessInfo.processInfo.environment
+
+    /// Two notes, one while the app is open and one to tap (`testNotificationTap`).
+    static func postNotes() {
+        guard env["CORRAL_NOTES"] != nil else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in
+            for (name, wait) in [("Note while open", 4.0), ("Note to tap", 14.0)] {
+                let note = UNMutableNotificationContent()
+                note.title = "Corral"
+                note.body = name
+                UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: name, content: note, trigger: UNTimeIntervalNotificationTrigger(timeInterval: wait, repeats: false)))
+            }
+        }
+    }
 
     static let key: P256.Signing.PrivateKey? = {
         guard let b64 = env["CORRAL_DEMO_KEY"], let pem = Data(base64Encoded: b64) else { return nil }

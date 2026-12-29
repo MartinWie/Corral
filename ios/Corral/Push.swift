@@ -139,23 +139,34 @@ final class Push {
 final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        #if targetEnvironment(simulator)
+        Demo.postNotes()
+        #endif
         return true
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) { Push.shared.registered(token) }
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) { Push.shared.failed(error.localizedDescription) }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent note: UNNotification) async -> UNNotificationPresentationOptions {
+    // Not the `async` variants: those answer on a background thread, and UIKit ends the app for it when a note is tapped.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent note: UNNotification,
+                                            withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
         let thread = note.request.content.threadIdentifier
+        nonisolated(unsafe) let done = done
         // What is on screen needs no banner.
-        return await Push.shared.viewing == thread ? [] : [.banner, .list, .sound]
+        DispatchQueue.main.async { done(Push.shared.viewing == thread ? [] : [.banner, .list, .sound]) }
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                            withCompletionHandler done: @escaping () -> Void) {
         let info = response.notification.request.content.userInfo.reduce(into: [String: String]()) { out, e in
             if let k = e.key as? String, let v = e.value as? String { out[k] = v }
         }
-        await MainActor.run { Push.shared.tapped = info }
+        nonisolated(unsafe) let done = done
+        DispatchQueue.main.async {
+            Push.shared.tapped = info
+            done()
+        }
     }
 }
 

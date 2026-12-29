@@ -130,6 +130,8 @@ loads after it. ⌘/ (or the keyboard icon next to the sidebar counts) shows eve
   errors, long shell commands) and whether they also come while Corral is in front. Never for the
   session on screen; one per session (a newer one replaces it), withdrawn once a question is answered.
   macOS asks for permission the first time there is something to show (or via Allow… / Send Test).
+  The iPhone app answers `UNUserNotificationCenterDelegate` through completion handlers on the main thread: the `async`
+  variants answer elsewhere, and UIKit ended the app when a note was tapped (`testNotificationTap`, `TEST_RUNNER_CORRAL_NOTES=1`).
 - *Agents*: per kind, the start directory, the sidebar folder, and one-click status hooks.
 - *Shortcuts*: every menu command. Click a shortcut and type the new keys; ⌫ removes it, esc
   cancels, ↺ restores one, Restore Defaults all. A shortcut another command has moves (that one is
