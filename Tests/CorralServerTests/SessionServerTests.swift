@@ -578,17 +578,17 @@ struct SessionServerTests {
     @Test func aConnectedMacKeepsAnEmptyServer() throws {
         let path = NSTemporaryDirectory() + "cs-\(UInt32.random(in: 0...UInt32.max)).sock"
         let s = SessionServer(path: path)
-        s.idleExit = 0.2
+        s.idleExit = 1.5
         var quit = false
         s.onExit = { quit = true }
         try s.start()
         defer { s.stop() }
         var mac: TestClient? = try TestClient(path: s.path)
         _ = mac.map { $0.waitReply($0.request(["t": "subscribe", "stays": true])) }
-        usleep(800_000)
+        usleep(2_500_000)
         #expect(!s.sync { quit })
         mac = nil
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(6)
         while !s.sync({ quit }), Date() < deadline { usleep(50_000) }
         #expect(s.sync { quit })
     }

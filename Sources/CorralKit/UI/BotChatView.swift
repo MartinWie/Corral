@@ -246,6 +246,8 @@ final class BotChatView: NSView, NSTextViewDelegate {
     static let shown = 200
     /// Rows made at once: a full chat took most of a second to open. Older ones follow on the way up.
     static let step = 30
+    /// Fewer at a time while scrolling, two screens ahead: 30 stopped it for 0.14 s.
+    static let more = 8
     private var limit = BotChatView.step
     /// Older rows are due (`fill`), once for all scrolling until then.
     private var filling = false
@@ -609,14 +611,14 @@ final class BotChatView: NSView, NSTextViewDelegate {
     }
 
     private var needsOlder: Bool {
-        rows.count >= limit && limit < Self.shown && scroll.contentView.bounds.minY < scroll.contentView.bounds.height
+        rows.count >= limit && limit < Self.shown && scroll.contentView.bounds.minY < 2 * scroll.contentView.bounds.height
     }
 
     func fill() {
         guard needsOlder else { return }
         // Scrolled without a hand on it (keys, VoiceOver): what is read stays then too.
         follows = follows && isAtEnd
-        limit += Self.step
+        limit = min(limit + Self.more, Self.shown)
         refresh()
     }
 

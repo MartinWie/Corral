@@ -188,18 +188,10 @@ index edc7d28..2205828 100644
      // disable stack tracing for the time being. This is due to the fact that
      // Zig switched to using _dyld_get_image_header_containing_address and some
 diff --git a/src/renderer/Metal.zig b/src/renderer/Metal.zig
-index 581b0ce..36437c6 100644
+index 581b0ce..0fdfeb6 100644
 --- a/src/renderer/Metal.zig
 +++ b/src/renderer/Metal.zig
-@@ -8,6 +8,7 @@ const builtin = @import("builtin");
- const objc = @import("objc");
- const macos = @import("macos");
- const graphics = macos.graphics;
-+const global = @import("../global.zig");
- const apprt = @import("../apprt.zig");
- const font = @import("../font/main.zig");
- const configpkg = @import("../config.zig");
-@@ -65,11 +66,6 @@ pub fn init(
+@@ -65,11 +65,6 @@ pub fn init(
  
      _ = alloc;
  
@@ -211,7 +203,7 @@ index 581b0ce..36437c6 100644
      const ViewInfo = struct {
          view: objc.Object,
          scaleFactor: f64,
-@@ -131,7 +127,11 @@ pub fn init(
+@@ -131,7 +126,11 @@ pub fn init(
      return .{
          .layer = layer,
          .device = device,
@@ -224,30 +216,18 @@ index 581b0ce..36437c6 100644
          .blending = opts.config.blending,
      };
  }
-@@ -154,9 +154,23 @@ pub fn loopEnter(self: *Metal) void {
+@@ -154,6 +153,11 @@ pub fn loopEnter(self: *Metal) void {
  }
  
  fn displayCallback(renderer: *Renderer) align(8) void {
 +    // Hidden: a resized layer would rebuild the frames hiding released and
-+    // keep them. Showing draws anew.
-+    if (!renderer.visible) return;
++    // keep them. Showing draws anew. The surface's own flag, set on this
++    // (the main) thread: the renderer's follows later.
++    if (!renderer.surface_mailbox.surface.visible) return;
 +
      renderer.drawFrame(true) catch |err| {
          log.warn("Error drawing frame in display callback, err={}", .{err});
      };
-+
-+    // Hidden meanwhile: its release may have come before this draw.
-+    if (!renderer.visible) {
-+        renderer.draw_mutex.lockUncancelable(global.io());
-+        defer renderer.draw_mutex.unlock(global.io());
-+        if (renderer.swap_chain) |*sc| {
-+            sc.deinit();
-+            renderer.swap_chain = null;
-+        }
-+    }
- }
- 
- /// Actions taken before doing anything in `drawFrame`.
 diff --git a/src/renderer/cell.zig b/src/renderer/cell.zig
 index 8753d1a..02c6932 100644
 --- a/src/renderer/cell.zig

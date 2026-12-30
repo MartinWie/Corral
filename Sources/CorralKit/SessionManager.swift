@@ -258,11 +258,11 @@ public struct ManagerEnvironment {
     /// The user's login shell; zsh gets the direct agent launch (`AgentLaunch`).
     public var loginShell: String = ManagerEnvironment.defaultLoginShell()
     /// Launch probe: how often a launching terminal's screen is checked, and when it counts as ready anyway.
-    public var launchProbeInterval: TimeInterval = 0.035
+    public var launchProbeInterval: TimeInterval = 0.1
     public var launchProbeCap: TimeInterval = 4
     /// Resumes and attaches: unchanged probes before the replayed screen counts as settled, and the
     /// longer cap (a long transcript takes a while to draw).
-    public var launchSettleTicks = 6
+    public var launchSettleTicks = 2
     public var launchResumeCap: TimeInterval = 8
     /// Sessions resumed at once at app start (after the selected one). Each `claude --resume` is a
     /// Node process replaying its transcript; all at once starve each other.

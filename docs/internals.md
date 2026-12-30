@@ -465,21 +465,20 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   display wake redraws the shown terminals (hide + show). The hidden-to-visible step makes Ghostty draw a frame at
   once; without it a surface emptied while the screen slept stayed blank until its program printed. That frame can
   still be lost (it waits for a vsync tick, or `IOSurfaceLayer` drops a frame whose size no longer matches), so
-  `TerminalView.setVisible(true)` also draws synchronously (`ghostty_surface_draw`, plus `setNeedsDisplay` on
-  Ghostty's IOSurfaceLayer) after layout and again 0.25, 1 and 3 s later, and whenever Corral becomes active.
+  `TerminalView.setVisible(true)` also draws synchronously (`ghostty_surface_draw`) after layout and again 0.25, 1 and 3 s later, and whenever Corral becomes active.
 - 3.5 s after a show or activation `healIfBlank` checks what the layer holds (`renderProblems`: no frame, wrong
   size, faded or hidden layer, a single-color frame while the screen has text) and once restarts the surface
   (occlusion off/on, draws). With Settings › General › Diagnostics (`AppSettings.diagnostics`) it logs "Corral
   render" (and "Corral sidebar") to Console; `corral debug [ID]` prints the same report (`renderReport`). Every
   show, hide and activation bumps `showGen`; pending draws and checks of an older one bail.
 - A terminal the container hid drops its layer's last frame (a full-size IOSurface, ~17 MB on Retina) after
-  `frameDropDelay` (5 s); one shown with no frame draws inside `setVisible(true)`, before the pass commits. A
+  `frameDropDelay` (5 s); one shown with no frame, or one of another size, draws inside `setVisible(true)`, before the pass commits. A
   covered window keeps the shown terminal's frame. Never `setNeedsDisplay` on a terminal's layer: Ghostty's
   IOSurfaceLayer draws in `display` whatever the surface's visibility, so a display after a fast hide rebuilt the
   released frames for good (280 MB under load in the bench). Core Animation does it by itself when a hidden terminal's
   layer is resized (a restart, the window's size), so the Ghostty patch skips `displayCallback` while hidden (each
   session never clicked kept three frames). Hiding also frees Ghostty's copy of the screen and the row buffers' spare
-  room, but not the drawn cells: the main thread draws those as soon as the terminal shows, before the render thread
+  room (0.8 MB each; the shared Metal queue saves 5 MB each), but not the drawn cells: the main thread draws those as soon as the terminal shows, before the render thread
   has rebuilt anything. A new surface is told at once that it has no focus: Ghostty takes it for
   focused and polls its tty every 200 ms. A shown view squeezed to zero size is logged with its
   call stack (diagnostics on) and the blank check gives it its container's size back.
@@ -489,9 +488,9 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
 ## Status details
 
 - Launch probe (`SessionManager.scheduleLaunchProbe`): reads a launching terminal's viewport (never the scrollback)
-  every 35 ms, only while some session is launching, at most 4 s per fresh start / 8 s per resume, one-shot
+  every 100 ms, only while some session is launching, at most 4 s per fresh start / 8 s per resume, one-shot
   re-armed per tick (libghostty's Metal renderer has no output callback). Resumes and attaches replay their
-  transcript, so they reveal once the screen is unchanged for 6 probes (0.2 s); hooks and titles reveal fresh starts only.
+  transcript, so they reveal once the screen is unchanged for 2 probes; hooks and titles reveal fresh starts only.
   App start restores the selected session first, then agent resumes `restoreConcurrency` (2) at a time; a restored
   terminal is placed in the window at once (a resume at the default size would redraw everything when shown).
 - Resuming waits for the folder: macOS can block Documents, Desktop or a volume until the user allows it (it may ask

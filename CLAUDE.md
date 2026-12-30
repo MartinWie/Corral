@@ -89,7 +89,7 @@ the repo.
   `SessionManager.setLayout`; workspace changes via `Workspace` methods (a value type, so tests cover it).
 - Status is event-driven only: hooks over the Unix socket, Ghostty actions, FSEvents, kqueue. No polling timers (the
   30 s sidebar timer only re-renders relative times). The only exceptions are bounded, start- or key-triggered screen
-  reads; never widen them into a poll: the launch probe (`scheduleLaunchProbe`, viewport only, every 35 ms while
+  reads; never widen them into a poll: the launch probe (`scheduleLaunchProbe`, viewport only, every 100 ms while
   launching, ≤ 4 s fresh / 8 s resume), Claude's folder trust check (`checkTrustPrompt`, twice after a start;
   `confirmTrust` while answering), blocked folders (`recheckFolders`, every 0.5 s for 2 min after a start, or when
   Corral comes forward or a waiting session is selected, only while a session waits for one), the interrupt check

@@ -493,16 +493,17 @@ final class BenchRunner {
         }
     }
 
-    func measureSwitching() {
+    /// Cold: to terminals hidden long enough to have given back their frame and the copy of their screen.
+    func measureSwitching(_ name: String = "switch_session", rounds: Int = 3) {
         var samples: [Double] = []
-        let n = max(1, manager.workspace.openSessionsInOrder.count) * 3
+        let n = max(1, manager.workspace.openSessionsInOrder.count) * rounds
         for _ in 0..<n {
             let t0 = Self.now()
             manager.selectRelative(1)
             window?.window?.displayIfNeeded()
             samples.append(Self.ms(since: t0))
         }
-        record("switch_session", "ms", samples)
+        record(name, "ms", samples)
     }
 
     func measureStatusUpdates() {
@@ -533,6 +534,7 @@ final class BenchRunner {
                 self.record("hidden_frames_held", "count", [Double(self.hiddenFramesHeld())])
                 self.record("memory_settled", "MB", [Self.footprintMB()])
                 self.record("iosurface_settled", "MB", [Self.iosurfaceMB()])
+                self.measureSwitching("switch_session_cold", rounds: 1)
                 self.measureBackground(done: done)
             }
         }
@@ -972,7 +974,8 @@ final class BenchRunner {
         let ok = withUnsafeMutablePointer(to: &info) {
             $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0) }
         }
-        return ok == 0 ? info.ri_interrupt_wkups + info.ri_pkg_idle_wkups : 0
+        // Those that woke the whole package too are counted in it.
+        return ok == 0 ? info.ri_interrupt_wkups : 0
     }
 
     static func cpuSeconds() -> Double {

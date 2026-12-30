@@ -155,14 +155,14 @@ struct CorePerformanceTests {
         for i in 0..<2000 {
             let d = pi.appendingPathComponent("--r\(i % 40)--")
             try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
-            try Data(line(["type": "session", "id": "p\(i)", "cwd": "/r"]).utf8).write(to: d.appendingPathComponent("2026_p\(i).jsonl"))
+            try Data(line(["type": "session", "id": "p\(i)", "cwd": "/r", "timestamp": "2026-01-01T00:00:00Z"]).utf8).write(to: d.appendingPathComponent("2026_p\(i).jsonl"))
         }
         let files = TranscriptFiles(claude: dir.appendingPathComponent("claude").path, pi: pi.path)
         let cold = ms { _ = files.list() }
         var warm: [Double] = []
         for _ in 0..<10 { warm.append(ms { _ = files.list() }) }
         budget("server transcript listing ms (2000 PI files, first)", cold, below: 150)
-        budget("server transcript listing p95 ms (2000 PI files, headers cached)", p95(warm), below: 150)
+        budget("server transcript listing p95 ms (2000 PI files, headers cached)", p95(warm), below: 35)
     }
 
     @Test func shortCommandsReturnPromptly() async throws {

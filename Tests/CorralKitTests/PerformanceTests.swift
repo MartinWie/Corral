@@ -345,8 +345,11 @@ struct PerformanceTests {
             same.append(cpu { view.refresh(); window.layoutIfNeeded() })
         }
         let resized = [600, 1000, 700].map { w in cpu { window.setContentSize(NSSize(width: w, height: 700)); window.layoutIfNeeded() } }
+        // Older ones on the way up, in the middle of scrolling.
+        let older = (0..<4).map { _ in cpu { view.scroll.contentView.scroll(to: .zero); view.fill(); window.layoutIfNeeded() } }
+        budget("bot chat older messages p95 ms", p95(older), below: 60)
         budget("bot chat resized p95 ms", p95(resized), below: 60)
-        budget("bot chat open ms (200 messages)", open, below: 300)
+        budget("bot chat open ms (the newest of 200 messages)", open, below: 300)
         budget("bot chat one more message p95 ms", p95(grown), below: 20)
         budget("bot chat unchanged refresh p95 ms", p95(same), below: 3)
     }
