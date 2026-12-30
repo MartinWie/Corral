@@ -21,10 +21,13 @@ import Testing
         }
     }
 
-    func box(hooks: Bool = true) throws -> Box {
+    func box(hooks: Bool = true, notifies: Bool = false) throws -> Box {
         let binary = try #require(HostRestartTests.server)
         let socket = NSTemporaryDirectory() + "cbs-\(UInt32.random(in: 0...UInt32.max)).sock"
-        let f = Fixture.withHooks { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
+        let f = Fixture.withHooks {
+            $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server"
+            $0.notifications = notifies
+        }
         let home = f.dir.appendingPathComponent("box", isDirectory: true)
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".claude"), withIntermediateDirectories: true)
         // Never run: the panes here are fake.
@@ -803,15 +806,88 @@ import Testing
         #expect((await ask("bots"))?["rooms"] == nil)
     }
 
+    /// A stand-in for Hermes. `via` runs with this Mac's HOME, and the agent writes into its home: always the box's here.
+    func hermes(_ b: Box) throws -> URL {
+        let program = b.home.appendingPathComponent("hermes")
+        try BotLinksTests.agent.write(to: b.home.appendingPathComponent("agent.py"), atomically: true, encoding: .utf8)
+        try "#!/bin/sh\nHOME=\(shellQuote(b.home.path)) exec /usr/bin/python3 \(shellQuote(b.home.path + "/agent.py")) \"$@\"\n".write(to: program, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        return program
+    }
+
+    /// Hermes on the server, written to on an iPhone while this Mac is away; the Mac goes on in the same conversation.
+    @Test func aConnectedAgentAnswersWithoutThisMac() async throws {
+        BotServers.delay = 0.05
+        BotServers.retry = 0.2
+        defer { (BotServers.delay, BotServers.retry) = (1, 2) }
+        let b = try box(notifies: true), m = b.f.manager!, bots = b.bots
+        defer { b.stop() }
+        let program = try hermes(b)
+        var mine = PairedPhone(name: "iPhone", key: try #require(PhoneKey(point: Data([4]) + Data(repeating: 7, count: 64))))
+        (mine.access, mine.installed) = (.full, [b.host.id.uuidString])
+        m.workspace.settings.phones = [mine]
+        try FileManager.default.createDirectory(at: b.home.appendingPathComponent(".ssh"), withIntermediateDirectories: true)
+        try Data((AuthorizedKeys.line(for: mine.grant, server: "/x/corral-server")! + "\n").utf8).write(to: b.home.appendingPathComponent(".ssh/authorized_keys"))
+        await connect(b)
+        var bot = Bot(name: "Cora", host: b.host.id)
+        bot.connection = BotConnection(kind: .hermes, program: program.path, folder: b.home.path)
+        try bots.save(bot)
+        let cora = bots.bots[0], place = BotPlace(room: cora.id)
+        func log() -> [String] { ((try? String(contentsOf: b.home.appendingPathComponent("log"), encoding: .utf8)) ?? "").components(separatedBy: "\n") }
+        func texts() -> [String] { bots.messages(place).map(\.text) }
+        func ask(_ cmd: String, _ fields: [String: Any] = [:]) async -> [String: Any]? {
+            nonisolated(unsafe) let request = ["cmd": cmd, "room": cora.id.uuidString].merging(fields) { $1 }
+            let phone = mine.id, socket = b.socket
+            nonisolated(unsafe) let reply = await Task.detached { Self.phone(phone, request, socket) }.value
+            return reply
+        }
+        func away() async {
+            m.hosts.connects = false
+            m.hosts.stopAll()
+            await waitUntil { !m.hosts.state(b.host.id).isConnected }
+        }
+        // First here.
+        bots.post("hello", in: place)
+        await waitUntil(timeout: 15) { texts().count == 2 }
+        let conversation = try #require(bots.seats(place).first?.conversation)
+        for _ in 0..<100 where ((await ask("bot-chat"))?["messages"] as? [Any])?.count != 2 { try await Task.sleep(for: .milliseconds(50)) }
+        await away()
+        #expect((await ask("bot-post", ["text": "and now"]))?["ok"] as? Bool == true)
+        for _ in 0..<200 where ((await ask("bot-chat"))?["messages"] as? [Any])?.count != 4 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(log().contains("\(conversation) told and now"), "\(log())")
+        // It asks as the Mac comes back: answered here.
+        _ = await ask("bot-post", ["text": "ask"])
+        await connect(b)
+        await waitUntil(timeout: 15) { if case .waiting? = bots.seats(place).first.flatMap(bots.work) { true } else { false } }
+        #expect(texts() == ["hello", "re: hello", "and now", "re: and now", "ask"])
+        guard let seat = bots.seats(place).first, case .waiting(let prompt)? = bots.work(seat) else { Issue.record("no prompt"); return }
+        #expect(prompt.canAllow && bots.answer(seat, prompt, allow: true))
+        await waitUntil(timeout: 15) { texts().last == "did it" }
+        #expect(texts().last == "did it")
+        // Told on this Mac too, as nothing else would.
+        #expect(b.f.effects.notes.contains { $0.title == "Cora needs permission" })
+        // Its turn here again, in the same conversation, loaded anew.
+        let loads = log().count { $0 == "load \(conversation)" }
+        bots.post("back", in: place)
+        await waitUntil(timeout: 15) { texts().last == "re: back" }
+        #expect(texts().last == "re: back" && log().contains("\(conversation) told back") && log().count { $0 == "load \(conversation)" } > loads, "\(log())")
+        #expect(m.workspace.sessions.isEmpty)
+        // A turn there is stopped from here.
+        await away()
+        _ = await ask("bot-post", ["text": "wait"])
+        await waitUntil(timeout: 15) { log().contains { $0.hasSuffix("told wait") } }
+        await connect(b)
+        await waitUntil(timeout: 15) { if case .onServer? = bots.seats(place).first?.phase { true } else { false } }
+        bots.stop(place)
+        await waitUntil(timeout: 15) { log().contains("cancel") }
+        #expect(log().contains("cancel") && texts().last == "Stopped.")
+    }
+
     /// An agent of its own there: its connection goes when the server's does, or may have.
     @Test func aConnectedAgentFollowsItsServer() async throws {
         let b = try box()
         defer { b.stop() }
-        let m = b.f.manager!, bots = b.bots, program = b.home.appendingPathComponent("hermes")
-        // `via` runs with this Mac's HOME, and the agent writes into its home.
-        try BotLinksTests.agent.write(to: b.home.appendingPathComponent("agent.py"), atomically: true, encoding: .utf8)
-        try "#!/bin/sh\nHOME=\(shellQuote(b.home.path)) exec /usr/bin/python3 \(shellQuote(b.home.path + "/agent.py")) \"$@\"\n".write(to: program, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        let m = b.f.manager!, bots = b.bots, program = try hermes(b)
         func starts() -> Int { ((try? String(contentsOf: b.home.appendingPathComponent("log"), encoding: .utf8)) ?? "").components(separatedBy: "\n").count { $0 == "start acp" } }
         var cora = Bot(name: "Cora", host: b.host.id)
         cora.connection = BotConnection(kind: .hermes, program: program.path, folder: b.home.path)

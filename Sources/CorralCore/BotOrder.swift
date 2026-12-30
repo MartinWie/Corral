@@ -100,6 +100,8 @@ public struct BotRun: Codable, Identifiable, Equatable, Sendable {
         case waiting
         /// `turns`: the session's turn count before it; `began`: the agent took it up.
         case running(session: UUID, turns: Int, began: Bool)
+        /// With a connected agent (`Bot.connection`), which has no session here; `began`: it has the message.
+        case talking(began: Bool, ask: BotPrompt?)
         case answered(Answer)
         case failed(String, Date)
     }
@@ -143,8 +145,16 @@ public struct BotRun: Codable, Identifiable, Equatable, Sendable {
     /// Not over yet: another time of the same trigger would only repeat it.
     public var isPending: Bool {
         switch phase {
-        case .offered, .taken, .waiting, .running: true
+        case .offered, .taken, .waiting, .running, .talking: true
         case .answered, .failed: false
+        }
+    }
+
+    /// The server is at it.
+    public var isRunning: Bool {
+        switch phase {
+        case .running, .talking: true
+        default: false
         }
     }
 

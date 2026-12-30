@@ -21,6 +21,8 @@ final class BotLinks {
         /// Loaded early once: a chat on screen asks again and again.
         var warmed: Set<BotPlace> = []
         var idle: DispatchWorkItem?
+        /// Its server went on in one of them: replaced once it isn't busy.
+        var isStale = false
         let since = Date()
         var used = Date()
 
@@ -75,7 +77,7 @@ final class BotLinks {
     private func link(_ bot: Bot, _ connection: BotConnection) -> Link? {
         if let known = links[bot.id] {
             // Set otherwise now: taken up once it is done with what it is at.
-            if !known.hasEnded, isSame(known, bot, connection), known.isBusy || known.connection == connection { return known }
+            if !known.hasEnded, isSame(known, bot, connection), known.isBusy || known.connection == connection && !known.isStale { return known }
             drop(bot.id)
         }
         guard let client = client(connection.command, on: bot.host) else { return nil }
@@ -191,6 +193,13 @@ final class BotLinks {
             self.drop(bot)
             self.bots?.linkChanged(bot)
         }
+    }
+
+    /// Its server went on in that conversation: it is loaded anew.
+    func reload(_ bot: UUID, _ place: BotPlace) {
+        guard let link = links[bot] else { return }
+        // Not in the middle of a turn, also one in another chat.
+        if link.isBusy { link.isStale = true } else { drop(bot) }
     }
 
     /// The bot is no longer there.

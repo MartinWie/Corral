@@ -187,6 +187,10 @@ extension BotDesk {
         case "bot-stop":
             halt(id, o.owner)
             return ["t": "app", "ok": true]
+        case "bot-answer":
+            guard let ask = talks.ask(id), request["prompt"] as? String == ask.token, let allow = request["allow"] as? Bool,
+                  talks.answer(id, token: ask.token, allow: allow, pick: request["pick"] as? Int) else { return fail("That prompt isn’t up anymore.") }
+            return ["t": "app", "ok": true]
         default:
             return fail("That needs your Mac, which isn’t connected right now.")
         }
@@ -205,11 +209,12 @@ extension BotDesk {
     }
 
     /// Ends the turn there and drops what waits. What the Mac began or took it stops itself.
-    private func halt(_ bot: UUID, _ owner: String) {
+    func halt(_ bot: UUID, _ owner: String, byMac: Bool = false) {
         let mac = server.botClient(owner)
         var ours = false
         for r in state.owners[owner]?.runs ?? [] where r.bot == bot && r.room == bot && r.isPending {
             guard case .running(let session, _, let began) = r.phase else {
+                if r.isRunning { talks.cancel(bot) }
                 end(owner, r.id, .failed(Self.stopped, Date()))
                 continue
             }
@@ -219,7 +224,7 @@ extension BotDesk {
             // On its command line, or in its input: only ending it takes that back.
             if began { interrupt(s) } else { restart(owner, bot, bot, s) }
         }
-        mac?.send(ServerWire.json(["t": BotWire.feature, "stop": bot.uuidString]))
+        if !byMac { mac?.send(ServerWire.json(["t": BotWire.feature, "stop": bot.uuidString])) }
         guard !ours, let id = order(owner, bot)?.places.first(where: { $0.room == bot })?.session, let s = server.sessions[id], isBusy(id) else { return }
         guard mac != nil else { return interrupt(s) }
         // It may sleep with its connection open.
@@ -257,7 +262,7 @@ extension BotDesk {
     // MARK: What it shows
 
     /// The chat with what happened here since.
-    private func lines(_ c: BotCopy, _ owner: String) -> [BotMessage] {
+    func lines(_ c: BotCopy, _ owner: String) -> [BotMessage] {
         Self.merged(c.messages, (state.owners[owner]?.runs ?? []).filter { $0.bot == c.bot && $0.room == c.bot }, c.name)
     }
 
@@ -295,15 +300,21 @@ extension BotDesk {
     /// At work, what it asks, or waiting; nil: idle.
     private func work(_ bot: UUID, _ owner: String) -> [String: Any]? {
         let place = order(owner, bot)?.places.first { $0.room == bot }, runs = (state.owners[owner]?.runs ?? []).filter { $0.bot == bot && $0.room == bot && $0.isPending }
+        var o: [String: Any] = [:]
         var session = place?.session.flatMap { server.sessions[$0] == nil ? nil : $0 }, state = runs.isEmpty ? nil : "queued"
         for r in runs {
             switch r.phase {
             case .running(let s, _, let began): (session, state) = (s, began ? "working" : "starting")
+            case .talking(_, let ask?):
+                o = ["state": "waiting", "text": ask.text, "canAllow": ask.canAllow]
+                (o["prompt"], o["answers"]) = (ask.token, ask.answers)
+            case .talking(let began, nil): state = began ? "working" : "starting"
             case .taken: state = "starting"
             default: break
             }
         }
-        var o: [String: Any] = ["bot": bot.uuidString]
+        o["bot"] = bot.uuidString
+        if o["state"] != nil { return o }
         if let session {
             o["session"] = session.uuidString
             // Also in a turn of the Mac's.
@@ -322,7 +333,7 @@ extension BotDesk {
     private func room(_ c: BotCopy, _ owner: String) -> [String: Any] {
         var o = face(c)
         (o["kind"], o["about"], o["unread"]) = ("bot", c.about, unread(c, owner))
-        o["activity"] = switch work(c.bot, owner)?["state"] as? String { case "asking": "needsInput"; case nil: "idle"; default: "working" }
+        o["activity"] = switch work(c.bot, owner)?["state"] as? String { case "asking", "waiting": "needsInput"; case nil: "idle"; default: "working" }
         if let last = lines(c, owner).last {
             o["last"] = ["text": String((last.notice == true ? last.text : AttachedFile.plain(last.text)).prefix(200)), "ts": last.date.timeIntervalSince1970,
                          "name": last.bot == nil ? last.trigger?.name ?? last.from ?? last.author?.name ?? "You" : c.name]
@@ -331,7 +342,7 @@ extension BotDesk {
     }
 
     private func face(_ c: BotCopy) -> [String: Any] {
-        ["id": c.bot.uuidString, "name": c.name, "picture": c.picture, "mark": c.mark, "kindName": c.kind, "alone": false]
+        ["id": c.bot.uuidString, "name": c.name, "picture": c.picture, "mark": c.mark, "kindName": c.kind, "alone": c.alone]
     }
 
     /// As the Mac answers it (`phoneChat`); `served`: from here.

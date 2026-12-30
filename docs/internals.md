@@ -680,6 +680,12 @@ this Mac or on a server, and need Corral running to pass messages on.
   stop its own (`stop`; after 3 s the server does). A turn the Mac began before it left shows its answer in the copy
   (`finishedAlone`). Not there: channels, threads,
   attachments, and people with shared chats only; those need the Mac. What a bot asks is answered in its session.
+- A Hermes or OpenClaw on that server is talked with by the server itself then (`DeskTalks`): `ACPClient` on the server's
+  queue, one connection per bot, only the bot's own chat, a run in the phase `talking` with what it asks. Its order carries
+  the agent's conversation and the introduction's hash. Whoever goes on reloads that conversation: the server lets go at
+  the Mac's `pull`, the Mac at `adopt` (`BotLinks.reload`). A Mac that comes back in the middle shows the turn and its
+  question, and stops or answers it there (`BotServers.steer`: `stop`, `answer`). Its triggers still go off on the Mac.
+  A turn the Mac began goes on in the agent's old process until ssh there notices that the Mac left: the server doesn't know of it.
 - A turn (`BotSeat.phase`) starts when the agent's hooks count a new one (`LiveStatus.turn`), not at "working" alone:
   answering the trust question reads as working before the agent is up, and Claude goes on by itself when a background
   command ends. So bots need the status hooks and say so when they're missing; one not started after `startNotice` is said

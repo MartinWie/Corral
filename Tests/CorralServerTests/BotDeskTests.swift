@@ -596,6 +596,85 @@ struct BotDeskTests {
         #expect(!b.log.contains("> Quick."))
     }
 
+    /// Hermes lives on the server: talked with there while the Mac is away, in its own conversation.
+    @Test func aConnectedAgentAnswersThere() async throws {
+        let b = try Box(), phone = UUID()
+        defer { b.stop() }
+        let program = b.home.appendingPathComponent(".local/bin/hermes")
+        try Data(ScriptedHermes.script.utf8).write(to: program)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        b.bot.connection = BotConnection(kind: .hermes, program: program.path, folder: b.home.path)
+        func log() -> String { (try? String(contentsOf: b.home.appendingPathComponent("hermes.log"), encoding: .utf8)) ?? "" }
+        func starts() -> Int { log().components(separatedBy: "started acp").count - 1 }
+        var c: TestClient? = try b.mac()
+        var order = b.order([])
+        order.places[0].renewed = true
+        _ = b.set(c!, [order])
+        _ = share(b, c!, [BotMessage(text: "Hello from yesterday.", date: Date(timeIntervalSinceNow: -100))], phone: phone)
+        c = nil
+        func ask(_ cmd: String, _ fields: [String: Any] = [:]) -> [String: Any]? {
+            b.server.sync { b.server.desk.phone(["cmd": cmd, "room": b.bot.id.uuidString].merging(fields) { $1 }, phone) }
+        }
+        func post(_ text: String) { #expect(ask("bot-post", ["text": text])?["ok"] as? Bool == true) }
+        #expect(await eventually { b.server.sync { b.server.botClient(b.owner) == nil } })
+        post("Look at it.")
+        #expect(await eventually(20) { said(ask("bot-chat")) == ["Hello from yesterday.", "Look at it.", "done with it"] })
+        #expect(log().contains("You are in a chat") && log().contains("Hello from yesterday.") && b.server.sync { b.server.sessions.isEmpty })
+
+        // It asks: answered on the iPhone, once, and only what is up.
+        post("ASK first.")
+        #expect(await eventually(20) { state(ask("bot-chat")) == "waiting" })
+        let work = try #require((ask("bot-chat")?["work"] as? [[String: Any]])?.first)
+        #expect(work["canAllow"] as? Bool == true && (work["text"] as? String)?.contains("ls") == true)
+        #expect((ask("bots")?["rooms"] as? [[String: Any]])?.first?["activity"] as? String == "needsInput")
+        #expect(ask("bot-answer", ["prompt": "other", "allow": true])?["ok"] as? Bool == false)
+        #expect(ask("bot-answer", ["prompt": work["prompt"] as Any, "allow": true])?["ok"] as? Bool == true)
+        #expect(ask("bot-answer", ["prompt": work["prompt"] as Any, "allow": true])?["ok"] as? Bool == false)
+        #expect(await eventually(20) { said(ask("bot-chat")).last == "did it" })
+        // The same conversation, on the same connection, and told nothing twice.
+        #expect(starts() == 1 && log().components(separatedBy: "You are in a chat").count == 2)
+
+        // Stopped; the next one goes on.
+        post("WAIT for it.")
+        #expect(await eventually(20) { state(ask("bot-chat")) == "working" })
+        _ = ask("bot-stop")
+        #expect(failure(b.runs.last) == "Stopped.")
+        post("Go on.")
+        #expect(await eventually(20) { said(ask("bot-chat")).last == "done with it" && answered(b.runs.last) != nil })
+        #expect(log().contains("cancel") && starts() == 1)
+
+        // The Mac is back and goes on itself: nothing is kept open here.
+        c = try b.mac()
+        let news = try #require(b.pull(c!)), conversation = news.places.first?.conversation
+        #expect(news.runs.count == 4 && conversation?.hasPrefix("c") == true && news.places.first?.session == nil)
+        _ = b.ask(c!, "done", ["runs": news.runs.map(\.id.uuidString), "count": news.count])
+        order.places[0].conversation = conversation
+        (order.places[0].renewed, order.places[0].history) = (false, [])
+        _ = b.set(c!, [order])
+        c = nil
+        #expect(await eventually { b.server.sync { b.server.botClient(b.owner) == nil } })
+        post("Still there?")
+        #expect(await eventually(20) { said(ask("bot-chat")).last == "done with it" && answered(b.runs.last) != nil })
+        #expect(starts() == 2 && log().contains("load"))
+
+        // The server ends in the middle of one: said so, and the agent isn't left running.
+        post("WAIT again.")
+        #expect(await eventually(20) { state(ask("bot-chat")) == "working" })
+        let pid = pid_t(log().components(separatedBy: "\n").last { $0.hasPrefix("started") }?.split(separator: " ").last ?? "") ?? 0
+        #expect(pid > 1 && kill(pid, 0) == 0)
+        try b.restart()
+        #expect(failure(b.runs.last)?.hasPrefix("Interrupted") == true)
+        #expect(await eventually(2) { kill(pid, 0) != 0 })
+        // Its Mac takes the bot away in the middle of one: that ends.
+        post("WAIT more.")
+        #expect(await eventually(20) { state(ask("bot-chat")) == "working" })
+        c = try b.mac()
+        let more = try #require(b.pull(c!))
+        _ = b.ask(c!, "done", ["runs": more.runs.filter { !$0.isRunning }.map(\.id.uuidString), "count": more.count])
+        _ = b.set(c!, [])
+        #expect(b.runs.allSatisfy { !$0.isPending })
+    }
+
     @Test func theMacsOwnServerWaitsForTheUserToLeave() async throws {
         let b = try Box(), relay = Relay()
         defer { b.stop() }

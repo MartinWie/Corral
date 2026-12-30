@@ -1167,19 +1167,7 @@ extension SessionManager {
 
     /// Text for the Ask dialog: line breaks and tabs kept visible, control and direction characters shown
     /// as �, cut at `limit` with what was left out counted.
-    static func shown(_ text: String, limit: Int = 600) -> String {
-        var out = ""
-        for scalar in text.unicodeScalars {
-            switch scalar.properties.generalCategory {
-            case .control where scalar == "\n": out += "\n"
-            case .control where scalar == "\t": out += "    "
-            case .control, .format, .lineSeparator, .paragraphSeparator: out += "\u{FFFD}"
-            default: out.unicodeScalars.append(scalar)
-            }
-        }
-        guard out.count > limit else { return out }
-        return String(out.prefix(limit)) + "… (\(out.count - limit) more characters)"
-    }
+    static func shown(_ text: String, limit: Int = 600) -> String { BotPrompt.shown(text, limit: limit) }
 
     /// A session name: one line, no control or direction characters.
     static func plainName(_ name: String) -> String {

@@ -88,13 +88,13 @@ public struct TranscriptFiles: Sendable {
                 guard Self.isTranscript(rel, flat: agent == "pi" && piFlat) else { return }
                 var st = stat()
                 // A known header needs no look: opening is what a listing would spend its time on.
-                let known = fstatat(dirFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0 && st.st_mode & S_IFMT == S_IFREG && agent == "pi" && Self.knownPi(st)
+                let known = fstatat(dirFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0 && st.st_mode & S_IFMT == S_IFREG && agent == "pi" && Self.knownPi(st, root + "/" + rel)
                 if agent == "pi", !known {
                     let fd = openat(dirFD, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
                     guard fd >= 0 else { return }
                     defer { close(fd) }
                     guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, Self.piHeader(fd) else { return }
-                    Self.notePi(st)
+                    Self.notePi(st, root + "/" + rel)
                 } else if agent != "pi" {
                     guard st.st_mode & S_IFMT == S_IFREG else { return }
                 }
@@ -124,16 +124,20 @@ public struct TranscriptFiles: Sendable {
         }
     }
 
-    /// Files whose PI header was seen (device, inode): a header never changes, so listings skip re-reading
+    /// Files whose PI header was seen (with the path: Linux gives a deleted file's inode to the next one): a header never changes, so listings skip re-reading
     /// it. Only for listing; reads and removals check again. Cleared past `maxFiles` × 2.
-    private static let seenPi = Mutex<Set<[Int64]>>([])
+    private static let seenPi = Mutex<Set<PiFile>>([])
+    private struct PiFile: Hashable {
+        let device: Int64, inode: Int64, path: String
+        init(_ st: stat, _ path: String) { (device, inode, self.path) = (Int64(st.st_dev), Int64(st.st_ino), path) }
+    }
 
-    private static func knownPi(_ st: stat) -> Bool { seenPi.withLock { $0.contains([Int64(st.st_dev), Int64(st.st_ino)]) } }
+    private static func knownPi(_ st: stat, _ path: String) -> Bool { seenPi.withLock { $0.contains(PiFile(st, path)) } }
 
-    private static func notePi(_ st: stat) {
+    private static func notePi(_ st: stat, _ path: String) {
         seenPi.withLock {
             if $0.count >= 2 * maxFiles { $0.removeAll() }
-            $0.insert([Int64(st.st_dev), Int64(st.st_ino)])
+            $0.insert(PiFile(st, path))
         }
     }
 

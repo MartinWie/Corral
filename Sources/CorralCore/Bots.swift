@@ -815,7 +815,7 @@ public final class BotStore {
 }
 
 /// The permission prompt a bot waits on, as the chat shows it: Allow answers this one only.
-public struct BotPrompt: Equatable, Sendable {
+public struct BotPrompt: Codable, Equatable, Sendable {
     public var text: String
     /// Tells it from another one with the same text: the agent's own mark (Claude), else Corral's.
     public var token: String?
@@ -832,6 +832,26 @@ public struct BotPrompt: Equatable, Sendable {
         self.text = text
         self.token = token
         self.canAllow = canAllow
+    }
+
+    /// What a connected agent asks.
+    public init(_ ask: ACPClient.Ask) {
+        self.init(text: Self.shown(ask.text, limit: .max), token: ask.token, canAllow: ask.canAllow, answers: ask.answers?.map { Self.shown($0, limit: 200) }, isForAnyone: ask.isHarmless)
+    }
+
+    /// Nothing hidden in it.
+    public static func shown(_ text: String, limit: Int = 600) -> String {
+        var out = ""
+        for scalar in text.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .control where scalar == "\n": out += "\n"
+            case .control where scalar == "\t": out += "    "
+            case .control, .format, .lineSeparator, .paragraphSeparator: out += "\u{FFFD}"
+            default: out.unicodeScalars.append(scalar)
+            }
+        }
+        guard out.count > limit else { return out }
+        return String(out.prefix(limit)) + "… (\(out.count - limit) more characters)"
     }
 
 

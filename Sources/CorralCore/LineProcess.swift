@@ -1,8 +1,13 @@
 #if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
+import CorralWire
+import Dispatch
 import Foundation
 
-/// A child that speaks in lines on its stdio. Callbacks come on the main queue, in order; `onEnd` last, once.
+/// A child that speaks in lines on its stdio. Callbacks come on `target`, in order; `onEnd` last, once.
 final class LineProcess: @unchecked Sendable {
     /// A line past this is no message.
     static let maxLine = 16 << 20
@@ -10,6 +15,7 @@ final class LineProcess: @unchecked Sendable {
     private static let maxWaiting = 64 << 20
     private static let maxErrors = 8 << 10
     private let queue = DispatchQueue(label: "corral.lines")
+    private let target: DispatchQueue
     /// Blocks while the child doesn't read, and only itself.
     private let writer = DispatchQueue(label: "corral.lines.write")
     private let pid: pid_t
@@ -23,13 +29,16 @@ final class LineProcess: @unchecked Sendable {
     private var ended = false
     private let onLine: (Data) -> Void, onEnd: (Int32, String) -> Void
 
-    init(_ argv: [String], environment: [String: String], askpass: UUID? = nil, onLine: @escaping (Data) -> Void,
+    init(_ argv: [String], environment: [String: String], askpass: UUID? = nil, queue target: DispatchQueue = .main, onLine: @escaping (Data) -> Void,
          onEnd: @escaping (Int32, String) -> Void) throws {
+        self.target = target
         let pipes = [Pipe(), Pipe(), Pipe()]
         pid = try Spawn.run(argv[0], Array(argv.dropFirst()), env: environment,
                             stdio: (.fd(pipes[0].fileHandleForReading.fileDescriptor), .fd(pipes[1].fileHandleForWriting.fileDescriptor),
                                     .fd(pipes[2].fileHandleForWriting.fileDescriptor)), ownGroup: true)
+        #if canImport(Darwin)
         if let askpass { AskpassPids.add(pid, host: askpass) }
+        #endif
         // Own copies, closed on exec: a terminal started later must not hold the child's stdin open.
         func own(_ h: FileHandle) -> SourceFD { SourceFD(fcntl(h.fileDescriptor, F_DUPFD_CLOEXEC, 0)) }
         (input, output, errors) = (own(pipes[0].fileHandleForWriting), own(pipes[1].fileHandleForReading), own(pipes[2].fileHandleForReading))
@@ -72,6 +81,12 @@ final class LineProcess: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + grace * 2) { if !self.ended { kill(-self.pid, SIGKILL) } }
     }
 
+    /// This process ends: nothing is left to look after it.
+    func endNow() {
+        closeInput()
+        queue.sync { if !ended { _ = kill(-pid, SIGTERM) } }
+    }
+
     private func closeInput() {
         writer.async { [self] in
             if inputOpen { input.release() }
@@ -109,7 +124,7 @@ final class LineProcess: @unchecked Sendable {
         let size = line.count + 512
         guard waiting + size < Self.maxWaiting else { return _ = kill(-pid, SIGKILL) }
         waiting += size
-        DispatchQueue.main.async { [self] in
+        target.async { [self] in
             onLine(line)
             queue.async { self.waiting -= size }
         }
@@ -129,11 +144,12 @@ final class LineProcess: @unchecked Sendable {
         errors.release()
         var status: Int32 = 0
         while waitpid(pid, &status, 0) < 0, errno == EINTR {}
+        #if canImport(Darwin)
         AskpassPids.remove(pid)
+        #endif
         closeInput()
         exit = nil
         let code = status & 127 == 0 ? status >> 8 & 255 : 128 + (status & 127), text = String(decoding: said, as: UTF8.self)
-        DispatchQueue.main.async { [onEnd] in onEnd(code, text) }
+        target.async { [onEnd] in onEnd(code, text) }
     }
 }
-#endif

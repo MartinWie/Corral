@@ -34,6 +34,14 @@ struct TranscriptFilesTests {
         #expect(files.list().entries.count == 1)
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
         #expect(files.list().entries.count == 1)
+        // Its inode under another name is another file, as Linux reuses them.
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.truncate(atOffset: 0)
+        try handle.write(contentsOf: Data("{}\n".utf8))
+        try handle.close()
+        try FileManager.default.moveItem(at: file, to: folder.appendingPathComponent("2026_q.jsonl"))
+        #expect(files.list().entries.isEmpty)
     }
 
     @Test func customPiRoots() throws {

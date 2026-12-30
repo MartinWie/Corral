@@ -74,6 +74,14 @@ final class BotServers {
     /// Removed from Corral: its triggers go, or they would go off there for good.
     func removed(_ host: UUID) { request(host, "forget") { _ in } }
 
+    /// Stops or answers what a connected agent does there.
+    func steer(_ host: UUID, _ op: String, _ bot: UUID, _ fields: [String: Any] = [:]) {
+        request(host, op, fields.merging(["bot": bot.uuidString]) { $1 }) { [weak self] reply in
+            // It didn't get through, or is about something else by now: what is there is asked anew.
+            if reply == nil { self?.pushed(host) }
+        }
+    }
+
     /// It has news.
     func pushed(_ host: UUID) {
         switch links[host] {
@@ -102,10 +110,9 @@ final class BotServers {
             }
             self.bots.take(news, from: host)
             self.ready(host)
-            func isRunning(_ r: BotRun) -> Bool { if case .running = r.phase { true } else { false } }
             // One it is just starting isn't here yet.
             func isTaken(_ r: BotRun) -> Bool { !r.isPending || r.phase == .taken }
-            let running = news.runs.contains(where: isRunning)
+            let running = news.runs.contains(where: \.isRunning)
             guard !news.runs.isEmpty || !news.places.isEmpty || news.seen != nil else {
                 self.links[host] = .idle(sent: nil)
                 return again ? self.pull(host) : self.tell(host)
@@ -153,7 +160,7 @@ final class BotServers {
         guard manager.hosts.state(host).info?.features.contains(BotCopy.feature) == true else { return }
         guard copied[host]?.at == nil else { return copied[host]!.again = true }
         var was = copied[host] ?? Copied()
-        let list = bots.bots.filter { $0.host == host && $0.connection == nil }.map(bots.copy), all = list.map(\.bot), readers = manager.botReaders(on: host)
+        let list = bots.bots.filter { $0.host == host }.map(bots.copy), all = list.map(\.bot), readers = manager.botReaders(on: host)
         let changed = list.filter { was.chats[$0.bot] != $0 }, new = changed.prefix(Self.chatsAtOnce), rest = changed.count > new.count
         guard !new.isEmpty || !pictures.isEmpty || all != was.all || readers != was.readers else { return }
         let id = UUID()
@@ -180,7 +187,10 @@ final class BotServers {
 
     /// The bots there, once their files are.
     private func orders(_ host: UUID) -> [BotOrder] {
-        bots.bots.filter { $0.host == host && $0.connection == nil }.compactMap { bot in
+        // One of its own is only written to there: its triggers go off here.
+        let talks = manager.hosts.state(host).info?.features.contains(BotCopy.feature) == true
+        return bots.bots.filter { $0.host == host && ($0.connection == nil || talks) }.compactMap { bot in
+            if bot.connection != nil { return bots.order(bot, []) }
             let triggers = bots.triggers(of: bot.id).filter { $0.on && $0.problem == nil }
             if bot.unsent != nil { bots.sendFiles(bot) }
             if case .moved? = bot.unsent { return nil }

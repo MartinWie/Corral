@@ -17,12 +17,15 @@ public struct BotCopy: Codable, Equatable, Sendable {
     /// The newest, without what the chat doesn't show.
     public var messages: [BotMessage]
     public var unread: Int
+    /// Without a session, so nothing else tells when it asks.
+    public var alone: Bool
 
     /// Kept small: a chat that changed is sent whole.
     public static let most = 60, maxText = 8_000, maxAll = 128 << 10
 
     public init(_ bot: Bot, about: String, picture: String, mark: String, shown: [BotMessage], unread: Int) {
         (self.bot, name, self.about, self.picture, self.mark, kind, self.unread) = (bot.id, bot.name, about, picture, mark, bot.kindName, unread)
+        alone = bot.connection != nil
         messages = Self.newest(shown)
     }
 
