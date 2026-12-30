@@ -326,6 +326,7 @@ struct InputBar: View {
     @State private var taps = 0
     @State private var failed = 0
     @State private var dictation = Dictation()
+    @State private var caret = MessageField.Caret()
     /// The keyboard is up: the key row offers to put it away.
     @State private var typing = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -378,20 +379,21 @@ struct InputBar: View {
                     .padding(.horizontal, 24)
                     .transition(.opacity)
             }
+            if dictation.phase != .idle { DictationBar(dictation: dictation).transition(.opacity) }
             AttachedStrip(remote: remote, session: session, draft: $draft)
             HStack(spacing: 8) {
                 if remote.takesFiles { AttachButton(draft: $draft) }
                 MessageField(text: $draft.text, placeholder: dictation.phase == .listening ? "Listening…" : "Message",
-                             onSubmit: submit, onEdit: { dictation.cancel(); draft.notice = nil }, onFocus: { typing = $0 })
+                             caret: caret, onSubmit: submit, onEdit: { draft.notice = nil },
+                             onCaret: { dictation.edited($0, caret: $1, busy: $2) }, onFocus: { typing = $0 })
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .glassEffect(.regular, in: .rect(cornerRadius: 20))
-                // Messages' pattern: the mic while empty, Send once there's text, the waveform while listening.
-                ZStack {
-                    if dictation.phase != .idle || draft.isBlank {
-                        MicButton(phase: dictation.phase, start: dictate, stop: { dictation.stop() })
-                    } else {
-                        Button(action: submit) { ActionIcon(name: "arrow.up") }
+                // The mic stays with text in the field, to add to it; Send waits until dictation is over (the text is checked first).
+                HStack(spacing: 8) {
+                    MicButton(dictation: dictation, start: dictate)
+                    if dictation.phase == .idle, !draft.isBlank {
+                        Button(action: submit) { ActionIcon(name: "arrow.up").padding(5) }
                             .buttonStyle(.glassProminent)
                             .tint(Theme.accentFill)
                             .disabled(!draft.isUploaded)
@@ -411,24 +413,20 @@ struct InputBar: View {
         .sensoryFeedback(.error, trigger: failed)
         .sensoryFeedback(.start, trigger: dictation.phase == .listening) { _, now in now }
         .animation(.easeInOut(duration: 0.2), value: draft.notice)
-        .onDisappear { dictation.cancel() }
+        // The last words still land in the draft.
+        .onDisappear { dictation.stop() }
         // Not on inactive: the permission sheets make the scene inactive too.
         .onChange(of: scenePhase) { _, now in if now == .background { dictation.stop() } }
         .onChange(of: covered) { _, now in if now { dictation.stop() } }
-        .alert("Can’t Dictate", isPresented: Binding(get: { dictation.problem != nil }, set: { if !$0 { dictation.problem = nil } })) {
-            if dictation.problem?.inSettings == true {
-                Button("Open Settings") { UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
-            }
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(dictation.problem?.message ?? "")
-        }
+        .dictationProblem(dictation)
     }
 
-    /// Only offered while the field is empty; typing during it keeps what's there and ends it.
     private func dictate() {
         draft.notice = nil
-        Task { await dictation.start { [$draft] spoken in $draft.wrappedValue.text = spoken } }
+        dictation.start(in: draft.text, caret: caret.at) { [$draft, caret] text, at in
+            caret.wanted = at
+            $draft.wrappedValue.text = text
+        }
     }
 
     private static func repeats(_ key: TerminalScreen.Key) -> Bool {
@@ -495,9 +493,8 @@ struct InputBar: View {
 /// Tap to start and tap again to stop, or hold while speaking and let go to stop. One view for both
 /// states, so a hold that starts dictation isn't cut off when the icon changes.
 struct MicButton: View {
-    let phase: Dictation.Phase
+    let dictation: Dictation
     let start: () -> Void
-    let stop: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pressed: (at: ContinuousClock.Instant, started: Bool)?
     /// Reset by SwiftUI also when the touch is cancelled (a system alert), which never calls onEnded.
@@ -506,12 +503,17 @@ struct MicButton: View {
     static let hold: Duration = .milliseconds(350)
 
     var body: some View {
-        let active = phase != .idle
-        ActionIcon(name: !active ? "mic.fill" : phase == .asking ? "mic" : "waveform")
-            .symbolEffect(.variableColor.iterative, isActive: phase == .listening && !reduceMotion)
+        let phase = dictation.phase, active = phase != .idle, heard = phase == .listening || phase == .finishing
+        ActionIcon(name: !active ? "mic.fill" : heard ? "waveform" : "mic")
             .foregroundStyle(active ? Color.white : Color.primary)
             .padding(12)
             .glassEffect(active ? .regular.tint(Theme.accentFill).interactive() : .regular.interactive(), in: .circle)
+            // Grows with the voice: it is heard.
+            .background {
+                Circle().fill(Theme.accentFill.opacity(phase == .listening ? 0.3 : 0))
+                    .scaleEffect(phase == .listening && !reduceMotion ? 1 + 0.45 * dictation.level : 0.9)
+                    .animation(.easeOut(duration: 0.12), value: dictation.level)
+            }
             .scaleEffect(pressed != nil ? 0.92 : 1)
             .animation(.snappy(duration: 0.15), value: pressed != nil)
             .contentShape(.circle)
@@ -526,14 +528,14 @@ struct MicButton: View {
                     guard let p = pressed else { return }
                     pressed = nil
                     // Held: let go ends it. A tap that started it leaves it running; a tap while running stops it.
-                    if !p.started || ContinuousClock.now - p.at >= Self.hold { stop() }
+                    if !p.started || ContinuousClock.now - p.at >= Self.hold { dictation.stop() }
                 })
             .onChange(of: down) { _, now in if !now { pressed = nil } }
             .accessibilityElement()
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel(active ? "Stop Dictation" : "Dictate")
             .accessibilityIdentifier(active ? "stopDictation" : "dictate")
-            .accessibilityAction { active ? stop() : start() }
+            .accessibilityAction { active ? dictation.stop() : start() }
     }
 }
 

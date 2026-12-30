@@ -47,7 +47,8 @@ the repo.
   (`LiveHostTests`, CORRAL_LIVE_HOST/KEY) use a sandboxed HOME and never send `quit` or connect to a host's default
   socket (one did and ended the user's server). Bench-socket tests disconnect before stopping their server (a
   connection restarts it).
-- PI hook: `node --test scripts/pi-hook.test.mjs` (Node 22.13+). iPhone: `scripts/ios-e2e.sh "<simulator>"`.
+- PI hook: `node --test scripts/pi-hook.test.mjs` (Node 22.13+). iPhone: `scripts/ios-e2e.sh "<simulator>"`,
+  after dictation changes `scripts/ios-speech.sh`.
 
 ## Signing and releases
 
@@ -255,8 +256,8 @@ Xcode; `scripts/ios-project.sh` generates the xcodegen project, builds pass
   `PhoneViewer`, and nothing about sessions, folders or this Mac goes into their answers.
 - Approve-only connections (`restrict`) watch and `answer`; also `choose`, `machines`, `conversation` and `app`
   search; never `media`.
-- `ios-e2e.sh` never touches the real ~/.ssh, Remote Login or server. UI tests never tap Dictation (the simulator would
-  use the Mac's microphone). Demo code is simulator-only (`#if targetEnvironment(simulator)`).
+- `ios-e2e.sh` never touches the real ~/.ssh, Remote Login or server. Dictation is scripted in the simulator (`ScriptedSpeech`):
+  never let it use the Mac's microphone. Demo code is simulator-only (`#if targetEnvironment(simulator)`).
 
 ## Files
 

@@ -965,7 +965,13 @@ question counts only sessions that end with the app (`endsWithApp`).
   couldn't go out comes back to its field even after the user left. They go with their machine; pairing it again keeps them.
   iOS may start the app before the iPhone is unlocked: what can't be read then (`isLocked`) is read later, never written over.
 - Files from bots are kept on the phone up to 500 MB, the oldest go first (`ChatFiles.trim`).
-- Dictation fills the message field, never sends; Speech begins its text anew after a pause, `Transcript` keeps what came before. Settings › Mobile notes when sshd still takes passwords
+- Dictation fills the message field, never sends. It runs on the iPhone (`SpeechModel`: `SpeechTranscriber`, on iPhones or
+  for languages without it `DictationTranscriber`; a language's model is downloaded once), in the language picked above the
+  field (first the iPhone's own, then remembered). Words go in at the caret (`DictatedText`): only the sentence being spoken
+  is replaced as more is heard, and typing meanwhile keeps what is there. It ends on a tap, after 60 s without words, or when
+  a call or Siri takes the microphone; another headset is fine. Nothing is written over a selection. The simulator gets `ScriptedSpeech`, never the Mac's microphone; real speech is
+  checked with `scripts/ios-speech.sh` (recorded German and English through the same code, on the Mac).
+- Settings › Mobile notes when sshd still takes passwords
   (`SSHLoginMethods`). Add Device asks the background server for `machines` first and offers a restart when it's
   older; Scan Updated Code (`PairView(updating:)`) without Remote Login.
 - Scripts: `scripts/ios-e2e.sh` (throwaway sshd on 127.0.0.1:2222 with a full and an approve-only key, sandboxed

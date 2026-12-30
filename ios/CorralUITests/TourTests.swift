@@ -76,13 +76,13 @@ final class TourTests: XCTestCase {
         let field = app.textViews.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         shot("07-session")
-        // The mic while empty (never tapped: the simulator would use this Mac's microphone), Send once typed.
+        // The mic and Send once typed.
         // By identifier: the keyboard has a Dictate key of its own.
         XCTAssertTrue(app.buttons["dictate"].exists)
         field.tap()
         field.typeText("Also check the onboarding screens")
         XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 2))
-        XCTAssertTrue(app.buttons["dictate"].waitForNonExistence(timeout: 2))
+        XCTAssertTrue(app.buttons["dictate"].exists)
         shot("08-typing")
 
         // What the agent made in the session's folder.

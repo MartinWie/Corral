@@ -354,6 +354,7 @@ private struct BotComposer: View {
     let send: (String) async throws -> Void
     let stop: () async throws -> Void
     @State private var dictation = Dictation()
+    @State private var caret = MessageField.Caret()
     @State private var typing = false
     @State private var taps = 0
     @State private var failed = 0
@@ -386,18 +387,19 @@ private struct BotComposer: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 24)
             }
+            if dictation.phase != .idle { DictationBar(dictation: dictation).transition(.opacity) }
             AttachedStrip(remote: mac, session: nil, draft: $draft)
             HStack(spacing: 8) {
                 if mac.takesFiles { AttachButton(draft: $draft) }
-                MessageField(text: $draft.text, placeholder: placeholder, onSubmit: submit,
-                             onEdit: { dictation.cancel(); draft.notice = nil }, onFocus: { typing = $0 })
+                MessageField(text: $draft.text, placeholder: dictation.phase == .listening ? "Listening…" : placeholder,
+                             caret: caret, onSubmit: submit, onEdit: { draft.notice = nil },
+                             onCaret: { dictation.edited($0, caret: $1, busy: $2) }, onFocus: { typing = $0 })
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .glassEffect(.regular, in: .rect(cornerRadius: 20))
-                if dictation.phase != .idle || draft.isBlank {
-                    MicButton(phase: dictation.phase, start: dictate, stop: { dictation.stop() })
-                } else {
-                    Button(action: submit) { ActionIcon(name: "arrow.up") }
+                MicButton(dictation: dictation, start: dictate)
+                if dictation.phase == .idle, !draft.isBlank {
+                    Button(action: submit) { ActionIcon(name: "arrow.up").padding(5) }
                         .buttonStyle(.glassProminent)
                         .buttonBorderShape(.circle)
                         .tint(Theme.accentFill)
@@ -413,25 +415,27 @@ private struct BotComposer: View {
         .animation(.snappy, value: typing)
         .sensoryFeedback(.impact(weight: .light), trigger: taps)
         .sensoryFeedback(.error, trigger: failed)
-        .onDisappear { dictation.cancel() }
+        .sensoryFeedback(.start, trigger: dictation.phase == .listening) { _, now in now }
+        .animation(.snappy, value: dictation.phase == .idle)
+        // The last words still land in the draft.
+        .onDisappear { dictation.stop() }
         .onChange(of: scenePhase) { _, now in if now == .background { dictation.stop() } }
-        .alert("Can’t Dictate", isPresented: Binding(get: { dictation.problem != nil }, set: { if !$0 { dictation.problem = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(dictation.problem?.message ?? "")
-        }
+        .dictationProblem(dictation)
     }
 
     private func dictate() {
         draft.notice = nil
-        Task { await dictation.start { [$draft] spoken in $draft.wrappedValue.text = spoken } }
+        dictation.start(in: draft.text, caret: caret.at) { [$draft, caret] text, at in
+            caret.wanted = at
+            $draft.wrappedValue.text = text
+        }
     }
 
     private func mention(_ name: String) {
-        // Its next word would take the field back.
-        dictation.cancel()
         let gap = draft.text.isEmpty || draft.text.last?.isWhitespace == true ? "" : " "
         draft.text += gap + "@" + name + " "
+        caret.wanted = draft.text.utf16.count
+        dictation.edited(draft.text, caret: draft.text.utf16.count)
     }
 
     /// Cleared at once; back in the field when it didn't get there.

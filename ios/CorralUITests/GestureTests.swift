@@ -212,8 +212,50 @@ final class GestureTests: XCTestCase {
         app.textViews["Message"].typeText("which colors are these")
         shot("attached-typed")
         send.tap()
-        XCTAssertTrue(app.buttons["Dictate"].waitForExistence(timeout: 10) || !send.exists)
+        XCTAssertTrue(send.waitForNonExistence(timeout: 10))
         XCTAssertEqual(remove.count, 0)
+    }
+
+    /// Scripted speech (the app never listens in the simulator): text in the field stays, typing doesn't end it.
+    @MainActor func testDictation() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
+            throw XCTSkip("no demo environment")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        app.launch()
+        func shot(_ name: String) {
+            guard let dir = env["CORRAL_SHOTS"] else { return }
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+        }
+        row("Dark mode for settings", in: app).tap()
+        let field = app.textViews.firstMatch, mic = app.buttons["dictate"], stop = app.buttons["stopDictation"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("Hi.")
+        mic.tap()
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        let heard = { (s: String) in self.expectation(for: NSPredicate(format: "value CONTAINS %@", s), evaluatedWith: field) }
+        wait(for: [heard("Please check")], timeout: 10)
+        shot("dictating")
+        wait(for: [heard("Hi. Please check the login page. Then run the tests again.")], timeout: 10)
+        field.typeText(" Thanks")
+        XCTAssertTrue(stop.exists)
+        XCTAssertFalse(app.buttons["sendMessage"].exists)
+        stop.tap()
+        XCTAssertTrue(app.buttons["sendMessage"].waitForExistence(timeout: 5))
+        XCTAssertTrue(mic.exists)
+        XCTAssertEqual(field.value as? String, "Hi. Please check the login page. Then run the tests again. Thanks")
+        sleep(2)
+        shot("dictated")
+        // Once more in the same field.
+        mic.tap()
+        wait(for: [heard("Thanks Please check the login page.")], timeout: 10)
+        XCTAssertTrue(stop.exists)
+        stop.tap()
+        XCTAssertTrue(app.buttons["sendMessage"].waitForExistence(timeout: 5))
     }
 
     /// The addresses of a machine: one of the user's own that doesn't answer, then the Mac's.
