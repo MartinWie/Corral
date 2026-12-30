@@ -59,7 +59,7 @@ enum PhoneIdentity {
     /// The public point (x9.63, 65 bytes), created on first use. `next`: of the key that takes over with `adopt`.
     static func publicPoint(next: Bool = false) throws -> Data {
         #if targetEnvironment(simulator)
-        if let demo = Demo.key { return demo.publicKey.x963Representation }
+        if let demo { return demo.publicKey.x963Representation }
         #endif
         let account = next ? nextAccount : account
         switch try stored(account) ?? create(account) {
@@ -98,7 +98,9 @@ enum PhoneIdentity {
 
         fileprivate func end() {
             checking = false
+            #if !SHARE
             if UIApplication.shared.applicationState == .active { showing = false }
+            #endif
         }
 
         /// The app became active or left: the sheet is gone.
@@ -121,11 +123,11 @@ enum PhoneIdentity {
             let context = LAContext()
             #if targetEnvironment(simulator)
             // The simulator has no Face ID to ask; its key is a software one anyway.
-            if let demo = Demo.key { return Unlocked(key: NIOSSHPrivateKeyBox(key: NIOSSHPrivateKey(p256Key: demo)), context: context) }
+            if let demo { return Unlocked(key: NIOSSHPrivateKeyBox(key: NIOSSHPrivateKey(p256Key: demo)), context: context) }
             #endif
             if asks { try await check(context, reason) }
             let key: NIOSSHPrivateKey
-            switch try stored() ?? create() {
+            switch try stored() ?? made() {
             case .enclave(let data, _):
                 do {
                     let enclave = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: data, authenticationContext: context)
@@ -133,8 +135,10 @@ enum PhoneIdentity {
                     key = NIOSSHPrivateKey(secureEnclaveP256Key: enclave)
                 } catch where Self.gone(error) {
                     // Gone from the Enclave: replace it, the Mac needs the new one.
+                    #if !SHARE
                     try reset()
                     _ = try create()
+                    #endif
                     throw IdentityError.voided
                 }
             case .software(let data, _):
@@ -161,6 +165,8 @@ enum PhoneIdentity {
     /// passed): open connections keep working, new ones ask again.
     static func lock() {
         lockGeneration += 1
+        // The other process may have changed the setting.
+        known = nil
         unlocked?.context.invalidate()
         unlocked = nil
     }
@@ -201,7 +207,28 @@ enum PhoneIdentity {
         var asks: Bool { switch self { case .enclave(_, let asks), .software(_, let asks): asks } }
     }
 
+    /// Only the app makes a key: the share sheet uses the one that is paired.
+    private static func made() throws -> Stored {
+        #if SHARE
+        throw IdentityError.unpaired
+        #else
+        try create()
+        #endif
+    }
+
     #if targetEnvironment(simulator)
+    #if SHARE
+    private static let demo: P256.Signing.PrivateKey? = nil
+    #else
+    private static var demo: P256.Signing.PrivateKey? { Demo.key }
+    /// For the share sheet, which isn't started with the demo's settings.
+    static func keepDemo() throws {
+        guard let demo else { return }
+        try forget()
+        try save(.software(demo.rawRepresentation, asks: false), account)
+    }
+    #endif
+
     /// As phones paired before the setting have it (tests).
     static func makeOld() throws {
         try forget()
@@ -277,11 +304,16 @@ enum PhoneIdentity {
     }
 
     enum IdentityError: LocalizedError {
-        case noEnclave, keychain(OSStatus), voided
+        case noEnclave, keychain(OSStatus), voided, unpaired
         var errorDescription: String? {
             switch self {
             case .noEnclave: "This iPhone has no Secure Enclave."
+            #if SHARE
+            case .voided: "This iPhone’s key stopped working. Open Corral."
+            #else
             case .voided: "This iPhone’s key stopped working, so it made a new one. Pair it with your Mac again."
+            #endif
+            case .unpaired: "Open Corral and pair this iPhone with your Mac first."
             case .keychain(let s): "The keychain refused the key (\(s))."
             }
         }

@@ -52,6 +52,10 @@ struct BotRoom: Identifiable, Equatable {
     }
 }
 
+extension ShareBoard.Chat {
+    init(_ r: BotRoom) { self.init(pairing: r.pairing, room: r.id, name: r.name, channel: r.channel) }
+}
+
 /// Which agent a bot is, as the Mac draws it: a system symbol, or `builtin:` and a logo in the assets.
 struct BotMark: Equatable {
     let symbol: String
@@ -237,8 +241,9 @@ final class BotsModel {
     let files = ChatFiles()
     /// Counts what Macs say changed.
     var changes = 0
-    /// On their way.
-    @ObservationIgnored private var asked: Set<String> = []
+    /// Pictures on their way.
+    @ObservationIgnored private var loading: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var keepsFaces = false
     /// Bots whose picture couldn't be had, and from whom.
     @ObservationIgnored private var faceless: [String: String] = [:]
 
@@ -306,6 +311,7 @@ final class BotsModel {
         }
         if reached != now { reached = now }
         if served != there { served = there }
+        share(model)
         Task { await keepFaces(model) }
         return answered
     }
@@ -325,10 +331,22 @@ final class BotsModel {
 
     func picture(_ name: String?, _ pairing: UUID) -> UIImage? { name.flatMap { pictures[pairing.uuidString + $0] } }
 
-    /// Their pictures for notifications, which come while the app doesn't run.
+    /// For the share sheet.
+    func share(_ model: AppModel) {
+        let had: ShareBoard?
+        do { had = try ShareBoard.read() } catch { return }
+        let remotes = model.remotes, pairings = Set(remotes.map(\.machine.pairing))
+        let board = ShareBoard.next(after: had, machines: remotes.map(\.machine),
+                                    known: Dictionary(uniqueKeysWithValues: pairings.map { ($0, rooms($0).map { ShareBoard.Chat($0) }) }), answered: Set(homes.keys),
+                                    watching: Set(remotes.filter { $0.machine.info.isMac && $0.state == .ready && $0.reach == .watching }.map(\.machine.pairing)))
+        if board != had ?? ShareBoard() { board.write() }
+    }
+
+    /// Their pictures for notifications and the share sheet, which show while the app doesn't run.
     private func keepFaces(_ model: AppModel) async {
-        guard Push.shared.wanted, asked.insert("faces").inserted else { return }
-        defer { asked.remove("faces") }
+        guard !keepsFaces else { return }
+        keepsFaces = true
+        defer { keepsFaces = false }
         var kept = PushFaces.names()
         for pairing in Set(model.remotes.map(\.machine.pairing)) {
             for bot in rooms(pairing) where !bot.channel {
@@ -352,16 +370,22 @@ final class BotsModel {
         faceless = faceless.filter { f in model.remotes.contains { f.key.hasPrefix($0.machine.pairing.uuidString) } }
     }
 
+    /// Whoever asks for one on its way waits for it too.
     func load(_ name: String?, _ pairing: UUID, _ model: AppModel) async {
         guard let name else { return }
         let key = pairing.uuidString + name
-        guard pictures[key] == nil, asked.insert(key).inserted else { return }
-        defer { asked.remove(key) }
-        for door in doors(pairing, model) {
-            guard let r = try? await door.app(["cmd": "bot-picture", "picture": name]) else { continue }
-            pictures[key] = (r["png"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap(UIImage.init(data:))
-            return
+        guard pictures[key] == nil else { return }
+        if let running = loading[key] { return await running.value }
+        let task = Task {
+            for door in doors(pairing, model) {
+                guard let r = try? await door.app(["cmd": "bot-picture", "picture": name]) else { continue }
+                pictures[key] = (r["png"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap(UIImage.init(data:))
+                return
+            }
         }
+        loading[key] = task
+        await task.value
+        loading[key] = nil
     }
 }
 

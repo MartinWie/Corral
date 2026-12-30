@@ -141,6 +141,7 @@ final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCen
         UNUserNotificationCenter.current().delegate = self
         #if targetEnvironment(simulator)
         Demo.postNotes()
+        try? PhoneIdentity.keepDemo()
         #endif
         return true
     }

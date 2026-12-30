@@ -421,6 +421,57 @@ final class GestureTests: XCTestCase {
         shot("shared-chat")
     }
 
+    /// A photo from Photos to a bot, without Corral open: its chat has it afterwards.
+    func testAPhotoIsShared() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORRAL_SWIPES"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
+            throw XCTSkip("no demo environment")
+        }
+        let app = XCUIApplication(), photos = XCUIApplication(bundleIdentifier: "com.apple.mobileslideshow")
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        func shot(_ name: String) {
+            Thread.sleep(forTimeInterval: 0.8)
+            guard let dir = env["CORRAL_SHOTS"] else { return }
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+        }
+        app.launch()
+        let scout = app.descendants(matching: .any)["bot-Scout"].firstMatch
+        XCTAssertTrue(scout.waitForExistence(timeout: 20))
+        Thread.sleep(forTimeInterval: 3)
+        app.terminate()
+        photos.launch()
+        for title in ["Continue", "Not Now"] { let b = photos.buttons[title]; if b.waitForExistence(timeout: 3) { b.tap() } }
+        let picture = photos.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
+        XCTAssertTrue(picture.waitForExistence(timeout: 15), photos.debugDescription)
+        photos.buttons["Select"].firstMatch.tap()
+        picture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let share = photos.buttons["Share"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 5), photos.debugDescription)
+        share.tap()
+        let corral = photos.cells["Corral"].firstMatch
+        XCTAssertTrue(corral.waitForExistence(timeout: 15), photos.debugDescription)
+        corral.tap()
+        let send = photos.buttons["shareSend"].firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 15), photos.debugDescription)
+        let row = photos.buttons.containing(NSPredicate(format: "label CONTAINS 'Scout'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        let text = photos.descendants(matching: .any)["shareText"].firstMatch
+        text.tap()
+        text.typeText("What is this?")
+        shot("share-sheet")
+        send.tap()
+        // Closes by itself only once it is sent.
+        XCTAssertTrue(text.waitForNonExistence(timeout: 20))
+        shot("share-sent")
+        app.launch()
+        XCTAssertTrue(scout.waitForExistence(timeout: 20))
+        scout.tap()
+        XCTAssertTrue(app.staticTexts["What is this?"].firstMatch.waitForExistence(timeout: 10))
+        shot("share-chat")
+    }
+
     /// The Mac's bots: their chats, an answer, a permission, a channel's thread.
     func testChatsWithBots() throws {
         let env = ProcessInfo.processInfo.environment
