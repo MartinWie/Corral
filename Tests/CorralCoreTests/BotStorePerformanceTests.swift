@@ -39,8 +39,8 @@ extension CorePerformanceTests {
         return s[s.count / 2]
     }
 
-    @Test(arguments: [(name: "4 MB", messages: Int.max, bytes: (4 << 20) - 8_000, load: 1_000.0, step: 5.0),
-                      (name: "200 messages", messages: 200, bytes: Int.max, load: 100.0, step: 2.0)])
+    @Test(arguments: [(name: "4 MB", messages: Int.max, bytes: (4 << 20) - 8_000, load: 150.0, step: 5.0),
+                      (name: "typical", messages: 200, bytes: Int.max, load: 15.0, step: 1.0)])
     func botChats(_ c: (name: String, messages: Int, bytes: Int, load: Double, step: Double)) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
