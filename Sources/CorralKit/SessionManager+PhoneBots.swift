@@ -74,7 +74,7 @@ extension SessionManager {
             let text = (request["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return fail("Nothing to send.") }
             guard text.count <= Self.maxPhonePost else { return fail("That message is too long.") }
-            bots.post(text, in: place, author: viewer.author)
+            bots.post(text, in: place, author: viewer.author, id: id("id") ?? UUID())
         case "bot-stop":
             bots.stop(place)
         case "bot-answer":

@@ -437,6 +437,16 @@ struct ModelTests {
         #expect(try model.hides(session(seat, "working"), pairing) && !model.hides(session(seat, "needsInput"), pairing))
         #expect(try !model.hides(session(UUID(), "working"), pairing) && !model.hides(session(seat, "working"), UUID()))
 
+        // Its Mac away: what its server says goes first, and bots only the server told of are there too.
+        let other = UUID(), there = UUID()
+        model.take(served: ["rooms": [["id": bot.uuidString, "kind": "bot", "name": "Scout", "unread": 3, "activity": "working"],
+                                      ["id": other.uuidString, "kind": "bot", "name": "Ada"]], "sessions": [there.uuidString]], by: "box", pairing)
+        #expect(model.rooms(pairing).map(\.name) == ["Scout", "Ada"] && model.room(room.link)?.unread == 3 && model.rooms(UUID()).isEmpty)
+        #expect(try model.hides(session(there, "working"), pairing) && model.hides(session(seat, "working"), pairing))
+        // Sessions a server names are its own.
+        let served = try #require(BotChat(["version": "b", "served": true, "messages": [], "work": [["bot": bot.uuidString, "state": "asking", "text": "?", "session": there.uuidString]]], from: "box"))
+        #expect(served.served && served.work.first?.session == BotSession(["session": there.uuidString, "machine": "box"]))
+
         // One without a session shows itself when it asks.
         func asks(_ alone: Bool) -> SessionFilter?? { BotRoom(["id": bot.uuidString, "name": "A", "activity": "needsInput", "alone": alone], pairing: pairing).map(\.state) }
         #expect(asks(true) == .some(.needsYou) && asks(false) == .some(nil))

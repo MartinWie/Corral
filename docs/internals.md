@@ -670,6 +670,16 @@ this Mac or on a server, and need Corral running to pass messages on.
   with a trigger doesn't exit when idle. Sessions it started close `idleClose` after their last turn. Not there:
   @mentions of other bots (passed on once the Mac is back), what an agent adds after a background command ends,
   putting a chat in order, and a start after a reboot, which waits for Corral to connect.
+- iPhones and a bot on a server, with the Mac away (feature `bot-chats`): `BotServers.copy` gives the server each of its
+  bots' chats (`BotCopy`: the newest 60 messages, 128 KB, what they look like) and the full-access iPhones that have a key
+  there (`BotReader`), a few chats per request, only those that changed, after `set`; the server asks for the pictures it
+  lacks (`want`). Kept in `bot-homes/.chats.json`, pictures in `.pictures` (`BotCopies`). `BotDesk+Phones` answers `bots`, `bot-chat`, `bot-post`,
+  `bot-stop` and `bot-picture` from it, with the runs since then laid over. A message is a `BotRun` of its own (`person`,
+  named by the iPhone's key) under the iPhone's id for it, so one sent twice, or to Mac and server, is said once. A
+  connected Mac gets 8 s to take it. What was read there is told back (`News.seen`). Stop ends what the server runs, and tells a connected Mac to
+  stop its own (`stop`; after 3 s the server does). A turn the Mac began before it left shows its answer in the copy
+  (`finishedAlone`). Not there: channels, threads,
+  attachments, and people with shared chats only; those need the Mac. What a bot asks is answered in its session.
 - A turn (`BotSeat.phase`) starts when the agent's hooks count a new one (`LiveStatus.turn`), not at "working" alone:
   answering the trust question reads as working before the agent is up, and Claude goes on by itself when a background
   command ends. So bots need the status hooks and say so when they're missing; one not started after `startNotice` is said
@@ -957,10 +967,11 @@ question counts only sessions that end with the app (`endsWithApp`).
   well after going back. The Bots chip behind them shows or hides the bots (`showsBots`, kept); one without a session that
   asks something shows all the same.
 - Bots (`BotsModel`, `BotChatView`): the Mac app answers `bots` and `bot-…` requests (`SessionManager+PhoneBots`) through its
-  own connection only (full access, or shared chats), never a server's relay. The phone lists rooms instead of the bots' sessions (one
+  own connection only (full access, or shared chats), never a server's relay. While the Mac doesn't answer, a server
+  answers for its own bots (`Remote.servesBots`, `BotsModel.door`); the chat then says so (`served`). The phone lists rooms instead of the bots' sessions (one
   that needs an answer stays under Needs You), asks again when any session's state changes (`AppModel.pulse`) and every 2 s
   while a chat on screen has a bot at work. A chat's `version` answers `unchanged`; an answer to a prompt names the one shown
-  (`phoneId`). Without Corral running on the Mac there is no Bots section and their sessions are listed.
+  (`phoneId`). Without Corral running on the Mac only bots on servers are listed; the sessions of the others show as sessions.
 - Unsent messages (`Drafts`, `drafts.json`, the newest 100) belong to the app, not to the session's screen: one that
   couldn't go out comes back to its field even after the user left. They go with their machine; pairing it again keeps them.
   iOS may start the app before the iPhone is unlocked: what can't be read then (`isLocked`) is read later, never written over.

@@ -15,11 +15,14 @@ final class Drafts {
             get { attached ?? [] }
             set { attached = newValue.isEmpty ? nil : newValue }
         }
+        /// The last one's own id, when it may have arrived: sent again unchanged, it isn't said twice.
+        var unsure: Unsure?
+        struct Unsure: Codable, Equatable { let text: String, id: UUID }
         /// Files picked and still being copied: the message waits for them.
         var adding = 0
         fileprivate var changed = Date.distantPast
         /// `adding` ends with the app.
-        private enum CodingKeys: String, CodingKey { case text, notice, attached, changed }
+        private enum CodingKeys: String, CodingKey { case text, notice, attached, changed, unsure }
         fileprivate var isEmpty: Bool { text.isEmpty && notice == nil && files.isEmpty && adding == 0 }
     }
 

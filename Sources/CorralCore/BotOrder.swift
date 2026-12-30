@@ -17,6 +17,8 @@ public struct BotOrder: Codable, Equatable, Sendable {
     public var tells: Bool?
     /// What bots call the user.
     public var user: String?
+    /// The Mac doesn't list it any more: kept for where it went on.
+    public var gone: Bool?
     /// All its open sessions there: what it writes in any of them is its own doing.
     public var sessions: [UUID]
 
@@ -68,7 +70,7 @@ public struct BotOrder: Codable, Equatable, Sendable {
     }
 }
 
-/// One time a server set off a trigger, until the Mac has it in its chat.
+/// One time a server set off a trigger, or someone wrote from an iPhone there, until the Mac has it in its chat.
 public struct BotRun: Codable, Identifiable, Equatable, Sendable {
     /// Also the id of its message in the chat.
     public var id: UUID
@@ -80,6 +82,14 @@ public struct BotRun: Codable, Identifiable, Equatable, Sendable {
     public var phase: Phase
     /// The Mac heard of it while it was running.
     public var told: Bool?
+    /// Someone wrote it (`prompt`); no trigger set it off.
+    public var person: Person?
+
+    public struct Person: Codable, Equatable, Sendable {
+        /// nil: the user.
+        public var author: BotAuthor?
+        public init(author: BotAuthor?) { self.author = author }
+    }
 
     public enum Phase: Codable, Equatable, Sendable {
         /// Offered to the Mac, which is connected; the server does it itself when that doesn't take it.
@@ -117,6 +127,13 @@ public struct BotRun: Codable, Identifiable, Equatable, Sendable {
         self.phase = phase
     }
 
+    /// Written on an iPhone. `id`: the iPhone's own, so that sending it again doesn't say it twice.
+    public static func wrote(_ text: String, _ author: BotAuthor?, id: UUID, to bot: UUID, phase: Phase) -> BotRun {
+        var r = BotRun(id: id, bot: bot, room: bot, trigger: .init(id: UUID(), name: "", quiet: false, data: nil), prompt: text, phase: phase)
+        r.person = Person(author: author)
+        return r
+    }
+
     /// The bot wrote by itself (`corral bot tell`); no trigger set it off.
     public static func told(_ text: String, by bot: UUID, room: UUID) -> BotRun {
         BotRun(bot: bot, room: room, trigger: .init(id: UUID(), name: "", quiet: true, data: nil), prompt: "", phase: .answered(.init(text: text)))
@@ -133,6 +150,7 @@ public struct BotRun: Codable, Identifiable, Equatable, Sendable {
 
     /// As the bot is told it. `known`: the Mac's own trigger, whose word counts over the server's.
     public func message(_ known: BotTrigger? = nil) -> BotMessage {
+        if let person { return BotMessage(id: id, text: prompt, date: date, author: person.author) }
         var mark = trigger
         if let known { mark = .init(id: known.id, name: known.name, quiet: known.quiet, data: trigger.data) }
         return BotMessage(id: id, text: known?.prompt ?? prompt, date: date, trigger: mark)
@@ -150,12 +168,21 @@ public enum BotWire {
         public var places: [Moved]
         /// Told back with `done`: later changes stay.
         public var count: Int
+        /// Chats read on an iPhone there, up to then.
+        public var seen: [Seen]?
 
-        public init(runs: [BotRun], places: [Moved], count: Int) {
+        public init(runs: [BotRun], places: [Moved], count: Int, seen: [Seen]? = nil) {
+            self.seen = seen
             self.runs = runs
             self.places = places
             self.count = count
         }
+    }
+
+    public struct Seen: Codable, Equatable, Sendable {
+        public var bot: UUID
+        public var date: Date
+        public init(bot: UUID, date: Date) { (self.bot, self.date) = (bot, date) }
     }
 
     /// A place the server went on in.

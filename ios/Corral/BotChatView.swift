@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// A chat with a bot, a channel, or a channel's thread, as the Mac has it. Loaded again when a session's state
+/// A chat with a bot, a channel, or a channel's thread, as the Mac has it, or while that is away the bot's server. Loaded again when a session's state
 /// changes, a few times after (what a bot said is posted once its turn is over), and every 2 s while one works.
 struct BotChatView: View {
     @Environment(AppModel.self) private var model
@@ -18,7 +18,9 @@ struct BotChatView: View {
 
     private var mac: Remote? { model.mac(link.pairing) }
     private var room: BotRoom? { model.bots.room(link) }
-    private var ready: Bool { mac?.hasBots == true }
+    /// Who answers: the Mac or the bot's server.
+    private var door: Remote? { model.bots.door(link, model) }
+    private var ready: Bool { door != nil }
 
     var body: some View {
         Group {
@@ -38,7 +40,17 @@ struct BotChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .opacity(chat == nil || ready && !refused ? 1 : 0.45)
         .overlay(alignment: .top) {
-            if !ready || refused && chat != nil {
+            if ready, !refused, chat?.served == true {
+                Label("Your Mac is away. Its server answers.", systemImage: "server.rack")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .glassEffect(.regular, in: .capsule)
+                    .padding(.top, 8)
+                    .transition(.opacity)
+                    .accessibilityIdentifier("botServed")
+            } else if !ready || refused && chat != nil {
                 Label(ready ? failure ?? "Can’t load the chat" : "Not connected to your Mac", systemImage: ready ? "exclamationmark.bubble" : "wifi.exclamationmark")
                     .font(.footnote.weight(.medium))
                     .padding(.horizontal, 12)
@@ -50,10 +62,11 @@ struct BotChatView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: ready)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let mac, ready, chat != nil {
-                BotComposer(mac: mac, draft: draft(mac), members: room?.channel == true ? chat?.bots ?? [] : [],
+            if let mac, let door, chat != nil {
+                // Files go through the Mac.
+                BotComposer(mac: door, attaches: door.takesFiles && door.machine.info.isMac, draft: draft(mac), members: room?.channel == true ? chat?.bots ?? [] : [],
                             working: chat?.work.isEmpty == false, placeholder: link.thread == nil ? "Message" : "Reply",
-                            send: { try await tell("bot-post", ["text": $0]) }, stop: { try await tell("bot-stop") })
+                            send: { try await tell("bot-post", ["text": $0, "id": $1.uuidString]) }, stop: { try await tell("bot-stop") })
             }
         }
         .pushThread((link.thread ?? link.room).uuidString)
@@ -96,7 +109,7 @@ struct BotChatView: View {
             }
         } row: { line in
             BotLineRow(line: line, face: chat.bots.first { $0.id == line.bot }, link: link,
-                       thread: room?.channel == true && link.thread == nil && !line.notice ? BotLink(pairing: link.pairing, room: link.room, thread: line.id) : nil)
+                       thread: room?.channel == true && !chat.served && link.thread == nil && !line.notice ? BotLink(pairing: link.pairing, room: link.room, thread: line.id) : nil)
         } bottom: {
             ForEach(chat.work) { w in
                 BotWorkRow(work: w, face: chat.bots.first { $0.id == w.bot }, pairing: link.pairing, session: w.session.flatMap(sessionLink)) { allow, prompt, pick in
@@ -122,30 +135,33 @@ struct BotChatView: View {
     }
 
     private func load() async {
-        guard let mac, ready else { return }
         // Opened from a notification: the list hasn't asked for the rooms yet.
-        if room == nil { await model.bots.refresh(model) }
+        // Or the Mac left or is back: only the list asked who answers, and it is covered.
+        if room == nil || door == nil || door?.machine.info.isMac == false && mac?.hasBots == true { await model.bots.refresh(model) }
+        guard let door else { return }
         do {
             var ask = place
             ask["cmd"] = "bot-chat"
             ask["count"] = count
             ask["seen"] = true
             if let v = chat?.version { ask["since"] = v }
-            let r = try await mac.app(ask)
+            let r = try await door.app(ask)
             failure = nil
             refused = false
-            guard let next = BotChat(r.fields) else { return }
+            guard let next = BotChat(r.fields, from: door.machine.info.id) else { return }
             let slides = !reduceMotion && chat != nil && chat?.lines.last?.id != next.lines.last?.id
             withAnimation(slides ? .snappy : nil) { chat = next }
         } catch {
             if !(error is CancellationError) { failure = error.localizedDescription }
             refused = error is WireClient.ServerError
+            // Corral on the Mac ended: its server may have the chat.
+            if refused, door.machine.info.isMac { await model.bots.refresh(model) }
         }
     }
 
     private func tell(_ cmd: String, _ fields: [String: Any] = [:]) async throws {
-        guard let mac else { throw WireClient.Closed() }
-        _ = try await mac.app(place.merging(fields) { _, new in new }.merging(["cmd": cmd]) { _, new in new })
+        guard let door else { throw WireClient.Closed() }
+        _ = try await door.app(place.merging(fields) { _, new in new }.merging(["cmd": cmd]) { _, new in new })
         await load()
         // Its answer is asked for, however long the chat was quiet.
         told += 1
@@ -347,11 +363,13 @@ private struct BotWorkRow: View {
 /// The message field, with a channel's bots to mention, dictation, and Stop while one works.
 private struct BotComposer: View {
     let mac: Remote
+    let attaches: Bool
     @Binding var draft: Drafts.Draft
     let members: [BotFace]
     let working: Bool
     let placeholder: String
-    let send: (String) async throws -> Void
+    /// The id is the message's: sent again after a lost answer, it isn't said twice.
+    let send: (String, UUID) async throws -> Void
     let stop: () async throws -> Void
     @State private var dictation = Dictation()
     @State private var caret = MessageField.Caret()
@@ -390,7 +408,7 @@ private struct BotComposer: View {
             if dictation.phase != .idle { DictationBar(dictation: dictation).transition(.opacity) }
             AttachedStrip(remote: mac, session: nil, draft: $draft)
             HStack(spacing: 8) {
-                if mac.takesFiles { AttachButton(draft: $draft) }
+                if attaches { AttachButton(draft: $draft) }
                 MessageField(text: $draft.text, placeholder: dictation.phase == .listening ? "Listening…" : placeholder,
                              caret: caret, onSubmit: submit, onEdit: { draft.notice = nil },
                              onCaret: { dictation.edited($0, caret: $1, busy: $2) }, onFocus: { typing = $0 })
@@ -449,12 +467,14 @@ private struct BotComposer: View {
         guard !sent.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         draft = Drafts.Draft()
         taps += 1
+        let id = sent.unsure.flatMap { $0.text == sent.message ? $0.id : nil } ?? UUID()
         Task { [$draft] in
             do {
-                try await send(sent.message)
+                try await send(sent.message, id)
             } catch {
                 dictation.cancel()
                 $draft.wrappedValue.bring(back: sent)
+                $draft.wrappedValue.unsure = .init(text: sent.message, id: id)
                 // An answer that never came may mean it arrived.
                 $draft.wrappedValue.notice = error is WireClient.ServerError ? error.localizedDescription
                     : "The connection dropped. Your message may not have arrived."

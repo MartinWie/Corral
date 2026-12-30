@@ -151,7 +151,7 @@ struct BotWork: Identifiable, Equatable {
 
     let bot: UUID
     let state: State
-    let session: BotSession?
+    var session: BotSession?
     /// Its turn runs; what else it waits for changes a session's state.
     let runs: Bool
     var id: UUID { bot }
@@ -177,7 +177,7 @@ struct BotWork: Identifiable, Equatable {
 
 struct BotSession: Equatable {
     let session: UUID
-    let machine: String
+    var machine: String
 
     init?(_ m: [String: Any]) {
         guard let s = (m["session"] as? String).flatMap(UUID.init(uuidString:)) else { return nil }
@@ -194,8 +194,12 @@ struct BotChat: Equatable {
     var bots: [BotFace]
     var work: [BotWork]
     var sessions: [BotSession]
+    /// From the bot's server, as its Mac is away.
+    let served: Bool
 
-    init?(_ m: [String: Any]) {
+    /// `machine`: the one that answered.
+    init?(_ m: [String: Any], from machine: String = PairingInfo.Machine.thisMac) {
+        served = m["served"] as? Bool == true
         guard let version = m["version"] as? String, let lines = m["messages"] as? [[String: Any]] else { return nil }
         self.version = version
         self.lines = lines.compactMap(BotLine.init)
@@ -203,10 +207,15 @@ struct BotChat: Equatable {
         bots = (m["bots"] as? [[String: Any]] ?? []).compactMap(BotFace.init)
         work = (m["work"] as? [[String: Any]] ?? []).compactMap(BotWork.init)
         sessions = (m["sessions"] as? [[String: Any]] ?? []).compactMap(BotSession.init)
+        // A server knows only its own.
+        guard served else { return }
+        for i in sessions.indices { sessions[i].machine = machine }
+        for i in work.indices { work[i].session?.machine = machine }
     }
 }
 
-/// Every paired Mac's bots. Asked for again when a session's state changes: a bot's turn is one too.
+/// Every paired Mac's bots, and while a Mac is away those its servers answer for. Asked for again when a session's
+/// state changes: a bot's turn is one too.
 @Observable
 final class BotsModel {
     private struct Home: Equatable {
@@ -216,6 +225,14 @@ final class BotsModel {
 
     /// By pairing; kept while its Mac is out of reach.
     private var homes: [UUID: Home] = [:]
+    /// Macs that answered last time.
+    private var reached: Set<UUID> = []
+    /// What servers said while theirs didn't, by machine.
+    private var served: [String: Served] = [:]
+    private struct Served: Equatable {
+        let pairing: UUID
+        var home: Home
+    }
     private var pictures: [String: UIImage] = [:]
     let files = ChatFiles()
     /// Counts what Macs say changed.
@@ -223,11 +240,35 @@ final class BotsModel {
     /// On their way.
     @ObservationIgnored private var asked: Set<String> = []
 
-    func rooms(_ pairing: UUID) -> [BotRoom] { homes[pairing]?.rooms ?? [] }
-    func room(_ link: BotLink) -> BotRoom? { homes[link.pairing]?.rooms.first { $0.id == link.room } }
+    /// The Mac's; while it is away with what servers have newer, and those only they have.
+    func rooms(_ pairing: UUID) -> [BotRoom] {
+        let known = homes[pairing]?.rooms ?? []
+        guard !reached.contains(pairing) else { return known }
+        var there = served.filter { $0.value.pairing == pairing }.sorted { $0.key < $1.key }.flatMap(\.value.home.rooms)
+        return known.map { r in there.firstIndex { $0.id == r.id }.map { there.remove(at: $0) } ?? r } + there
+    }
+    func room(_ link: BotLink) -> BotRoom? { rooms(link.pairing).first { $0.id == link.room } }
+
+    /// Who answers for a chat right now: its Mac, else the bot's server; nil: nobody.
+    func door(_ link: BotLink, _ model: AppModel) -> Remote? {
+        if let mac = model.mac(link.pairing), mac.hasBots, reached.contains(link.pairing) || !isServed(link.room, model) { return mac }
+        return link.thread == nil ? model.remotes.first { $0.servesBots && served[$0.id]?.home.rooms.contains { $0.id == link.room } == true } : nil
+    }
+
+    private func isServed(_ room: UUID, _ model: AppModel) -> Bool {
+        model.remotes.contains { $0.servesBots && served[$0.id]?.home.rooms.contains { $0.id == room } == true }
+    }
+
+    /// Whoever may have the pictures of a Mac's bots.
+    func doors(_ pairing: UUID, _ model: AppModel) -> [Remote] {
+        if let mac = model.mac(pairing), mac.hasBots, reached.contains(pairing) { return [mac] }
+        return model.remotes.filter { $0.machine.pairing == pairing && $0.servesBots && served[$0.id] != nil }
+    }
 
     /// A bot's session shows as its chat; one that needs an answer is listed too.
-    func hides(_ s: SessionStatus, _ pairing: UUID) -> Bool { !s.needsUser && homes[pairing]?.sessions.contains(s.id) == true }
+    func hides(_ s: SessionStatus, _ pairing: UUID) -> Bool {
+        !s.needsUser && (homes[pairing]?.sessions.contains(s.id) == true || served.values.contains { $0.pairing == pairing && $0.home.sessions.contains(s.id) })
+    }
 
     /// False when a Mac didn't answer (Corral may be starting there): worth another try.
     @discardableResult
@@ -235,6 +276,7 @@ final class BotsModel {
         var answered = true
         let known = Set(model.remotes.map(\.machine.pairing))
         if homes.keys.contains(where: { !known.contains($0) }) { homes = homes.filter { known.contains($0.key) } }
+        var now: Set<UUID> = []
         for mac in model.remotes where mac.machine.info.isMac && mac.state == .ready {
             // Narrowed to approve-only since.
             guard mac.reach != .watching else {
@@ -244,35 +286,60 @@ final class BotsModel {
             // One that refuses (an older Corral, not running) shows none; one out of reach keeps its own.
             do {
                 take(try await mac.app(["cmd": "bots"]).fields, mac.machine.pairing)
+                now.insert(mac.machine.pairing)
             } catch is WireClient.ServerError {
                 homes[mac.machine.pairing] = nil
                 answered = false
             } catch {}
         }
+        // The rest: from the servers their bots run on. One out of reach keeps what it said.
+        var there = served.filter { s in !now.contains(s.value.pairing) && model.remotes.contains { $0.id == s.key } }
+        for server in model.remotes where server.servesBots && !now.contains(server.machine.pairing) {
+            do {
+                let r = try await server.app(["cmd": "bots"]).fields
+                there[server.id] = Served(pairing: server.machine.pairing, home: Self.home(r, server.machine.pairing))
+            } catch is WireClient.ServerError {
+                there[server.id] = nil
+            } catch {}
+        }
+        if reached != now { reached = now }
+        if served != there { served = there }
         return answered
     }
 
+    private static func home(_ reply: [String: Any], _ pairing: UUID) -> Home {
+        Home(rooms: (reply["rooms"] as? [[String: Any]] ?? []).compactMap { BotRoom($0, pairing: pairing) },
+             sessions: Set((reply["sessions"] as? [String] ?? []).compactMap(UUID.init(uuidString:))))
+    }
+
     func take(_ reply: [String: Any], _ pairing: UUID) {
-        let home = Home(rooms: (reply["rooms"] as? [[String: Any]] ?? []).compactMap { BotRoom($0, pairing: pairing) },
-                        sessions: Set((reply["sessions"] as? [String] ?? []).compactMap(UUID.init(uuidString:))))
+        let home = Self.home(reply, pairing)
         if homes[pairing] != home { homes[pairing] = home }
     }
 
+    /// As `refresh` has it (tests).
+    func take(served reply: [String: Any], by machine: String, _ pairing: UUID) { served[machine] = Served(pairing: pairing, home: Self.home(reply, pairing)) }
+
     func picture(_ name: String?, _ pairing: UUID) -> UIImage? { name.flatMap { pictures[pairing.uuidString + $0] } }
 
-    func load(_ name: String?, from mac: Remote?) async {
-        guard let name, let mac, mac.hasBots else { return }
-        let key = mac.machine.pairing.uuidString + name
+    func load(_ name: String?, _ pairing: UUID, _ model: AppModel) async {
+        guard let name else { return }
+        let key = pairing.uuidString + name
         guard pictures[key] == nil, asked.insert(key).inserted else { return }
         defer { asked.remove(key) }
-        guard let r = try? await mac.app(["cmd": "bot-picture", "picture": name]) else { return }
-        pictures[key] = (r["png"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap(UIImage.init(data:))
+        for door in doors(pairing, model) {
+            guard let r = try? await door.app(["cmd": "bot-picture", "picture": name]) else { continue }
+            pictures[key] = (r["png"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap(UIImage.init(data:))
+            return
+        }
     }
 }
 
 extension Remote {
-    /// The Mac itself, unless the phone only watches: bots answer nowhere else.
+    /// The Mac itself, unless the phone only watches.
     var hasBots: Bool { machine.info.isMac && reach != .watching && reachesApp }
+    /// A server that answers for the bots on it while their Mac is away.
+    var servesBots: Bool { !machine.info.isMac && state == .ready && reach == .everything && features.contains("bot-chats") }
 }
 
 extension AppModel {
@@ -316,7 +383,7 @@ struct BotAvatar: View {
         .frame(width: size, height: size)
         .clipShape(.circle)
         .accessibilityHidden(true)
-        .task(id: Need(picture: picture, reachable: model.mac(pairing)?.hasBots == true)) { await model.bots.load(picture, from: model.mac(pairing)) }
+        .task(id: Need(picture: picture, reachable: !model.bots.doors(pairing, model).isEmpty)) { await model.bots.load(picture, pairing, model) }
     }
 
     private struct Need: Equatable {

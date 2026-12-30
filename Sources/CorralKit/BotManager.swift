@@ -466,7 +466,7 @@ final class BotManager {
         let model = bot.model.isEmpty ? manager.workspace.settings.model(for: bot.agent, named: nil) : bot.model
         var rooms: [UUID] = []
         let tells = manager.workspace.settings.botsTell
-        for room in triggers.map({ place($0).room }) + (tells ? store.state.seats.filter { $0.bot == bot.id }.map(\.place.room) : []) where !rooms.contains(room) { rooms.append(room) }
+        for room in [bot.id] + triggers.map({ place($0).room }) + (tells ? store.state.seats.filter { $0.bot == bot.id }.map(\.place.room) : []) where !rooms.contains(room) { rooms.append(room) }
         return BotOrder(bot: bot, access: access(bot), model: model, control: manager.workspace.settings.control, triggers: triggers, places: rooms.map { room in
             let place = BotPlace(room: room), seat = seats(place).first { $0.bot == bot.id }, setup = setup(bot, place), channel = channel(room)
             let record = seat?.session.flatMap { manager.workspace.sessions[$0] }.flatMap { $0.host == bot.host && $0.agent == bot.agent ? $0 : nil }
@@ -477,6 +477,12 @@ final class BotManager {
                          renewed: seat?.setup.map { $0 != setup } ?? false,
                          history: BotTalk.brief(BotTalk.history(known[...], seen: seat?.seen, bot: bot.id, fresh: conversation == nil)))
         }, sessions: store.state.seats.filter { $0.bot == bot.id }.compactMap(\.session).filter { manager.workspace.sessions[$0]?.host == bot.host && manager.live[$0] != nil }, tells: tells ? true : nil, user: store.state.myName)
+    }
+
+    /// Its chat as iPhones get it from its server.
+    func copy(_ bot: Bot) -> BotCopy {
+        BotCopy(bot, about: describe(bot), picture: MainActor.assumeIsolated { BotPictures.picture(bot) }, mark: BotMark.symbol(bot),
+                shown: shownMessages(BotPlace(room: bot.id)), unread: unread(bot.id))
     }
 
     /// Its files go to its server now, not with its next message.
@@ -500,13 +506,17 @@ final class BotManager {
         for run in news.runs {
             // A bot that left there: only what it is still at, and the end of that.
             let isStarted = if case .running = run.phase { true } else { !run.isPending }
-            guard let bot = bot(run.bot), bot.host == host || isStarted && (hasLeft(bot, host) || isAt(run, host)) else { continue }
+            // What a person wrote there isn't lost: it goes on where the bot is now.
+            let isTheirs = run.person != nil && (run.phase == .taken || !run.isPending)
+            guard let bot = bot(run.bot), bot.host == host || isTheirs || isStarted && (hasLeft(bot, host) || isAt(run, host)) else { continue }
             let place = BotPlace(room: run.room == bot.id || channel(run.room)?.members.contains(bot.id) == true ? run.room : bot.id)
             let known = store.messages(place).contains { $0.id == run.id }, turn = BotSeat.Turn(message: run.id)
             // Taken before, then done there after all.
             if known, run.phase != .taken, index(bot.id, place) != nil { edit(bot.id, place) { $0.queue.removeAll { $0.message == run.id } } }
             switch run.phase {
             case .offered, .waiting: break
+            case .taken where run.person != nil:
+                if !known { post(run.message(), in: place) }
             case .taken:
                 // Switched off or removed meanwhile, or still at the last time: only calls are told each.
                 guard let t = store.state.triggers.first(where: { $0.id == run.trigger.id && $0.bot == bot.id }), t.on, t.when == .call || !isPending(t) else { break }
@@ -535,6 +545,10 @@ final class BotManager {
         for seat in store.state.seats {
             guard case .onServer(let turn, host) = seat.phase, !told.contains(turn.message) else { continue }
             fail(seat.bot, seat.place, "Its server doesn't know what became of this.")
+        }
+        // Read on an iPhone there: what came since is still news.
+        for s in news.seen ?? [] where bot(s.bot)?.host == host {
+            if let last = store.messages(s.bot).last(where: { $0.bot != nil })?.date, last <= s.date { markSeen(BotPlace(room: s.bot)) }
         }
         for id in Set(news.runs.map(\.bot)) {
             copyBack(id, BotPlace(room: id))
@@ -709,10 +723,16 @@ final class BotManager {
 
     /// The user says `text`, or `from` for them, or another person: posted, and handed to whoever answers there.
     @discardableResult
-    func post(_ text: String, in place: BotPlace, from: String? = nil, author: BotAuthor? = nil) -> UUID? {
+    func post(_ text: String, in place: BotPlace, from: String? = nil, author: BotAuthor? = nil, id: UUID = UUID()) -> UUID? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
-        let message = BotMessage(text: text, thread: place.thread, from: from, author: author)
+        // An iPhone's sent again: the answer to the first time got lost.
+        guard !text.isEmpty, !store.messages(place.room).contains(where: { $0.id == id }) else { return nil }
+        return post(BotMessage(id: id, text: text, thread: place.thread, from: from, author: author), in: place)
+    }
+
+    @discardableResult
+    private func post(_ message: BotMessage, in place: BotPlace) -> UUID? {
+        let text = message.text
         forgetHandoffs()
         let before = store.messages(place)
         store.append(message, to: place.room)

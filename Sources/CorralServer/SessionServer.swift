@@ -408,8 +408,7 @@ public final class SessionServer {
             reply(["t": "phones-check"])
         case "bots-changed":
             guard client.subscribed, client.isApp, !client.isPhone else { return }
-            let news = ServerWire.json(["t": "bots-changed"])
-            for c in clients.values where c.isPhone && c.reach != .watching { c.send(news) }
+            tellPhones()
         case "seen":
             // The stdio bridge of an iPhone's line sends it first; only phones with a line here. No reply.
             guard first, let phone = (m["phone"] as? String).flatMap(UUID.init(uuidString:)) else { return }
@@ -539,6 +538,8 @@ public final class SessionServer {
             }
         case "app":
             guard let request = m["request"] as? [String: Any] else { return fail("Nothing asked.") }
+            // Bots that run here: also with their Mac away.
+            if client.isPhone, client.reach == .everything, let answer = desk.phone(request, client.phone) { return reply(answer) }
             // Corral's own connection, never a phone's.
             guard let app = clients.values.first(where: { $0.subscribed && $0.isApp && !$0.isPhone }) else {
                 guard client.reach == .everything, let answer = standIn(request) else { return fail("Corral on your Mac isn't connected here right now.") }
@@ -1310,6 +1311,12 @@ public final class SessionServer {
     func botClient(_ owner: String) -> Client? { clients.values.first { $0.subscribed && $0.botOwner == owner } }
 
     func botsChanged() { scheduleIdleCheck() }
+
+    /// Something in the bots' chats changed: they ask again.
+    func tellPhones() {
+        let news = ServerWire.json(["t": "bots-changed"])
+        for c in clients.values where c.isPhone && c.reach != .watching { c.send(news) }
+    }
 
     /// Shown to someone: an app's pane or a phone.
     func isWatched(_ session: UUID) -> Bool { clients.values.contains { $0.attached.contains(session) } }

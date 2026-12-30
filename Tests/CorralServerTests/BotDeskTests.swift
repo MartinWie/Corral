@@ -431,6 +431,171 @@ struct BotDeskTests {
     }
 
     /// On the user's own Mac with Corral closed: only once they left it, and only what still waits.
+    // MARK: iPhones
+
+    /// The Mac's copy of Scout's chat, and an iPhone that may read it.
+    func share(_ b: Box, _ c: TestClient, _ messages: [BotMessage], unread: Int = 0, phone: UUID, author: BotAuthor? = nil, _ extra: [String: Any] = [:]) -> [String: Any] {
+        let copy = BotCopy(b.bot, about: "Claude Code · Full access", picture: "art:crab", mark: "sparkles", shown: messages, unread: unread)
+        return b.ask(c, "chats", ["chats": BotWire.object([copy])!, "readers": BotWire.object([BotReader(phone: phone, author: author)])!, "all": [b.bot.id.uuidString]].merging(extra) { $1 })
+    }
+
+    func said(_ chat: [String: Any]?) -> [String] { (chat?["messages"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String } }
+    func state(_ chat: [String: Any]?) -> String? { (chat?["work"] as? [[String: Any]])?.first?["state"] as? String }
+
+    @Test func anIPhoneChatsWhileTheMacIsAway() async throws {
+        let b = try Box(), phone = UUID()
+        defer { b.stop() }
+        var c: TestClient? = try b.mac()
+        _ = b.set(c!, [b.order([])])
+        let old = BotMessage(bot: b.bot.id, name: "Scout", text: "Hello from yesterday.", date: Date(timeIntervalSinceNow: -100))
+        #expect(share(b, c!, [old], unread: 1, phone: phone)["want"] as? [String] == ["art:crab"])
+        #expect(share(b, c!, [old], unread: 1, phone: phone, ["pictures": ["art:crab": Data([1, 2]).base64EncodedString()]])["want"] as? [String] == [])
+        c = nil
+        func ask(_ cmd: String, _ fields: [String: Any] = [:], by id: UUID? = phone) -> [String: Any]? {
+            b.server.sync { b.server.desk.phone(["cmd": cmd, "room": b.bot.id.uuidString].merging(fields) { $1 }, id) }
+        }
+        #expect(await eventually { b.server.sync { b.server.botClient(b.owner) == nil } })
+        // Only the user's own iPhones, and only what is here.
+        #expect(ask("bots", by: UUID()) == nil && ask("bots", by: nil) == nil && ask("places") == nil)
+        #expect(ask("bot-chat", ["room": UUID().uuidString])?["ok"] as? Bool == false)
+        #expect(ask("bot-chat", ["thread": UUID().uuidString])?["ok"] as? Bool == false)
+        let room = try #require((ask("bots")?["rooms"] as? [[String: Any]])?.first)
+        #expect(room["name"] as? String == "Scout" && room["unread"] as? Int == 1 && room["activity"] as? String == "idle")
+        #expect(ask("bot-picture", ["picture": "art:crab"])?["png"] as? String == "AQI=")
+        #expect(ask("bot-picture", ["picture": "art:shark"])?["ok"] as? Bool == false)
+
+        // Written, sent twice as after a lost answer, answered once.
+        let id = UUID().uuidString
+        #expect(ask("bot-post", ["text": "WAIT Look at it.", "id": id])?["ok"] as? Bool == true)
+        #expect(ask("bot-post", ["text": "WAIT Look at it.", "id": id])?["ok"] as? Bool == true)
+        #expect(await eventually(20) { state(ask("bot-chat")) == "working" })
+        #expect((ask("bots")?["rooms"] as? [[String: Any]])?.first?["activity"] as? String == "working")
+        b.touch("go")
+        #expect(await eventually(20) { said(ask("bot-chat")) == ["Hello from yesterday.", "WAIT Look at it.", "done with it"] })
+        #expect(b.log.contains("> Earlier words.") && !b.log.contains("Nobody wrote this"))
+        let chat = ask("bot-chat"), version = chat?["version"] as? String
+        #expect(state(chat) == nil && ask("bot-chat", ["since": version as Any])?["unchanged"] as? Bool == true)
+        #expect((ask("bots")?["rooms"] as? [[String: Any]])?.first?["unread"] as? Int == 2)
+        _ = ask("bot-chat", ["seen": true])
+        #expect((ask("bots")?["rooms"] as? [[String: Any]])?.first?["unread"] as? Int == 0)
+
+        // Kept over a restart.
+        try b.restart()
+        #expect(said(ask("bot-chat")).count == 3)
+        // The Mac is back: it hears of all of it, and until it sends its chat anew nothing is missing here.
+        c = try b.mac()
+        let news = try #require(b.pull(c!))
+        #expect(news.runs.count == 1 && news.runs[0].person != nil && answered(news.runs[0]) == "done with it" && news.seen?.first?.bot == b.bot.id)
+        let message = news.runs[0].message()
+        #expect(message.id.uuidString == id && message.text == "WAIT Look at it." && message.trigger == nil)
+        _ = b.ask(c!, "done", ["runs": news.runs.map(\.id.uuidString), "count": news.count])
+        #expect(b.runs.isEmpty && said(ask("bot-chat")).count == 3 && b.pull(c!)?.seen == nil)
+        #expect(ask("bot-post", ["text": "WAIT Look at it.", "id": id])?["ok"] as? Bool == true)
+        #expect(b.runs.isEmpty)
+    }
+
+    @Test func aConnectedMacTakesWhatAnIPhoneWrites() async throws {
+        let b = try Box(), phone = UUID(), wife = BotAuthor(id: phone, name: "Kim")
+        defer { b.stop() }
+        b.server.sync { b.server.desk.offerTime = 0.6 }
+        let c = try b.mac()
+        _ = b.set(c, [b.order([])])
+        _ = share(b, c, [], phone: phone, author: wife)
+        func ask(_ cmd: String, _ fields: [String: Any] = [:]) -> [String: Any]? {
+            b.server.sync { b.server.desk.phone(["cmd": cmd, "room": b.bot.id.uuidString].merging(fields) { $1 }, phone) }
+        }
+        _ = ask("bot-post", ["text": "First."])
+        #expect(b.runs.first?.phase == .offered)
+        let news = try #require(b.pull(c))
+        #expect(news.runs.first?.phase == .taken && news.runs.first?.message().author == wife)
+        _ = b.ask(c, "done", ["runs": news.runs.map(\.id.uuidString), "count": news.count])
+        #expect(b.runs.isEmpty && said(ask("bot-chat")) == ["First."])
+        // It sleeps through the next one: done here.
+        _ = ask("bot-post", ["text": "Second."])
+        #expect(await eventually(20) { said(ask("bot-chat")) == ["First.", "Second.", "done with it"] })
+        #expect(b.log.contains("Kim") && b.log.contains("> Second."))
+        // Its writer sees it as their own, not by name.
+        #expect((ask("bot-chat")?["messages"] as? [[String: Any]])?.allSatisfy { $0["author"] == nil } == true)
+    }
+
+    @Test func anIPhoneStopsATurn() async throws {
+        let b = try Box(), phone = UUID()
+        defer { b.stop() }
+        b.server.sync { b.server.desk.stopGrace = 0.2 }
+        var c: TestClient? = try b.mac()
+        _ = b.set(c!, [b.order([])])
+        _ = share(b, c!, [], phone: phone)
+        c = nil
+        func ask(_ cmd: String, _ fields: [String: Any] = [:]) -> [String: Any]? {
+            b.server.sync { b.server.desk.phone(["cmd": cmd, "room": b.bot.id.uuidString].merging(fields) { $1 }, phone) }
+        }
+        #expect(await eventually { b.server.sync { b.server.botClient(b.owner) == nil } })
+        _ = ask("bot-post", ["text": "WAIT for it."])
+        #expect(await eventually(20) { state(ask("bot-chat")) == "working" })
+        _ = ask("bot-post", ["text": "And this."])
+        _ = ask("bot-stop")
+        #expect(b.runs.allSatisfy { !$0.isPending } && failure(b.runs.first) == "Stopped.")
+        // It didn't rest: its session ends, and the next message goes on in the same conversation.
+        #expect(await eventually(10) { b.server.sync { b.server.sessions.isEmpty } })
+        b.touch("go")
+        _ = ask("bot-post", ["text": "Once more."])
+        #expect(await eventually(20) { said(ask("bot-chat")).last == "done with it" })
+        #expect(b.log.contains("resumed "))
+    }
+
+    /// Stopped before it began, at a question, and in a turn the Mac began; that one's answer also comes without the Mac.
+    @Test func anIPhoneStopsWhatItSees() async throws {
+        let b = try Box(), phone = UUID()
+        defer { b.stop() }
+        b.server.sync { (b.server.desk.stopGrace, b.server.desk.macStops, b.server.desk.restartDelay) = (0.2, 0.2, 0.1) }
+        var c: TestClient? = try b.mac()
+        let id = b.server.sync { try! b.server.open(command: "sleep 60", env: [:], cwd: b.home.path) }
+        var there = b.order([])
+        there.places[0].session = id
+        _ = b.set(c!, [there])
+        _ = share(b, c!, [], phone: phone)
+        func ask(_ cmd: String, _ fields: [String: Any] = [:]) -> [String: Any]? {
+            b.server.sync { b.server.desk.phone(["cmd": cmd, "room": b.bot.id.uuidString].merging(fields) { $1 }, phone) }
+        }
+        func hook(_ event: String, _ message: String? = nil, _ tool: String? = nil) {
+            b.server.sync {
+                var e = HookEvent(agent: .claude, event: event, message: message, tool: tool)
+                if event == "Stop" { e.lastMessage = message }
+                b.server.desk.note(e, in: id)
+                b.server.board.apply(.hook(e), to: id)
+                b.server.desk.changed(id)
+            }
+        }
+        // The Mac's own turn: the Mac is told to stop it.
+        hook("UserPromptSubmit")
+        #expect(state(ask("bot-chat")) == "working")
+        _ = ask("bot-stop")
+        #expect(c!.until { _ in c!.pushed(BotWire.feature).contains { $0["stop"] as? String == b.bot.id.uuidString } })
+        hook("Stop", "ended there")
+        #expect(said(ask("bot-chat")).isEmpty)
+        // It leaves in the middle of one.
+        hook("UserPromptSubmit")
+        c = nil
+        #expect(await eventually { b.server.sync { b.server.botClient(b.owner) == nil } })
+        hook("Stop", "ended alone")
+        #expect(said(ask("bot-chat")) == ["ended alone"] && (ask("bots")?["rooms"] as? [[String: Any]])?.first?["unread"] as? Int == 1)
+        // A question of the Mac's turn: what is written waits for nobody.
+        hook("UserPromptSubmit")
+        hook("PermissionRequest", "Bash: rm x", "Bash")
+        #expect(state(ask("bot-chat")) == "asking")
+        _ = ask("bot-post", ["text": "Never mind that."])
+        #expect(b.runs.last?.phase == .waiting)
+        _ = ask("bot-stop")
+        #expect(state(ask("bot-chat")) == nil && failure(b.runs.last) == "Stopped.")
+        // Before it began: its session ends, as the message is on its way in.
+        _ = ask("bot-post", ["text": "Quick."])
+        _ = ask("bot-stop")
+        #expect(b.runs.allSatisfy { !$0.isPending })
+        _ = ask("bot-post", ["text": "And now this."])
+        #expect(await eventually(20) { said(ask("bot-chat")).last == "done with it" })
+        #expect(!b.log.contains("> Quick."))
+    }
+
     @Test func theMacsOwnServerWaitsForTheUserToLeave() async throws {
         let b = try Box(), relay = Relay()
         defer { b.stop() }

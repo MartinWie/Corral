@@ -694,6 +694,115 @@ import Testing
         #expect(!there().contains("Look at it."))
     }
 
+    /// What an iPhone's line on the server gets: it says which one it is, then asks.
+    nonisolated static func phone(_ id: UUID, _ request: [String: Any], _ socket: String) -> [String: Any]? {
+        guard let fd = UnixSocket.connect(socket) else { return nil }
+        defer { close(fd) }
+        var tv = timeval(tv_sec: 5, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        let frames = ServerWire.json(["t": "seen", "phone": id.uuidString]) + ServerWire.json(["t": "app", "id": 7, "request": request])
+        guard frames.withUnsafeBytes({ write(fd, $0.baseAddress, $0.count) }) == frames.count else { return nil }
+        var decoder = ServerWire.Decoder(), buffer = [UInt8](repeating: 0, count: 65536)
+        while true {
+            let n = read(fd, &buffer, buffer.count)
+            guard n > 0, let frames = try? decoder.feed(Data(buffer[0..<n])) else { return nil }
+            for f in frames where f.kind == .json { if let r = ServerWire.parseJSON(f.payload), r["id"] as? Int == 7 { return r } }
+        }
+    }
+
+    /// Written to on an iPhone through its server, with this Mac there and away: one chat in the end.
+    @Test func anIPhoneReachesItWithoutThisMac() async throws {
+        BotServers.delay = 0.05
+        BotServers.retry = 0.2
+        defer { (BotServers.delay, BotServers.retry) = (1, 2) }
+        let b = try box()
+        defer { b.stop() }
+        try Data(ScriptedClaude.script.utf8).write(to: b.home.appendingPathComponent(".local/bin/claude"))
+        try Data("PATH=\"$HOME/.local/bin:/usr/bin:/bin\"; export PATH\n".utf8).write(to: b.home.appendingPathComponent(".profile"))
+        let m = b.f.manager!, bots = b.bots, key = try #require(PhoneKey(point: Data([4]) + Data(repeating: 7, count: 64)))
+        var mine = PairedPhone(name: "iPhone", key: key), other = PairedPhone(name: "Old", key: key)
+        (mine.access, mine.installed) = (.full, [b.host.id.uuidString])
+        (other.access, other.installed) = (.approve, [b.host.id.uuidString])
+        m.workspace.settings.phones = [mine, other]
+        try FileManager.default.createDirectory(at: b.home.appendingPathComponent(".ssh"), withIntermediateDirectories: true)
+        let lines = [mine, other].compactMap { AuthorizedKeys.line(for: $0.grant, server: "/x/corral-server") }.joined(separator: "\n") + "\n"
+        try Data(lines.utf8).write(to: b.home.appendingPathComponent(".ssh/authorized_keys"))
+        await connect(b)
+        try bots.save(Bot(name: "Ada", host: b.host.id), soul: "You are Ada.")
+        try bots.save(Bot(name: "Home"), soul: "Here.")
+        let ada = bots.bots[0], place = BotPlace(room: ada.id)
+        func ask(_ cmd: String, _ fields: [String: Any] = [:], as id: UUID? = nil) async -> [String: Any]? {
+            nonisolated(unsafe) let request = ["cmd": cmd, "room": ada.id.uuidString].merging(fields) { $1 }
+            let phone = id ?? mine.id, socket = b.socket
+            nonisolated(unsafe) let reply = await Task.detached { Self.phone(phone, request, socket) }.value
+            return reply
+        }
+        func said(_ r: [String: Any]?) -> [String] { (r?["messages"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String } }
+        func waitSaid(_ wanted: [String]) async -> Bool {
+            for _ in 0..<200 {
+                if said(await ask("bot-chat")) == wanted { return true }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            return false
+        }
+        // The Mac tells it of the bots there, not of the ones here.
+        var rooms: [String] = []
+        for _ in 0..<100 where rooms.isEmpty {
+            rooms = ((await ask("bots"))?["rooms"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(rooms == ["Ada"])
+        let watching = await ask("bots", as: other.id), stranger = await ask("bots", as: UUID())
+        #expect(watching?["rooms"] == nil && stranger == nil)
+
+        // This Mac is connected: it answers.
+        let first = UUID()
+        #expect((await ask("bot-post", ["text": "Hi.", "id": first.uuidString]))?["ok"] as? Bool == true)
+        await waitUntil(timeout: 15) { bots.seats(place).first?.session != nil }
+        #expect(bots.messages(place).map(\.id) == [first])
+        // The same one over the Mac's own connection.
+        _ = m.phoneBots(["cmd": "bot-post", "room": ada.id.uuidString, "text": "Hi.", "id": first.uuidString], from: nil, phone: mine.id)
+        #expect(bots.messages(place).count == 1)
+        let session = try #require(bots.seats(place).first?.session)
+        m.launchReady(session)
+        hook(m, session, "UserPromptSubmit")
+        hook(m, session, "Stop", text: "Hello!")
+        #expect(await waitSaid(["Hi.", "Hello!"]))
+
+        // Away.
+        m.hosts.connects = false
+        m.hosts.stopAll()
+        await waitUntil { !m.hosts.state(b.host.id).isConnected }
+        #expect((await ask("bot-post", ["text": "And now?", "id": UUID().uuidString]))?["ok"] as? Bool == true)
+        #expect(await waitSaid(["Hi.", "Hello!", "And now?", "done with it"]))
+        #expect(bots.messages(place).count == 2)
+        // Back: all of it here, once, and there still the same.
+        await connect(b)
+        await waitUntil(timeout: 15) { bots.messages(place).count == 4 }
+        #expect(bots.messages(place).map(\.text) == ["Hi.", "Hello!", "And now?", "done with it"] && bots.messages(place).allSatisfy { $0.trigger == nil })
+        #expect(bots.unread(ada.id) > 0)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(said(await ask("bot-chat")).count == 4)
+        // Read there: read here.
+        _ = await ask("bot-chat", ["seen": true])
+        await waitUntil(timeout: 10) { bots.unread(ada.id) == 0 }
+        #expect(bots.unread(ada.id) == 0)
+        // Written there just before the bot moved here: said here.
+        var moved = bots.bot(ada.id)!
+        moved.host = nil
+        bots.store.change { $0.bots[$0.bots.firstIndex { $0.id == ada.id }!] = moved }
+        bots.take(.init(runs: [.wrote("Too late?", nil, id: UUID(), to: ada.id, phase: .taken)], places: [], count: 0), from: b.host.id)
+        #expect(bots.messages(place).last?.text == "Too late?")
+        bots.stop(place)
+        moved.host = b.host.id
+        bots.store.change { $0.bots[$0.bots.firstIndex { $0.id == ada.id }!] = moved }
+        // No longer the user's: nothing for it there.
+        m.workspace.settings.phones[0].access = .chats
+        bots.servers.changed()
+        for _ in 0..<50 where (await ask("bots"))?["rooms"] != nil { try await Task.sleep(for: .milliseconds(100)) }
+        #expect((await ask("bots"))?["rooms"] == nil)
+    }
+
     /// An agent of its own there: its connection goes when the server's does, or may have.
     @Test func aConnectedAgentFollowsItsServer() async throws {
         let b = try box()

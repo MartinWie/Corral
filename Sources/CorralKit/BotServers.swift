@@ -24,6 +24,19 @@ final class BotServers {
     }
 
     private var links: [UUID: Link] = [:]
+    /// The chats each server has a copy of, for the iPhones there; `at`: asked, not answered yet.
+    private struct Copied {
+        var chats: [UUID: BotCopy] = [:]
+        var all: [UUID] = []
+        var readers: [BotReader] = []
+        var at: UUID?
+        var again = false
+        /// Pictures sent, or that can't be drawn: once each.
+        var drawn: Set<String> = []
+    }
+    /// In one request: it has to fit a frame.
+    private static let chatsAtOnce = 6, picturesAtOnce = 12
+    private var copied: [UUID: Copied] = [:]
     /// Servers whose news of this connection are in.
     private var heard: Set<UUID> = []
     private let settle = Coalesced()
@@ -49,6 +62,7 @@ final class BotServers {
         let saved = manager.workspace.settings.hosts.map(\.id)
         for host in links.keys where !saved.contains(host) || !manager.hosts.state(host).isConnected {
             links[host] = nil
+            copied[host] = nil
             heard.remove(host)
         }
         for host in saved where links[host] == nil && manager.hosts.state(host).info?.features.contains(BotWire.feature) == true { pull(host) }
@@ -89,12 +103,14 @@ final class BotServers {
             self.bots.take(news, from: host)
             self.ready(host)
             func isRunning(_ r: BotRun) -> Bool { if case .running = r.phase { true } else { false } }
+            // One it is just starting isn't here yet.
+            func isTaken(_ r: BotRun) -> Bool { !r.isPending || r.phase == .taken }
             let running = news.runs.contains(where: isRunning)
-            guard !news.runs.isEmpty || !news.places.isEmpty else {
+            guard !news.runs.isEmpty || !news.places.isEmpty || news.seen != nil else {
                 self.links[host] = .idle(sent: nil)
                 return again ? self.pull(host) : self.tell(host)
             }
-            self.request(host, "done", ["runs": news.runs.filter { !isRunning($0) }.map(\.id.uuidString), "count": news.count]) { [weak self] _ in
+            self.request(host, "done", ["runs": news.runs.filter(isTaken).map(\.id.uuidString), "count": news.count]) { [weak self] _ in
                 guard let self, case .pulling(id, let again)? = self.links[host] else { return }
                 self.links[host] = .idle(sent: nil)
                 // It says so once that run is over.
@@ -121,22 +137,51 @@ final class BotServers {
         }
         let zone = TimeZone.current
         let new = Sent(orders: orders(host), kin: manager.botKin(on: host).map(\.uuidString).sorted(), zone: zone.identifier, offset: zone.secondsFromGMT())
-        guard new != sent, let list = BotWire.object(new.orders) else { return }
+        guard new != sent, let list = BotWire.object(new.orders) else { return copy(to: host) }
         let id = UUID()
         links[host] = .setting(id, new, again: false)
         request(host, "set", ["orders": list, "kin": new.kin, "zone": new.zone, "offset": new.offset]) { [weak self] reply in
             guard let self, case .setting(id, _, let again)? = self.links[host] else { return }
             guard let reply, reply["behind"] as? Bool != true else { return self.later(host) }
             self.links[host] = .idle(sent: new)
-            if again { self.pull(host) }
+            if again { self.pull(host) } else { self.copy(to: host) }
         }
     }
 
-    /// The bots there with a trigger that is on, or that may write first, once their files are there.
+    /// Its bots' chats, for the user's iPhones while this Mac is away. After its news are in: they are part of them.
+    private func copy(to host: UUID, pictures: [String] = []) {
+        guard manager.hosts.state(host).info?.features.contains(BotCopy.feature) == true else { return }
+        guard copied[host]?.at == nil else { return copied[host]!.again = true }
+        var was = copied[host] ?? Copied()
+        let list = bots.bots.filter { $0.host == host && $0.connection == nil }.map(bots.copy), all = list.map(\.bot), readers = manager.botReaders(on: host)
+        let changed = list.filter { was.chats[$0.bot] != $0 }, new = changed.prefix(Self.chatsAtOnce), rest = changed.count > new.count
+        guard !new.isEmpty || !pictures.isEmpty || all != was.all || readers != was.readers else { return }
+        let id = UUID()
+        was.at = id
+        // One that comes back into use is sent again.
+        was.drawn = was.drawn.intersection(list.map(\.picture)).union(pictures)
+        copied[host] = was
+        let pngs = MainActor.assumeIsolated {
+            Dictionary(pictures.compactMap { p in BotPictures.png(p, bots.store, side: SessionManager.phonePictureSide).map { (p, $0.base64EncodedString()) } }) { $1 }
+        }
+        request(host, "chats", ["chats": BotWire.object(Array(new)) ?? [], "all": all.map(\.uuidString), "readers": BotWire.object(readers) ?? [], "pictures": pngs]) { [weak self] reply in
+            guard let self, var c = self.copied[host], c.at == id else { return }
+            let again = c.again
+            (c.at, c.again) = (nil, false)
+            guard let reply else { return self.copied[host] = c }
+            c.chats = c.chats.filter { all.contains($0.key) }
+            for n in new { c.chats[n.bot] = n }
+            (c.all, c.readers) = (all, readers)
+            self.copied[host] = c
+            let want = (reply["want"] as? [String] ?? []).filter { !c.drawn.contains($0) }.prefix(Self.picturesAtOnce)
+            if !want.isEmpty || rest || again { self.copy(to: host, pictures: Array(want)) }
+        }
+    }
+
+    /// The bots there, once their files are.
     private func orders(_ host: UUID) -> [BotOrder] {
         bots.bots.filter { $0.host == host && $0.connection == nil }.compactMap { bot in
             let triggers = bots.triggers(of: bot.id).filter { $0.on && $0.problem == nil }
-            guard !triggers.isEmpty || manager.workspace.settings.botsTell && manager.workspace.settings.control else { return nil }
             if bot.unsent != nil { bots.sendFiles(bot) }
             if case .moved? = bot.unsent { return nil }
             return bots.order(bot, triggers)
@@ -145,6 +190,11 @@ final class BotServers {
 }
 
 extension SessionManager {
+    /// iPhones that may write to the bots there, with their key on that server. Shared chats stay the Mac's to give.
+    func botReaders(on host: UUID) -> [BotReader] {
+        workspace.settings.phones.filter { $0.access == .full && $0.installed.contains(host.uuidString) }.map { BotReader(phone: $0.id, author: author($0.id)) }
+    }
+
     /// Open sessions there that are bots', or were started from one.
     func botKin(on host: UUID) -> [UUID] { workspace.openSessionsInOrder.filter { workspace.sessions[$0]?.host == host && isBots($0) } }
 
