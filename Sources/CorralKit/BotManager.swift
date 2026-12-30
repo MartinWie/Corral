@@ -1054,7 +1054,7 @@ final class BotManager {
         guard let bot = self.bot(bot), !text.isEmpty, ask.map({ manager.push.settings.wants($0.kind) }) ?? manager.push.settings.bots else { return }
         let headline = ask.map { $0.kind == .permission ? "Needs permission" : "Asks you" } ?? channel(place.room).map { "#\($0.name)" }
         let key = Self.note(bot.id, place)
-        manager.push.offer(PushNote(title: bot.name, subtitle: headline ?? "", body: BotFiles.plain(text), room: place.room, thread: place.thread,
+        manager.push.offer(PushNote(title: bot.name, subtitle: headline ?? "", body: BotFiles.plain(text), room: place.room, thread: place.thread, bot: bot.id,
                                     about: PushNote.about(bot: bot.id, room: place.room, thread: place.thread)), bots: true, said: said && ask == nil, sound: true) { [weak self] untouched in
             guard let self else { return false }
             return if let ask { self.told[key] == ask.token } else { untouched || self.store.state.unread[place.room.uuidString, default: 0] > 0 }
@@ -1073,8 +1073,10 @@ final class BotManager {
         }
         guard manager.env.notifications, prefs[kind].on, prefs.whileActive || !manager.env.appIsActive(), !isShown(place), !body.isEmpty, body != BotTalk.silent else { return }
         let title = kind == .permission ? "\(bot.name) needs permission" : kind == .question ? "\(bot.name) asks" : bot.name
-        manager.env.notifier.post(CorralNote(id: Self.note(bot.id, place), title: title, subtitle: channel(place.room).map { "#\($0.name)" } ?? "",
-                                             body: prefs.showDetails ? SessionManager.shown(body, limit: 200) : "", sound: prefs[kind].sound, session: nil, place: place))
+        var note = CorralNote(id: Self.note(bot.id, place), title: title, subtitle: channel(place.room).map { "#\($0.name)" } ?? "",
+                              body: prefs.showDetails ? SessionManager.shown(body, limit: 200) : "", sound: prefs[kind].sound, session: nil, place: place)
+        note.picture = MainActor.assumeIsolated { BotPictures.url(bot, store) }
+        manager.env.notifier.post(note)
     }
 
     /// At its prompt: idle, or finished with a command still running in the background.

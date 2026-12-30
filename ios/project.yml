@@ -45,6 +45,8 @@ targets:
       properties:
         # Exporting for TestFlight makes it production.
         aps-environment: development
+        # A bot's picture in place of the app's icon.
+        com.apple.developer.usernotifications.communication: true
         # New items go into the first one: the SSH key stays the app's own.
         keychain-access-groups: [$(AppIdentifierPrefix)dev.corral.Corral, $(AppIdentifierPrefix)dev.corral.push]
     dependencies:
@@ -59,6 +61,7 @@ targets:
       properties:
         CFBundleDisplayName: Corral
         CorralPushGroup: $(AppIdentifierPrefix)dev.corral.push
+        NSUserActivityTypes: [INSendMessageIntent]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # SSH uses the system's crypto and swift-nio-ssh's standard algorithms.

@@ -11,12 +11,14 @@ public struct PushNote: Codable, Equatable, Sendable {
     /// … or a bot's chat, which the Mac has.
     public var room: UUID?
     public var thread: UUID?
+    /// Who wrote it: the phone shows its picture.
+    public var bot: UUID?
     public var date: Date
     /// A newer one with the same takes its place on the phone.
     public var collapse: String
 
     public init(title: String, subtitle: String = "", body: String, machine: String? = nil, session: UUID? = nil,
-                room: UUID? = nil, thread: UUID? = nil, date: Date = Date(), about: String? = nil) {
+                room: UUID? = nil, thread: UUID? = nil, bot: UUID? = nil, date: Date = Date(), about: String? = nil) {
         self.title = title
         self.subtitle = subtitle
         self.body = body
@@ -24,6 +26,7 @@ public struct PushNote: Codable, Equatable, Sendable {
         self.session = session
         self.room = room
         self.thread = thread
+        self.bot = bot
         self.date = date
         collapse = about ?? (thread ?? room ?? session ?? UUID()).uuidString
     }

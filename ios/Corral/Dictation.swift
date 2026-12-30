@@ -31,9 +31,9 @@ final class Dictation {
     /// How loud it is, 0...1.
     private(set) var level = 0.0
     var problem: Problem?
-    /// The language spoken, as `de-DE`; remembered.
+    /// The language spoken, as `de-DE`: the one chosen in Settings, else the iPhone's.
     private(set) var language = ""
-    /// The ones to switch between with a tap.
+    /// Others to offer when it doesn't work.
     private(set) var languages: [String] = []
 
     /// Nobody speaks for this long: it ends.
@@ -77,12 +77,15 @@ final class Dictation {
         self.allowed = allowed
     }
 
-    private static let key = "dictationLanguage"
+    static let key = "dictationLanguage"
+    @ObservationIgnored private var picked: String?
 
     /// `picked`: before it is remembered, which it is once it works.
     private func findLanguages(_ picked: String? = nil) {
         let own = Locale.preferredLanguages, keyboards = UITextInputMode.activeInputModes.compactMap(\.primaryLanguage)
-        (language, languages) = DictationLanguage.shown(chosen: picked ?? defaults.string(forKey: Self.key), own: DictationLanguage.offered(own + keyboards))
+        self.picked = picked
+        let chosen = defaults.string(forKey: Self.key).flatMap { $0.isEmpty ? nil : $0 }
+        (language, languages) = DictationLanguage.shown(chosen: picked ?? chosen, own: DictationLanguage.offered(own + keyboards))
     }
 
     /// Words go into `text` at `caret` (its end if nil); `onText` gets the text and the caret after them.
@@ -131,7 +134,7 @@ final class Dictation {
                     throw Problem(message: "\(DictationLanguage.name(language)) has to be downloaded once. Check the connection and try again.", isLanguage: true)
                 }
                 guard let self, self.run == current else { return }
-                self.defaults.set(language, forKey: Self.key)
+                if let picked = self.picked { self.defaults.set(picked, forKey: Self.key) }
                 // Before the recognizer is ready: nothing said meanwhile is lost.
                 let sound = try await source.start(current) { [weak self] in if self?.run == current { self?.level = $0 } }
                 guard self.run == current else { return await source.stop(current) }
@@ -307,38 +310,33 @@ actor Microphone: SoundSource {
     }
 }
 
-/// Above the field while dictating: the language, one tap to change it, or how far its download is.
+/// Above the field while a language's model is on its way.
 struct DictationBar: View {
     let dictation: Dictation
+
+    var body: some View {
+        if case .loading(let part) = dictation.phase {
+            ProgressView(value: part) { Text("Downloading \(DictationLanguage.name(dictation.language)) once") }
+                .font(.caption)
+                .padding(.horizontal, 24)
+                .transition(.opacity)
+        }
+    }
+}
+
+/// Settings: the language spoken.
+struct DictationSection: View {
+    @AppStorage(Dictation.key) private var language = ""
     @State private var all: [String] = []
 
     var body: some View {
-        HStack(spacing: 6) {
-            ForEach(dictation.languages, id: \.self) { id in
-                Button { dictation.speak(id) } label: {
-                    Text(DictationLanguage.code(id)).foregroundStyle(id == dictation.language ? Color.white : .primary)
-                }
-                .buttonStyle(.glass(id == dictation.language ? .regular.tint(Theme.accentFill) : .regular))
-                .accessibilityLabel(DictationLanguage.name(id))
-                .accessibilityAddTraits(id == dictation.language ? .isSelected : [])
+        Section {
+            Picker("Dictation Language", selection: $language) {
+                Text("This iPhone’s").tag("")
+                ForEach(all.contains(language) || language.isEmpty ? all : [language] + all, id: \.self) { Text(DictationLanguage.name($0)).tag($0) }
             }
-            Menu {
-                ForEach(all, id: \.self) { id in Button(DictationLanguage.name(id)) { dictation.speak(id) } }
-            } label: {
-                Image(systemName: "ellipsis").frame(minHeight: 18)
-            }
-            .buttonStyle(.glass)
-            .accessibilityLabel("Other Languages")
-            if case .loading(let part) = dictation.phase {
-                ProgressView(value: part) { Text("Downloading \(DictationLanguage.name(dictation.language)) once") }
-                    .font(.caption)
-                    .padding(.leading, 6)
-            }
-            Spacer(minLength: 0)
+            .pickerStyle(.navigationLink)
         }
-        .font(.system(.subheadline, design: .rounded).weight(.semibold))
-        .foregroundStyle(Color.primary)
-        .padding(.horizontal, 12)
         .task {
             all = await SpeechModel.languages().sorted { DictationLanguage.name($0).localizedCompare(DictationLanguage.name($1)) == .orderedAscending }
         }

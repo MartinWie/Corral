@@ -9,6 +9,8 @@ import Testing
 struct PushTests {
     let notes = NotificationTests()
     let target = PushTarget(token: String(repeating: "ab", count: 32), sandbox: false, key: PushSeal.newKey())
+    /// Another person's iPhone.
+    var theirs: PushTarget { PushTarget(token: String(repeating: "cd", count: 32), sandbox: false, key: target.key) }
 
     /// One phone that gets notes.
     func fixture(_ access: PairedPhone.Access = .full, _ change: (inout PushSettings) -> Void = { _ in }) -> (Fixture, UUID) {
@@ -225,6 +227,22 @@ struct PushTests {
         }
     }
 
+    @Test func anIPhonePairedAgainIsToldOnce() {
+        let (f, _) = fixture()
+        defer { f.cleanup() }
+        let m = f.manager!, old = m.addPhone(key: PhoneTests.key(2), name: "Old"), new = m.addPhone(key: PhoneTests.key(3), name: "New")
+        m.setPush(target, phone: old.id)
+        m.setPush(target, phone: new.id)
+        func has(_ p: PairedPhone) -> Bool { m.workspace.settings.phones.first { $0.id == p.id }?.push == target }
+        #expect(!has(old) && has(new))
+        // Both had it before this was so.
+        var phones = m.workspace.settings.phones
+        for i in phones.indices { phones[i].push = target }
+        m.setPhones(phones, removals: [:])
+        m.setPush(target, phone: new.id)
+        #expect(!has(old) && has(new))
+    }
+
     /// A server's word on what it told may come before this Mac learns of it itself. Another message still goes out.
     @Test(.ownsGlobals) func whatAServerToldIsntToldTwice() async throws {
         PushDelivery.settle = 0.3
@@ -236,7 +254,7 @@ struct PushTests {
         try bots.save(Bot(name: "Ada"), soul: "x")
         let ada = bots.bots[0], place = BotPlace(room: ada.id), about = PushNote.about(bot: ada.id, room: ada.id, thread: nil)
         let guest = m.addPhone(key: PhoneTests.key(2), name: "G", access: .chats, shared: [.init(room: ada.id)], person: "Kim")
-        m.setPush(target, phone: guest.id)
+        m.setPush(theirs, phone: guest.id)
         push.toldElsewhere(about, PushNote(title: "", body: "Done").mark)
         #expect(bots.tell("Done", from: ada.id, in: place))
         try await Task.sleep(nanoseconds: 100_000_000)
@@ -292,7 +310,7 @@ struct PushTests {
         try bots.save(Bot(name: "Ben"), soul: "x")
         let (ada, ben) = (bots.bots[0], bots.bots[1])
         let guest = m.addPhone(key: PhoneTests.key(2), name: "G", access: .chats, shared: [.init(room: ada.id)], person: "Kim")
-        m.setPush(target, phone: guest.id)
+        m.setPush(theirs, phone: guest.id)
         #expect(bots.tell("Not for them", from: ben.id, in: BotPlace(room: ben.id)))
         #expect(bots.tell("Hello", from: ada.id, in: BotPlace(room: ada.id)))
         await waitUntil { open(f).contains { $0.body.contains("Hello") } }

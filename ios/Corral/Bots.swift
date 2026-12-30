@@ -239,6 +239,8 @@ final class BotsModel {
     var changes = 0
     /// On their way.
     @ObservationIgnored private var asked: Set<String> = []
+    /// Bots whose picture couldn't be had, and from whom.
+    @ObservationIgnored private var faceless: [String: String] = [:]
 
     /// The Mac's; while it is away with what servers have newer, and those only they have.
     func rooms(_ pairing: UUID) -> [BotRoom] {
@@ -304,6 +306,7 @@ final class BotsModel {
         }
         if reached != now { reached = now }
         if served != there { served = there }
+        Task { await keepFaces(model) }
         return answered
     }
 
@@ -321,6 +324,33 @@ final class BotsModel {
     func take(served reply: [String: Any], by machine: String, _ pairing: UUID) { served[machine] = Served(pairing: pairing, home: Self.home(reply, pairing)) }
 
     func picture(_ name: String?, _ pairing: UUID) -> UIImage? { name.flatMap { pictures[pairing.uuidString + $0] } }
+
+    /// Their pictures for notifications, which come while the app doesn't run.
+    private func keepFaces(_ model: AppModel) async {
+        guard Push.shared.wanted, asked.insert("faces").inserted else { return }
+        defer { asked.remove("faces") }
+        var kept = PushFaces.names()
+        for pairing in Set(model.remotes.map(\.machine.pairing)) {
+            for bot in rooms(pairing) where !bot.channel {
+                let key = PushFaces.key(pairing, bot.id), had = kept.removeValue(forKey: key)
+                guard let name = bot.picture, had != name else { continue }
+                // Refused once: not at every change, only when its Mac or server connects anew.
+                let attempt = key + name + doors(pairing, model).map { "\($0.id)#\($0.connection)" }.joined()
+                guard faceless[key] != attempt else { continue }
+                await load(name, pairing, model)
+                guard let png = await picture(name, pairing)?.byPreparingThumbnail(ofSize: CGSize(width: 128, height: 128))?.pngData() else {
+                    faceless[key] = attempt
+                    continue
+                }
+                faceless[key] = nil
+                if model.remotes.contains(where: { $0.machine.pairing == pairing }) { PushFaces.set(png, name: name, pairing, bot.id) }
+            }
+            // A Mac that hasn't answered yet may still have the rest.
+            if !reached.contains(pairing) { kept = kept.filter { !$0.key.hasPrefix(pairing.uuidString) } }
+        }
+        kept.keys.forEach(PushFaces.forget)
+        faceless = faceless.filter { f in model.remotes.contains { f.key.hasPrefix($0.machine.pairing.uuidString) } }
+    }
 
     func load(_ name: String?, _ pairing: UUID, _ model: AppModel) async {
         guard let name else { return }

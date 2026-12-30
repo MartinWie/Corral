@@ -16,6 +16,8 @@ public struct CorralNote: Equatable {
     public var prompt: String?
     /// Clicking it opens this chat.
     var place: BotPlace?
+    /// Shown beside it: the bot's.
+    var picture: URL?
 
     public init(id: String, title: String, subtitle: String, body: String, sound: Bool, session: UUID?,
                 prompt: String? = nil) {
@@ -100,6 +102,19 @@ public struct Notifier {
         return UNNotificationRequest(identifier: note.id, content: content, trigger: nil)
     }
 
+    /// With its picture, as a copy: the system takes the file once the note is added. What it left is removed by the returned closure.
+    static func pictured(_ request: UNNotificationRequest, _ picture: URL?) -> (UNNotificationRequest, tidy: () -> Void) {
+        let copy = FileManager.default.temporaryDirectory.appendingPathComponent("corral-note-\(UUID().uuidString).png")
+        let tidy = { _ = try? FileManager.default.removeItem(at: copy) }
+        guard let picture, (try? FileManager.default.copyItem(at: picture, to: copy)) != nil else { return (request, {}) }
+        guard let shown = try? UNNotificationAttachment(identifier: "", url: copy), let content = request.content.mutableCopy() as? UNMutableNotificationContent else {
+            tidy()
+            return (request, {})
+        }
+        content.attachments = [shown]
+        return (UNNotificationRequest(identifier: request.identifier, content: content, trigger: nil), tidy)
+    }
+
     public static let system = Notifier(post: { note in
         let request = request(note)
         let center = UNUserNotificationCenter.current()
@@ -111,7 +126,8 @@ public struct Notifier {
             case .denied:
                 break
             default:
-                center.add(request)
+                let (request, tidy) = pictured(request, note.picture)
+                center.add(request) { _ in tidy() }
             }
         }
     }, withdraw: { ids in

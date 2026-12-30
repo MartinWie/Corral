@@ -3,7 +3,7 @@ import XCTest
 /// The phone's hands-on checks. Images: swipes through a session's images every way a thumb does: each stop shows one whole image. All need the demo
 /// machines and CORRAL_SWIPES (skipped without).
 final class GestureTests: XCTestCase {
-    /// One arriving while the app is open, then one tapped: tapping ended the app once.
+    /// One arriving while the app is open, then one tapped: tapping ended the app once. Needs a fresh install: the notes count from "Allow".
     @MainActor func testNotificationTap() throws {
         guard ProcessInfo.processInfo.environment["CORRAL_NOTES"] != nil else { throw XCTSkip("CORRAL_NOTES=1 runs it") }
         let app = XCUIApplication(), home = XCUIApplication(bundleIdentifier: "com.apple.springboard")

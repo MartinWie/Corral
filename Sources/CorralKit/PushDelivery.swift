@@ -250,7 +250,11 @@ extension SessionManager {
     /// The phone's own word (its app's switch), or gone from Apple.
     func setPush(_ target: PushTarget?, phone id: UUID) {
         var phones = workspace.settings.phones
-        guard let i = phones.firstIndex(where: { $0.id == id }), phones[i].push != target else { return }
+        guard let i = phones.firstIndex(where: { $0.id == id }) else { return }
+        // The same iPhone, paired again: told once.
+        let twice = phones.indices.filter { $0 != i && target != nil && phones[$0].push?.token == target?.token }
+        guard phones[i].push != target || !twice.isEmpty else { return }
+        for j in twice { phones[j].push = nil }
         phones[i].push = target
         if let target, phones[i].pushStale != target.key { phones[i].pushStale = nil }
         setPhones(phones, removals: workspace.settings.phoneRemovals)
@@ -283,7 +287,7 @@ extension SessionManager {
         let base = Self.note(kind, session: id, record: record, status: status, sound: true)
         var note = PushNote(title: base.title, subtitle: base.subtitle, body: base.body)
         if let seat {
-            (note.title, note.room, note.thread) = (bots.bot(seat.bot)?.name ?? base.title, seat.place.room, seat.place.thread)
+            (note.title, note.room, note.thread, note.bot) = (bots.bot(seat.bot)?.name ?? base.title, seat.place.room, seat.place.thread, seat.bot)
         } else if record.host != nil || record.serverHosted == true {
             // The phone shows only what a server runs.
             (note.machine, note.session) = (record.host?.uuidString ?? PairingInfo.Machine.thisMac, id)

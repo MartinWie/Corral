@@ -1328,7 +1328,7 @@ nonisolated final class Lines: SoundSource, Recognizer {
         d.speak("it-IT")
         #expect(await eventually { d.phase == .idle })
         #expect(d.problem?.message.contains("downloaded once") == true && d.problem?.isLanguage == true)
-        #expect(defaults.string(forKey: "dictationLanguage") == first)
+        #expect(defaults.string(forKey: "dictationLanguage") == nil)
         d.speak(first)
         #expect(await eventually { d.phase == .listening })
         d.cancel()
@@ -1390,6 +1390,55 @@ nonisolated final class Lines: SoundSource, Recognizer {
         #expect(open.userInfo as? [String: String] == ["pairing": pairing.uuidString, "machine": "mac", "session": session.uuidString])
         PushContent.fill(closed, keys: [pairing: PushSeal.newKey()])
         #expect(closed.title == "Corral")
+        #expect(PushContent.message(open) { _, _ in Data() } == nil)
+    }
+
+    @Test func aBotsNoteShowsItsPicture() throws {
+        let pairing = UUID(), bot = UUID(), key = PushSeal.newKey()
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { $0.fill(CGRect(x: 0, y: 0, width: 8, height: 8)) }
+        defer { PushFaces.forget(PushFaces.key(pairing, bot)) }
+        let sealed = try #require(PushNote(title: "Ada", subtitle: "Needs permission", body: "rm x", room: bot, bot: bot).sealed(key))
+        let note = UNMutableNotificationContent()
+        note.userInfo = ["sealed": sealed]
+        PushContent.fill(note, keys: [pairing: key])
+        #expect(PushContent.message(note) == nil)
+        PushFaces.set(Data([1]), name: "art:crab", pairing, bot)
+        PushFaces.set(png, name: "art:whale", pairing, bot)
+        #expect(PushFaces.names()[PushFaces.key(pairing, bot)] == "art:whale" && PushFaces.png(pairing, bot) == png)
+        let shown = try #require(PushContent.message(note))
+        #expect(shown.title == "Ada · Needs permission" && shown.body == "rm x" && shown.threadIdentifier == bot.uuidString)
+        #expect(shown.userInfo["room"] as? String == bot.uuidString)
+        PushFaces.keep(pairings: [pairing])
+        #expect(PushFaces.png(pairing, bot) == png)
+        PushFaces.keep(pairings: [])
+        #expect(PushFaces.png(pairing, bot) == nil)
+    }
+
+    @Test func faceIDIsOffAndANewKeyTakesOver() async throws {
+        defer { try? PhoneIdentity.forget() }
+        // A key from before the setting asks until another takes over.
+        try PhoneIdentity.makeOld()
+        #expect(PhoneIdentity.keyAsks && PhoneIdentity.asks && !PhoneIdentity.isUnlocked)
+        try await PhoneIdentity.setAsks(false)
+        _ = try PhoneIdentity.publicPoint(next: true)
+        #expect(PhoneIdentity.asks)
+        try PhoneIdentity.adopt()
+        #expect(!PhoneIdentity.keyAsks && !PhoneIdentity.asks && PhoneIdentity.isUnlocked)
+        try PhoneIdentity.forget()
+        #expect(!PhoneIdentity.asks && PhoneIdentity.isUnlocked)
+        let old = try PhoneIdentity.publicPoint(), next = try PhoneIdentity.publicPoint(next: true), still = try PhoneIdentity.publicPoint()
+        #expect(old != next && still == old)
+        try PhoneIdentity.adopt()
+        #expect(try PhoneIdentity.publicPoint() == next)
+        #expect(try PhoneIdentity.publicPoint(next: true) != next)
+        try await PhoneIdentity.setAsks(true)
+        #expect(PhoneIdentity.asks && !PhoneIdentity.isUnlocked)
+        _ = try await PhoneIdentity.unlock(reason: "")
+        #expect(PhoneIdentity.isUnlocked)
+        PhoneIdentity.lock()
+        #expect(!PhoneIdentity.isUnlocked)
+        try await PhoneIdentity.setAsks(false)
+        #expect(PhoneIdentity.isUnlocked)
     }
 
     @Test func pushIsOffAtFirstAndKeysGoWithTheirMac() throws {

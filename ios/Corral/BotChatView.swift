@@ -40,17 +40,7 @@ struct BotChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .opacity(chat == nil || ready && !refused ? 1 : 0.45)
         .overlay(alignment: .top) {
-            if ready, !refused, chat?.served == true {
-                Label("Your Mac is away. Its server answers.", systemImage: "server.rack")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .glassEffect(.regular, in: .capsule)
-                    .padding(.top, 8)
-                    .transition(.opacity)
-                    .accessibilityIdentifier("botServed")
-            } else if !ready || refused && chat != nil {
+            if !ready || refused && chat != nil {
                 Label(ready ? failure ?? "Can’t load the chat" : "Not connected to your Mac", systemImage: ready ? "exclamationmark.bubble" : "wifi.exclamationmark")
                     .font(.footnote.weight(.medium))
                     .padding(.horizontal, 12)
@@ -405,7 +395,7 @@ private struct BotComposer: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 24)
             }
-            if dictation.phase != .idle { DictationBar(dictation: dictation).transition(.opacity) }
+            DictationBar(dictation: dictation)
             AttachedStrip(remote: mac, session: nil, draft: $draft)
             HStack(spacing: 8) {
                 if attaches { AttachButton(draft: $draft) }

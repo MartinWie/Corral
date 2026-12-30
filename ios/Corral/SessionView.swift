@@ -379,7 +379,7 @@ struct InputBar: View {
                     .padding(.horizontal, 24)
                     .transition(.opacity)
             }
-            if dictation.phase != .idle { DictationBar(dictation: dictation).transition(.opacity) }
+            DictationBar(dictation: dictation)
             AttachedStrip(remote: remote, session: session, draft: $draft)
             HStack(spacing: 8) {
                 if remote.takesFiles { AttachButton(draft: $draft) }

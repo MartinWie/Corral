@@ -316,6 +316,22 @@ struct NotificationTests {
         #expect(Notifier.request(quiet).content.sound == nil)
     }
 
+    @Test func aBotsNoteShowsItsPicture() throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let store = f.manager.bots.store, image = NSImage(size: NSSize(width: 8, height: 8), flipped: false) { NSColor.red.setFill(); $0.fill(); return true }
+        let png = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))?.representation(using: .png, properties: [:]))
+        var ada = Bot(name: "Ada")
+        ada.picture = try store.addPicture(png)
+        let picture = try #require(BotPictures.url(ada, store))
+        let plain = Notifier.request(SessionManager.testNote), (shown, tidy) = Notifier.pictured(plain, picture)
+        let copy = try #require(shown.content.attachments.first?.url)
+        #expect(shown.identifier == plain.identifier && shown.content.title == plain.content.title && copy != picture)
+        tidy()
+        #expect(!FileManager.default.fileExists(atPath: copy.path) && FileManager.default.fileExists(atPath: picture.path))
+        #expect(Notifier.pictured(plain, f.dir.appendingPathComponent("gone.png")).0.content.attachments.isEmpty)
+    }
+
     @Test func systemNotifierMapsPermission() {
         #expect(Notifier.permission(.notDetermined) == .undecided)
         #expect(Notifier.permission(.denied) == .denied)

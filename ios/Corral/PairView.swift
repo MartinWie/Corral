@@ -8,6 +8,8 @@ import SwiftUI
 /// last step, for a Mac already paired (servers added there while it can't be reached).
 struct PairView: View {
     var updating: UUID?
+    /// With a new key, in use once the Mac's code is saved.
+    var renewing = false
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @AppStorage("phoneName") private var name = "iPhone"
@@ -27,8 +29,9 @@ struct PairView: View {
 
     enum Step: Int { case name, showKey, compare, scanMac }
 
-    init(updating: UUID? = nil) {
+    init(updating: UUID? = nil, renewing: Bool = false) {
         self.updating = updating
+        self.renewing = renewing
         _step = State(initialValue: updating == nil ? .name : .scanMac)
     }
 
@@ -74,7 +77,7 @@ struct PairView: View {
             if let now { AccessibilityNotification.Announcement(now).post() }
         }
         .task {
-            do { key = PhoneKey(point: try PhoneIdentity.publicPoint()) } catch { self.error = error.localizedDescription }
+            do { key = PhoneKey(point: try PhoneIdentity.publicPoint(next: renewing)) } catch { self.error = error.localizedDescription }
         }
     }
 
@@ -276,6 +279,11 @@ struct PairView: View {
             error = "That code is from another pairing. To add a new Mac, use Pair with a Mac."
             return false
         }
+        // Its Mac doesn't have the new key.
+        if renewing, model.machines.all.contains(where: { $0.pairing == info.phone }) {
+            error = "That code is for this iPhone’s old key. On your Mac, add this iPhone as a new device."
+            return false
+        }
         guard !info.machines.isEmpty else {
             error = "The code lists no machine this iPhone can reach. Turn on Remote Login and Tailscale on the Mac, or add a server."
             return false
@@ -285,6 +293,9 @@ struct PairView: View {
     }
 
     private func save(_ info: PairingInfo) {
+        if renewing {
+            do { try PhoneIdentity.adopt() } catch { return self.error = error.localizedDescription }
+        }
         done += 1
         if updating != nil { model.updated(info) } else { model.paired(info) }
         dismiss()

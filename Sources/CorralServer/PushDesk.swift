@@ -115,13 +115,13 @@ final class PushDesk {
         (note.machine, note.session) = (nil, nil)
         note.room = meta["room"].flatMap(UUID.init(uuidString:))
         note.thread = meta["thread"].flatMap(UUID.init(uuidString:))
-        if let bot = meta["botId"].flatMap(UUID.init(uuidString:)), let room = note.room { note.collapse = PushNote.about(bot: bot, room: room, thread: note.thread) }
+        if let bot = meta["botId"].flatMap(UUID.init(uuidString:)), let room = note.room { (note.bot, note.collapse) = (bot, PushNote.about(bot: bot, room: room, thread: note.thread)) }
     }
 
     /// A bot wrote here. `said` false: why it couldn't, which is the user's alone to know.
     func wrote(_ bot: Bot, _ text: String, room: UUID, channel: String?, owner: String, said: Bool = true) {
         guard orders[owner]?.settings.bots == true, text != BotTalk.silent else { return }
-        offer(PushNote(title: bot.name, subtitle: channel.map { "#\($0)" } ?? "", body: BotFiles.plain(text), room: room, about: PushNote.about(bot: bot.id, room: room, thread: nil)),
+        offer(PushNote(title: bot.name, subtitle: channel.map { "#\($0)" } ?? "", body: BotFiles.plain(text), room: room, bot: bot.id, about: PushNote.about(bot: bot.id, room: room, thread: nil)),
               owner, bots: true, said: said, sound: true) { true }
     }
 

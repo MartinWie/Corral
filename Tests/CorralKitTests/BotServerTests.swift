@@ -155,13 +155,13 @@ import Testing
     @Test func aServerKnowsOnlyItsOwnGuests() async throws {
         let b = try box()
         defer { b.stop() }
-        let m = b.f.manager!, bots = b.bots, target = PushTarget(token: String(repeating: "ab", count: 32), sandbox: false, key: PushSeal.newKey())
+        let m = b.f.manager!, bots = b.bots
         try bots.save(Bot(name: "Ada", host: b.host.id), soul: "x")
         try bots.save(Bot(name: "Ben"), soul: "x")
         let ids = bots.bots.map(\.id)
         for (i, rooms) in [ids, [ids[1]]].enumerated() {
             let p = m.addPhone(key: PhoneTests.key(UInt8(4 + i)), name: "G\(i)", access: .chats, shared: rooms.map { .init(room: $0) }, person: "Kim")
-            m.setPush(target, phone: p.id)
+            m.setPush(PushTarget(token: String(repeating: "a\(i)", count: 32), sandbox: false, key: PushSeal.newKey()), phone: p.id)
         }
         var n = m.workspace.settings.notifications
         (n.push.on, n.push.relay) = (true, "push.example.com")
