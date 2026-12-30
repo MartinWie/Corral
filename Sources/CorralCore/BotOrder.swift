@@ -192,7 +192,9 @@ public enum BotWire {
     public struct Seen: Codable, Equatable, Sendable {
         public var bot: UUID
         public var date: Date
-        public init(bot: UUID, date: Date) { (self.bot, self.date) = (bot, date) }
+        /// Someone with shared chats, by their iPhone; nil: the user.
+        public var by: UUID?
+        public init(bot: UUID, date: Date, by: UUID? = nil) { (self.bot, self.date, self.by) = (bot, date, by) }
     }
 
     /// A place the server went on in.

@@ -393,12 +393,17 @@ extension Remote {
     /// The Mac itself, unless the phone only watches.
     var hasBots: Bool { machine.info.isMac && reach != .watching && reachesApp }
     /// A server that answers for the bots on it while their Mac is away.
-    var servesBots: Bool { !machine.info.isMac && state == .ready && reach == .everything && features.contains("bot-chats") }
+    var servesBots: Bool { !machine.info.isMac && state == .ready && reach != .watching && features.contains("bot-chats") }
 }
 
 extension AppModel {
     /// Someone else's Macs share chats with this phone, and nothing more.
-    var onlyChats: Bool { !remotes.isEmpty && remotes.allSatisfy(\.onlyChats) }
+    var onlyChats: Bool { Self.onlyChats(remotes) }
+
+    /// As the Mac has it: one of its servers may never have answered yet.
+    static func onlyChats(_ remotes: [Remote]) -> Bool {
+        !remotes.isEmpty && remotes.allSatisfy { r in (remotes.first { $0.machine.pairing == r.machine.pairing && $0.machine.info.isMac } ?? r).onlyChats }
+    }
 
     func mac(_ pairing: UUID) -> Remote? { remotes.first { $0.machine.pairing == pairing && $0.machine.info.isMac } }
 

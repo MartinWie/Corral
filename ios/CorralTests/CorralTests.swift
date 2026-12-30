@@ -1648,3 +1648,14 @@ nonisolated final class Lines: SoundSource, Recognizer {
         #expect(ShareBoard.next(after: more, machines: [], known: [:], answered: [], watching: []) == ShareBoard())
     }
 }
+
+/// Someone else's iPhone: chats only, also on a server that didn't answer yet.
+@Test func aServersSilenceDoesntWidenSharedChats() {
+    func machine(_ id: String, _ pairing: UUID) -> Machine { Machine(pairing: pairing, info: .init(id: id, name: id, user: "u", port: 22, addresses: ["a"], hostKeys: ["k"])) }
+    let shared = UUID(), mac = machine(PairingInfo.Machine.thisMac, shared), key = "onlyChats." + mac.id
+    UserDefaults.standard.set(true, forKey: key)
+    defer { UserDefaults.standard.removeObject(forKey: key) }
+    let theirs = [Remote(machine: mac), Remote(machine: machine("hub", shared))]
+    #expect(AppModel.onlyChats(theirs) && !AppModel.onlyChats([]))
+    #expect(!AppModel.onlyChats(theirs + [Remote(machine: machine(PairingInfo.Machine.thisMac, UUID()))]))
+}

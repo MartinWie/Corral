@@ -452,7 +452,7 @@ struct BotDeskTests {
         #expect(share(b, c!, [old], unread: 1, phone: phone, ["pictures": ["art:crab": Data([1, 2]).base64EncodedString()]])["want"] as? [String] == [])
         c = nil
         func ask(_ cmd: String, _ fields: [String: Any] = [:], by id: UUID? = phone) -> [String: Any]? {
-            b.server.sync { b.server.desk.phone(["cmd": cmd, "room": b.bot.id.uuidString].merging(fields) { $1 }, id) }
+            b.server.sync { b.server.desk.phone(["cmd": cmd, "room": b.bot.id.uuidString].merging(fields) { $1 }, id, guest: false) }
         }
         #expect(await eventually { b.server.sync { b.server.botClient(b.owner) == nil } })
         // Only the user's own iPhones, and only what is here.
@@ -502,7 +502,7 @@ struct BotDeskTests {
         _ = b.set(c, [b.order([])])
         _ = share(b, c, [], phone: phone, author: wife)
         func ask(_ cmd: String, _ fields: [String: Any] = [:]) -> [String: Any]? {
-            b.server.sync { b.server.desk.phone(["cmd": cmd, "room": b.bot.id.uuidString].merging(fields) { $1 }, phone) }
+            b.server.sync { b.server.desk.phone(["cmd": cmd, "room": b.bot.id.uuidString].merging(fields) { $1 }, phone, guest: false) }
         }
         _ = ask("bot-post", ["text": "First."])
         #expect(b.runs.first?.phase == .offered)
@@ -518,6 +518,114 @@ struct BotDeskTests {
         #expect((ask("bot-chat")?["messages"] as? [[String: Any]])?.allSatisfy { $0["author"] == nil } == true)
     }
 
+    /// Chats shared with someone else: theirs from the sharing on, with nothing of the owner's or the server's.
+    @Test func aGuestSeesOnlyWhatIsShared() async throws {
+        let b = try Box(), kim = UUID(), mine = UUID(), since = Date(timeIntervalSinceNow: -50), secret = UUID()
+        defer { b.stop() }
+        var c: TestClient? = try b.mac()
+        var order = b.order([])
+        order.user = "Alex"
+        _ = b.set(c!, [order])
+        func line(_ text: String, _ age: Double, bot: Bool = true, notice: Bool? = nil) -> BotMessage {
+            BotMessage(bot: bot ? b.bot.id : nil, name: bot ? "Scout" : nil, text: text, date: Date(timeIntervalSinceNow: -age), notice: notice)
+        }
+        let shown = [line("Private.", 100), line("Look here.", 40, bot: false), line("Sure.", 30), line("No folder /srv/secret there.", 20, notice: true), line("Stopped.", 10, notice: true)]
+        let copy = BotCopy(b.bot, about: "In /srv/secret", picture: "art:crab", mark: "sparkles", shown: shown, unread: 2)
+        var other = copy
+        (other.bot, other.name, other.picture) = (secret, "Secret", "art:shark")
+        func share(_ rooms: [UUID: Date]) {
+            let readers = [BotReader(phone: mine, author: nil), BotReader(phone: kim, author: .init(id: kim, name: "Kim"), rooms: rooms)]
+            _ = b.ask(c!, "chats", ["chats": BotWire.object([copy, other])!, "readers": BotWire.object(readers)!, "all": [b.bot.id.uuidString, secret.uuidString],
+                                    "pictures": ["art:crab": "AQI=", "art:shark": "AQI="]])
+        }
+        share([b.bot.id: since])
+        func ask(_ cmd: String, _ fields: [String: Any] = [:], by id: UUID? = nil, guest: Bool = true) -> [String: Any]? {
+            b.server.sync { b.server.desk.phone(["cmd": cmd, "room": b.bot.id.uuidString].merging(fields) { $1 }, id ?? kim, guest: guest) }
+        }
+        func room(_ r: [String: Any]?) -> [String: Any]? { (r?["rooms"] as? [[String: Any]])?.first }
+        let home = ask("bots")
+        #expect((home?["rooms"] as? [Any])?.count == 1 && room(home)?["name"] as? String == "Scout" && room(home)?["about"] as? String == "" && room(home)?["unread"] as? Int == 1)
+        #expect((home?["sessions"] as? [Any])?.isEmpty == true && (ask("bots", by: mine, guest: false)?["rooms"] as? [Any])?.count == 2)
+        let chat = ask("bot-chat")
+        #expect(said(chat) == ["Look here.", "Sure.", "Something here needs Alex.", "Stopped."])
+        #expect((chat?["messages"] as? [[String: Any]])?.first?["author"] as? String == "Alex" && !"\(chat ?? [:])\(home ?? [:])".contains("secret"))
+        for (cmd, fields) in [("bot-chat", ["room": secret.uuidString]), ("bot-post", ["room": secret.uuidString, "text": "x"]), ("bot-stop", ["room": secret.uuidString]),
+                              ("bot-picture", ["picture": "art:shark"]), ("bot-file", ["file": "x"]), ("bot-answer", ["prompt": "x", "allow": true])] {
+            #expect(ask(cmd, fields)?["ok"] as? Bool == false, "\(cmd)")
+        }
+        #expect(ask("bot-picture", ["picture": "art:crab"])?["ok"] as? Bool == true && ask("places") == nil)
+        // Held to them by either: the Mac's list, or how the connection was let in.
+        #expect((ask("bots", guest: false)?["rooms"] as? [Any])?.count == 1 && ask("bots", by: mine) == nil)
+
+        // Read by them, not by the user; the Mac hears whose it was.
+        _ = ask("bot-chat", ["seen": true])
+        #expect(room(ask("bots"))?["unread"] as? Int == 0 && room(ask("bots", by: mine, guest: false))?["unread"] as? Int == 2)
+        #expect(b.pull(c!)?.seen?.map(\.by) == [kim])
+        c = nil
+        #expect(await eventually { b.server.sync { b.server.botClient(b.owner) == nil } })
+        // Written while the Mac is away: under their name, and without a session in the answer.
+        #expect(ask("bot-post", ["text": "WAIT Hi."])?["ok"] as? Bool == true)
+        #expect(await eventually(20) { state(ask("bot-chat")) == "working" })
+        #expect((ask("bot-chat")?["work"] as? [[String: Any]])?.first?["session"] == nil && (ask("bot-chat")?["sessions"] as? [Any])?.isEmpty == true)
+        b.touch("go")
+        #expect(await eventually(20) { said(ask("bot-chat")).suffix(2) == ["WAIT Hi.", "done with it"] })
+        #expect(b.log.contains("Kim") && room(ask("bots"))?["unread"] as? Int == 1)
+        try b.restart()
+        #expect(said(ask("bot-chat")).count == 6 && ask("bots", by: UUID()) == nil)
+
+        // Too much of theirs neither pushes out what waits for the Mac nor stops the rest from getting there.
+        let marks = "a" + String(repeating: "\u{301}", count: 200_000)
+        #expect(marks.count == 1 && ask("bot-post", ["text": marks])?["ok"] as? Bool == false)
+        let before = b.runs.count
+        b.server.sync {
+            let d = b.server.desk
+            var answered = BotRun.wrote("Mine.", nil, id: UUID(), to: b.bot.id, phase: .answered(.init(text: "MEDIA:/srv/secret/plan.png")))
+            answered.date = Date()
+            d.state.owners[b.owner]!.runs.append(answered)
+            for i in 0..<150 { d.state.owners[b.owner]!.runs.append(.wrote("\(i)", .init(id: kim, name: "Kim"), id: UUID(), to: b.bot.id, phase: .failed("Stopped.", Date()))) }
+            d.trim(b.owner)
+        }
+        #expect(b.runs.count == BotDesk.maxTheirEnded + 1 && before == 1 && b.runs.contains { $0.prompt == "Mine." })
+        let all = "\(ask("bot-chat", ["count": 500]) ?? [:])"
+        #expect(all.contains("[plan.png]") && !all.contains("/srv"))
+        c = try b.mac()
+        let big = BotRun.wrote("Big.", nil, id: UUID(), to: b.bot.id, phase: .answered(.init(text: String(repeating: "x", count: BotDesk.maxNews + 1))))
+        b.server.sync { b.server.desk.state.owners[b.owner]!.runs.insert(big, at: 0) }
+        #expect(b.pull(c!)?.runs.map(\.id) == [big.id])
+
+        // No longer shared.
+        share([:])
+        #expect(ask("bot-chat")?["ok"] as? Bool == false && (ask("bots")?["rooms"] as? [Any])?.isEmpty == true)
+        #expect(b.server.sync { b.server.desk.copies[b.owner]?.guests?.count == 1 })
+    }
+
+    /// What a bot wants to do is the owner's to allow.
+    @Test func aGuestAllowsNothing() async throws {
+        let b = try Box(), kim = UUID()
+        defer { b.stop() }
+        let program = b.home.appendingPathComponent(".local/bin/hermes")
+        try Data(ScriptedHermes.script.utf8).write(to: program)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        b.bot.connection = BotConnection(kind: .hermes, program: program.path, folder: b.home.path)
+        var c: TestClient? = try b.mac()
+        var order = b.order([])
+        (order.places[0].renewed, order.user) = (true, "Alex")
+        _ = b.set(c!, [order])
+        _ = share(b, c!, [], phone: kim, author: .init(id: kim, name: "Kim"), ["readers": BotWire.object([BotReader(phone: kim, author: .init(id: kim, name: "Kim"), rooms: [b.bot.id: .distantPast])])!])
+        c = nil
+        func ask(_ cmd: String, _ fields: [String: Any] = [:]) -> [String: Any]? {
+            b.server.sync { b.server.desk.phone(["cmd": cmd, "room": b.bot.id.uuidString].merging(fields) { $1 }, kim, guest: true) }
+        }
+        #expect(await eventually { b.server.sync { b.server.botClient(b.owner) == nil } })
+        _ = ask("bot-post", ["text": "ASK first."])
+        #expect(await eventually(20) { state(ask("bot-chat")) == "owner" })
+        let work = try #require((ask("bot-chat")?["work"] as? [[String: Any]])?.first)
+        #expect(work["text"] as? String == "Alex" && work["prompt"] == nil && (ask("bots")?["rooms"] as? [[String: Any]])?.first?["activity"] as? String == "working")
+        let token = try #require(b.server.sync { b.server.desk.talks.ask(b.bot.id)?.token })
+        #expect(ask("bot-answer", ["prompt": token, "allow": true])?["ok"] as? Bool == false && state(ask("bot-chat")) == "owner")
+        #expect(ask("bot-stop")?["ok"] as? Bool == true)
+    }
+
     @Test func anIPhoneStopsATurn() async throws {
         let b = try Box(), phone = UUID()
         defer { b.stop() }
@@ -527,7 +635,7 @@ struct BotDeskTests {
         _ = share(b, c!, [], phone: phone)
         c = nil
         func ask(_ cmd: String, _ fields: [String: Any] = [:]) -> [String: Any]? {
-            b.server.sync { b.server.desk.phone(["cmd": cmd, "room": b.bot.id.uuidString].merging(fields) { $1 }, phone) }
+            b.server.sync { b.server.desk.phone(["cmd": cmd, "room": b.bot.id.uuidString].merging(fields) { $1 }, phone, guest: false) }
         }
         #expect(await eventually { b.server.sync { b.server.botClient(b.owner) == nil } })
         _ = ask("bot-post", ["text": "WAIT for it."])
@@ -555,7 +663,7 @@ struct BotDeskTests {
         _ = b.set(c!, [there])
         _ = share(b, c!, [], phone: phone)
         func ask(_ cmd: String, _ fields: [String: Any] = [:]) -> [String: Any]? {
-            b.server.sync { b.server.desk.phone(["cmd": cmd, "room": b.bot.id.uuidString].merging(fields) { $1 }, phone) }
+            b.server.sync { b.server.desk.phone(["cmd": cmd, "room": b.bot.id.uuidString].merging(fields) { $1 }, phone, guest: false) }
         }
         func hook(_ event: String, _ message: String? = nil, _ tool: String? = nil) {
             b.server.sync {
@@ -613,7 +721,7 @@ struct BotDeskTests {
         _ = share(b, c!, [BotMessage(text: "Hello from yesterday.", date: Date(timeIntervalSinceNow: -100))], phone: phone)
         c = nil
         func ask(_ cmd: String, _ fields: [String: Any] = [:]) -> [String: Any]? {
-            b.server.sync { b.server.desk.phone(["cmd": cmd, "room": b.bot.id.uuidString].merging(fields) { $1 }, phone) }
+            b.server.sync { b.server.desk.phone(["cmd": cmd, "room": b.bot.id.uuidString].merging(fields) { $1 }, phone, guest: false) }
         }
         func post(_ text: String) { #expect(ask("bot-post", ["text": text])?["ok"] as? Bool == true) }
         #expect(await eventually { b.server.sync { b.server.botClient(b.owner) == nil } })

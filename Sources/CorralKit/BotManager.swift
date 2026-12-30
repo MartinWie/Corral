@@ -125,13 +125,15 @@ final class BotManager {
         let seen = max(since ?? .distantPast, store.state.seenBy[phone.uuidString]?[room.uuidString] ?? .distantPast)
         return store.messages(room).reversed().prefix(200).count { $0.bot != nil && $0.notice != true && $0.date > seen }
     }
-    func markSeen(_ room: UUID, by phone: UUID) {
-        guard let last = store.messages(room).last?.date, store.state.seenBy[phone.uuidString]?[room.uuidString] != last else { return }
+    /// `date`: up to then; nil: all of it.
+    func markSeen(_ room: UUID, by phone: UUID, upTo date: Date? = nil) {
+        guard let last = date ?? store.messages(room).last?.date, store.state.seenBy[phone.uuidString]?[room.uuidString] ?? .distantPast < last else { return }
         let phones = Set(manager.workspace.settings.phones.map(\.id.uuidString)), rooms = Set((bots.map(\.id) + channels.map(\.id)).map(\.uuidString))
         store.change {
             $0.seenBy[phone.uuidString, default: [:]][room.uuidString] = last
             $0.seenBy = $0.seenBy.filter { phones.contains($0.key) }.mapValues { $0.filter { rooms.contains($0.key) } }
         }
+        servers.changed()
     }
     /// Agents a bot can run on `host` (nil: this Mac).
     func agents(on host: UUID?) -> [AgentKind] {
@@ -549,7 +551,7 @@ final class BotManager {
             case .answered(let a) where run.isTold: told(bot.host == host ? a.text : BotFiles.plain(a.text), by: bot, in: place, id: a.id, date: a.date)
             case .answered(let a): over(run, bot, place, known) { seat in
                 guard !store.messages(place).contains(where: { $0.id == a.id }) else { return }
-                if a.text.isEmpty { if !run.trigger.quiet { notice(Self.finished, in: place, bot: bot.id) } } else { say(bot.host == host ? a.text : BotFiles.plain(a.text), seat, turn, id: a.id, date: a.date) }
+                if a.text.isEmpty { if !run.trigger.quiet { notice(BotTalk.finished, in: place, bot: bot.id) } } else { say(bot.host == host ? a.text : BotFiles.plain(a.text), seat, turn, id: a.id, date: a.date) }
             }
             case .failed(let why, let date): over(run, bot, place, known) { _ in
                 notice(why, in: place, bot: bot.id, date: date)
@@ -565,7 +567,9 @@ final class BotManager {
         }
         // Read on an iPhone there: what came since is still news.
         for s in news.seen ?? [] where bot(s.bot)?.host == host {
-            if let last = store.messages(s.bot).last(where: { $0.bot != nil })?.date, last <= s.date { markSeen(BotPlace(room: s.bot)) }
+            if let by = s.by {
+                if manager.workspace.settings.phones.first(where: { $0.id == by })?.rooms?[s.bot] != nil { markSeen(s.bot, by: by, upTo: min(s.date, Date())) }
+            } else if let last = store.messages(s.bot).last(where: { $0.bot != nil })?.date, last <= s.date { markSeen(BotPlace(room: s.bot)) }
         }
         for id in Set(news.runs.map(\.bot)) {
             copyBack(id, BotPlace(room: id))
@@ -765,7 +769,7 @@ final class BotManager {
         let to: [UUID]
         if let channel = channel(place.room) {
             to = BotTalk.answering(text, in: channel, bots: bots, thread: place.thread == nil ? [] : before)
-            if to.isEmpty { notice(Self.nobody, in: place) }
+            if to.isEmpty { notice(BotTalk.nobody, in: place) }
         } else {
             to = [place.room]
         }
@@ -778,10 +782,6 @@ final class BotManager {
         let roots = Set(store.state.seats.flatMap { ($0.queue + [$0.current].compactMap { $0 }).map(\.root) })
         handed = handed.filter { roots.contains($0.key) }
     }
-
-    /// Notices that say the same to people a chat is shared with.
-    static let openNotices: Set = ["Stopped.", finished, nobody]
-    private static let finished = "Finished without a message.", nobody = "Nobody was asked. Mention a bot with @, or give the channel a lead."
 
     private func notice(_ text: String, in place: BotPlace, bot: UUID? = nil, date: Date = Date()) {
         // A trigger that fails again and again says so once.
@@ -1010,7 +1010,7 @@ final class BotManager {
             case .answered(let text):
                 let quiet = self.isQuiet(turn, place), seen = self.seen(turn, now)
                 self.edit(bot.id, place) { $0.phase = .idle; $0.seen = seen; $0.setup = mark }
-                if !text.isEmpty { self.say(text, now, turn) } else if !quiet { self.notice(Self.finished, in: place, bot: bot.id) }
+                if !text.isEmpty { self.say(text, now, turn) } else if !quiet { self.notice(BotTalk.finished, in: place, bot: bot.id) }
                 self.changed()
                 DispatchQueue.main.async { self.pumpWaiting(bot.id) }
             }
@@ -1657,7 +1657,7 @@ final class BotManager {
         let quiet = isQuiet(turn, seat.place), seen = seen(turn, seat)
         edit(seat.bot, seat.place) { $0.phase = next; $0.seen = seen }
         if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if !quiet { notice(Self.finished, in: seat.place, bot: seat.bot) }
+            if !quiet { notice(BotTalk.finished, in: seat.place, bot: seat.bot) }
         } else {
             say(raw, seat, turn)
         }

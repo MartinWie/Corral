@@ -368,6 +368,17 @@ struct ObserveTests {
         #expect((forwarded["by"] as? String).flatMap(UUID.init(uuidString:)) == guest)
         app.send(ServerWire.json(["t": "phoneReply", "phone": forwarded["phone"] as Any, "reply": ["ok": true]]))
         #expect(phone.waitReply(asked)?["t"] as? String == "app")
+        // Chats of a bot that runs here, by another Mac: answered here, and files aren't taken.
+        let bot = Bot(name: "Scout"), copy = BotCopy(bot, about: "x", picture: "p", mark: "m", shown: [], unread: 0)
+        s.sync { _ = s.desk.copy(["chats": BotWire.object([copy])!, "all": [bot.id.uuidString], "readers": BotWire.object([BotReader(phone: guest, author: nil, rooms: [bot.id: Date()])])!], "o") }
+        let here = phone.waitReply(phone.request(["t": "app", "request": ["cmd": "bots"]]))
+        #expect((here?["rooms"] as? [[String: Any]])?.map { $0["name"] as? String } == ["Scout"] && app.pushed("phone").count == 1)
+        // Files only where its Mac left its list.
+        let part: [String: Any] = ["t": AttachedFile.feature, "file": "0123456789ab", "name": "a", "size": 2, "offset": 0, "data": "AA=="]
+        #expect((phone.waitReply(phone.request(part))?["error"] as? String)?.contains("need the Mac") == true)
+        let code = PairingInfo(phone: guest, machines: []).qr
+        #expect(app.waitReply(app.request(["t": "machines-set", "lists": [["phone": guest.uuidString, "code": code, "known": ["mac"]]]]))?["t"] as? String == "machines-set")
+        #expect(phone.waitReply(phone.request(part))?["have"] as? Int == 1)
         // It hears that a chat changed, never of a session's end.
         app.send(ServerWire.json(["t": "bots-changed"]))
         #expect(phone.until { _ in !phone.pushed("bots-changed").isEmpty })

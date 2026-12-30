@@ -195,7 +195,7 @@ are an ordinary session, on this Mac or a server, listed as its chat (`Workspace
 Rules: event-driven like the status; a turn begins only once hooks report it; trust is answered only for the bot's own
 folder; bot text and what a trigger saw are data (web links only, no `!`/`/` commands typed bare); triggers run on one
 timer for the next one due, never a poll, and where the bot runs (`TriggerRunner`: `BotTriggers` here, `BotDesk` on a
-server, which takes new orders only after the Mac took what happened, and answers full-access iPhones from its copy of the
+server, which takes new orders only after the Mac took what happened, and answers iPhones from its copy of the
 chats, `BotDesk+Phones`); a conversation that moves is copied, never
 taken away; an agent of its own (`Bot.connection`: Hermes, OpenClaw over ACP, `BotLinks`) has no session, files or
 soul here, and nothing of its text, not even an error, goes into the log; after changing how bots start or end turns
@@ -254,7 +254,8 @@ Xcode; `scripts/ios-project.sh` generates the xcodegen project, builds pass
   `promptGeneration`, `prompt`, `request`, `choices`, `canAllow`). Agent knowledge (PI's `PiConfirmation`) stays in
   the server, which updates faster than the app. PI answers go as a private CSI with a one-use ID, never bare Return.
 - Someone else's phone gets shared chats only (`PairedPhone.Access.chats`, `corral-server chats`): new bot requests go through
-  `PhoneViewer`, and nothing about sessions, folders or this Mac goes into their answers.
+  `PhoneViewer` on the Mac and on servers (`BotDesk+Phones`), and nothing about sessions, folders or machines goes into their answers.
+  Their key is on a server only while a bot shared with them runs there.
 - Approve-only connections (`restrict`) watch and `answer`; also `choose`, `machines`, `conversation` and `app`
   search; never `media`.
 - `ios-e2e.sh` never touches the real ~/.ssh, Remote Login or server. Dictation is scripted in the simulator (`ScriptedSpeech`):

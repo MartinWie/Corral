@@ -113,6 +113,8 @@ import Testing
         let m = f.manager!, bots = m.bots
         try bots.save(Bot(name: "Scout"), soul: "x")
         try bots.save(Bot(name: "Secret"), soul: "x")
+        // Drawn by their ids, two can be the same.
+        bots.store.change { ($0.bots[0].picture, $0.bots[1].picture) = ("art:octopus", "art:crab") }
         let (scout, secret) = (bots.bots[0], bots.bots[1]), place = BotPlace(room: scout.id)
         #expect(bots.tell("Before", from: scout.id, in: place))
         try await Task.sleep(nanoseconds: 20_000_000)
@@ -146,6 +148,9 @@ import Testing
         // Servers hear nothing of it but to drop its line.
         let wire = SessionManager.phonesMessage([kim, mine], reach: .tailnet, remove: [])
         #expect((wire["set"] as? [[String: Any]])?.count == 1 && wire["remove"] as? [String] == [kim.id.uuidString])
+        // Unless a bot of theirs runs there: a line for chats only.
+        let there = SessionManager.phonesMessage([kim, mine], reach: .tailnet, remove: [], guests: [kim.id])
+        #expect((there["set"] as? [[String: Any]])?.map { $0["access"] as? String } == ["chats", "full"] && (there["remove"] as? [String])?.isEmpty == true)
         // A thread from before is theirs neither to read nor to hear of; notices may name folders.
         bots.store.append(BotMessage(bot: scout.id, name: "Scout", text: "No folder /Users/x/secret there.", notice: true), to: scout.id)
         let lines = (ask("bot-chat", ["room": scout.id.uuidString])["messages"] as? [[String: Any]])?.compactMap { $0["text"] as? String } ?? []
