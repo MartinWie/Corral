@@ -471,8 +471,10 @@ struct ObserveTests {
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg=="
         let h = try FileHandle(forWritingTo: file)
         try h.seekToEnd()
-        try h.write(contentsOf: Data((#"{"type":"user","message":{"content":[{"type":"tool_result","content":[{"type":"image","source":{"data":"\#(png)"}}]}]}}"# + "\n"
-            + #"{"type":"queue-operation","operation":"enqueue","content":"next"}"# + "\n").utf8))
+        let added = [#"{"type":"user","message":{"content":[{"type":"tool_result","content":[{"type":"image","source":{"data":"\#(png)"}}]}]}}"#,
+                     #"{"type":"queue-operation","operation":"enqueue","timestamp":"2020-01-01T00:00:00Z","content":"left by an ended one"}"#,
+                     #"{"type":"queue-operation","operation":"enqueue","content":"next"}"#]
+        try h.write(contentsOf: Data((added.joined(separator: "\n") + "\n").utf8))
         try h.close()
         let news = try #require(phone.waitReply(phone.request(["t": "conversation", "session": id.uuidString, "since": reply["size"] as Any])))
         #expect((news["queued"] as? [[String: Any]])?.map { $0["text"] as? String } == ["next"])

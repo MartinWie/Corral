@@ -202,7 +202,9 @@ public enum Conversation {
                 return (Page(messages: found.messages, start: found.start, size: part.size), part.data.isEmpty && part.start > 0)
             }
         }
-        var end = before, windows = 1, read = 1
+        // News reach back to what the phone has, also past a long line (images): else it would start over.
+        let news = before == nil ? since.map { max(0, (Self.size(place) ?? 0) - $0) } ?? 0 : 0
+        var end = before, windows = min(Int(news / Int64(window)) + 1, maxWindows / 2), read = windows
         guard var found = step(end, windows) else { return nil }
         let size = found.page.size
         while found.page.messages?.isEmpty == true, found.page.start > 0, read < maxWindows {
@@ -454,7 +456,7 @@ public enum Conversation {
         autoreleasepool {
             guard at >= 0, n >= 0, let line = line(place, at: at), let o = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return nil }
             let images = pictures(agent: agent, o).images
-            guard images.indices.contains(n), let data = Data(base64Encoded: images[n]), ImageSize(header: data) != nil else { return nil }
+            guard images.indices.contains(n), let data = Data(base64Encoded: images[n]), ImageSize(header: data)?.isSafe == true else { return nil }
             #if canImport(ImageIO)
             if let side { return ImageScaler.jpeg(data, side: max(16, min(side, 1024))) }
             if images[n].utf8.count > maxPicture { return ImageScaler.jpeg(data, side: 2048) }

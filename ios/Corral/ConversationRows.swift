@@ -5,26 +5,32 @@ import SwiftUI
 struct SentMessage: Identifiable, Equatable {
     let id: UUID
     let text: String
-    /// The transcript's size when it went: only what came after can be it.
+    /// The transcript and its size when it went: only what came after can be it.
+    let file: String?
     let after: Int64
 
-    /// Those the conversation doesn't have yet, neither said nor waiting.
+    /// Those the conversation doesn't have yet. One in the agent's queue still counts: `ChatRow.rows` shows it once.
     static func missing(_ sent: [SentMessage], in log: ConversationLog) -> [SentMessage] {
         guard !sent.isEmpty else { return sent }
-        // Agents cut and wrap what they take.
-        func plain(_ s: String) -> String { String(s.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(4000)) }
-        let said = (log.messages ?? []).filter { $0.role == "user" }.map { (at: $0.at ?? .max, text: plain($0.text)) }, queued = log.queued.map(plain)
-        return sent.filter { s in
-            let text = plain(s.text)
-            return !said.contains { $0.at >= s.after && $0.text.contains(text) } && !queued.contains { $0.contains(text) }
-        }
+        // After a `/clear` places are in another file.
+        func since(_ s: SentMessage) -> Int64 { s.file == log.file ? s.after : 0 }
+        let first = sent.map(since).min() ?? 0
+        let said = (log.messages ?? []).filter { $0.role == "user" && ($0.at ?? .max) >= first }.map { (at: $0.at ?? .max, text: plain($0.text)) }
+        return sent.filter { s in !said.contains { $0.at >= since(s) && s.isIn($0.text) } }
     }
+
+    private func isIn(_ said: String) -> Bool { said.contains(Self.plain(text).prefix(4000)) }
+
+    func isAmong(_ queued: [String]) -> Bool { queued.contains { isIn(Self.plain($0)) } }
+
+    /// Agents cut and wrap what they take.
+    private static func plain(_ s: String) -> String { s.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
 }
 
 /// What a conversation is drawn from, top to bottom.
 enum ChatRow: Identifiable, Equatable {
     case message(ChatMessage)
-    /// Tool calls in a row; whether each shows is part of it, or the list wouldn't measure it again.
+    /// Tool calls in a row, open once the user opened one of them (earlier ones may join); whether each shows is part of it, or the list wouldn't measure it again.
     case steps([ChatMessage], isOpen: Bool)
     /// Some time passed before the message with this id.
     case time(Date, String)
@@ -34,13 +40,11 @@ enum ChatRow: Identifiable, Equatable {
     var id: String {
         switch self {
         case .message(let m): m.id
-        case .steps(let all, _): Self.stepsId(all)
+        case .steps(let all, _): "steps " + all[0].id
         case .time(_, let id): "time " + id
         case .waiting(_, let n): "waiting \(n)"
         }
     }
-
-    private static func stepsId(_ all: [ChatMessage]) -> String { "steps " + all[0].id }
 
     /// Fewer calls than this show one by one.
     static let fewSteps = 3
@@ -49,7 +53,7 @@ enum ChatRow: Identifiable, Equatable {
     static func rows(_ log: ConversationLog, sent: [SentMessage] = [], activity: String? = nil, open: Set<String> = []) -> [ChatRow] {
         var out: [ChatRow] = [], steps: [ChatMessage] = [], last: Date?
         func flush() {
-            if steps.count < fewSteps { out += steps.map(ChatRow.message) } else { out.append(.steps(steps, isOpen: open.contains(stepsId(steps)))) }
+            if steps.count < fewSteps { out += steps.map(ChatRow.message) } else { out.append(.steps(steps, isOpen: steps.contains { open.contains($0.id) })) }
             steps = []
         }
         for m in log.messages ?? [] {
@@ -68,7 +72,7 @@ enum ChatRow: Identifiable, Equatable {
         flush()
         // Nothing waits for an agent that rests: the list of one that was ended may still name some.
         let queued = activity == "working" || activity == "needsInput" ? log.queued : []
-        return out + (queued + sent.map(\.text)).enumerated().map { .waiting($1, $0) }
+        return out + (queued + sent.filter { !$0.isAmong(queued) }.map(\.text)).enumerated().map { .waiting($1, $0) }
     }
 }
 
@@ -79,7 +83,7 @@ struct ChatRowView: View {
     let isWorking: Bool
     /// Where its images come from; nil: this iPhone may not load them.
     let images: (remote: Remote, session: UUID, file: String)?
-    let toggle: () -> Void
+    let toggle: ([ChatMessage]) -> Void
     let open: (ChatImage.Source) -> Void
 
     var body: some View {
@@ -104,7 +108,7 @@ struct ChatRowView: View {
             .accessibilityIdentifier("waiting")
         case .steps(let all, let isOpen):
             VStack(alignment: .leading, spacing: 10) {
-                Button(action: toggle) {
+                Button { toggle(all) } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(.tertiary)
                             .rotationEffect(.degrees(isOpen ? 90 : 0))

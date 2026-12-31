@@ -161,8 +161,8 @@ final class Remote: Identifiable {
     var mediaSeen: [UUID: Double] = [:]
     /// The end of each conversation read here, so it opens with its messages.
     @ObservationIgnored var conversations: [UUID: ConversationLog] = [:]
-    /// How long each transcript was at the last look.
-    @ObservationIgnored var conversationSizes: [UUID: Int64] = [:]
+    /// Each transcript at the last look: its file and how long it was.
+    @ObservationIgnored var conversationEnds: [UUID: (file: String?, size: Int64)] = [:]
     /// Sent to an agent from here and not in its conversation yet.
     var sent: [UUID: [SentMessage]] = [:]
     /// The Mac's current pairing code for this phone and the machine ids it may keep (`machines`).
@@ -319,7 +319,7 @@ final class Remote: Identifiable {
         let ids = Set(sessions.map(\.id))
         mediaSeen = mediaSeen.filter { ids.contains($0.key) }
         conversations = conversations.filter { ids.contains($0.key) }
-        conversationSizes = conversationSizes.filter { ids.contains($0.key) }
+        conversationEnds = conversationEnds.filter { ids.contains($0.key) }
         sent = sent.filter { ids.contains($0.key) }
     }
 
@@ -382,7 +382,7 @@ final class Remote: Identifiable {
     private func show(_ message: String, for s: SessionStatus) -> UUID? {
         let agent = s.agent.isEmpty || s.agent == "shell" ? s.meta["agent"] ?? "" : s.agent
         guard !agent.isEmpty, agent != "shell", !message.hasPrefix("/"), !message.hasPrefix("!") else { return nil }
-        let m = SentMessage(id: UUID(), text: message, after: conversationSizes[s.id] ?? 0)
+        let end = conversationEnds[s.id], m = SentMessage(id: UUID(), text: message, file: end?.file, after: end?.size ?? 0)
         sent[s.id] = (sent[s.id] ?? []).suffix(19) + [m]
         return m.id
     }
@@ -529,7 +529,7 @@ final class Remote: Identifiable {
         attaches[id] = nil
         mediaSeen[id] = nil
         conversations[id] = nil
-        conversationSizes[id] = nil
+        conversationEnds[id] = nil
         sent[id] = nil
     }
 

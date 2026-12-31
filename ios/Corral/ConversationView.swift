@@ -133,8 +133,9 @@ struct ConversationView: View {
     @State private var log: ConversationLog
     @State private var note: String?
     @State private var failure: String?
-    /// Runs of steps shown one by one.
+    /// Steps whose run shows one by one, and how often the user opened or closed one.
     @State private var expanded: Set<String> = []
+    @State private var toggles = 0
     @State private var shown: ChatImage.Source?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -161,7 +162,7 @@ struct ConversationView: View {
                 ContentUnavailableView("No Messages Yet", systemImage: "text.bubble",
                                        description: Text(note ?? "The conversation shows here once the agent writes it."))
             } else if messages != nil {
-                MessageScroll(messages: ChatRow.rows(log, sent: sent, activity: activity, open: expanded)) {
+                MessageScroll(messages: ChatRow.rows(log, sent: sent, activity: activity, open: expanded), stay: toggles) {
                     if log.hasEarlier {
                         ProgressView()
                             .frame(maxWidth: .infinity)
@@ -171,7 +172,7 @@ struct ConversationView: View {
                 } row: { row in
                     ChatRowView(row: row, asksNow: status?.asksQuestion == true && row.id == log.messages?.last?.id, isWorking: activity == "working",
                                 images: remote.canType ? log.file.map { (remote, session, $0) } : nil,
-                                toggle: { if expanded.remove(row.id) == nil { expanded.insert(row.id) } }, open: { shown = $0 })
+                                toggle: toggle, open: { shown = $0 })
                 } bottom: {
                     if activity == "working" {
                         HStack(spacing: 6) {
@@ -195,12 +196,18 @@ struct ConversationView: View {
                 let failed = failure != nil && messages == nil
                 guard let wait = failed ? 5 : activity == "working" ? 2 : after.popFirst() else {
                     // The agent rests and none of these showed up: they went elsewhere (a menu, an agent that keeps no word of them).
-                    if activity != "needsInput", failure == nil, !sent.isEmpty { withAnimation(.snappy) { remote.sent[session] = nil } }
+                    if activity != "needsInput", failure == nil, remote.state == .ready, !sent.isEmpty { withAnimation(.snappy) { remote.sent[session] = nil } }
                     return
                 }
                 guard (try? await Task.sleep(for: .seconds(wait))) != nil else { return }
             } while !Task.isCancelled
         }
+    }
+
+    private func toggle(_ steps: [ChatMessage]) {
+        let ids = steps.map(\.id)
+        if expanded.isDisjoint(with: ids) { expanded.insert(ids[0]) } else { expanded.subtract(ids) }
+        toggles += 1
     }
 
     private struct Earlier: Equatable {
@@ -223,7 +230,7 @@ struct ConversationView: View {
             note = r.note
             var next = log
             next.take(r)
-            remote.conversationSizes[session] = next.size
+            remote.conversationEnds[session] = (next.file, next.size ?? 0)
             let left = SentMessage.missing(sent, in: next)
             guard next != log || left != sent else { return }
             // New messages slide in; the first ones are there at once.

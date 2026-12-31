@@ -4,15 +4,12 @@ import ImageIO
 
 /// Makes images smaller, without decoding them whole.
 public enum ImageScaler {
-    /// A small file can still decode to gigabytes.
-    static let maxPixels = 100_000_000
-
     /// Upright, at most `side` on its longer one, as JPEG.
     public static func jpeg(_ data: Data, side: Int) -> Data? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int,
-              w > 0, h > 0, w <= maxPixels / h,
+              ImageSize(w, h)?.isSafe == true,
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
@@ -30,6 +27,9 @@ public enum ImageScaler {
 public struct ImageSize: Equatable, Sendable {
     public var width: Int
     public var height: Int
+
+    /// A small file can still decode to gigabytes.
+    var isSafe: Bool { width <= 100_000_000 / height }
 
     public init?(_ width: Int, _ height: Int) {
         guard width > 0, height > 0 else { return nil }

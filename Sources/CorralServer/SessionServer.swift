@@ -763,6 +763,7 @@ public final class SessionServer {
             if m["t"] as? String != "conversation", image == nil || agent == "opencode" { return fail("No image there.") }
             // `before`: an earlier page, ending where the phone's first message starts.
             let since = (m["since"] as? NSNumber)?.int64Value, before = (m["before"] as? NSNumber)?.int64Value
+            let started = s.started.timeIntervalSince1970
             var env = agentEnvironment
             env["PATH"] = searchPath
             let send: ([String: Any]) -> Void = { fields in
@@ -789,7 +790,9 @@ public final class SessionServer {
                     let file = place.parts.last ?? ""
                     guard let messages = page.messages else { return send(["unchanged": true, "size": page.size, "file": file]) }
                     var o: [String: Any] = ["messages": messages.map(\.wire), "size": page.size, "start": page.start, "file": file]
-                    if !page.queued.isEmpty { o["queued"] = page.queued.map(\.wire) }
+                    // What an agent that was ended left in its queue isn't waiting any more.
+                    let queued = page.queued.filter { ($0.ts ?? .infinity) >= started }
+                    if !queued.isEmpty { o["queued"] = queued.map(\.wire) }
                     send(o)
                 }
             }

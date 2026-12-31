@@ -260,6 +260,15 @@ struct ConversationTests {
         // The last page's window ends inside the long line.
         #expect(Conversation.read(agent: "claude", place, before: messages[2].at, window: 1000)?.messages?.last?.role == "image")
 
+        // News begin where the phone's end, also with a long line between.
+        let news = try #require(Conversation.read(agent: "claude", place, since: at, window: 1000))
+        #expect(news.start <= at && news.messages?.suffix(2).map(\.role) == ["image", "user"])
+        // A few bytes that decode to gigabytes aren't sent.
+        var huge = png
+        huge.replaceSubrange(16..<24, with: [0, 1, 0, 0, 0, 1, 0, 0])
+        try lines([["type": "user", "message": ["content": [["type": "image", "source": ["data": huge.base64EncodedString()]]]]]]).write(to: dir.appendingPathComponent("h.jsonl"))
+        #expect(Conversation.picture(agent: "claude", .init(root: dir.path, parts: ["h.jsonl"]), at: 0, n: 0, side: nil) == nil)
+
         let pi: [String: Any] = ["type": "image", "data": data, "mimeType": "image/png"]
         let parsed = Conversation.parse(agent: "pi", lines([
             ["type": "message", "message": ["role": "toolResult", "toolName": "read", "content": [["type": "text", "text": "Read image file"], pi]]],

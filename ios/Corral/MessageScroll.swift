@@ -6,6 +6,8 @@ import UIKit
 /// leads back to the end.
 struct MessageScroll<Message: Identifiable & Equatable, Top: View, Row: View, Bottom: View>: View {
     let messages: [Message]
+    /// Another number: the user opened or closed a row, and what is on screen stays, also at the end.
+    var stay = 0
     @ViewBuilder let top: () -> Top
     @ViewBuilder let row: (Message) -> Row
     @ViewBuilder let bottom: () -> Bottom
@@ -15,7 +17,7 @@ struct MessageScroll<Message: Identifiable & Equatable, Top: View, Row: View, Bo
     var body: some View {
         // What bars, the message field and the keyboard cover: UIKit isn't told of all of it.
         GeometryReader { g in
-            MessageList(messages: messages, top: top, row: row, bottom: bottom, covered: g.safeAreaInsets, toEnd: toEnd, atEnd: $atEnd)
+            MessageList(messages: messages, stay: stay, top: top, row: row, bottom: bottom, covered: g.safeAreaInsets, toEnd: toEnd, atEnd: $atEnd)
                 .ignoresSafeArea()
         }
             .overlay(alignment: .bottomTrailing) {
@@ -37,6 +39,7 @@ struct MessageScroll<Message: Identifiable & Equatable, Top: View, Row: View, Bo
 
 private struct MessageList<Message: Identifiable & Equatable, Top: View, Row: View, Bottom: View>: UIViewRepresentable {
     let messages: [Message]
+    let stay: Int
     let top: () -> Top
     let row: (Message) -> Row
     let bottom: () -> Bottom
@@ -47,6 +50,7 @@ private struct MessageList<Message: Identifiable & Equatable, Top: View, Row: Vi
     @MainActor final class Coordinator {
         var messages: [Message] = []
         var toEnd = 0
+        var stay = 0
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -71,6 +75,10 @@ private struct MessageList<Message: Identifiable & Equatable, Top: View, Row: Vi
             case .message(_, let i): made(row(messages[i]))
             case .bottom: made(bottom())
             }
+        }
+        if stay != c.stay {
+            c.stay = stay
+            v.stay()
         }
         if messages != c.messages {
             let old = Dictionary(c.messages.map { ($0.id, $0) }) { $1 }
@@ -152,6 +160,7 @@ final class MessageListView<ID: Hashable>: UIScrollView, UIScrollViewDelegate {
     /// The offset this view set last: another one is the user's.
     private var placed: CGFloat = 0
     private var arrived = false
+    private var stays = false
     private var laying = false
 
     private static var spacing: CGFloat { 14 }
@@ -216,6 +225,13 @@ final class MessageListView<ID: Hashable>: UIScrollView, UIScrollViewDelegate {
         // Stops where it was heading.
         setContentOffset(contentOffset, animated: false)
         arrived = true
+        setNeedsLayout()
+    }
+
+    /// A row is about to change by the user's hand: the next layout doesn't follow the end.
+    func stay() {
+        follows = false
+        stays = true
         setNeedsLayout()
     }
 
@@ -317,6 +333,10 @@ final class MessageListView<ID: Hashable>: UIScrollView, UIScrollViewDelegate {
         hold(y)
         if arrived, follows, slides, window != nil, before > 0 { slide(min(starts.last! - before, bounds.height * 0.6)) }
         arrived = false
+        if stays {
+            stays = false
+            follows = end - y <= Self.nearEnd
+        }
     }
 
     /// Where the view belongs with the heights known now.
