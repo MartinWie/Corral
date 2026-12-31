@@ -55,7 +55,7 @@ struct ApplicationsTests {
         row.configure(.make(title: "Vim", status: LiveStatus(), agent: .shell, icon: m.appIcon(for: v), cwd: "/"), session: vim, animated: false)
         #expect(row.icon.look == .logo("builtin:vim", quiet: false))
         var working = LiveStatus()
-        working.activity = .working
+        working.phase = Phase(.working)
         row.configure(.make(title: "Vim", status: working, agent: .shell, icon: m.appIcon(for: v), cwd: "/"), session: vim, animated: false)
         #expect(row.icon.look == .working && row.icon.look?.parts == .ring)
     }

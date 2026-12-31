@@ -8,8 +8,9 @@ import ImageIO
 import Glibc
 #endif
 
-/// Images and videos made in a session's folder, for the iPhone (`media`, `media-read`). The same rules
-/// for listing and reading: regular files inside that folder (no symlinks on the way, no hidden or
+/// Images and videos made in a session's folder, for the iPhone (`media`, `media-read`). Listed are those its
+/// conversation names (`MediaMentions`); a shell and OpenCode have no transcript to tell. The same rules for
+/// listing and reading otherwise: regular files inside that folder (no symlinks on the way, no hidden or
 /// skipped folders, not deeper than `maxDepth`, a single link), these types, changed since the session
 /// started, up to `maxSize`. The folder can't be `/`, home or above it.
 enum SessionMedia {
@@ -22,6 +23,8 @@ enum SessionMedia {
     static let maxVisited = 20_000
     /// A walk stops here and says it's incomplete (a slow mount mustn't hold the queue).
     static let maxWalk: TimeInterval = 1
+    /// The same for a transcript read for the first time (hundreds of MB take a second or two).
+    static let maxReading: TimeInterval = 4
     /// Folders below the session's (a file at most this deep plus one).
     static let maxDepth = 6
     static let maxSize: Int64 = 200 << 20
@@ -73,6 +76,13 @@ enum SessionMedia {
             && Beneath.modified(st) >= since.timeIntervalSince1970 - 1
     }
 
+    /// Where paths that matter begin: home, and what a folder outside it is in.
+    private static func tops(_ roots: [String], home: String) -> [String] {
+        let homes = [home, real(home) ?? home]
+        let others = roots.filter { r in !homes.contains { r.hasPrefix($0 + "/") } }.map { "/" + $0.split(separator: "/")[0] }
+        return Array(Set(homes + others))
+    }
+
     struct Listing {
         var entries: [Entry]
         /// More than `maxFiles`: only the newest are in.
@@ -83,21 +93,42 @@ enum SessionMedia {
 
     private static let recent = Mutex<[String: (at: Date, listing: Listing)]>([:])
 
+    /// Whose files a list shows.
+    enum Of: Equatable {
+        /// All of the folder's: nothing tells what the session made.
+        case folder
+        /// What this session's conversations name; none: nothing was said yet.
+        case conversations(UUID, [Conversation.Place])
+    }
+
     /// Changed since `since`, newest first.
-    static func list(root: String, home: String, since: Date) -> Result<Listing, Failure> {
+    static func list(root: String, home: String, since: Date, of: Of = .folder) -> Result<Listing, Failure> {
         let base: String
         switch folder(root, home: home) {
         case .success(let b): base = b
         case .failure(let f): return .failure(f)
         }
-        let key = base + "|" + String(since.timeIntervalSince1970)
+        let key = base + "|" + String(since.timeIntervalSince1970) + "|\(of)"
         if let hit = recent.withLock({ $0[key] }), Date().timeIntervalSince(hit.at) < reuse { return .success(hit.listing) }
         guard let walk = FileManager.default.enumerator(at: URL(fileURLWithPath: base, isDirectory: true),
                                                         includingPropertiesForKeys: nil) else { return .failure(.unreadable) }
-        let deadline = Date().addingTimeInterval(maxWalk)
         var found: [Entry] = []
         var visited = 0
         var incomplete = false
+        var mentions: MediaMentions?
+        // As it may be written (/tmp is /private/tmp).
+        let written = root.count > 1 && root.hasSuffix("/") ? String(root.dropLast()) : root
+        let roots = written.hasPrefix("/") && written != base ? [base, written] : [base]
+        switch of {
+        case .folder: break
+        case .conversations(let session, let places):
+            let read = MediaMentions.of(session, places, tops: tops(roots, home: home), home: home, deadline: Date().addingTimeInterval(maxReading))
+            (mentions, incomplete) = (read.mentions, !read.whole)
+        }
+        func match(_ path: String) -> MediaMentions.Match { mentions.map { m in roots.map { m.match($0 + "/" + path, root: $0) }.max()! } ?? .sure }
+        /// Files whose name fits, by how well.
+        var loose: [Entry] = [], sure: Set<String> = []
+        let deadline = Date().addingTimeInterval(maxWalk)
         for case let url as URL in walk {
             visited += 1
             if visited > maxVisited || (visited % 256 == 0 && Date() > deadline) {
@@ -108,14 +139,23 @@ enum SessionMedia {
             var st = stat()
             guard lstat(url.path, &st) == 0 else { continue }
             if st.st_mode & S_IFMT == S_IFDIR {
-                if walk.level > maxDepth || excluded(url.lastPathComponent) { walk.skipDescendants() }
+                if walk.level > maxDepth || excluded(url.lastPathComponent)
+                    || mentions.map({ m in !roots.contains { m.leads(to: $0 + "/" + url.path.dropFirst(base.count + 1), root: $0) } }) == true { walk.skipDescendants() }
                 continue
             }
             guard !excluded(url.lastPathComponent), let kind = kind(url.path), shown(st, since: since),
                   url.path.hasPrefix(base + "/") else { continue }
-            found.append(Entry(path: String(url.path.dropFirst(base.count + 1)), size: Int64(st.st_size),
-                               modified: Beneath.modified(st), kind: kind))
+            let entry = Entry(path: String(url.path.dropFirst(base.count + 1)), size: Int64(st.st_size), modified: Beneath.modified(st), kind: kind)
+            switch match(entry.path) {
+            case .none: continue
+            case .loose: loose.append(entry)
+            case .sure:
+                found.append(entry)
+                sure.insert(url.lastPathComponent)
+            }
         }
+        // Another folder's file of a name that is this session's elsewhere.
+        found += loose.filter { !sure.contains(($0.path as NSString).lastPathComponent) }
         found.sort { $0.modified > $1.modified }
         let listing = Listing(entries: Array(found.prefix(maxFiles)), truncated: found.count > maxFiles, incomplete: incomplete)
         recent.withLock { cache in

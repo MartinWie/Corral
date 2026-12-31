@@ -5,7 +5,7 @@ import Foundation
 public enum CorralCLI {
     public static let commands: Set<String> = [
         "spawn", "list", "status", "wait", "approve", "deny", "send", "output", "capture", "close", "rename", "report", "stats", "folder", "events",
-        "debug", "skill", "cp", "forward", "help",
+        "hosts", "trigger", "bot", "channel", "debug", "skill", "cp", "forward", "help",
     ]
     /// Exit status of `wait` and `spawn --wait`, by what the session did, so a script can branch on it.
     public static func exitStatus(state: String?, failed: Bool) -> Int32 {
@@ -20,6 +20,8 @@ public enum CorralCLI {
     }
     /// Exit status of `corral wait --timeout` when nothing happened in time (as timeout(1)).
     public static let timedOut: Int32 = 124
+    /// Seconds for a request the user may have to allow in a dialog first.
+    static let asked: TimeInterval = 600
     /// The session a command is run from; unlike CORRAL_SURFACE_ID it reaches the agent's own commands.
     public static let sessionVariable = "CORRAL_SESSION"
 
@@ -78,6 +80,8 @@ public enum CorralCLI {
       corral rename ID NAME
       corral report [--fail] TEXT          from a started session: hand its result to whoever waits for it
       corral stats [ID]                    token use and flagged inefficiencies (Settings › Agents)
+      corral trigger BOT NAME [INPUT]      wake a bot: calls its trigger NAME, with something to tell it (- reads stdin)
+    \(botUsage)
       corral events [ID…] [--mine]         every state change as it happens, one line each, until interrupted
       corral folder list | create PATH | move PATH ID… | collapse PATH | expand PATH
                     | rename PATH NAME | delete PATH
@@ -87,6 +91,9 @@ public enum CorralCLI {
       corral forward SERVER REMOTE_PORT[:LOCAL_PORT]   forward remote localhost to Mac localhost (Ctrl-C stops)
       corral skill install [claude|opencode|pi|codex|FOLDER]
       corral debug [ID]                    how a terminal is drawn right now (the shown session without ID)
+
+    What a bot without permission prompts is told, and commands of triggers, follow Settings › Agents › Commands and
+    agent arguments. Changing a bot this session didn't make asks the user.
 
     IDs may be shortened to a unique prefix. --json prints the app's answer as JSON.
     Without IDs, wait watches the sessions started from the session it runs in.
@@ -110,7 +117,7 @@ public enum CorralCLI {
         var values: [String: String] = [:]
         var envPairs: [String: String] = [:]
         var positional: [String] = []
-        let (takesValue, switches) = options(command)
+        let (takesValue, switches) = options(command, rest)
         var i = 0
         while i < rest.count {
             let arg = rest[i]
@@ -203,6 +210,7 @@ public enum CorralCLI {
             call.thenWait = flags.contains("wait")
             guard call.thenWait || !flags.contains("done") else { throw UsageError("--done goes with --wait") }
             call.final = flags.contains("done")
+            call.timeout = asked
         case "list":
             guard positional.isEmpty else { throw UsageError("corral list [--mine] [--host NAME]") }
             if flags.contains("mine") { request["mine"] = true }
@@ -254,6 +262,15 @@ public enum CorralCLI {
                 request["ids"] = Array(rest.dropFirst())
             default: throw usage
             }
+        case "trigger":
+            guard positional.count >= 2 else { throw UsageError("corral trigger BOT NAME [INPUT | -]") }
+            request["bot"] = positional[0]
+            request["name"] = positional[1]
+            let words = positional.dropFirst(2)
+            let input = (words.count == 1 && words.first == "-" ? stdin() : words.joined(separator: " ")).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !input.isEmpty { request["input"] = input }
+        case "bot", "channel":
+            try botRequest(command, positional, values: values, flags: flags, cwd: cwd, stdin: stdin, readFile: readFile, into: &request, call: &call)
         case "events":
             if !positional.isEmpty { request["ids"] = positional }
             if flags.contains("mine") { request["mine"] = true }
@@ -294,8 +311,9 @@ public enum CorralCLI {
         return .request(call)
     }
 
-    private static func options(_ command: String) -> (values: Set<String>, switches: Set<String>) {
+    private static func options(_ command: String, _ args: [String]) -> (values: Set<String>, switches: Set<String>) {
         switch command {
+        case "bot", "channel": return botOptions(command, args)
         case "spawn": return (["agent", "model", "host", "cwd", "name", "folder", "prompt-file", "app", "command", "target"],
                               ["focus", "trust", "beside", "below", "wait", "done"])
         case "list": return (["host"], ["mine"])
@@ -315,7 +333,7 @@ public enum CorralCLI {
         return name.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "_") }
     }
 
-    private static func absolute(_ path: String, cwd: String) -> String {
+    static func absolute(_ path: String, cwd: String) -> String {
         let expanded = (path as NSString).expandingTildeInPath
         return expanded.hasPrefix("/") ? expanded : URL(fileURLWithPath: cwd).appendingPathComponent(expanded).standardized.path
     }
@@ -359,6 +377,7 @@ public enum CorralCLI {
         if let hosts = answer["hosts"] as? [[String: Any]] {
             out += hosts.isEmpty ? ["No servers. Add one in Corral › Settings › Servers."] : hosts.map(hostLine)
         }
+        out += botRender(answer)
         if let s = answer["session"] as? [String: Any] {
             out.append(line(s))
             if let model = s["model"] as? String { out.append("model: \(model)") }
@@ -496,8 +515,8 @@ public enum CorralCLI {
         if answer["timeout"] as? Bool == true { return timedOut }
         guard call.statusFromState || call.thenWait else { return 0 }
         let report = answer["report"] as? [String: Any]
-        return exitStatus(state: (answer["session"] as? [String: Any])?["state"] as? String,
-                          failed: report?["failed"] as? Bool == true)
+        return exitStatus(state: (answer["session"] as? [String: Any])?["state"] as? String ?? answer["state"] as? String,
+                          failed: (report?["failed"] ?? answer["failed"]) as? Bool == true)
     }
 
     /// `corral events`: one line per event (`--json`: the event as one JSON line) until the app goes
@@ -588,7 +607,7 @@ public enum CorralCLI {
         let exact: Set<String> = ["CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "CLAUDE_JOB_DIR", "OPENCODE", "CODEX_THREAD_ID",
                                   sessionVariable, "CORRAL_SURFACE_ID", "CORRAL_HOOK", "CORRAL_SOCKET", "CORRAL_CONTROL"]
         let prefixes = ["CLAUDE_CODE_SESSION", "CLAUDE_CODE_CHILD", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH",
-                        "CLAUDE_CODE_MESSAGING", "CLAUDE_CODE_SSE", "CLAUDE_CODE_LAUNCHED_BY", "CLAUDE_BG_"]
+                        "CLAUDE_CODE_MESSAGING", "CLAUDE_CODE_STARTER", "CLAUDE_CODE_SSE", "CLAUDE_CODE_LAUNCHED_BY", "CLAUDE_BG_"]
         return env.keys.filter { key in exact.contains(key) || prefixes.contains { key.hasPrefix($0) } }.sorted()
     }
 

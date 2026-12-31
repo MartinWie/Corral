@@ -5,12 +5,9 @@ import SwiftUI
 struct SessionView: View {
     let remote: Remote
     let session: UUID
+    let drafts: Drafts
     @State private var screen: TerminalScreen?
     @State private var error: String?
-    /// Here, not in the input bar: it outlives a permission card or a reconnect.
-    @State private var draft = ""
-    /// Why the last message, or its Return, may not have gone out.
-    @State private var notice: String?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
@@ -20,10 +17,16 @@ struct SessionView: View {
     /// This screen's own switch between conversation and terminal (Settings sets where it starts).
     @State private var showsTerminal: Bool?
 
-    init(remote: Remote, session: UUID) {
+    init(remote: Remote, session: UUID, drafts: Drafts) {
         self.remote = remote
         self.session = session
+        self.drafts = drafts
         _media = State(initialValue: MediaStore(remote: remote, session: session))
+    }
+
+    /// Works on after this screen is gone: a message that didn't go out comes back to it.
+    private var draft: Binding<Drafts.Draft> {
+        Binding { [drafts, id = remote.id, session] in drafts[id, session] } set: { [drafts, id = remote.id, session] in drafts[id, session] = $0 }
     }
 
     private var status: SessionStatus? { remote.sessions.first { $0.id == session } }
@@ -56,7 +59,8 @@ struct SessionView: View {
                     .transition(.opacity)
             } else if let screen {
                 // Kept through a reconnect, dimmed, until the new attach replaces it.
-                TerminalText(screen: screen)
+                TerminalText(screen: screen, history: { await remote.history(session) })
+                    .id(ObjectIdentifier(screen))
                     .opacity(ready ? 1 : 0.45)
                     .transition(.opacity)
             } else if let error {
@@ -104,7 +108,7 @@ struct SessionView: View {
         .animation(.easeInOut(duration: 0.2), value: conversational)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if ready, let status {
-                BottomBar(remote: remote, status: status, screen: screen, draft: $draft, notice: $notice, covered: showsMedia)
+                BottomBar(remote: remote, status: status, screen: screen, draft: draft, covered: showsMedia)
             }
         }
         .navigationTitle(status?.name ?? "Session")
@@ -175,8 +179,28 @@ struct SessionView: View {
     }
 }
 
+extension Remote {
+    /// What scrolled off a session's screen, oldest first, in blocks of lines; nil: not now.
+    func history(_ session: UUID) async -> [String]? {
+        guard state == .ready, let r = try? await request("text", ["session": session.uuidString, "history": true]) else { return nil }
+        return Self.blocks(r["history"] as? String ?? "")
+    }
+
+    /// The newest `limit` lines, `size` to a block (one text of thousands of lines is slow to lay out).
+    static func blocks(_ text: String, limit: Int = 3000, size: Int = 50) -> [String] {
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: false).suffix(limit)
+        if lines.last?.isEmpty == true { lines.removeLast() }
+        let all = Array(lines)
+        return stride(from: 0, to: all.count, by: size).map { all[$0..<min($0 + size, all.count)].joined(separator: "\n") }
+    }
+}
+
 private struct TerminalText: View {
     let screen: TerminalScreen
+    let history: () async -> [String]?
+    /// Above the live screen: as of the last drag up from it.
+    @State private var past: [String] = []
+    @State private var loaded: ContinuousClock.Instant?
     @AppStorage("terminalZoom") private var zoom = 1.0
     @GestureState private var pinch = 1.0
 
@@ -186,7 +210,10 @@ private struct TerminalText: View {
             // stays). While pinching only the drawing scales; the font changes when it ends.
             let fit = max(4, ((geo.size.width - 10) / (CGFloat(screen.cols) * Theme.monoAdvance) * 10).rounded(.down) / 10)
             ScrollView([.horizontal, .vertical]) {
-                Rows(screen: screen)
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(past.indices, id: \.self) { Text(past[$0]).fixedSize().foregroundStyle(Color.primary.opacity(0.8)) }
+                    Rows(screen: screen)
+                }
                     .font(.system(size: fit * zoom, design: .monospaced))
                 .padding(.horizontal, 4)
                 .frame(minWidth: geo.size.width, alignment: .leading)
@@ -198,11 +225,25 @@ private struct TerminalText: View {
             .defaultScrollAnchor(.topLeading, for: .alignment)
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
+            // Only from the live end: further up, more lines would shift what is being read.
+            .onScrollPhaseChange { _, now, at in
+                let g = at.geometry
+                if now == .interacting, g.contentOffset.y + g.containerSize.height > g.contentSize.height - 40 { Task { await look() } }
+            }
+            // The first ones make it a new view, which opens at its end.
+            .id(past.isEmpty)
         }
+        .task { await look() }
         .gesture(MagnifyGesture()
             .updating($pinch) { value, state, _ in state = min(4 / zoom, max(1 / zoom, value.magnification)) }
             .onEnded { value in zoom = min(4, max(1, zoom * value.magnification)) })
         .onTapGesture(count: 2) { withAnimation(.snappy) { zoom = zoom > 1 ? 1 : 2 } }
+    }
+
+    private func look() async {
+        if let loaded, .now - loaded < .seconds(2) { return }
+        loaded = .now
+        if let now = await history(), now != past { past = now }
     }
 }
 
@@ -211,8 +252,7 @@ private struct BottomBar: View {
     let remote: Remote
     let status: SessionStatus
     let screen: TerminalScreen?
-    @Binding var draft: String
-    @Binding var notice: String?
+    @Binding var draft: Drafts.Draft
     var covered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -234,7 +274,7 @@ private struct BottomBar: View {
                     .frame(maxWidth: .infinity)
                     .background(.bar)
             } else if let screen {
-                InputBar(remote: remote, session: status.id, screen: screen, text: $draft, notice: $notice, covered: covered)
+                InputBar(remote: remote, session: status.id, screen: screen, text: $draft.text, notice: $draft.notice, covered: covered)
                     .transition(.opacity)
             }
         }
@@ -275,7 +315,7 @@ struct PermissionCard: View {
     }
 }
 
-private struct InputBar: View {
+struct InputBar: View {
     let remote: Remote
     let session: UUID
     let screen: TerminalScreen
@@ -340,7 +380,7 @@ private struct InputBar: View {
             }
             HStack(spacing: 8) {
                 MessageField(text: $text, placeholder: dictation.phase == .listening ? "Listening…" : "Message",
-                             onSubmit: submit, onEdit: { dictation.cancel() }, onFocus: { typing = $0 })
+                             onSubmit: submit, onEdit: { dictation.cancel(); notice = nil }, onFocus: { typing = $0 })
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .glassEffect(.regular, in: .rect(cornerRadius: 20))
@@ -367,7 +407,6 @@ private struct InputBar: View {
         .sensoryFeedback(.error, trigger: failed)
         .sensoryFeedback(.start, trigger: dictation.phase == .listening) { _, now in now }
         .animation(.easeInOut(duration: 0.2), value: notice)
-        .onChange(of: text) { old, now in if !old.isEmpty, !now.isEmpty { notice = nil } }
         .onDisappear { dictation.cancel() }
         // Not on inactive: the permission sheets make the scene inactive too.
         .onChange(of: scenePhase) { _, now in if now == .background { dictation.stop() } }
@@ -384,6 +423,7 @@ private struct InputBar: View {
 
     /// Only offered while the field is empty; typing during it keeps what's there and ends it.
     private func dictate() {
+        notice = nil
         Task { await dictation.start { [$text] spoken in $text.wrappedValue = spoken } }
     }
 
@@ -402,6 +442,9 @@ private struct InputBar: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
+    /// `message` in the field again, after what is there by now (an earlier one that failed too, a new draft).
+    static func back(_ message: String, in field: String) -> String { field.isEmpty ? message : field + "\n" + message }
+
     /// Kept when it couldn't go out; Return while dictating only stops it (the text is checked first).
     private func submit() {
         guard dictation.phase == .idle else { return dictation.stop() }
@@ -410,13 +453,13 @@ private struct InputBar: View {
         notice = nil
         // Cleared at once; back in the field if it didn't go out after all.
         if remote.send(message: message, to: session, screen: screen, failed: { [$text] in
-            if $text.wrappedValue.isEmpty { $text.wrappedValue = message }
+            $text.wrappedValue = Self.back(message, in: $text.wrappedValue)
             failed += 1
-        }, withheld: {
-            notice = "Return not sent: the session changed. Check it, then tap return."
+        }, withheld: { [$notice] in
+            $notice.wrappedValue = "Return not sent: the session changed. Check it, then tap return."
             failed += 1
         }, unsure: { [$text, $notice] in
-            if $text.wrappedValue.isEmpty { $text.wrappedValue = message }
+            $text.wrappedValue = Self.back(message, in: $text.wrappedValue)
             $notice.wrappedValue = "The connection dropped. Your message may not have arrived."
             failed += 1
         }) {
@@ -445,7 +488,7 @@ private struct InputBar: View {
 
 /// Tap to start and tap again to stop, or hold while speaking and let go to stop. One view for both
 /// states, so a hold that starts dictation isn't cut off when the icon changes.
-private struct MicButton: View {
+struct MicButton: View {
     let phase: Dictation.Phase
     let start: () -> Void
     let stop: () -> Void
@@ -488,7 +531,7 @@ private struct MicButton: View {
     }
 }
 
-private struct ActionIcon: View {
+struct ActionIcon: View {
     let name: String
     var body: some View {
         Image(systemName: name).font(.body.weight(.semibold)).frame(width: 22, height: 22)
@@ -510,7 +553,8 @@ private struct Attach: Hashable {
 /// A permission's command, the same in the list and on the session.
 struct CommandText: View {
     let text: String
-    var lines = 3
+    /// nil: all of it.
+    var lines: Int? = 3
 
     var body: some View {
         Text(text)

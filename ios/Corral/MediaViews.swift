@@ -37,7 +37,7 @@ struct MediaGrid: View {
                     .containerRelativeFrame(.vertical)
                 } else if store.files.isEmpty {
                     ContentUnavailableView("No Images or Videos", systemImage: "photo.on.rectangle.angled",
-                                           description: Text("What the agent makes in this session’s folder shows up here."))
+                                           description: Text("The images and videos this session works on show up here."))
                         .containerRelativeFrame(.vertical)
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 2)], spacing: 2) {
@@ -142,13 +142,11 @@ struct MediaViewer: View {
 
     var body: some View {
         NavigationStack {
-            TabView(selection: $selection) {
-                ForEach(files) { f in
-                    MediaPage(store: store, file: f, isCurrent: f.id == selection) { urls[f.id] = $0 }
-                        .tag(f.id)
+            MediaPager(ids: files.map(\.id), selection: $selection) { id in
+                if let f = files.first(where: { $0.id == id }) {
+                    MediaPage(store: store, file: f, isCurrent: id == selection) { urls[id] = $0 }
                 }
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
             .background(Color.black.ignoresSafeArea())
             .navigationTitle(file?.name ?? "")
             .navigationSubtitle(file.map { $0.date.formatted(.relative(presentation: .named)) } ?? "")
@@ -172,6 +170,99 @@ struct MediaViewer: View {
         .onDisappear {
             VideoAudio.end()
             current = nil
+        }
+    }
+}
+
+/// One page at a time, swiped sideways. UIKit's: SwiftUI's paging TabView stopped between two pages when
+/// something changed under a swipe (the title does with every page).
+private struct MediaPager<Page: View>: UIViewControllerRepresentable {
+    let ids: [String]
+    @Binding var selection: String
+    @ViewBuilder let page: (String) -> Page
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIViewController(context: Context) -> UIPageViewController {
+        let pager = UIPageViewController(transitionStyle: .scroll, navigationOrientation: .horizontal, options: [.interPageSpacing: 16])
+        pager.dataSource = context.coordinator
+        pager.delegate = context.coordinator
+        pager.view.backgroundColor = .clear
+        context.coordinator.keepOpen(pager.view)
+        pager.setViewControllers([context.coordinator.host(selection)], direction: .forward, animated: false)
+        return pager
+    }
+
+    func updateUIViewController(_ pager: UIPageViewController, context: Context) {
+        context.coordinator.parent = self
+        // The pages there are take what changed; the pager itself is left alone.
+        for (id, host) in context.coordinator.hosts { host.rootView = page(id) }
+    }
+
+    final class Host: UIHostingController<Page> {
+        let id: String
+
+        init(_ id: String, _ page: Page) {
+            self.id = id
+            super.init(rootView: page)
+            view.backgroundColor = .clear
+            // The pager sits inside the safe area already.
+            safeAreaRegions = []
+        }
+
+        required init?(coder: NSCoder) { fatalError("not used") }
+    }
+
+    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate, UIGestureRecognizerDelegate {
+        var parent: MediaPager
+        /// The page shown and its neighbours.
+        private(set) var hosts: [String: Host] = [:]
+
+        init(_ parent: MediaPager) { self.parent = parent }
+
+        func host(_ id: String) -> Host {
+            if let h = hosts[id] { return h }
+            let h = Host(id, parent.page(id))
+            hosts[id] = h
+            return h
+        }
+
+        /// The zoom transition closes the viewer on a swipe to the right the pager doesn't take, also when it only
+        /// has no page there yet (a quick second swipe). Only the first page's may: this pan takes the others.
+        func keepOpen(_ view: UIView) {
+            let pan = UIPanGestureRecognizer()
+            pan.cancelsTouchesInView = false
+            pan.delegate = self
+            view.addGestureRecognizer(pan)
+        }
+
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            guard let v = (g as? UIPanGestureRecognizer)?.velocity(in: g.view) else { return true }
+            return abs(v.x) > abs(v.y) && (v.x < 0 || parent.selection != parent.ids.first)
+        }
+
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+        /// Those around the pager wait for it.
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            guard let pager = g.view, let view = other.view else { return false }
+            return !view.isDescendant(of: pager)
+        }
+
+        private func neighbour(_ of: UIViewController, _ step: Int) -> UIViewController? {
+            guard let id = (of as? Host)?.id, let i = parent.ids.firstIndex(of: id), parent.ids.indices.contains(i + step) else { return nil }
+            return host(parent.ids[i + step])
+        }
+
+        func pageViewController(_ p: UIPageViewController, viewControllerBefore v: UIViewController) -> UIViewController? { neighbour(v, -1) }
+        func pageViewController(_ p: UIPageViewController, viewControllerAfter v: UIViewController) -> UIViewController? { neighbour(v, 1) }
+
+        func pageViewController(_ p: UIPageViewController, didFinishAnimating finished: Bool, previousViewControllers: [UIViewController],
+                                transitionCompleted completed: Bool) {
+            guard completed, let id = (p.viewControllers?.first as? Host)?.id, let i = parent.ids.firstIndex(of: id) else { return }
+            let near = Set(parent.ids[max(0, i - 1)...min(parent.ids.count - 1, i + 1)])
+            hosts = hosts.filter { near.contains($0.key) }
+            parent.selection = id
         }
     }
 }
@@ -227,7 +318,7 @@ private struct MediaPage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // Only the page shown loads (TabView builds neighbours early); swiping away stops the fetch.
+        // Only the page shown loads (the pager builds neighbours early); swiping away stops the fetch.
         .task(id: Load(wanted: wanted, attempt: attempt)) {
             if wanted { await load() }
         }
@@ -332,6 +423,7 @@ private struct ZoomableImage: UIViewRepresentable {
             showsHorizontalScrollIndicator = false
             contentInsetAdjustmentBehavior = .never
             decelerationRate = .fast
+            isScrollEnabled = false
             addSubview(imageView)
             let tap = UITapGestureRecognizer(target: self, action: #selector(doubleTap(_:)))
             tap.numberOfTapsRequired = 2
@@ -350,8 +442,11 @@ private struct ZoomableImage: UIViewRepresentable {
                 let fit = min(bounds.width / size.width, bounds.height / size.height)
                 imageView.frame = CGRect(origin: .zero, size: CGSize(width: size.width * fit, height: size.height * fit))
                 contentSize = imageView.frame.size
+                center()
+                contentOffset = CGPoint(x: -contentInset.left, y: -contentInset.top)
+            } else {
+                center()
             }
-            center()
         }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
@@ -360,7 +455,10 @@ private struct ZoomableImage: UIViewRepresentable {
 
         private func center() {
             let x = max(0, (bounds.width - contentSize.width) / 2), y = max(0, (bounds.height - contentSize.height) / 2)
-            contentInset = UIEdgeInsets(top: y, left: x, bottom: y, right: x)
+            let inset = UIEdgeInsets(top: y, left: x, bottom: y, right: x)
+            if contentInset != inset { contentInset = inset }
+            // Fitting, there is nothing to pan: the swipe is the pager's.
+            isScrollEnabled = zoomScale > 1.001
         }
 
         @objc private func doubleTap(_ g: UITapGestureRecognizer) {

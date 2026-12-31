@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 
 /// All sheets and panels go through here so tests can answer them without putting UI on screen.
 enum Presenter {
@@ -44,11 +45,18 @@ enum Presenter {
         popover.show(relativeTo: rect, of: view, preferredEdge: edge)
     }
 
-    static func chooseDirectory(start: String?, prompt: String, message: String? = nil,
+    static func chooseImage(window: NSWindow?, done: @escaping (URL?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.prompt = "Choose"
+        openPanel(panel, window, done)
+    }
+
+    static func chooseDirectory(start: String?, prompt: String, message: String? = nil, files: Bool = false,
                                 accessory: NSView? = nil, window: NSWindow?, done: @escaping (URL?) -> Void) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
-        panel.canChooseFiles = false
+        panel.canChooseFiles = files
         panel.prompt = prompt
         if let message { panel.message = message }
         panel.directoryURL = start.map { URL(fileURLWithPath: $0) }

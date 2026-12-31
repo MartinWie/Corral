@@ -79,7 +79,7 @@ the repo.
   `corral-server`. `CorralWire` is the wire format shared with the iPhone app. App-only CorralCore files are
   `#if canImport(Darwin)`; platform differences live in `Platform.swift` (`Sys`, `Spawn`, `ExitWatch`).
 - `SessionManager` spans `SessionManager.swift` (state, lifecycle, status) and extensions (`+Servers`, `+Cards`,
-  `+Phones`, `+PhoneRequests`, `+Apps`, `SessionControl.swift`). Stored state stays in the class.
+  `+Phones`, `+PhoneRequests`, `+PhoneBots`, `+Apps`, `SessionControl.swift`). Stored state stays in the class.
 - One path each: socket listeners via `UnixListener` (the only `accept`; the caller says blocking or not, since BSD
   sockets inherit O_NONBLOCK on accept and Linux's don't); child processes via `Spawn.run`; exit watches via
   `ExitWatch`; a dispatch source's fd closed only via `SourceFD`; alerts via `NSAlert(_:_:buttons:)` and
@@ -88,12 +88,18 @@ the repo.
 - Status is event-driven only: hooks over the Unix socket, Ghostty actions, FSEvents, kqueue. No polling timers (the
   30 s sidebar timer only re-renders relative times). The only exceptions are bounded, start- or key-triggered screen
   reads; never widen them into a poll: the launch probe (`scheduleLaunchProbe`, viewport only, every 100 ms while
-  launching, ≤ 4 s fresh / 8 s resume), Claude's folder trust check (`checkTrustPrompt`, twice after a fresh start),
-  the interrupt check (`checkInterrupt`/`ClaudeInterrupt`, 0.3, 1, 2 s after Esc or Ctrl-C) and the blank-terminal
-  check. Details: docs/internals.md › Status details.
-- `StatusReducer` (CorralCore) is the single place that maps signals to `Activity`; keep it pure and unit-tested.
+  launching, ≤ 4 s fresh / 8 s resume), Claude's folder trust check (`checkTrustPrompt`, twice after a start;
+  `confirmTrust` while answering), blocked folders (`recheckFolders`, every 0.5 s for 2 min after a start, or when
+  Corral comes forward or a waiting session is selected, only while a session waits for one), the interrupt check
+  (`checkInterrupt`/`ClaudeInterrupt`, 0.3, 1, 2 s after Esc or Ctrl-C) and the blank-terminal check. Details:
+  docs/internals.md › Status details.
+- `StatusReducer` (CorralCore) is the single place that maps signals to `LiveStatus.phase`; keep it pure and unit-tested.
   Hooks win over terminal heuristics (`hooksSeen`). Never map PreCompact to `.working` unconditionally: Claude compacts
-  idle sessions, and finished ones then spin forever and hold keep-awake (`LiveStatus.compactFrom` restores the state).
+  idle sessions, and finished ones then spin forever and hold keep-awake (`Phase.Work.compacting` knows the way back).
+- State is explicit: an enum whose cases carry their own data (`LiveStatus.phase`, `BotSeat.phase`, `Parked`,
+  `HostManager.Close`/`Update`, `StatusBoard.Asked`), never flags or maps to keep in step, and never told by a display text.
+  What ends with a session's terminal goes on `LiveSession` (`Run`: survives a replaced pane), not in a map by id.
+  "Asked again meanwhile" is `Coalesced`. An answer that comes late is tied to its request by an id in the state.
 - Agent integrations are no-ops outside Corral (check `CORRAL_SURFACE_ID` / `CORRAL_HOOK`) and never block or print
   (Claude hook stdout is interpreted). corral-hook is C on purpose: Claude runs hooks synchronously (`async: true`
   would let PostToolUse race past Stop); keep it parse-free, event name from argv. It adds `pid` (the nearest
@@ -179,6 +185,16 @@ the repo.
 - Agent names sync from the index (`syncAgentNames`); a rename inside the agent clears `customName` unless another
   conversation already has that name (Claude background jobs pass their name to what they start).
 
+## Bots
+
+`BotManager` (Kit) and `Bots.swift` (Core); behaviour: docs/internals.md › Bots. A bot's chat, channel and thread each are
+an ordinary session, on this Mac or a server, listed as its chat (`Workspace.listed`, `SessionManager.show`). Rules:
+event-driven like the status; a turn begins only once hooks report it; trust is answered only for the bot's own folder;
+bot text and what a trigger saw are data (web links only, no `!`/`/` commands typed bare); triggers run on one timer for
+the next one due, never a poll, and where the bot runs (`TriggerRunner`: `BotTriggers` here, `BotDesk` on a server, which
+takes new orders only after the Mac took what happened); a conversation that moves is copied, never taken away; after
+changing how bots start or end turns run `LiveBotTests` (fake terminals passed while real Claude ended every first turn).
+
 ## Session server
 
 `corral-server` owns the PTYs so sessions outlive the app (Settings › Sessions › Run sessions in the background, on by
@@ -217,11 +233,13 @@ and printing in CorralCore (`CorralCLI`), the app's side in `SessionControl.swif
 - Spawn folders (`spawnFolder`, `resolveFolder(on:)`) are made on the device where the session runs: a Mac caller
   spawning `--host` gets its "· agents" or "Automated" folder on that server, never an empty one here. `auto` folders
   go with their last session (`pruneAutoFolders`).
-- From a server (`handleControl(from: host)`): `serverCommands` only, that host's sessions only, spawns forced there.
+- From a server (`handleControl(from: host)`): `serverCommands` only, that host's sessions and bots only, spawns forced there.
+- `corral bot`/`channel` (`BotControl`): full-access bots and output commands follow `unrestrictedSpawn`; what the caller didn't
+  make (`madeBy`), and every change from a bot's own session, asks the user. New commands go into the skill's `bots.md` too.
 
 ## iPhone
 
-Mac side: `PhonesPane`, `SessionManager+Phones`, `+PhoneRequests`, core `PhonePairing.swift`. App: `ios/` (needs
+Mac side: `PhonesPane`, `SessionManager+Phones`, `+PhoneRequests`, `+PhoneBots`, core `PhonePairing.swift`. App: `ios/` (needs
 Xcode; `scripts/ios-project.sh` generates the xcodegen project, builds pass
 `-onlyUsePackageVersionsFromResolvedFile`). Details: docs/internals.md › iPhone. Rules:
 - authorized_keys: never rewrite from a failed read (missing is empty, anything else throws); `expiry-time` is local

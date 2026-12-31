@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 @testable import CorralCore
+import Synchronization
 import Testing
 @testable import CorralKit
 
@@ -77,7 +78,7 @@ struct LaunchTests {
         #expect(t.launch.agentInput == "opencode")
         #expect(f.manager.launchKind(id) == nil)
         #expect(f.manager.status(id)?.agent == .shell)
-        #expect(!f.manager.launchProbeScheduled)
+        #expect(!f.manager.launchProbe.isWaiting)
     }
 
     @Test func shellsNeverLaunchDirectly() throws {
@@ -87,7 +88,7 @@ struct LaunchTests {
         let t = try #require(f.terminal(f.selected))
         #expect(t.launch.command == nil && t.launch.initialInput == nil && t.launch.agentInput == nil)
         #expect(f.manager.launchingCount == 0)
-        #expect(!f.manager.launchProbeScheduled)
+        #expect(!f.manager.launchProbe.isWaiting)
     }
 
     @Test func kindsForResumeAttachAndReopen() throws {
@@ -125,7 +126,7 @@ struct LaunchTests {
         let id = launching(f)
         var changes: [UUID] = []
         f.manager.observe { if case .status(let s) = $0 { changes.append(s) } }
-        #expect(f.manager.launchProbeScheduled)
+        #expect(f.manager.launchProbe.isWaiting)
         // Blank screen (rows of spaces and newlines) is not the agent yet.
         f.terminal(id)?.text = "   \n\n \t\n"
         try await Task.sleep(for: .milliseconds(60))
@@ -136,7 +137,7 @@ struct LaunchTests {
         #expect(changes.contains(id))
         // Nothing launching: the one-shot chain ends.
         try await Task.sleep(for: .milliseconds(40))
-        #expect(!f.manager.launchProbeScheduled)
+        #expect(!f.manager.launchProbe.isWaiting)
     }
 
     @Test func probeCapCountsAsReady() {
@@ -217,7 +218,7 @@ struct LaunchTests {
         #expect(f.manager.launchKind(id) == nil)
         #expect(f.manager.launchingCount == 0)
         try await Task.sleep(for: .milliseconds(40))
-        #expect(!f.manager.launchProbeScheduled)
+        #expect(!f.manager.launchProbe.isWaiting)
     }
 
     @Test func restoredSessionsAllResolve() async throws {
@@ -246,7 +247,7 @@ struct LaunchTests {
         await waitUntil(timeout: 5) { f.manager.launchingCount == 0 }
         #expect(f.manager.launchingCount == 0)
         f.manager.prepareForTermination()
-        #expect(!f.manager.launchProbeScheduled || f.manager.launchingCount == 0)
+        #expect(!f.manager.launchProbe.isWaiting || f.manager.launchingCount == 0)
     }
 
     /// A resume replays its transcript top to bottom: the cover waits until the screen has stopped
@@ -324,6 +325,135 @@ struct LaunchTests {
         // Closing a queued one just drops it from the queue.
         m.requestClose(ids[2])
         #expect(m.pendingRestore.isEmpty && m.workspace.sessions[ids[2]]?.closedAt != nil)
+    }
+
+    /// macOS blocks a folder until the user allows it (after an update it may ask again): agents wait for it
+    /// instead of quitting at once, and what is saved still says they run.
+    @Test func resumesWaitForTheirFolder() async throws {
+        let blocked = Mutex<Set<String>>([])
+        let f = Fixture {
+            $0.folderBlocked = { dir in blocked.withLock { $0.contains(dir) } }
+            $0.folderLookInterval = 0.02
+        }
+        defer { f.cleanup() }
+        let locked = f.dir.appendingPathComponent("locked").path, free = f.dir.appendingPathComponent("free").path
+        for d in [locked, free] { try FileManager.default.createDirectory(atPath: d, withIntermediateDirectories: true) }
+        f.manager.newSession(agent: .claude, cwd: free, agentSessionId: "s1")
+        let other = f.selected!
+        f.manager.newSession(agent: .shell, cwd: locked)
+        let shell = f.selected!
+        f.manager.newSession(agent: .claude, cwd: locked, agentSessionId: "s2")
+        let first = f.selected!
+        f.manager.newSession(agent: .pi, cwd: locked, agentSessionId: "/s3.jsonl")
+        let second = f.selected!
+        f.manager.prepareForTermination()
+        blocked.withLock { _ = $0.insert(locked) }
+        f.makeManager()
+        let m = f.manager!, w = MainWindowController(manager: f.manager)
+        m.start()
+        #expect(Set(m.live.keys) == [other, shell] && m.blockedFolders == [locked])
+        #expect(w.container.placeholder.page == .waiting(second) && !w.container.placeholder.isHidden)
+        // Looked at while macOS still asks: not started either.
+        m.select(first)
+        #expect(m.live[first] == nil && w.container.placeholder.page == .waiting(first))
+        blocked.withLock { $0 = [] }
+        await waitUntil { m.live[first] != nil && m.live[second] != nil }
+        #expect(m.live[first] != nil && m.live[second] != nil && m.pendingRestore.isEmpty)
+        #expect(w.container.placeholder.isHidden && f.factory.terminal(first)?.launch.command?.contains("--resume") == true)
+        #expect([first, second].allSatisfy { m.workspace.sessions[$0]?.agentRunning == true })
+    }
+
+    /// Never allowed: a quit keeps them, coming back to Corral looks again, and the user can start them anyway.
+    @Test func aRefusedFolderKeepsItsSessions() async throws {
+        let blocked = Mutex(true)
+        let f = Fixture {
+            $0.folderBlocked = { _ in blocked.withLock { $0 } }
+            $0.folderLookInterval = 0.01
+            $0.folderLooks = 1
+        }
+        defer { f.cleanup() }
+        f.manager.newSession(agent: .claude, cwd: f.dir.path, agentSessionId: "s1")
+        let id = f.selected!
+        for _ in 0..<2 {
+            f.manager.prepareForTermination()
+            f.makeManager()
+            f.manager.start()
+            #expect(f.manager.live[id] == nil && f.manager.workspace.sessions[id]?.restoreInput != nil)
+        }
+        let m = f.manager!
+        await waitUntil { m.folderLooksLeft == 0 }
+        m.startAnyway(id)
+        #expect(m.live[id] != nil && m.awaitsFolder(id) == nil)
+
+        m.prepareForTermination()
+        f.makeManager()
+        f.manager.start()
+        await waitUntil { f.manager.folderLooksLeft == 0 }
+        #expect(f.manager.live[id] == nil)
+        blocked.withLock { $0 = false }
+        f.manager.recheckFolders()
+        await waitUntil { f.manager.live[id] != nil }
+        #expect(f.manager.live[id] != nil)
+    }
+
+    /// A folder that never answers (a dead volume) holds up only its own sessions, with one look at a time.
+    @Test func aHangingFolderHoldsUpNoOther() async throws {
+        let release = DispatchSemaphore(value: 0), looks = Mutex(0)
+        let f = Fixture {
+            $0.folderBlocked = { dir in
+                guard dir.hasSuffix("dead") else { return false }
+                looks.withLock { $0 += 1 }
+                release.wait()
+                return false
+            }
+            $0.folderLookInterval = 0.01
+        }
+        defer { f.cleanup() }
+        let dead = f.dir.appendingPathComponent("dead").path
+        try FileManager.default.createDirectory(atPath: dead, withIntermediateDirectories: true)
+        f.manager.newSession(agent: .claude, cwd: dead, agentSessionId: "s1")
+        let stuck = f.selected!
+        f.manager.newSession(agent: .claude, cwd: f.dir.path, agentSessionId: "s2")
+        let fine = f.selected!
+        f.manager.prepareForTermination()
+        f.makeManager()
+        let m = f.manager!
+        m.start()
+        #expect(m.live[fine] != nil && m.live[stuck] == nil && m.blockedFolders == [dead])
+        m.select(stuck)
+        let left = m.folderLooksLeft
+        await waitUntil { m.folderLooksLeft < left - 5 }
+        #expect(looks.withLock { $0 } == 1)
+        release.signal()
+        await waitUntil { m.live[stuck] != nil }
+        #expect(m.live[stuck] != nil && m.blockedFolders.isEmpty)
+    }
+
+    /// A resumed agent that quits before it is up didn't end: the next start resumes it again. One that ran,
+    /// that the user stopped, or that ended without an error did.
+    @Test func aFailedResumeIsTriedAgain() {
+        let f = Fixture { $0.restoreConcurrency = 100 }
+        defer { f.cleanup() }
+        func exit(_ id: UUID, _ code: Int) {
+            f.manager.handleHook(HookWire.Message(surface: id, event: HookEvent(agent: .claude, event: AgentLaunch.exitEvent, exitCode: code)))
+        }
+        let ids = (0..<5).map { i -> UUID in
+            f.manager.newSession(agent: .claude, cwd: f.dir.path, agentSessionId: "s\(i)")
+            return f.selected!
+        }
+        f.manager.prepareForTermination()
+        f.makeManager()
+        f.manager.start()
+        exit(ids[0], 1)
+        exit(ids[1], 0)
+        exit(ids[2], 130)
+        f.manager.handleHook(HookWire.Message(surface: ids[3], event: HookEvent(agent: .claude, event: "SessionStart", sessionId: "s3")))
+        exit(ids[3], 1)
+        f.effects.uptime += SessionManager.resumeGrace + 1
+        exit(ids[4], 1)
+        #expect(ids.map { f.manager.status($0)?.agent } == Array(repeating: .shell, count: 5))
+        f.manager.prepareForTermination()
+        #expect(ids.map { f.manager.workspace.sessions[$0]?.agentRunning } == [true, false, false, false, false])
     }
 
     // MARK: Launch cover
@@ -524,7 +654,7 @@ struct LaunchTests {
         #expect(ready.subtitleIsPath)
         #expect(ready.accessibilityState == "Idle")
         // Real states win over the launch label.
-        s.activity = .needsInput
+        s.phase = Phase(.needsInput)
         let asking = SessionRowModel.make(title: "T", status: s, agent: .claude, cwd: "/tmp/x", launching: .starting)
         #expect(asking.subtitle == "Waiting for your input")
         #expect(asking.accessibilityState == "Needs input")

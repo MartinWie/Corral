@@ -704,9 +704,14 @@ final class SectionHeaderView: NSTableCellView, SidebarCell {
     let countLabel = label(Fonts.section)
     let chevron = ChevronView(frame: NSRect(x: 0, y: 0, width: 12, height: 12))
     private(set) var hovered = false
+    /// Only where something can be added (`offerAdd`).
+    let add = GhostButton(symbol: "plus", size: 11, frame: NSRect(x: 0, y: 0, width: 20, height: 18))
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        add.isHidden = true
+        add.refusesFirstResponder = true
+        addSubview(add)
         chevron.translatesAutoresizingMaskIntoConstraints = false
         chevron.alphaValue = 0
         // No `textField` outlet: group rows restyle it (system font, label color) over the section style.
@@ -722,10 +727,20 @@ final class SectionHeaderView: NSTableCellView, SidebarCell {
             chevron.centerYAnchor.constraint(equalTo: title.centerYAnchor),
             chevron.widthAnchor.constraint(equalToConstant: 12),
             chevron.heightAnchor.constraint(equalToConstant: 12),
+            add.trailingAnchor.constraint(equalTo: chevron.leadingAnchor, constant: -2),
+            add.centerYAnchor.constraint(equalTo: title.centerYAnchor),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func offerAdd(_ tip: String, target: AnyObject, action: Selector) {
+        add.isHidden = false
+        add.toolTip = tip
+        add.setAccessibilityLabel(tip)
+        add.target = target
+        add.action = action
+    }
 
     func configure(title text: String, count: Int, noun: String, expanded: Bool, animated: Bool) {
         let r = Theme.ramp(.chrome)
@@ -746,7 +761,110 @@ final class SectionHeaderView: NSTableCellView, SidebarCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         hovered = false
+        add.isHidden = true
         SidebarFX.fade(chevron, to: 0, animated: false)
+    }
+}
+
+// MARK: - Bots and channels (30 pt)
+
+struct RoomRowModel: Equatable {
+    var title: String
+    /// nil: a channel.
+    var picture: NSImage?
+    var server: String?
+    var activity: Activity
+    var unread: Int
+}
+
+/// [picture or # 20]─8─[name ……]……[server][state][unread]
+final class RoomRowView: NSTableCellView, SidebarCell {
+    static let picture: CGFloat = 20
+    let glyph = NSImageView()
+    let title = label(Fonts.rowTitle)
+    let trailing = label(Fonts.section)
+    let badge = BadgeLabel()
+    private(set) var hovered = false
+    private(set) var model: RoomRowModel?
+    private var trailingEnd: NSLayoutConstraint!
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        textField = title
+        title.lineBreakMode = .byTruncatingTail
+        title.setContentCompressionResistancePriority(.init(250), for: .horizontal)
+        for v in [glyph, title, trailing, badge] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+            v.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
+        }
+        trailingEnd = trailing.trailingAnchor.constraint(equalTo: trailingAnchor)
+        NSLayoutConstraint.activate([
+            // Its middle on the icon column of session rows.
+            glyph.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -2),
+            glyph.widthAnchor.constraint(equalToConstant: Self.picture), glyph.heightAnchor.constraint(equalToConstant: Self.picture),
+            title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 24),
+            title.trailingAnchor.constraint(lessThanOrEqualTo: trailing.leadingAnchor, constant: -6),
+            trailingEnd,
+            badge.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ m: RoomRowModel) {
+        model = m
+        let t = Theme.tokens, r = t.ramp(.chrome)
+        title.setIfChanged(m.title)
+        title.setIfChanged(font: m.unread > 0 || m.activity == .needsInput ? Fonts.rowTitleStrong : Fonts.rowTitle)
+        title.setIfChanged(color: r.primary)
+        glyph.image = m.picture ?? GlyphCache.image("number", size: 12, weight: .semibold, colors: [r.tertiary])
+        let state: (String, NSColor) = switch m.activity {
+        case .needsInput: ("needs you", t.status.needsInput.text)
+        case .working: ("working", t.status.working.text)
+        default: (m.server ?? "", r.tertiary)
+        }
+        trailing.setIfChanged(state.0.uppercased())
+        trailing.setIfChanged(color: state.1)
+        badge.show(m.unread)
+        trailingEnd.constant = m.unread > 0 ? -badge.fittingSize.width - 6 : 0
+        setAccessibilityLabel([m.title, m.server, m.activity == .idle ? nil : state.0, m.unread > 0 ? "\(m.unread) unread" : nil]
+            .compactMap { $0 }.joined(separator: ", "))
+    }
+
+    func setHovered(_ h: Bool, animated: Bool) { hovered = h }
+}
+
+/// A count on a filled capsule.
+final class BadgeLabel: NSView {
+    private let text = NSTextField(labelWithString: "")
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        text.font = Fonts.badge
+        text.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(text)
+        NSLayoutConstraint.activate([
+            text.centerYAnchor.constraint(equalTo: centerYAnchor),
+            text.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5), text.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
+            heightAnchor.constraint(equalToConstant: 16), widthAnchor.constraint(greaterThanOrEqualToConstant: 16),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ count: Int) {
+        isHidden = count == 0
+        text.stringValue = count > 99 ? "99+" : "\(count)"
+        text.textColor = .white
+        needsDisplay = true
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        layer?.cornerRadius = 8
+        layer?.backgroundColor = Theme.tokens.accent.cgColor
     }
 }
 

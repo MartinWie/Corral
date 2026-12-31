@@ -77,6 +77,14 @@ struct StatusTests {
 
     @Test func subSessionEventsIgnored() {
         var s = LiveStatus()
+        // After Corral restarts, the first message's turn counts though "working" was only guessed when it was sent.
+        var attached = LiveStatus()
+        attached.agent = .opencode
+        StatusReducer.reduce(&attached, .userSubmitted, focused: false)
+        StatusReducer.reduce(&attached, hook(.opencode, "session.updated"), focused: false)
+        StatusReducer.reduce(&attached, hook(.opencode, "session.status", status: "busy"), focused: false)
+        #expect(attached.activity == .working && attached.hooksSeen && attached.turn == 1)
+
         var e = HookEvent(agent: .opencode, event: "session.status", status: "busy")
         e.isSubSession = true
         StatusReducer.reduce(&s, .hook(e), focused: false)

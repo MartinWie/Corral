@@ -22,19 +22,17 @@ struct CompactionAndNeedTests {
     @Test func aRestoredStateOutlivesTheResume() {
         var s = LiveStatus()
         s.agent = .claude
-        s.activity = .done
+        s.restore(.done)
         s.unread = true
-        s.resumedFrom = .done
         StatusReducer.reduce(&s, claude("SessionStart", source: "resume"), focused: false)
-        #expect(s.activity == .done && s.unread && s.resumedFrom == nil)
+        #expect(s.activity == .done && s.unread && s.restored == nil)
         StatusReducer.reduce(&s, claude("UserPromptSubmit"), focused: true)
-        #expect(s.activity == .working && s.resumedFrom == nil)
+        #expect(s.activity == .working && s.restored == nil)
         StatusReducer.reduce(&s, claude("SessionStart", source: "resume"), focused: false)
         #expect(s.activity == .idle)
         var failed = LiveStatus()
         failed.agent = .claude
-        failed.activity = .error
-        failed.resumedFrom = .error
+        failed.restore(.error)
         StatusReducer.reduce(&failed, claude("SessionStart", source: "startup"), focused: false)
         #expect(failed.activity == .idle)
     }
@@ -47,10 +45,8 @@ struct CompactionAndNeedTests {
             StatusReducer.reduce(&s, claude("PreCompact", trigger: trigger), focused: false,
                                  now: Date().addingTimeInterval(3300))
             #expect(s.activity == .done && s.unread)
-            #expect(s.compactFrom == .done)
             StatusReducer.reduce(&s, claude("SessionStart", source: "compact"), focused: false)
             #expect(s.activity == .done && s.unread)
-            #expect(s.compactFrom == nil)
             #expect(s.since == since)
         }
     }
@@ -69,7 +65,7 @@ struct CompactionAndNeedTests {
         var s = LiveStatus()
         StatusReducer.reduce(&s, claude("UserPromptSubmit"), focused: false)
         StatusReducer.reduce(&s, claude("PreCompact", trigger: "auto"), focused: false)
-        #expect(s.activity == .working && s.compactFrom == nil)
+        #expect(s.activity == .working && !s.isCompacting)
         StatusReducer.reduce(&s, claude("SessionStart", source: "compact"), focused: false)
         #expect(s.activity == .working)
         StatusReducer.reduce(&s, claude("Stop"), focused: false)
@@ -87,9 +83,9 @@ struct CompactionAndNeedTests {
         // Its own UserPromptSubmit made it "working" first: the session waits for input afterwards.
         StatusReducer.reduce(&s, claude("UserPromptSubmit"), focused: true)
         StatusReducer.reduce(&s, claude("PreCompact", trigger: "manual"), focused: true)
-        #expect(s.compactFrom == .idle)
+        #expect(s.phase == .working(.compacting(.idle)))
         StatusReducer.reduce(&s, claude("SessionStart", source: "compact"), focused: true)
-        #expect(s.activity == .idle && s.compactFrom == nil)
+        #expect(s.activity == .idle && !s.isCompacting)
 
         // Typing `/compact` answers nothing, but the user is at the prompt: an old question is gone.
         StatusReducer.reduce(&s, claude("Notification", type: "elicitation_dialog", message: "Pick"), focused: true)
@@ -104,7 +100,7 @@ struct CompactionAndNeedTests {
             var s = finished(unread: false)
             StatusReducer.reduce(&s, claude("PreCompact", trigger: "manual"), focused: true)
             StatusReducer.reduce(&s, exit, focused: true)
-            #expect(s.compactFrom == nil)
+            #expect(!s.isCompacting)
             // A shell tool's progress, then Esc in it: still working.
             StatusReducer.reduce(&s, .progress(.active), focused: true)
             let before = s.activity
@@ -129,7 +125,7 @@ struct CompactionAndNeedTests {
         var s = finished(unread: false)
         StatusReducer.reduce(&s, claude("PreCompact", trigger: "manual"), focused: true)
         StatusReducer.reduce(&s, .userCancelled, focused: true)
-        #expect(s.activity == .done && s.compactFrom == nil)
+        #expect(s.activity == .done && !s.isCompacting)
         // Esc mid-turn changes nothing.
         StatusReducer.reduce(&s, claude("UserPromptSubmit"), focused: true)
         StatusReducer.reduce(&s, .userCancelled, focused: true)
@@ -140,7 +136,7 @@ struct CompactionAndNeedTests {
         var s = finished()
         StatusReducer.reduce(&s, claude("PreCompact", trigger: "auto"), focused: false)
         StatusReducer.reduce(&s, claude("UserPromptSubmit"), focused: true)
-        #expect(s.compactFrom == nil)
+        #expect(!s.isCompacting)
         StatusReducer.reduce(&s, claude("SessionStart", source: "compact"), focused: true)
         #expect(s.activity == .working)
     }
@@ -180,16 +176,42 @@ struct CompactionAndNeedTests {
     @Test func terminalSignalsWithoutHooksAreTold() {
         var s = LiveStatus()
         s.agent = .claude
-        s.activity = .working
+        s.phase = Phase(.working)
         StatusReducer.reduce(&s, .desktopNotification(title: "Claude Code", body: "Claude needs your permission to use Bash"),
                              focused: false)
         #expect(s.need == .permission)
-        s.activity = .working
+        s.phase = Phase(.working)
         StatusReducer.reduce(&s, .bell, focused: false)
         #expect(s.activity == .needsInput && s.need == .input)
         var bg = LiveStatus()
-        bg.need = .permission
+        bg.phase = .needsInput(Prompt(.permission, nil))
+        StatusReducer.reduce(&bg, .userSubmitted, focused: false)
         StatusReducer.reduce(&bg, .backgroundJob(.needsInput, detail: "Approve?"), focused: false)
         #expect(bg.need == .input && bg.detail == "Approve?")
+    }
+
+    /// Each state has only its own data: an old prompt or error doesn't show through the next state, and
+    /// its prompt can't be answered any more.
+    @Test func nothingOfAStateOutlivesIt() {
+        func after(_ first: Signal, _ next: Signal, agent: AgentKind = .claude) -> LiveStatus {
+            var s = LiveStatus()
+            s.agent = agent
+            StatusReducer.reduce(&s, first, focused: false)
+            StatusReducer.reduce(&s, next, focused: false)
+            return s
+        }
+        let asks = claude("PermissionRequest", message: "Bash: ls", tool: "Bash")
+        for next in [claude("SessionStart", source: "startup"), claude("SessionEnd"), claude("Stop"), .userSubmitted, .userCancelled, .processExited] {
+            let s = after(asks, next)
+            #expect(s.prompt == nil && s.detail == nil, "\(next)")
+        }
+        for (agent, exit) in [(AgentKind.opencode, "exit"), (.pi, "session_shutdown")] {
+            let s = after(.desktopNotification(title: "", body: "Allow?"), .hook(HookEvent(agent: agent, event: exit)), agent: agent)
+            #expect(s.phase == .idle && s.agent == .shell)
+        }
+        #expect(after(.commandFinished(exitCode: 2, seconds: 30), .progress(.active), agent: .shell).phase == .busy)
+        // Its own question, not told by its text.
+        #expect(after(.bell, .trustPrompt).prompt?.kind == .trust && after(.bell, .trustPrompt).need == .input)
+        #expect(after(asks, .trustPrompt).prompt?.kind == .permission)
     }
 }

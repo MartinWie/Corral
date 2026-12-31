@@ -79,6 +79,7 @@ server.resources = resources ?? ["../Resources/ghostty", "../share/ghostty"].com
 if let hook = dir?.appendingPathComponent("corral-hook").path, fm.isExecutableFile(atPath: hook) { server.hookBinary = hook }
 server.manifest = executable.flatMap(InstallManifest.near(binary:))
 server.executable = executable
+server.botOrders = server.botHomes.root.appendingPathComponent(".triggers.json")
 do {
     server.learnShellPath(cache: URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("shell-env.json"))
     try server.start()

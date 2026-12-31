@@ -444,6 +444,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         let wm = NSMenu(title: "Window")
         wm.addItem(item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"))
         wm.addItem(item("Zoom", #selector(NSWindow.performZoom(_:))))
+        wm.addItem(item("Bots", #selector(showBots(_:)), "b", [.command, .shift]))
         wm.addItem(item("Show Main Window", #selector(showMain(_:)), "1", [.command, .option]))
         windowMenu.submenu = wm
         bar.addItem(windowMenu)
@@ -452,6 +453,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         NSApp.helpMenu = bar.items.last?.submenu
         shortcuts.register(bar)
         return bar
+    }
+
+    @objc func showBots(_ sender: Any?) {
+        // Behind another window it comes forward rather than going back.
+        let front = main.window?.isKeyWindow == true
+        main.showWindow(nil)
+        if front { main.toggleBots(sender) } else { main.showBots(nil, focus: true) }
     }
 
     @objc func showMain(_ sender: Any?) { main.showWindow(nil) }

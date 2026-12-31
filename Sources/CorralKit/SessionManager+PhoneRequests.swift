@@ -14,6 +14,7 @@ extension SessionManager {
         func fail(_ message: String) { answer(["ok": false, "error": message]) }
         let cmd = request["cmd"] as? String ?? ""
         guard !restricted || cmd == "search" else { return fail("This phone may only watch sessions and answer their prompts.") }
+        if let reply = phoneBots(request, from: host) { return answer(reply) }
         // The machine it names, else the one it asked through.
         let machine: UUID?
         switch request["machine"] as? String {

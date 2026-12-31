@@ -18,10 +18,11 @@ enum Demo {
         env["CORRAL_DEMO_PAIRING"].map { $0.split(separator: "\n").compactMap { PairingInfo(qr: String($0)) } }
     }
 
+    static let directory = FileManager.default.temporaryDirectory.appending(path: "demo-\(UUID().uuidString)")
+
     static func machines() -> Machines? {
         guard let pairings else { return nil }
-        let dir = FileManager.default.temporaryDirectory.appending(path: "demo-\(UUID().uuidString)")
-        let m = Machines(directory: dir)
+        let m = Machines(directory: directory)
         for p in pairings { m.add(p) }
         return m
     }

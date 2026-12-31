@@ -73,7 +73,8 @@ let macTargets: [Target] = [
         ]
     ),
     .testTarget(name: "CorralCoreTests", dependencies: ["CorralCore", "CorralWire"], resources: [.copy("Fixtures/Codex-0.177.1")]),
-    .testTarget(name: "CorralKitTests", dependencies: ["CorralKit", "CorralCore"]),
+    // The server's screen model: LiveBotTests need a real one.
+    .testTarget(name: "CorralKitTests", dependencies: ["CorralKit", "CorralCore"] + (hasVT ? ["CorralServer"] : [])),
 ]
 
 let package = Package(

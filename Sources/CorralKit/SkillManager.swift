@@ -253,7 +253,7 @@ final class SkillManager {
     func files(_ name: String, from origin: Origin) throws -> [SkillFolders.File] {
         switch origin {
         case .corral:
-            return [SkillFolders.File(path: "SKILL.md", data: Data(AgentSkill.markdown.utf8))]
+            return AgentSkill.files.map { SkillFolders.File(path: $0.path, data: Data($0.text.utf8)) }
         case .local(let agent):
             guard let local else { throw SkillFolders.Failure("No skills folder here.") }
             // Marked, so a later copy may replace it there.

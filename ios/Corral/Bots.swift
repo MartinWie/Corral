@@ -1,0 +1,308 @@
+import CorralWire
+import SwiftUI
+
+/// The Mac's bots as the phone shows them: their chats and channels, asked for through the Mac's own connection.
+struct BotRoom: Identifiable, Equatable {
+    let id: UUID
+    let pairing: UUID
+    let channel: Bool
+    let name: String
+    let picture: String?
+    let about: String
+    let unread: Int
+    let activity: String
+    let last: Last?
+
+    struct Last: Equatable {
+        let name: String
+        let text: String
+        let date: Date
+    }
+
+    init?(_ m: [String: Any], pairing: UUID) {
+        guard let id = (m["id"] as? String).flatMap(UUID.init(uuidString:)), let name = m["name"] as? String else { return nil }
+        self.id = id
+        self.pairing = pairing
+        self.name = name
+        channel = m["kind"] as? String == "channel"
+        picture = m["picture"] as? String
+        about = m["about"] as? String ?? ""
+        unread = m["unread"] as? Int ?? 0
+        activity = m["activity"] as? String ?? "idle"
+        last = (m["last"] as? [String: Any]).flatMap { l in
+            guard let text = l["text"] as? String, let ts = l["ts"] as? Double else { return nil }
+            return Last(name: l["name"] as? String ?? "", text: text, date: Date(timeIntervalSince1970: ts))
+        }
+    }
+
+    var link: BotLink { BotLink(pairing: pairing, room: id, thread: nil) }
+
+    /// Where the list's filter has it: an answer not read yet is done. nil: it needs you, and its session is listed.
+    var state: SessionFilter? {
+        switch activity {
+        case "needsInput": nil
+        case "working": .working
+        default: unread > 0 ? .done : .idle
+        }
+    }
+}
+
+struct BotLink: Hashable {
+    let pairing: UUID
+    let room: UUID
+    /// The message a channel's thread hangs on.
+    let thread: UUID?
+}
+
+struct BotFace: Identifiable, Equatable {
+    let id: UUID
+    let name: String
+    let picture: String?
+
+    init?(_ m: [String: Any]) {
+        guard let id = (m["id"] as? String).flatMap(UUID.init(uuidString:)), let name = m["name"] as? String else { return nil }
+        self.id = id
+        self.name = name
+        picture = m["picture"] as? String
+    }
+}
+
+struct BotLine: Identifiable, Equatable {
+    let id: UUID
+    /// nil: the user.
+    let bot: UUID?
+    let name: String
+    let text: String
+    let date: Date
+    /// Corral's own line (stopped, failed).
+    let notice: Bool
+    let trigger: String?
+    let replies: Int
+
+    init?(_ m: [String: Any]) {
+        guard let id = (m["id"] as? String).flatMap(UUID.init(uuidString:)), let text = m["text"] as? String else { return nil }
+        self.id = id
+        self.text = text
+        bot = (m["bot"] as? String).flatMap(UUID.init(uuidString:))
+        name = m["name"] as? String ?? ""
+        date = Date(timeIntervalSince1970: m["ts"] as? Double ?? 0)
+        notice = m["notice"] as? Bool == true
+        trigger = m["trigger"] as? String
+        replies = m["replies"] as? Int ?? 0
+    }
+}
+
+/// What a bot is doing in a chat.
+struct BotWork: Identifiable, Equatable {
+    enum State: Equatable {
+        case busy(String)
+        /// Only its terminal can answer.
+        case asking(String)
+        case waiting(text: String, prompt: String, canAllow: Bool)
+    }
+
+    let bot: UUID
+    let state: State
+    let session: BotSession?
+    /// Its turn runs; what else it waits for changes a session's state.
+    let runs: Bool
+    var id: UUID { bot }
+
+    init?(_ m: [String: Any]) {
+        guard let bot = (m["bot"] as? String).flatMap(UUID.init(uuidString:)) else { return nil }
+        self.bot = bot
+        session = BotSession(m)
+        let text = m["text"] as? String ?? "", now = m["state"] as? String
+        runs = now == "starting" || now == "working"
+        switch now {
+        case "queued": state = .busy("Waiting for its turn…")
+        case "starting": state = .busy("Starting…")
+        case "offline": state = .busy("Waiting for \(text) to connect…")
+        case "asking": state = .asking(text)
+        case "waiting": state = .waiting(text: text, prompt: m["prompt"] as? String ?? "", canAllow: m["canAllow"] as? Bool == true)
+        default: state = .busy("Working…")
+        }
+    }
+}
+
+struct BotSession: Equatable {
+    let session: UUID
+    let machine: String
+
+    init?(_ m: [String: Any]) {
+        guard let s = (m["session"] as? String).flatMap(UUID.init(uuidString:)) else { return nil }
+        session = s
+        machine = m["machine"] as? String ?? PairingInfo.Machine.thisMac
+    }
+}
+
+struct BotChat: Equatable {
+    var version: String
+    var lines: [BotLine]
+    /// The Mac has older ones.
+    var more: Bool
+    var bots: [BotFace]
+    var work: [BotWork]
+    var sessions: [BotSession]
+
+    init?(_ m: [String: Any]) {
+        guard let version = m["version"] as? String, let lines = m["messages"] as? [[String: Any]] else { return nil }
+        self.version = version
+        self.lines = lines.compactMap(BotLine.init)
+        more = m["more"] as? Bool == true
+        bots = (m["bots"] as? [[String: Any]] ?? []).compactMap(BotFace.init)
+        work = (m["work"] as? [[String: Any]] ?? []).compactMap(BotWork.init)
+        sessions = (m["sessions"] as? [[String: Any]] ?? []).compactMap(BotSession.init)
+    }
+}
+
+/// Every paired Mac's bots. Asked for again when a session's state changes: a bot's turn is one too.
+@Observable
+final class BotsModel {
+    private struct Home: Equatable {
+        var rooms: [BotRoom] = []
+        var sessions: Set<UUID> = []
+    }
+
+    /// By pairing; kept while its Mac is out of reach.
+    private var homes: [UUID: Home] = [:]
+    private var pictures: [String: UIImage] = [:]
+    /// On their way.
+    @ObservationIgnored private var asked: Set<String> = []
+
+    func rooms(_ pairing: UUID) -> [BotRoom] { homes[pairing]?.rooms ?? [] }
+    func room(_ link: BotLink) -> BotRoom? { homes[link.pairing]?.rooms.first { $0.id == link.room } }
+
+    /// A bot's session shows as its chat; one that needs an answer is listed too.
+    func hides(_ s: SessionStatus, _ pairing: UUID) -> Bool { !s.needsUser && homes[pairing]?.sessions.contains(s.id) == true }
+
+    /// False when a Mac didn't answer (Corral may be starting there): worth another try.
+    @discardableResult
+    func refresh(_ model: AppModel) async -> Bool {
+        var answered = true
+        let known = Set(model.remotes.map(\.machine.pairing))
+        if homes.keys.contains(where: { !known.contains($0) }) { homes = homes.filter { known.contains($0.key) } }
+        for mac in model.remotes where mac.machine.info.isMac && mac.state == .ready {
+            // Narrowed to approve-only since.
+            guard mac.canType else {
+                homes[mac.machine.pairing] = nil
+                continue
+            }
+            // One that refuses (an older Corral, not running) shows none; one out of reach keeps its own.
+            do {
+                take(try await mac.app(["cmd": "bots"]).fields, mac.machine.pairing)
+            } catch is WireClient.ServerError {
+                homes[mac.machine.pairing] = nil
+                answered = false
+            } catch {}
+        }
+        return answered
+    }
+
+    func take(_ reply: [String: Any], _ pairing: UUID) {
+        let home = Home(rooms: (reply["rooms"] as? [[String: Any]] ?? []).compactMap { BotRoom($0, pairing: pairing) },
+                        sessions: Set((reply["sessions"] as? [String] ?? []).compactMap(UUID.init(uuidString:))))
+        if homes[pairing] != home { homes[pairing] = home }
+    }
+
+    func picture(_ name: String?, _ pairing: UUID) -> UIImage? { name.flatMap { pictures[pairing.uuidString + $0] } }
+
+    func load(_ name: String?, from mac: Remote?) async {
+        guard let name, let mac, mac.hasBots else { return }
+        let key = mac.machine.pairing.uuidString + name
+        guard pictures[key] == nil, asked.insert(key).inserted else { return }
+        defer { asked.remove(key) }
+        guard let r = try? await mac.app(["cmd": "bot-picture", "picture": name]) else { return }
+        pictures[key] = (r["png"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap(UIImage.init(data:))
+    }
+}
+
+extension Remote {
+    /// The Mac itself, with full access: bots answer nowhere else.
+    var hasBots: Bool { machine.info.isMac && canType && reachesApp }
+}
+
+extension AppModel {
+    func mac(_ pairing: UUID) -> Remote? { remotes.first { $0.machine.pairing == pairing && $0.machine.info.isMac } }
+
+    /// Changes when a session's state or a connection does.
+    var pulse: Int {
+        var h = Hasher()
+        for r in remotes {
+            h.combine(r.connection)
+            h.combine(r.state == .ready)
+            for s in r.sessions { h.combine(s.id); h.combine(s.activity); h.combine(s.prompt) }
+        }
+        return h.finalize()
+    }
+}
+
+/// A bot's picture, a plain figure until it is here; a channel's sign.
+struct BotAvatar: View {
+    @Environment(AppModel.self) private var model
+    let pairing: UUID
+    let picture: String?
+    var channel = false
+    var size: CGFloat = 40
+
+    var body: some View {
+        ZStack {
+            Circle().fill(Color.secondary.opacity(0.14))
+            if channel {
+                Image(systemName: "number").font(.system(size: size * 0.42, weight: .semibold)).foregroundStyle(.secondary)
+            } else if let image = model.bots.picture(picture, pairing) {
+                Image(uiImage: image).resizable().interpolation(.high).scaledToFill().transition(.opacity)
+            } else {
+                Image(systemName: "person.fill").font(.system(size: size * 0.45)).foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(.circle)
+        .accessibilityHidden(true)
+        .task(id: Need(picture: picture, reachable: model.mac(pairing)?.hasBots == true)) { await model.bots.load(picture, from: model.mac(pairing)) }
+    }
+
+    private struct Need: Equatable {
+        let picture: String?
+        let reachable: Bool
+    }
+}
+
+/// A chat in the list: who, the last thing said, and whether it's news.
+struct BotRoomRow: View {
+    let room: BotRoom
+
+    var body: some View {
+        HStack(spacing: 12) {
+            BotAvatar(pairing: room.pairing, picture: room.picture, channel: room.channel)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(room.name).font(.body.weight(room.unread > 0 ? .semibold : .medium)).lineLimit(1)
+                Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            switch room.activity {
+            case "needsInput": Text("Your turn").font(.footnote.weight(.medium)).foregroundStyle(Theme.attention).fixedSize()
+            case "working": Text("Working").font(.footnote.weight(.medium)).foregroundStyle(Theme.working).fixedSize()
+            default: EmptyView()
+            }
+            if room.unread > 0 {
+                Text("\(room.unread)")
+                    .font(.footnote.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .frame(minWidth: 22, minHeight: 22)
+                    .background(Theme.accentFill, in: .capsule)
+                    .accessibilityLabel("\(room.unread) unread")
+            }
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("bot-" + room.name)
+    }
+
+    private var subtitle: String {
+        guard let last = room.last else { return room.about }
+        let text = last.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return room.channel || last.name == "You" ? "\(last.name): \(text)" : text
+    }
+}

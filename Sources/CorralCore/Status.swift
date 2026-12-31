@@ -3,11 +3,9 @@ import Foundation
 /// Runtime state of an open session (not persisted).
 public struct LiveStatus: Equatable, Sendable {
     public var agent: AgentKind = .shell
-    public var activity: Activity = .idle
+    public var phase: Phase = .idle
     /// Finished or blocked while the user was looking elsewhere.
     public var unread = false
-    /// Short reason, e.g. the permission prompt text.
-    public var detail: String?
     public var agentSessionId: String?
     /// The agent process whose hooks drive this session (`HookEvent.agentPid`): a new conversation id
     /// from it is this session going on, one from another process a nested run.
@@ -23,24 +21,128 @@ public struct LiveStatus: Equatable, Sendable {
     public var since = Date()
     /// Agent integration hooks reported for this session; terminal heuristics then stay quiet.
     public var hooksSeen = false
-    /// What the session waits for while `needsInput`.
-    public var need: Need = .input
-    /// A Claude PermissionRequest prompt up now (new for every one): what a notification's Allow /
-    /// Deny may answer. Nil for prompts known only from heuristics or Claude's generic notice.
-    public var promptId: UUID?
-    /// Which call that prompt is about (`HookEvent.call`): another tool or subagent finishing meanwhile
-    /// doesn't answer it.
-    public var promptCall: String?
-    /// Counts the user's prompts: a look at the screen scheduled in an earlier turn is void.
+    /// Counts the agent's turns: a look at the screen scheduled in an earlier one is void.
     public var turn = 0
-    /// Activity before a compaction that started between turns (Claude's idle compaction, `/compact`):
-    /// the compaction's SessionStart returns to it, as no Stop follows.
-    public var compactFrom: Activity?
-    /// A restored session's state from before the restart (`SessionRecord.lastActivity`): the resume's
-    /// SessionStart keeps it instead of going idle; anything else the agent does ends it.
-    public var resumedFrom: Activity?
+    /// A restored session's phase from before the restart (`SessionRecord.lastActivity`): the resume's
+    /// SessionStart shows it instead of going idle; anything else the agent does ends it.
+    public fileprivate(set) var restored: Phase?
 
     public init() {}
+
+    /// Shows what the session did before a restart.
+    public mutating func restore(_ activity: Activity) {
+        phase = Phase(activity)
+        restored = phase
+    }
+
+    // What `phase` says, for whoever only shows it.
+    public var activity: Activity { phase.activity }
+    /// Short reason, e.g. the permission prompt's text.
+    public var detail: String? { phase.detail }
+    public var prompt: Prompt? { if case .needsInput(let p) = phase { p } else { nil } }
+    /// What the session waits for while `needsInput`.
+    public var need: Need { prompt?.kind == .permission ? .permission : .input }
+    /// The turn is over but commands it started still run: at its prompt, and going on once they end.
+    public var inBackground: Bool { phase == .working(.background) }
+    public var isCompacting: Bool { if case .working(.compacting) = phase { true } else { false } }
+}
+
+/// What a session is doing, each state with what only it has: nothing of an old prompt or error outlives it.
+public enum Phase: Equatable, Sendable {
+    case idle
+    case working(Work)
+    case needsInput(Prompt)
+    case done(String?)
+    case error(String?)
+    case exited
+
+    /// Where a `/compact` returns to.
+    public enum Rest: Equatable, Sendable {
+        case idle, done(String?), error(String?)
+
+        init(_ phase: Phase) {
+            switch phase {
+            case .done(let d): self = .done(d)
+            case .error(let d): self = .error(d)
+            default: self = .idle
+            }
+        }
+
+        var phase: Phase {
+            switch self {
+            case .idle: .idle
+            case .done(let d): .done(d)
+            case .error(let d): .error(d)
+            }
+        }
+    }
+
+    public enum Work: Equatable, Sendable {
+        /// A turn, or a program; with what it says it does.
+        case turn(String?)
+        /// Commands a finished turn left running (`Signal.backgroundCommands`).
+        case background
+        /// `/compact` between turns: its SessionStart returns to what was before, as no Stop follows.
+        case compacting(Rest)
+    }
+
+    /// At work, with nothing to say about it.
+    public static let busy = Phase.working(.turn(nil))
+
+    public init(_ activity: Activity, detail: String? = nil) {
+        switch activity {
+        case .idle: self = .idle
+        case .working: self = .working(.turn(detail))
+        case .needsInput: self = .needsInput(Prompt(.input, detail))
+        case .done: self = .done(detail)
+        case .error: self = .error(detail)
+        case .exited: self = .exited
+        }
+    }
+
+    public var activity: Activity {
+        switch self {
+        case .idle: .idle
+        case .working: .working
+        case .needsInput: .needsInput
+        case .done: .done
+        case .error: .error
+        case .exited: .exited
+        }
+    }
+
+    public var detail: String? {
+        switch self {
+        case .working(.turn(let d)), .done(let d), .error(let d): d
+        case .working(.background): "Background command"
+        case .needsInput(let p): p.text
+        case .working(.compacting), .idle, .exited: nil
+        }
+    }
+}
+
+/// What a session asks.
+public struct Prompt: Equatable, Sendable {
+    /// `trust`: Claude's question about a folder it hasn't worked in, before any hook.
+    public enum Kind: Equatable, Sendable { case permission, input, trust }
+
+    public var kind: Kind
+    public var text: String?
+    /// A Claude PermissionRequest prompt (new for every one): what a notification's Allow / Deny may
+    /// answer. Nil for prompts known only from heuristics or Claude's generic notice.
+    public var id: UUID?
+    /// Which call it is about (`HookEvent.call`): another tool or subagent finishing meanwhile doesn't
+    /// answer it.
+    public var call: String?
+
+    public static let trustText = "Trust this folder?"
+
+    public init(_ kind: Kind, _ text: String?, id: UUID? = nil, call: String? = nil) {
+        self.kind = kind
+        self.text = text
+        self.id = id
+        self.call = call
+    }
 }
 
 /// Why a session needs the user: an agent asking to use a tool, or anything else that waits on them
@@ -53,6 +155,8 @@ public enum Signal: Equatable, Sendable {
     case terminalTitle(String)
     case pwd(String)
     case desktopNotification(title: String, body: String)
+    /// Claude's folder trust question is on screen.
+    case trustPrompt
     case bell
     case progress(ProgressState)
     case commandFinished(exitCode: Int?, seconds: Double)
@@ -135,9 +239,6 @@ public enum StatusReducer {
     public static let shellCommandThreshold: Double = 10
 
     /// Applies a signal. `focused` = session is visible in a key window right now.
-    /// `detail` of a session whose turn ended while its scripts still run.
-    public static let backgroundDetail = "Background command"
-
     public static func reduce(_ s: inout LiveStatus, _ signal: Signal, focused: Bool, now: Date = Date()) {
         let before = s.activity
         switch signal {
@@ -149,8 +250,9 @@ public enum StatusReducer {
             programStatus(&s, e, focused: focused)
         case .hook(let e):
             guard accepts(s, e) else { break }
+            let known = s.hooksSeen
             s.hooksSeen = true
-            applyHook(&s, e, focused: focused)
+            applyHook(&s, e, known: known, focused: focused)
         case .terminalTitle(let t):
             let clean = cleanTitle(t)
             if !clean.isEmpty {
@@ -167,41 +269,33 @@ public enum StatusReducer {
                 if isIdleNotice(body) {
                     if s.activity != .needsInput { finish(&s, focused: focused) }
                 } else {
-                    s.activity = .needsInput
-                    s.detail = body.isEmpty ? nil : body
-                    s.need = body.range(of: "permission", options: .caseInsensitive) != nil ? .permission : .input
+                    let permission = body.range(of: "permission", options: .caseInsensitive) != nil
+                    s.phase = .needsInput(Prompt(permission ? .permission : .input, body.isEmpty ? nil : body))
                 }
             }
             if !focused { s.unread = true }
+        case .trustPrompt:
+            guard !s.hooksSeen, s.agent == .claude else { break }
+            block(&s, Prompt(.trust, Prompt.trustText), focused: focused)
         case .bell:
             if !focused { s.unread = true }
-            if !s.hooksSeen, s.agent != .shell, s.activity == .working {
-                s.activity = .needsInput
-                s.need = .input
-            }
+            if !s.hooksSeen, s.agent != .shell, s.activity == .working { s.phase = .needsInput(Prompt(.input, nil)) }
         case .progress(let p):
             guard !s.hooksSeen else { break }
             switch p {
-            case .active: s.activity = .working
-            case .error: s.activity = .error
-            case .removed:
-                if s.activity == .working {
-                    s.activity = .done
-                    if !focused { s.unread = true }
-                }
+            // Repeated while it runs: what a program said it does stays.
+            case .active: if s.activity != .working { s.phase = .busy }
+            case .error: if s.activity != .error { s.phase = .error(nil) }
+            case .removed: if s.activity == .working { finish(&s, focused: focused) }
             }
         case .commandFinished(let code, let seconds):
             guard s.agent == .shell else { break }
             if let code, code != 0, seconds >= shellCommandThreshold {
-                s.activity = .error
-                s.detail = "exit \(code)"
-                if !focused { s.unread = true }
+                failed(&s, "exit \(code)", focused: focused)
             } else if seconds >= shellCommandThreshold {
-                s.activity = .done
-                s.detail = nil
-                if !focused { s.unread = true }
+                finish(&s, focused: focused)
             } else if s.activity == .working {
-                s.activity = .idle
+                s.phase = .idle
             }
         case .foregroundProcess(let kind):
             if kind == .shell {
@@ -209,57 +303,44 @@ public enum StatusReducer {
                 agentQuit(&s)
             } else if s.agent != kind {
                 s.agent = kind
-                s.activity = .idle
-                s.detail = nil
+                s.phase = .idle
                 s.agentSessionId = nil
                 s.agentCwd = nil
-                s.compactFrom = nil
                 // The new agent may not have an integration installed.
                 s.hooksSeen = false
             }
         case .processExited:
-            s.activity = .exited
-            s.detail = nil
-            s.compactFrom = nil
+            s.phase = .exited
         case .userSubmitted:
             // Answering a permission prompt: assume the agent continues until a hook says otherwise.
             if s.activity == .needsInput {
-                s.activity = .working
-                s.detail = nil
+                s.phase = .busy
             } else if s.agent == .shell, s.activity == .done || s.activity == .error {
                 // The next command: its own end (if long) is news again.
-                s.activity = .idle
-                s.detail = nil
+                s.phase = .idle
             } else if s.agent != .shell, s.activity == .done || s.activity == .idle, !s.hooksSeen {
-                s.activity = .working
+                s.turn &+= 1
+                s.phase = .busy
             }
         case .userCancelled:
-            if s.activity == .needsInput {
-                s.activity = .idle
-                s.detail = nil
-            } else if let back = s.compactFrom, s.agent == .claude, s.hooksSeen, s.activity == .working {
-                // Esc stops a `/compact`: no SessionStart follows.
-                s.activity = back
-                s.compactFrom = nil
+            switch s.phase {
+            case .needsInput: s.phase = .idle
+            // Esc stops a `/compact`: no SessionStart follows.
+            case .working(.compacting(let rest)): s.phase = rest.phase
+            default: break
             }
         case .viewed:
             s.unread = false
         case .backgroundCommands:
-            s.activity = .working
-            s.detail = backgroundDetail
+            s.phase = .working(.background)
             s.unread = false
         case .interrupted:
             // The user is at the prompt: nothing to announce.
-            guard s.activity == .working else { break }
-            s.activity = .idle
-            s.detail = nil
-            s.compactFrom = nil
+            if s.activity == .working { s.phase = .idle }
         case .backgroundJob(let activity, let detail):
             // Hooks report turns; once one ended, only the job knows when its scripts are done.
-            guard !s.hooksSeen || s.detail == backgroundDetail, s.activity != activity else { break }
-            s.activity = activity
-            s.detail = activity == .needsInput ? detail : nil
-            s.need = .input
+            guard !s.hooksSeen || s.inBackground, s.activity != activity else { break }
+            s.phase = Phase(activity, detail: activity == .needsInput ? detail : nil)
             if !focused, activity == .needsInput || activity == .done || activity == .error { s.unread = true }
         }
         if s.activity != before { s.since = now }
@@ -270,7 +351,7 @@ public enum StatusReducer {
 
     /// Rejects events from a different session of the same agent while one is active, e.g. a
     /// nested `claude -p` run by the agent's own Bash tool, which inherits CORRAL_SURFACE_ID.
-    static func accepts(_ s: LiveStatus, _ e: HookEvent) -> Bool {
+    public static func accepts(_ s: LiveStatus, _ e: HookEvent) -> Bool {
         if e.isSubSession { return false }
         // Only Claude gets nested runs in practice (`claude -p` from Bash, skills). OpenCode and PI
         // switch sessions inside one process (/sessions, /new), so their events always apply.
@@ -283,7 +364,8 @@ public enum StatusReducer {
         return e.event == "SessionStart" && (sessionSwitchSources.contains(e.source ?? "") || (e.agent == .codex && (e.source == "fork" || e.source == "startup")))
     }
 
-    private static func applyHook(_ s: inout LiveStatus, _ e: HookEvent, focused: Bool) {
+    /// `known`: its hooks reported before, so "working" isn't a guess from the terminal.
+    private static func applyHook(_ s: inout LiveStatus, _ e: HookEvent, known: Bool, focused: Bool) {
         if e.agent != .shell, s.agent != e.agent {
             s.agent = e.agent
             // Never carry the previous agent's session over to the new one.
@@ -297,62 +379,46 @@ public enum StatusReducer {
         }
         if let cwd = e.cwd, !cwd.isEmpty { s.cwd = cwd }
         if let t = e.title, !t.isEmpty { s.title = t }
-        let compactFrom = s.compactFrom
-        if e.event != "PreCompact" { s.compactFrom = nil }
-        if e.event != "SessionStart" { s.resumedFrom = nil }
+        let restored = s.restored
+        s.restored = nil
 
         switch (e.agent, e.event) {
         // Claude Code
         case (.claude, "SessionStart"), (.codex, "SessionStart"):
             if e.source == "compact" {
-                // Inside a turn the agent keeps working; a compaction between turns goes back to
-                // what the session showed before (done, idle, waiting), unread kept.
-                if let compactFrom { s.activity = compactFrom }
-            } else if e.source == "resume", let resumed = s.resumedFrom {
-                s.activity = resumed
-                s.detail = nil
+                // Any other compaction changed nothing: mid-turn it's part of the work, and an idle session
+                // (compacted before its prompt cache expires) keeps what it shows.
+                if case .working(.compacting(let rest)) = s.phase { s.phase = rest.phase }
             } else {
-                s.activity = .idle
-                s.detail = nil
+                s.phase = (e.source == "resume" ? restored : nil) ?? .idle
             }
-            s.resumedFrom = nil
+        case (.claude, "PreCompact") where e.trigger == "manual":
+            // `/compact` runs between turns (typed during one, it waits for the turn to end), so
+            // "working" here is only its own UserPromptSubmit, and the user typing it is at the
+            // prompt (any earlier question is gone).
+            if !s.isCompacting { s.phase = .working(.compacting(Phase.Rest(s.phase))) }
         case (.claude, "PreCompact"):
-            if e.trigger == "manual" {
-                // `/compact` runs between turns (typed during one, it waits for the turn to end), so
-                // "working" here is only its own UserPromptSubmit, and the user typing it is at the
-                // prompt (any earlier question is gone).
-                s.compactFrom = compactFrom ?? (s.activity == .working || s.activity == .needsInput ? .idle : s.activity)
-                s.activity = .working
-                s.detail = nil
-            } else if s.activity != .working {
-                // Claude compacts idle sessions before the prompt cache expires: nothing runs for the
-                // user, and no Stop follows. Mid-turn compaction is part of the work.
-                s.compactFrom = compactFrom ?? s.activity
-            }
+            break
         // A call without its tool (a payload too big to pass on) may be the one asked about.
-        case (.claude, "PostToolUse") where s.activity == .needsInput && s.promptCall != nil && e.call != nil && s.promptCall != e.call:
+        case (.claude, "PostToolUse") where s.prompt?.call != nil && e.call != nil && s.prompt?.call != e.call:
             break
         case (.claude, "PostToolUseFailure"):
             // Allowed, then failed: Claude goes on. Any other failure says nothing new.
-            guard s.activity == .needsInput, s.promptCall == nil || e.call == nil || s.promptCall == e.call else { break }
-            s.activity = .working
-            s.detail = nil
+            guard let prompt = s.prompt, prompt.call == nil || e.call == nil || prompt.call == e.call else { break }
+            s.phase = .busy
             s.unread = false
         case (.claude, "UserPromptSubmit"), (.claude, "PostToolUse"), (.codex, "UserPromptSubmit"), (.codex, "PostToolUse"):
             if e.event == "UserPromptSubmit" { s.turn &+= 1 }
-            s.activity = .working
-            s.detail = nil
+            s.phase = .busy
             s.unread = false
         case (.codex, "Interrupt"):
-            s.activity = .idle
-            s.detail = nil
+            s.phase = .idle
         case (.codex, "PermissionRequest"):
-            block(&s, e.message ?? "Permission needed", need: .permission, focused: focused)
+            block(&s, Prompt(.permission, e.message ?? "Permission needed"), focused: focused)
         case (.claude, "PermissionRequest"):
             let asks = askingTools.contains(e.tool ?? "")
-            block(&s, e.message ?? "Permission needed", need: asks ? .input : .permission, focused: focused)
-            if !asks, e.tool != nil { s.promptId = UUID() }
-            s.promptCall = e.call
+            block(&s, Prompt(asks ? .input : .permission, e.message ?? "Permission needed",
+                             id: !asks && e.tool != nil ? UUID() : nil, call: e.call), focused: focused)
         case (.claude, "Notification"):
             switch e.notificationType ?? "" {
             case "idle_prompt":
@@ -362,26 +428,23 @@ public enum StatusReducer {
             default:
                 // Claude's own notice follows PermissionRequest a few seconds later: keep the
                 // request's details ("Bash: git push") over its generic text.
-                if s.activity == .needsInput, s.detail != nil { break }
+                if s.prompt?.text != nil { break }
                 let permission = e.notificationType == "permission_prompt"
-                block(&s, e.message ?? "Needs input", need: permission ? .permission : .input, focused: focused)
+                block(&s, Prompt(permission ? .permission : .input, e.message ?? "Needs input"), focused: focused)
             }
         case (.claude, "Stop"), (.codex, "Stop"):
             finish(&s, focused: focused)
         case (.claude, "StopFailure"):
-            s.activity = .error
-            s.detail = e.message
-            if !focused { s.unread = true }
+            failed(&s, e.message, focused: focused)
         case (.claude, "SessionEnd"), (.codex, "SessionEnd"):
-            s.agent = .shell
-            s.activity = .idle
-            s.detail = nil
-            s.hooksSeen = false
+            agentQuit(&s)
 
         // OpenCode plugin events
         case (.opencode, "session.status"):
             switch e.status {
-            case "busy", "retry": s.activity = .working; s.detail = nil
+            case "busy", "retry":
+                if !known || s.activity != .working { s.turn &+= 1 }
+                s.phase = .busy
             case "idle": if s.activity == .working { finish(&s, focused: focused) }
             default: break
             }
@@ -389,42 +452,31 @@ public enum StatusReducer {
             // Follows a failed turn's error too: that stays.
             if s.activity != .needsInput, s.activity != .error { finish(&s, focused: focused) }
         case (.opencode, "permission.asked"), (.opencode, "permission.updated"):
-            block(&s, e.message ?? "Permission needed", need: .permission, focused: focused)
+            block(&s, Prompt(.permission, e.message ?? "Permission needed"), focused: focused)
         case (.opencode, "question.asked"):
-            block(&s, e.message ?? "Question", need: .input, focused: focused)
+            block(&s, Prompt(.input, e.message ?? "Question"), focused: focused)
         case (.opencode, "permission.replied"), (.opencode, "question.replied"):
-            s.activity = .working
-            s.detail = nil
+            s.phase = .busy
         // The user stopped it (plugins before this app's still send that); the idle that follows ends the turn.
         case (.opencode, "session.error") where openCodeAborts.contains(e.message ?? ""):
             break
         case (.opencode, "session.error"):
-            s.activity = .error
-            s.detail = e.message
-            if !focused { s.unread = true }
-        case (.opencode, "exit"):
-            s.agent = .shell
-            s.activity = .idle
-            s.hooksSeen = false
+            failed(&s, e.message, focused: focused)
+        case (.opencode, "exit"), (.pi, "session_shutdown"):
+            agentQuit(&s)
 
         // PI extension events
         case (.pi, "session_start"):
-            if s.activity == .exited || s.activity == .error { s.activity = .idle }
+            if s.activity == .exited || s.activity == .error { s.phase = .idle }
         case (.pi, "agent_start"), (.pi, "turn_start"), (.pi, "tool_call"):
-            s.activity = .working
-            s.detail = e.event == "agent_start" ? e.message : nil
+            if e.event == "agent_start" { s.turn &+= 1 }
+            s.phase = .working(.turn(e.event == "agent_start" ? e.message : nil))
         case (.pi, "agent_end") where e.status == "error":
-            s.activity = .error
-            s.detail = e.message
-            if !focused { s.unread = true }
+            failed(&s, e.message, focused: focused)
         case (.pi, "agent_end"):
             finish(&s, focused: focused)
         case (.pi, "needs_input"):
-            block(&s, e.message ?? "Needs input", need: .input, focused: focused)
-        case (.pi, "session_shutdown"):
-            s.agent = .shell
-            s.activity = .idle
-            s.hooksSeen = false
+            block(&s, Prompt(.input, e.message ?? "Needs input"), focused: focused)
 
         default:
             break
@@ -440,10 +492,8 @@ public enum StatusReducer {
     private static func agentQuit(_ s: inout LiveStatus) {
         guard s.agent != .shell else { return }
         s.agent = .shell
-        s.activity = .idle
-        s.detail = nil
+        s.phase = .idle
         s.hooksSeen = false
-        s.compactFrom = nil
     }
 
     /// OSC 7501, forwarded by the session server: what a program in a shell says. A session running an
@@ -452,22 +502,16 @@ public enum StatusReducer {
         guard s.agent == .shell else { return }
         switch e.status {
         case "working":
-            s.activity = .working
-            s.detail = e.message
+            s.phase = .working(.turn(e.message))
         case "blocked":
-            let need: Need = e.notificationType == "permission" ? .permission : .input
             let fallback = e.notificationType == "permission" ? "Asks permission" : e.notificationType == "auth" ? "Needs a login" : "Has a question"
-            block(&s, e.message ?? fallback, need: need, focused: focused)
+            block(&s, Prompt(e.notificationType == "permission" ? .permission : .input, e.message ?? fallback), focused: focused)
         case "done":
-            finish(&s, focused: focused)
-            s.detail = e.message
+            finish(&s, e.message, focused: focused)
         case "error":
-            s.activity = .error
-            s.detail = e.message
-            if !focused { s.unread = true }
+            failed(&s, e.message, focused: focused)
         default:
-            s.activity = .idle
-            s.detail = nil
+            s.phase = .idle
         }
     }
 
@@ -475,19 +519,19 @@ public enum StatusReducer {
     /// PermissionRequest tools that put a question to the user rather than ask to act.
     static let askingTools: Set<String> = ["AskUserQuestion", "ExitPlanMode"]
 
-    private static func block(_ s: inout LiveStatus, _ detail: String, need: Need, focused: Bool) {
-        s.activity = .needsInput
-        s.detail = detail
-        s.need = need
-        s.promptId = nil
-        s.promptCall = nil
+    private static func block(_ s: inout LiveStatus, _ prompt: Prompt, focused: Bool) {
+        s.phase = .needsInput(prompt)
         // Needs-input always counts as unread until the user looks at it.
         s.unread = !focused
     }
 
-    private static func finish(_ s: inout LiveStatus, focused: Bool) {
-        s.activity = .done
-        s.detail = nil
+    private static func finish(_ s: inout LiveStatus, _ detail: String? = nil, focused: Bool) {
+        s.phase = .done(detail)
+        if !focused { s.unread = true }
+    }
+
+    private static func failed(_ s: inout LiveStatus, _ detail: String?, focused: Bool) {
+        s.phase = .error(detail)
         if !focused { s.unread = true }
     }
 

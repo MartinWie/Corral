@@ -338,7 +338,7 @@ struct PromptAnswerTests {
         defer { f.cleanup() }
         let note = try #require(f.effects.notes.last)
         let token = try #require(note.prompt)
-        #expect(token == f.manager.status(a)?.promptId?.uuidString)
+        #expect(token == f.manager.status(a)?.prompt?.id?.uuidString)
         let request = Notifier.request(note)
         #expect(request.content.categoryIdentifier == Notifier.permissionCategory)
         #expect(request.content.userInfo["prompt"] as? String == token)
@@ -346,9 +346,10 @@ struct PromptAnswerTests {
         #expect(category.actions.map(\.identifier) == [Notifier.allowAction, Notifier.denyAction])
         // Questions and other agents' prompts get no buttons.
         var s = f.manager.status(a)!
-        s.need = .input
+        let asked = try #require(s.prompt)
+        s.phase = .needsInput(Prompt(.input, asked.text, id: asked.id))
         #expect(SessionManager.promptToken(s) == nil)
-        s.need = .permission
+        s.phase = .needsInput(asked)
         s.agent = .opencode
         #expect(SessionManager.promptToken(s) == nil)
         // Without details the user can't see what they would allow: no buttons.
@@ -393,7 +394,7 @@ struct PromptAnswerTests {
         // Claude's follow-up notice for the same prompt changes nothing.
         f.manager.apply(.hook(HookEvent(agent: .claude, event: "Notification", message: "Claude needs your permission",
                                         notificationType: "permission_prompt")), to: a)
-        #expect(f.manager.status(a)?.promptId?.uuidString == second && f.effects.notes.count == posted + 1)
+        #expect(f.manager.status(a)?.prompt?.id?.uuidString == second && f.effects.notes.count == posted + 1)
     }
 
     @Test func aRefusedKeystrokeAnswersNothing() throws {

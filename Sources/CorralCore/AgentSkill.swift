@@ -54,7 +54,7 @@ public enum AgentSkill {
             throw InstallError(message: "\(file.path) belongs to another skill named \(name).")
         }
         try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(markdown.utf8).write(to: file, options: .atomic)
+        for f in files { try Data(f.text.utf8).write(to: file.deletingLastPathComponent().appendingPathComponent(f.path), options: .atomic) }
         guard try CommandLineLink.ensure(home: home, executable: executable) else {
             throw InstallError(message: "The skill is in place, but the corral command couldn't be linked at "
                 + "~/.local/bin/corral: something else is there, or Corral runs from a disk image. Move Corral to "
@@ -86,11 +86,17 @@ public enum AgentSkill {
             let file = file(in: target.skillsFolder(home: home, claudeDir: claudeDir, piDir: piDir))
             guard isOurs(file) else { continue }
             installed = true
-            if (try? Data(contentsOf: file)) != Data(markdown.utf8) { try? Data(markdown.utf8).write(to: file, options: .atomic) }
+            for f in files {
+                let url = file.deletingLastPathComponent().appendingPathComponent(f.path), text = Data(f.text.utf8)
+                if (try? Data(contentsOf: url)) != text { try? text.write(to: url, options: .atomic) }
+            }
         }
         let linked = (try? FileManager.default.destinationOfSymbolicLink(atPath: CommandLineLink.url(home: home).path)) != nil
         if installed || linked { _ = try? CommandLineLink.ensure(home: home, executable: executable) }
     }
+
+    /// SKILL.md and what it points to, read only when needed.
+    public static let files: [(path: String, text: String)] = [("SKILL.md", markdown), ("bots.md", bots)]
 
     /// Static on purpose: no paths, user names or other details of this Mac (agents send skill text
     /// to their model provider).
@@ -113,6 +119,8 @@ public enum AgentSkill {
     $c folder list | move PATH ID… | collapse PATH | expand PATH | rename PATH NAME | delete PATH
     $c events [ID…] [--mine] [--json]      # every state change as a line, until interrupted (one watcher for many sessions)
     $c stats [ID]                          # tokens and flagged waste, if the user turned measuring on
+    $c trigger BOT NAME ["input"]          # wake one of the user's bots through a trigger made for it
+    $c bot … | channel …                   # make, change and ask the user's bots and channels: read bots.md first
     $c report [--fail] "one-line result"   # when another session started you: once, before your final answer
     ```
 
@@ -123,7 +131,37 @@ public enum AgentSkill {
     - Events: `needs_permission` shows `request:` (tool and input); `needs_input` is a question (read it with `output ID --screen`); `done` has `result:` and the child's `report:`. From scripts `spawn --wait --done` blocks; exit status 0 done, 3 reported failed, 10 permission, 11 input, 12 error, 13 gone, 124 timeout. An `error` whose detail names a rate or usage limit isn't a failed task: the session stays open, Claude Code usually continues it itself at the reset; if it is still idle after the reset, `send ID "continue"`.
     - You may approve, type into and close only sessions you started. Approve what you would run yourself for the task you gave; deny or leave the rest for the user.
     - Without `--folder` what you start goes in a folder of yours below you; collapse what the user needn't see. Close sessions you are done with; don't spawn what you can do faster yourself.
-    - On a server Corral connects to, the same commands reach Corral on the user's Mac: you see and steer that server's sessions only, what you spawn runs there, and `--cwd` is a path there. `hosts`, `folder`, `stats` and `debug` work only on the Mac.
+    - On a server Corral connects to, the same commands reach Corral on the user's Mac: you see and steer that server's sessions only, what you spawn runs there, and `--cwd` is a path there. `hosts`, `folder`, `channel`, `stats` and `debug` work only on the Mac; `trigger` and `bot` there mean that server's bots.
+    """
+
+    /// Static like `markdown`.
+    public static let bots = """
+    # Bots in Corral
+
+    A bot is a long-lived agent the user talks to in a chat in Corral. It has a soul (SOUL.md: who it is and its job), a memory it keeps itself, and triggers that wake it without the user. In a channel several bots answer. `c=~/.local/bin/corral`; `--json` on any command; names with spaces in quotes.
+
+    ```sh
+    $c bot list | show BOT                 # show: settings, soul, memory, triggers
+    $c bot create "Scout" --soul-file F --access ask [--agent claude|opencode|pi|codex] [--model easy|medium|high|NAME] [--host NAME] [--cwd DIR]
+    $c bot edit BOT [--name NEW] [--soul-file F] [--memory-file F] [--soul-rule asked|own|never] [same options]   # --host mac, --cwd none, --model default
+    $c bot delete BOT
+    $c bot say BOT "question" --wait       # prints its answer; exit status 0 answered, 3 failed, 124 timeout (--timeout S)
+    $c bot read BOT --last 20
+    $c bot trigger list BOT
+    $c bot trigger add BOT "Morning report" "PROMPT" --at 09:00 --days weekdays
+    $c bot trigger edit BOT NAME ["PROMPT"] [WHEN] [--name NEW] [--on|--off] [--quiet|--loud]
+    $c bot trigger remove BOT NAME
+    $c channel list | show NAME | create NAME --bots A,B --lead A | edit NAME … | say NAME "TEXT" --wait | read NAME | delete NAME
+    ```
+
+    - WHEN is one of `--every 30m|2h|1d`, `--at 09:00 [--days weekdays|weekends|mon-thu,sat]`, `--file PATH` (a file or folder changes), `--command CMD [--every 15m]` (what it prints changes), `--call` (`$c trigger BOT NAME "input"` from a script). Give only what changes to `edit`; a new WHEN replaces the old one whole.
+    - A trigger's prompt must stand alone: nobody is there to ask. `--quiet`: the bot posts only when there is something worth telling, right for checks that mostly find nothing. `--channel NAME` says it in a channel the bot is in.
+    - Write a soul as instructions to the bot: what it is for, what it should and shouldn't do, how it reports. Read the old one with `show` before replacing it: `--soul-file` replaces all of it. Leave the memory to the bot unless the user asks.
+    - Paths (`--cwd`, `--file`) and commands are those of the machine the bot runs on. Quote `'~/notes'` so it means the home there. A bot on a server has its triggers there, and they go off also while the Mac is off.
+    - `--access ask`: the agent's permission prompts show in the bot's chat. `--access full` works without them; making such a bot, writing to one you didn't make, and `--command` triggers work only if the user allowed them (Settings › Agents › Commands and agent arguments). Don't ask them to change it.
+    - You may change and delete bots you made. For the others, and always if you are a bot yourself, Corral asks the user: say in your answer that a dialog waits on their Mac. Make or change bots only when the user wants it.
+    - Bots can't write to each other this way; in a channel they mention each other with `@Name`.
+    - On a server you see that server's bots only, and `bot` needs the user's Mac connected; `trigger` doesn't.
     """
 }
 

@@ -131,6 +131,16 @@ struct HostInstallerTests {
         guard case .failure(.failed(let localError)) = local else { Issue.record("installed oversized adjacent archive"); return }
         #expect(fetched && localError.contains("Couldn't fetch"))
         #expect(!fm.fileExists(atPath: home.install.path))
+        // A test build's own copy needs no release.
+        let inside = resources.appendingPathComponent("linux-servers/\(archive.lastPathComponent)")
+        try fm.createDirectory(at: inside.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.copyItem(at: served, to: inside)
+        fetched = false
+        try await installer.installLinux(platform: platform, bundle: bundle) { _, _ in fetched = true; return false }.get()
+        #expect(!fetched && fm.fileExists(atPath: home.install.path))
+        try fm.removeItem(at: home.install)
+        // Another build's inside is no better than one beside it.
+        try Data("stale".utf8).write(to: inside)
         // A stale archive beside the app (an older local build) is skipped: the release's is fetched.
         try fm.removeItem(at: archive)
         try Data("stale".utf8).write(to: archive)

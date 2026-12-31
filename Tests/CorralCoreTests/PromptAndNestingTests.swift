@@ -18,11 +18,11 @@ struct PromptAndNestingTests {
         var s = LiveStatus()
         apply(&s, try hook("UserPromptSubmit"))
         apply(&s, try hook("PermissionRequest", tool: "Bash", input: ["command": "git push"]))
-        let prompt = s.promptId
+        let prompt = s.prompt?.id
         #expect(prompt != nil)
         apply(&s, try hook("PostToolUse", tool: "Read", input: ["file_path": "/a"]))
         apply(&s, try hook("PostToolUse", tool: "Bash", input: ["command": "ls"]))
-        #expect(s.activity == .needsInput && s.promptId == prompt && s.detail == "Bash: git push" && s.unread)
+        #expect(s.activity == .needsInput && s.prompt?.id == prompt && s.detail == "Bash: git push" && s.unread)
         // The one asked about ran.
         apply(&s, try hook("PostToolUse", tool: "Bash", input: ["command": "git push"]))
         #expect(s.activity == .working && s.detail == nil)
@@ -104,7 +104,7 @@ struct PromptAndNestingTests {
         apply(&s, try hook("PostToolUseFailure", tool: "Bash", input: ["command": "npm test"]))
         #expect(s.activity == .working && s.detail == nil)
         // After an interrupt a failure changes nothing.
-        s.activity = .idle
+        s.phase = Phase(.idle)
         apply(&s, try hook("PostToolUseFailure", tool: "Bash", input: ["command": "npm test"]))
         #expect(s.activity == .idle)
         // Its payload was too big to come along.

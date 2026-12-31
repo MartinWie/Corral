@@ -53,6 +53,8 @@ look_before=$(xcrun simctl ui "$SIM" appearance)
 export TEST_RUNNER_CORRAL_DEMO_KEY=$(base64 < "$T/phone" | tr -d '\n')
 export TEST_RUNNER_CORRAL_DEMO_PAIRING=$pairing
 export TEST_RUNNER_CORRAL_SHOTS=$OUT
+# The hands-on checks too (GestureTests: image swipes, list filters).
+[[ -z ${CORRAL_SWIPES:-} ]] || export TEST_RUNNER_CORRAL_SWIPES=1
 status=0
 for look in light dark; do
     xcrun simctl ui "$SIM" appearance "$look"

@@ -208,7 +208,7 @@ struct HostSessionTests {
         }
         #expect(f.manager.workspace.sessions[id]?.closedAt == nil)
         f.manager.closeRequested(pane, processAlive: false)
-        #expect(f.manager.live[id] == nil && f.manager.hosts.closing.isEmpty)
+        #expect(f.manager.live[id] == nil && f.manager.hosts.leaving(host.id).isEmpty)
     }
 
     /// Its transcript is on the host: a closed Claude session stays in Closed, and reopening it drops the
@@ -221,10 +221,74 @@ struct HostSessionTests {
         #expect(f.manager.workspace.sessions[id]?.agentSessionId != nil)
         f.manager.close(id)
         #expect(f.manager.workspace.sessions[id]?.closedAt != nil)
-        #expect(f.manager.hosts.closing[host.id] == [id])
+        #expect(f.manager.hosts.leaving(host.id) == [id])
         f.manager.reopen(id)
         #expect(f.terminal(id)?.launch.command?.contains("--terminal") == true)
-        #expect(f.manager.hosts.closing.isEmpty)
+        #expect(f.manager.hosts.leaving(host.id).isEmpty)
+    }
+
+    /// Reopened after its close went out, on a link that drops before the answer: the close isn't sent again.
+    @Test func aSentCloseDoesntEndTheReopenedSession() async throws {
+        let f = fixture()
+        defer { f.cleanup() }
+        let fake = try FakeHost(in: f.dir)
+        let box = fake.host
+        f.manager.hosts.connects = true
+        f.manager.setHosts([box])
+        defer { f.manager.hosts.stopAll() }
+        await waitUntil(timeout: 15) { f.manager.hosts.state(box.id).isConnected }
+        let session = UUID()
+        f.manager.hosts.close(session, on: box.id)
+        #expect(f.manager.hosts.leaving(box.id) == [session])
+        f.manager.hosts.cancelClose(session, on: box.id)
+        #expect(f.manager.hosts.leaving(box.id).isEmpty)
+        await waitUntil(timeout: 15) { fake.got("hello") == 2 && f.manager.hosts.state(box.id).isConnected }
+        // Not reopened: that one goes out again on the next link.
+        let other = UUID()
+        f.manager.hosts.close(other, on: box.id)
+        await waitUntil(timeout: 5) { f.manager.hosts.leaving(box.id).isEmpty }
+        #expect(fake.got("close") == 2 && f.manager.hosts.leaving(box.id).isEmpty)
+    }
+
+    /// A server that speaks another wire version can't be connected to, but its update restarts it all the same.
+    @Test func anUpdateReplacesAServerOfAnotherWireVersion() async throws {
+        let f = fixture()
+        defer { f.cleanup() }
+        let fake = try FakeHost(in: f.dir, version: ServerWire.version + 1)
+        let id = fake.host.id, hosts = f.manager.hosts
+        hosts.connects = true
+        f.manager.setHosts([fake.host])
+        defer { hosts.stopAll() }
+        await waitUntil(timeout: 15) { hosts.state(id) == .needsUpdate(ServerWire.version + 1) }
+        #expect(ServersPane.action(hosts.state(id), host: fake.host, awaitsRestart: hosts.awaitsRestart(id)) == .update)
+        // One copy at a time; a failed one changes nothing.
+        let failed = await hosts.copyServer(to: id) {
+            #expect(hosts.isCopying(id))
+            if case .success = await hosts.copyServer(to: id, { .success(()) }) { Issue.record("two copies at once") }
+            return .failure(.failed("no room"))
+        }
+        if case .success = failed { Issue.record("not copied") }
+        #expect(!hosts.isCopying(id) && !hosts.awaitsRestart(id))
+        _ = await hosts.copyServer(to: id) { .success(()) }
+        #expect(ServersPane.action(hosts.state(id), host: fake.host, awaitsRestart: hosts.awaitsRestart(id)) == .restart)
+        f.manager.restartHostServer(id)
+        await waitUntil(timeout: 20) { hosts.state(id).isConnected }
+        #expect(hosts.state(id).info?.instance == "i1" && fake.got("quit") == 1 && !hosts.awaitsRestart(id))
+    }
+
+    /// A restart asked for while the connection still comes up isn't lost.
+    @Test func aRestartWhileConnectingHappens() async throws {
+        let f = fixture()
+        defer { f.cleanup() }
+        let fake = try FakeHost(in: f.dir)
+        let id = fake.host.id, hosts = f.manager.hosts
+        hosts.connects = true
+        f.manager.setHosts([fake.host])
+        defer { hosts.stopAll() }
+        #expect(!hosts.state(id).isConnected)
+        f.manager.restartHostServer(id)
+        await waitUntil(timeout: 20) { hosts.state(id).info?.instance == "i1" }
+        #expect(hosts.state(id).info?.instance == "i1" && fake.got("quit") == 1)
     }
 
     /// Paths of this Mac don't go to a folder's host; the login shell stays here.

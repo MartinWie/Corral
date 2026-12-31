@@ -16,7 +16,8 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
     private(set) var suggestions: [HostDiscovery.Suggestion] = []
     /// What the field lists: suggestions not saved yet, by title.
     private(set) var offered: [(title: String, suggestion: HostDiscovery.Suggestion)] = []
-    private(set) var installing: Set<UUID> = []
+    private(set) var asking: Set<UUID> = []
+    private func isBusy(_ id: UUID) -> Bool { asking.contains(id) || manager.hosts.isCopying(id) }
     /// The Add or Edit sheet while it shows.
     private(set) var form: HostForm?
     /// Where the key menu looks.
@@ -179,7 +180,7 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
         let counts = sessionCounts()
         for host in hosts {
             guard let r = rows[host.id] else { continue }
-            let s = state(host.id), busy = installing.contains(host.id) || manager.hosts.installing.contains(host.id)
+            let s = state(host.id), busy = isBusy(host.id)
             let behind = manager.hosts.behind(host.id), restart = manager.hosts.awaitsRestart(host.id)
             let usage = manager.mirrors.usage[host.id]
             r.row.caption = host.target + " · " + Self.status(s, installing: busy, sessions: counts[host.id] ?? 0)
@@ -238,7 +239,7 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
 
     /// `behind`: connected to an older server than this app's; `awaitsRestart`: its new files are in place.
     static func action(_ s: HostState, host: RemoteHost, behind: Bool = false, awaitsRestart: Bool = false) -> Action? {
-        if case .connected = s, awaitsRestart { return .restart }
+        if awaitsRestart { return .restart }
         if case .connected = s, behind { return .update }
         switch s {
         case .needsLogin: return host.via == nil ? .logIn : nil
@@ -436,7 +437,8 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
     @objc func removeClicked(_ sender: NSButton) {
         guard let host = host(for: sender, { $0.remove }) else { return }
         let a = NSAlert("Remove \(host.name)?", "Corral stops connecting to it, and its sessions there end. Uninstall also deletes "
-            + "Corral's server, hooks and sockets there.",
+            + "Corral's server, hooks and sockets there." + (manager.bots.hasTriggers(on: host.id) && !manager.hosts.state(host.id).isConnected
+                ? " It isn't connected, so its bots' triggers go on there. Connect it first to end them." : ""),
             buttons: ["Remove", "Uninstall and Remove", "Cancel"])
         let here = NSButton(checkboxWithTitle: "Remove its sessions from this Mac (Closed, search, copies)", target: nil, action: nil)
         let there = NSButton(checkboxWithTitle: "Delete its Claude and PI conversations on \(host.name)", target: nil, action: nil)
@@ -470,12 +472,12 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
 
     /// Uninstalled while still saved (a password host's ssh needs it), removed once done; kept on failure.
     private func uninstallFrom(_ host: RemoteHost, purge: Bool = false) {
-        guard !installing.contains(host.id) else { return }
-        installing.insert(host.id)
+        guard !isBusy(host.id) else { return }
+        asking.insert(host.id)
         refresh()
         Task { @MainActor [weak self] in
             guard let result = await self?.uninstall(host), let self else { return }
-            self.installing.remove(host.id)
+            self.asking.remove(host.id)
             switch result {
             case .success: self.forget(host, purge: purge)
             case .failure(let f):
@@ -515,8 +517,8 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
 
     /// Checks what the host is, asks, copies the server there, then connects again.
     private func installOn(_ host: RemoteHost, update: Bool) {
-        guard !installing.contains(host.id), !manager.hosts.installing.contains(host.id) else { return }
-        installing.insert(host.id)
+        guard !isBusy(host.id) else { return }
+        asking.insert(host.id)
         refresh()
         Task { @MainActor [weak self] in
             guard let probed = await self?.probe(host), let self else { return }
@@ -552,7 +554,7 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
     }
 
     private func finish(_ host: RemoteHost, _ failure: HostInstaller.Failure?) {
-        installing.remove(host.id)
+        asking.remove(host.id)
         refresh()
         switch failure {
         case nil: break

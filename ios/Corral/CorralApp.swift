@@ -40,6 +40,12 @@ final class AppModel {
         #endif
         return Machines()
     }()
+    let drafts: Drafts = {
+        #if targetEnvironment(simulator)
+        if Demo.pairings != nil { return Drafts(directory: Demo.directory) }
+        #endif
+        return Drafts()
+    }()
     /// One per saved machine, rebuilt only when those change: views only read it.
     private(set) var remotes: [Remote] = []
 
@@ -73,6 +79,7 @@ final class AppModel {
         await withTaskGroup(of: Void.self) { group in
             for r in remotes { group.addTask { await r.refresh() } }
         }
+        await bots.refresh(self)
     }
 
     func disconnectAll() {
@@ -113,7 +120,8 @@ final class AppModel {
         var failed = false
     }
     /// The home screen's stack: search and new sessions open theirs here.
-    var stack: [SessionLink] = []
+    var stack = NavigationPath()
+    let bots = BotsModel()
 
     /// Names given on this phone only, by machine id.
     @ObservationIgnored private var nicknames: [String: String] = UserDefaults.standard.dictionary(forKey: "machineNames") as? [String: String] ?? [:]
@@ -179,12 +187,13 @@ final class AppModel {
             r.onMachines = { [weak self] info, known in self?.synced(info, known: known) }
             return r
         }
-        // Names and folds of forgotten machines go with them.
+        // Names, folds and drafts of forgotten machines go with them.
         let ids = Set(remotes.map(\.id))
+        drafts.keep(machines: ids)
         let nameCount = nicknames.count
         nicknames = nicknames.filter { ids.contains($0.key) }
         if nicknames.count != nameCount { UserDefaults.standard.set(nicknames, forKey: "machineNames") }
-        let keptFolds = folded.filter { ids.contains(String($0.split(separator: "|", maxSplits: 1)[0])) }
+        let keptFolds = folded.filter { $0 == MachineList.botsFold || ids.contains(String($0.split(separator: "|", maxSplits: 1)[0])) }
         if keptFolds != folded {
             folded = keptFolds
             UserDefaults.standard.set(Array(folded), forKey: "folded")

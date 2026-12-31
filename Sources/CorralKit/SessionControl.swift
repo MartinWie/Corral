@@ -155,7 +155,7 @@ extension SessionManager {
         guard Self.attentionStates.contains(state) else { return nil }
         // The shell left behind keeps changing (commands end): the agent's exit is still one event.
         if state == "exited" { return .init(state: state, since: .distantPast, prompt: nil, detail: nil) }
-        return .init(state: state, since: ls.status.since, prompt: ls.status.promptId, detail: ls.status.detail)
+        return .init(state: state, since: ls.status.since, prompt: ls.status.prompt?.id, detail: ls.status.detail)
     }
 
     // MARK: Hooks into the manager
@@ -207,8 +207,23 @@ extension SessionManager {
     /// A session may act on (approve, type into, close) the sessions it started, and theirs. Commands
     /// from outside any session (the user's scripts) and, when the user allows it, every session may
     /// act on all. The caller comes from the environment: a guard rail against mix-ups, not a lock.
+    /// A bot's session, or one started from there.
+    func isBots(_ id: UUID) -> Bool {
+        var current: UUID? = id, seen: Set<UUID> = []
+        while let id = current, seen.insert(id).inserted {
+            if let r = workspace.sessions[id], r.bot != nil || r.fromBot == true { return true }
+            current = workspace.sessions[id]?.parent
+        }
+        return false
+    }
+
     func mayAct(_ caller: UUID?, on target: UUID) -> Bool {
         guard let caller, !workspace.settings.controlAll else { return true }
+        return descends(target, from: caller)
+    }
+
+    /// It was started from that one, or from one started there.
+    func descends(_ target: UUID, from caller: UUID) -> Bool {
         var current = workspace.sessions[target]?.parent
         var seen: Set<UUID> = [target]
         while let parent = current, seen.insert(parent).inserted {
@@ -223,9 +238,9 @@ extension SessionManager {
 
     /// Answers the permission prompt that is up: Claude's (1 / Esc) or OpenCode's (Return on its
     /// preselected "Allow once" / Esc).
-    private func answerPermission(_ id: UUID, allow: Bool) -> Bool {
+    func answerPermission(_ id: UUID, allow: Bool) -> Bool {
         guard let ls = live[id] else { return false }
-        if ls.status.activity == .needsInput, ls.status.detail == Self.trustDetail { return answerTrust(id, yes: allow) }
+        if ls.status.prompt?.kind == .trust { return answerTrust(id, yes: allow) }
         if let prompt = Self.promptToken(ls.status) {
             return answerPrompt(allow ? .allow : .deny, session: id, prompt: prompt)
         }
@@ -663,9 +678,14 @@ extension SessionManager {
             if !raw, ls.status.agent == .claude, Self.messageText(text).trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!") {
                 return fail("Text starting with ! would run as a shell command in Claude. Use --raw if that is meant.")
             }
-            guard typeText(text, into: target, submit: !raw) else { return fail("The terminal didn't take the text.") }
             // No state with it: the session only moves on once it has read what was typed.
-            reply(["ok": true, "note": raw ? "Typed." : "Sent."])
+            typeText(text, into: target, submit: !raw) { outcome in
+                switch outcome {
+                case .sent: reply(["ok": true, "note": raw ? "Typed." : "Sent."])
+                case .refused: reply(["ok": false, "error": "The terminal didn't take the text."])
+                case .withheld: reply(["ok": false, "error": "A prompt came up as it was typed: the text is in the agent's input, not sent."])
+                }
+            }
         case "debug":
             guard workspace.settings.diagnostics else { return fail(Self.diagnosticsOff) }
             guard let id = target ?? workspace.selected, let ls = live[id] else { return fail("Which session?") }
@@ -680,6 +700,15 @@ extension SessionManager {
             } else {
                 reply(["ok": true, "text": Self.tail(ls.terminal.screenText(), lines: lines)])
             }
+        case "trigger":
+            // It could wake itself for ever, or one with more access than its own.
+            if let caller, isBots(caller) { return fail("Bots can't set off triggers. In a channel, mention the other bot with @.") }
+            if let why = bots.call(request["bot"] as? String ?? "", request["name"] as? String ?? "", input: request["input"] as? String) { return fail(why) }
+            reply(["ok": true, "note": "Told \(bots.bots.first { $0.name.caseInsensitiveCompare(request["bot"] as? String ?? "") == .orderedSame }?.name ?? "the bot")."])
+        case "bot", "channel":
+            // One that isn't open here may be a bot's, started by a server: no script of the user's.
+            let stranger = caller == nil && request["caller"] != nil
+            return BotControl(manager: self, request: request, caller: caller, stranger: stranger, origin: originHost, reply: reply).run()
         case "folder":
             return folderRequest(request, reply: reply)
         case "events":
@@ -725,9 +754,9 @@ extension SessionManager {
         return nil
     }
 
-    /// What a `corral` on a server may ask: its own sessions only (no folders, hosts, stats or debug).
+    /// What a `corral` on a server may ask: its own sessions only (no folders, hosts, channels, stats or debug; triggers are its server's).
     static let serverCommands: Set<String> = ["spawn", "list", "status", "wait", "approve", "deny", "send", "output",
-                                              "events", "report", "close", "rename"]
+                                              "events", "report", "close", "rename", "bot"]
 
     static func names(_ host: RemoteHost, _ raw: String) -> Bool {
         host.name.caseInsensitiveCompare(raw) == .orderedSame || host.target == raw
@@ -741,6 +770,7 @@ extension SessionManager {
                 self?.hosts.post(host, ["t": "phoneReply", "phone": n, "reply": reply])
             }
         }
+        if message["t"] as? String == BotWire.feature { return bots.servers.pushed(host) }
         if message["t"] as? String == "gone", let pid = (message["pid"] as? Int).flatMap(pid_t.init(exactly:)) {
             return hostGone(pid, on: host)
         }
@@ -942,7 +972,7 @@ extension SessionManager {
             if let caller, workspace.sessions[caller]?.host == host.id {
                 return fail("This session runs on \(host.name): restarting its server would restart it too.")
             }
-            guard case .connected = hosts.state(host.id) else {
+            guard hosts.state(host.id).isConnected || hosts.awaitsRestart(host.id) else {
                 return fail("\(host.name) isn't connected: \(ServersPane.status(hosts.state(host.id)))")
             }
             restartHostServer(host.id)
@@ -976,7 +1006,9 @@ extension SessionManager {
         case .offline(let why): h["state"] = "offline"; h["detail"] = why
         case .needsLogin(let why): h["state"] = "needs_login"; h["detail"] = why
         case .needsInstall: h["state"] = "needs_install"
-        case .needsUpdate: h["state"] = "needs_update"
+        case .needsUpdate:
+            h["state"] = "needs_update"
+            if hosts.awaitsRestart(host.id) { h["awaitsRestart"] = true }
         case .stopped: h["state"] = "stopped"
         }
         return h
@@ -1159,20 +1191,21 @@ extension SessionManager {
     }
 
     /// `asks` (empty: nothing to ask about) per Settings › Agents › Commands and agent arguments: Ask shows
-    /// them to the user (Return denies), Allow lets them through, Off never gets here.
-    func authorizeSpawn(_ asks: [String], caller: UUID?, host: RemoteHost?, completion: @escaping (Bool) -> Void) {
-        guard !asks.isEmpty, workspace.settings.unrestrictedSpawn != .allow else { return completion(true) }
-        guard workspace.settings.unrestrictedSpawn == .ask, let ui else { return completion(false) }
+    /// them to the user (Return denies), Allow lets them through, Off never gets here. `always`: shown whatever is set.
+    func authorizeSpawn(_ asks: [String], always: [String] = [], caller: UUID?, host: RemoteHost?, completion: @escaping (Bool) -> Void) {
+        let gate = workspace.settings.unrestrictedSpawn, lines = always + (gate == .allow ? [] : asks)
+        guard !lines.isEmpty else { return completion(true) }
+        guard asks.isEmpty || gate != .off, let ui else { return completion(false) }
         let who = caller.flatMap { id in workspace.sessions[id].map { (id, $0) } }
             .map { "A session (\(Self.shown($0.1.displayTitle, limit: 60)), \($0.0.uuidString.prefix(8).lowercased()))" }
             ?? "A script or program"
         let place = host.map { "\n\nOn \(Self.shown($0.name, limit: 60))." } ?? ""
         control.spawnAsking = true
-        ui.choose(title: "Allow this?", message: "\(who) wants to:\n\n" + asks.map { "• " + $0 }.joined(separator: "\n\n") + place,
+        ui.choose(title: "Allow this?", message: "\(who) wants to:\n\n" + lines.map { "• " + $0 }.joined(separator: "\n\n") + place,
                   buttons: ["Don't Allow", "Allow"]) { [weak self] answer in
             self?.control.spawnAsking = false
             // Turned off while the dialog was up: Off wins.
-            completion(answer == 1 && self?.workspace.settings.unrestrictedSpawn != .off)
+            completion(answer == 1 && (asks.isEmpty || self?.workspace.settings.unrestrictedSpawn != .off))
         }
     }
 
@@ -1190,21 +1223,53 @@ extension SessionManager {
     /// Pause between a typed prompt and its Return, so the agent doesn't read both as one paste.
     static var submitDelay: TimeInterval = TypedMessage.submitDelay
 
-    /// Types into the session's terminal as the user would; with `submit`, Return follows.
     /// A message, not keys (`TypedMessage.clean`).
     static func messageText(_ text: String) -> String { TypedMessage.clean(text) }
 
+    /// Types into the session's terminal as the user would; with `submit`, Return follows. One at a time
+    /// per session: what comes meanwhile waits. False only when it is known not to go in.
     @discardableResult
-    func typeText(_ text: String, into id: UUID, submit: Bool) -> Bool {
-        guard let ls = live[id] else { return false }
+    func typeText(_ text: String, into id: UUID, submit: Bool, done: @escaping (TypedText.Outcome) -> Void = { _ in }) -> Bool {
+        guard let ls = live[id] else { done(.refused); return false }
+        ls.typing.append(TypedText(text: text, submit: submit, asked: ls.status.prompt, done: done))
+        return ls.typing.count > 1 || typeNext(id, ls)
+    }
+
+    /// Types the first of `typing`; the one after it once its Return went in, or the two would merge.
+    @discardableResult
+    private func typeNext(_ id: UUID, _ ls: LiveSession, waited: Bool = false) -> Bool {
+        guard let next = ls.typing.first else { return true }
+        // Its Return would answer a prompt that came up since (allow a command, trust a folder, accept a plan):
+        // not typed, or left without it.
+        func answers() -> Bool {
+            guard next.submit, let prompt = ls.status.prompt else { return false }
+            return prompt.kind == .permission || prompt != next.asked
+        }
+        func dropAll() {
+            let waiting = ls.typing.dropFirst()
+            ls.typing.removeAll()
+            next.done(.withheld)
+            waiting.forEach { $0.done(.refused) }
+        }
         // Several lines go in as one paste, or each newline would submit.
-        let payload = submit ? TypedMessage.payload(Self.messageText(text), bracketedPaste: true) : text
-        guard ls.terminal.perform(binding: Self.textBinding(payload)) else { return false }
-        guard submit else { return true }
+        let payload = next.submit ? TypedMessage.payload(Self.messageText(next.text), bracketedPaste: true) : next.text
+        let typed = live[id] === ls && !(waited && answers()) && ls.terminal.perform(binding: Self.textBinding(payload))
+        guard typed, next.submit else {
+            ls.typing.removeFirst()
+            typeNext(id, ls, waited: true)
+            next.done(typed ? .sent : .refused)
+            return typed
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.submitDelay) { [weak self] in
-            guard let self, let ls = self.live[id] else { return }
-            ls.terminal.perform(binding: "text:\\r")
+            guard let self, self.live[id] === ls, !answers(), ls.terminal.perform(binding: "text:\\r") else { return dropAll() }
+            next.done(.sent)
             self.apply(.userSubmitted, to: id)
+            guard ls.typing.count > 1 else { return ls.typing.removeAll() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.submitDelay) { [weak self] in
+                ls.typing.removeFirst()
+                guard let self else { return ls.typing.forEach { $0.done(.refused) } }
+                self.typeNext(id, ls, waited: true)
+            }
         }
         return true
     }

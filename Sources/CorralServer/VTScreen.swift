@@ -41,6 +41,13 @@ final class VTScreen {
         String(decoding: format(GHOSTTY_FORMATTER_FORMAT_PLAIN, extras: false, viewport: viewport), as: UTF8.self)
     }
 
+    /// What scrolled off the screen, as plain text (nothing on the alternate screen, where agents run).
+    func history() -> String {
+        let all = text(), screen = text(viewport: true)
+        guard all.utf8.count > screen.utf8.count, all.hasSuffix(screen) else { return "" }
+        return String(all.dropLast(screen.count))
+    }
+
     /// Scrollback and screen as terminal sequences with what a fresh terminal needs to look the same:
     /// styles, cursor, modes, colors programs set, working directory. A client clears its screen, then
     /// writes this.

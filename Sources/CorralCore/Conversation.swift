@@ -9,7 +9,11 @@ import Glibc
 public enum Conversation {
     /// Bytes read from a transcript's end.
     public static let window = 1 << 20
-    public static let maxMessages = 80
+    public static let maxMessages = 250
+    /// What a look for news brings (every 2 s while an agent works): the phone keeps the ones before.
+    public static let maxNews = 80
+    /// OpenCode has no pages: this much of its newest text, in one answer (a frame holds 4 MB).
+    static let maxExport = 1 << 20
     public static let maxText = 8_000
 
     public struct Message: Equatable, Sendable {
@@ -109,6 +113,17 @@ public enum Conversation {
         }
     }
 
+    /// Everything a session said: its transcript, those it had before and Claude's subagents' (in a folder next to theirs).
+    public static func all(agent: String, path: String?, id: String?, earlier: [String], roots: Roots) -> [Place] {
+        let main = earlier.compactMap { locate(agent: agent, path: $0, id: nil, roots: roots) } + [locate(agent: agent, path: path, id: id, roots: roots)].compactMap { $0 }
+        guard agent == "claude" else { return main }
+        return main.flatMap { place -> [Place] in
+            let folder = place.parts.dropLast() + [String(place.parts.last!.dropLast(".jsonl".count)), "subagents"]
+            let files = (try? FileManager.default.contentsOfDirectory(atPath: ([place.root] + folder).joined(separator: "/"))) ?? []
+            return [place] + files.filter { $0.hasSuffix(".jsonl") && !$0.hasPrefix(".") }.sorted().map { Place(root: place.root, parts: folder + [$0]) }
+        }
+    }
+
     /// Codex keeps `YYYY/MM/DD/rollout-<time>-<id>.jsonl`: newest days first, the last 60 days.
     static func newestCodex(id: String, root: String) -> Place? {
         let fm = FileManager.default
@@ -170,7 +185,7 @@ public enum Conversation {
         func step(_ end: Int64?) -> Page? {
             autoreleasepool {
                 guard let part = tail(place, before: end, window: window) else { return nil }
-                let found = page(agent: agent, part.data, start: part.start)
+                let found = page(agent: agent, part.data, start: part.start, limit: since == nil ? maxMessages : maxNews)
                 return Page(messages: found.messages, start: found.start, size: part.size)
             }
         }
@@ -188,13 +203,13 @@ public enum Conversation {
         }
     }
 
-    /// The last `maxMessages` messages of `data` (read from `start`), and where the first one's line
+    /// The last `limit` messages of `data` (read from `start`), and where the first one's line
     /// starts: the page before ends there (0: none earlier).
-    public static func page(agent: String, _ data: Data, start: Int64) -> (messages: [Message], start: Int64) {
+    public static func page(agent: String, _ data: Data, start: Int64, limit: Int = maxMessages) -> (messages: [Message], start: Int64) {
         let all = parseLines(agent: agent, data, base: start)
-        guard all.count > maxMessages else { return (all, start) }
+        guard all.count > limit else { return (all, start) }
         // Whole lines: the page before ends where the first one starts.
-        let first = all[all.count - maxMessages].at
+        let first = all[all.count - limit].at
         let kept = Array(all[(all.firstIndex { $0.at == first } ?? 0)...])
         return (kept, first ?? start)
     }
@@ -253,7 +268,12 @@ public enum Conversation {
                 }
             }
         }
-        return Array(out.suffix(maxMessages))
+        var size = 0
+        let first = out.lastIndex { m in
+            size += m.text.utf8.count + 100
+            return size > maxExport
+        }
+        return Array(out[(first.map { $0 + 1 } ?? 0)...])
     }
 
     /// `opencode export <id>`, with `environment`'s PATH or the usual install folders; nil when it fails.

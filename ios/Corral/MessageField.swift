@@ -14,7 +14,8 @@ struct MessageField: UIViewRepresentable {
     var onFocus: (Bool) -> Void = { _ in }
 
     func makeUIView(context: Context) -> UITextView {
-        let v = UITextView()
+        let v = Field()
+        v.onWidth = { [maxLines] in Coordinator.fit($0, maxLines: maxLines) }
         v.delegate = context.coordinator
         v.font = .preferredFont(forTextStyle: .body)
         v.adjustsFontForContentSizeCategory = true
@@ -62,6 +63,19 @@ struct MessageField: UIViewRepresentable {
         return CGSize(width: width, height: min(max(fitted, line), line * CGFloat(maxLines)))
     }
 
+    /// Text it is made with (a draft) is there before its width: fitted once that is known.
+    final class Field: UITextView {
+        var onWidth: (UITextView) -> Void = { _ in }
+        private var fitted: CGFloat = 0
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard bounds.width > 0, bounds.width != fitted else { return }
+            fitted = bounds.width
+            onWidth(self)
+        }
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     final class Coordinator: NSObject, UITextViewDelegate {
@@ -88,7 +102,7 @@ struct MessageField: UIViewRepresentable {
 
         /// Past maxLines it scrolls, keeping the caret in view (typed or set, e.g. dictated).
         static func fit(_ v: UITextView, maxLines: Int) {
-            // Not laid out yet: sizeThatFits would see zero width (the next edit fits it).
+            // Not laid out yet: sizeThatFits would see zero width (`Field` fits it then).
             guard v.bounds.width > 0 else { return }
             let line = v.font?.lineHeight ?? 20
             let fitted = v.sizeThatFits(CGSize(width: v.bounds.width, height: .greatestFiniteMagnitude)).height

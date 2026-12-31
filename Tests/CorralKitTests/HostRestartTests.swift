@@ -31,6 +31,13 @@ struct HostRestartTests {
         #expect(r?["session"] as? String == id.uuidString, "\(r ?? [:])")
     }
 
+    @Test func aReleaseReplacesATestBuildWithAHigherNumber() {
+        #expect(HostManager.isOlder(91, "0.3.10", than: 88, "0.3.11"))
+        #expect(!HostManager.isOlder(88, "0.3.11", than: 91, "0.3.10"))
+        #expect(HostManager.isOlder(91, "0.3.10", than: 92, "0.3.10") && !HostManager.isOlder(91, "0.3.10", than: 91, "0.3.10"))
+        #expect(HostManager.isOlder(nil, nil, than: 1, "0.3.10"))
+    }
+
     @Test func shellsComeBackAfterTheServerRestarts() async throws {
         let binary = try #require(Self.server)
         let socket = NSTemporaryDirectory() + "chr-\(UInt32.random(in: 0...UInt32.max)).sock"

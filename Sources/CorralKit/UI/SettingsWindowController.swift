@@ -3,7 +3,7 @@ import CorralCore
 
 /// The Settings pages, in nav order: General first, the rest alphabetical.
 enum SettingsPane: String, CaseIterable {
-    case general, agents, applications, iphone, notifications, servers, sessions, shortcuts, skills, terminal
+    case general, agents, applications, bots, iphone, notifications, servers, sessions, shortcuts, skills, terminal
 
     var title: String {
         switch self {
@@ -11,6 +11,7 @@ enum SettingsPane: String, CaseIterable {
         case .notifications: return "Notifications"
         case .agents: return "Agents"
         case .applications: return "Applications"
+        case .bots: return "Bots"
         case .iphone: return "Mobile"
         case .skills: return "Skills"
         case .servers: return "Servers"
@@ -26,6 +27,7 @@ enum SettingsPane: String, CaseIterable {
         case .notifications: return "bell.badge"
         case .agents: return "sparkles"
         case .applications: return "square.grid.2x2"
+        case .bots: return "bubble.left.and.bubble.right"
         case .iphone: return "iphone"
         case .skills: return "puzzlepiece.extension"
         case .servers: return "server.rack"
@@ -41,6 +43,7 @@ enum SettingsPane: String, CaseIterable {
         case .notifications: return "What Corral tells you about while you're elsewhere. Click a notification to go to its session."
         case .agents: return "Where new sessions start, which folder they join, and the hooks that report their status."
         case .applications: return "What the Applications button and the Session menu start. Give each a shortcut in Shortcuts."
+        case .bots: return "Agents you chat with, alone or in channels. They sit at the top of the sidebar."
         case .iphone: return "Phones that watch and control your sessions, over SSH to this Mac and your servers."
         case .skills: return "The skills your agents load, on this Mac and your servers, turned on per agent, and the sources they come from."
         case .sessions: return "Sessions that keep running without Corral, how long closed ones stay, and what search keeps."
@@ -107,7 +110,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     /// Each agent's section, greyed out while the agent isn't installed.
     private(set) var agentLists: [AgentKind: SettingsList] = [:]
     /// Model per tier (`ModelTier.allCases` order) and the tier new sessions start on, per agent.
-    private(set) var modelFields: [AgentKind: [NSTextField]] = [:]
+    private(set) var modelFields: [AgentKind: [ModelField]] = [:]
     private(set) var standardModelPopups: [AgentKind: NSPopUpButton] = [:]
     /// Command-line control is global; each agent has its own skill.
     let controlSwitch = NSSwitch()
@@ -125,7 +128,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     let gatePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     static let gateChoices: [(SpawnGate, String)] = [(.off, "Off"), (.ask, "Ask each time"), (.allow, "Allow")]
     static let gateCaption = "corral spawn --command, --env, your own applications and unchecked agent arguments "
-        + "can run code outside an agent's permission prompts. Ask shows each one to you first."
+        + "can run code outside an agent's permission prompts, and so can what corral tells a bot that doesn't ask. Ask shows each one to you first."
     let quietSwitch = NSSwitch()
     static let tidyChoices: [(title: String, minutes: Int)] = [("Never", 0), ("After 5 minutes", 5), ("After 30 minutes", 30),
                                                                ("After 2 hours", 120)]
@@ -155,6 +158,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private(set) var servers: ServersPane!
     private(set) var phones: PhonesPane!
     private(set) var applications: ApplicationsPane!
+    private(set) var bots: BotsPane!
     private(set) var skills: SkillsPane!
 
     // Shortcuts
@@ -187,8 +191,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     /// Agents that aren't installed: shown, but greyed out.
     static let unavailableAlpha: CGFloat = 0.45
     static let looseTitle = "Next to selection"
-    static let modelFieldWidth: CGFloat = 118
-    static let agentDefaultModel = "Agent's default"
+    static let modelFieldWidth: CGFloat = 250
+    static let agentDefaultModel = ModelField.standard
     static let controlCaption = "The corral command starts sessions, reads them and answers their permission prompts, "
         + "for any program running as you."
     static let controlAllCaption = "Off: a session can approve, type into and close only the sessions it started. "
@@ -338,6 +342,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         pages[.agents] = buildAgents()
         applications = ApplicationsPane(manager: manager)
         pages[.applications] = applications.page
+        bots = BotsPane(manager: manager)
+        pages[.bots] = bots.page
         servers = ServersPane(manager: manager)
         pages[.servers] = servers.page
         phones = PhonesPane(manager: manager)
@@ -658,25 +664,33 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     /// "Models": a field per tier; "New sessions": the tier sessions start on without one named.
     private func modelRows(_ agent: AgentKind, index: Int) -> [NSView] {
-        let fields = ModelTier.allCases.enumerated().map { t, tier -> NSTextField in
-            let field = NSTextField(string: "")
-            field.placeholderString = tier.title
+        let fields = ModelTier.allCases.enumerated().map { t, tier -> ModelField in
+            let field = ModelField()
             field.controlSize = .small
             field.font = Self.smallFont
             field.tag = index * ModelTier.allCases.count + t
             field.target = self
             field.action = #selector(modelChanged(_:))
             (field.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = true
-            field.cell?.usesSingleLineMode = true
-            field.cell?.isScrollable = true
             field.toolTip = "\(agent.displayName) model for \(tier.rawValue) work"
             field.setAccessibilityLabel("\(agent.displayName) \(tier.rawValue) model")
             field.widthAnchor.constraint(equalToConstant: Self.modelFieldWidth).isActive = true
             return field
         }
         modelFields[agent] = fields
-        let group = NSStackView(views: fields)
-        group.orientation = .horizontal
+        let group = NSStackView(views: zip(ModelTier.allCases, fields).map { tier, field in
+            let label = NSTextField(labelWithString: tier.title)
+            label.font = Self.smallFont
+            label.textColor = .secondaryLabelColor
+            label.alignment = .right
+            label.widthAnchor.constraint(equalToConstant: 52).isActive = true
+            let line = NSStackView(views: [label, field])
+            line.alignment = .centerY
+            line.spacing = 8
+            return line
+        })
+        group.orientation = .vertical
+        group.alignment = .trailing
         group.spacing = 6
         let models = SettingsRow(title: "Models", accessory: group, titleWidth: Self.titleColumn)
 
@@ -804,6 +818,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         old?.isHidden = true
         next.isHidden = false
         window?.makeFirstResponder(nil)
+        if new == .agents { listModels() }
         if new == .agents { refreshIntegrations() } // The Skills pane can change installed copies.
         if new == .terminal { refreshTerminal() }
         if new == .notifications { notifications.refreshPermission() }
@@ -832,6 +847,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if let pane { show(pane, animated: false) }
         if self.pane == .servers { servers.loadSuggestions() }
         // show() did it when it switched to the page.
+        if self.pane == .agents, before == .agents { listModels() }
         if self.pane == .iphone, before == .iphone { phones.checkRemoteLogin(); manager.refreshPhonesSeen() }
         placeWindow()
         showWindow(nil)
@@ -891,7 +907,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 }
             }
         }
-        walk(ws.tree, depth: 0)
+        walk(ws.listed(ws.tree), depth: 0)
         let signature = entries.map { "\($0.id?.uuidString ?? "-")|\($0.depth)|\($0.title)" }
         let rebuild = signature != folderSignature
         folderSignature = signature
@@ -992,6 +1008,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         spawnNoteField.isEnabled = settings.spawnNoteOn
         remoteIOSwitch.isEnabled = settings.control
         gatePopup.isEnabled = settings.control
+        bots.refresh()
         let gate = Self.gateChoices.firstIndex { $0.0 == settings.unrestrictedSpawn } ?? 0
         if gatePopup.indexOfSelectedItem != gate { gatePopup.selectItem(at: gate) }
         remoteIOSwitch.state = settings.allowRemoteIO ? .on : .off
@@ -1379,11 +1396,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    @objc func modelChanged(_ sender: NSTextField) {
+    private func listModels() {
+        for (agent, fields) in modelFields where manager.installedAgents.contains(agent) {
+            manager.loadModels(agent) { list in fields.forEach { $0.offer(list) } }
+        }
+    }
+
+    @objc func modelChanged(_ sender: ModelField) {
         let tiers = ModelTier.allCases
         let agent = AgentKind.allCases[sender.tag / tiers.count]
         var models = manager.workspace.settings.models(for: agent)
-        models[tiers[sender.tag % tiers.count]] = sender.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        models[tiers[sender.tag % tiers.count]] = sender.model
         manager.setModels(models, for: agent)
     }
 

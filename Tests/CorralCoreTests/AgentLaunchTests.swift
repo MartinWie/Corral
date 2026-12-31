@@ -82,7 +82,7 @@ struct AgentLaunchTests {
         var s = LiveStatus()
         s.agent = .opencode
         s.agentSessionId = "ses_1"
-        s.activity = .working
+        s.phase = Phase(.working)
         let exit = Signal.hook(HookEvent(agent: .opencode, event: AgentLaunch.exitEvent, exitCode: 1))
         StatusReducer.reduce(&s, exit, focused: false)
         #expect(s.agent == .shell)
@@ -95,7 +95,7 @@ struct AgentLaunchTests {
         var viaForeground = LiveStatus()
         viaForeground.agent = .opencode
         viaForeground.agentSessionId = "ses_1"
-        viaForeground.activity = .working
+        viaForeground.phase = Phase(.working)
         StatusReducer.reduce(&viaForeground, .foregroundProcess(.shell), focused: false)
         #expect(viaForeground.agent == s.agent && viaForeground.activity == s.activity && viaForeground.hooksSeen == s.hooksSeen)
 
@@ -109,7 +109,7 @@ struct AgentLaunchTests {
 
         // A plain shell stays as it is.
         var shell = LiveStatus()
-        shell.activity = .done
+        shell.phase = Phase(.done)
         StatusReducer.reduce(&shell, exit, focused: true)
         #expect(shell.activity == .done)
         #expect(!shell.hooksSeen)

@@ -177,6 +177,55 @@ struct KeyTests {
     }
 }
 
+/// What was typed and not sent.
+@MainActor
+struct DraftTests {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "drafts-\(UUID().uuidString)")
+
+    @Test func theyOutliveTheScreenAndTheApp() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let drafts = Drafts(directory: dir), a = UUID(), b = UUID()
+        drafts["mac/1", a].text = "half a thou"
+        drafts["mac/1", b].text = "another"
+        drafts["mac/2", b].notice = "Not sent."
+        #expect(drafts["mac/1", a].text == "half a thou" && drafts["mac/2", a] == Drafts.Draft())
+        // Written by itself, all of it.
+        #expect(await eventually { Drafts(directory: dir)["mac/2", b].notice == "Not sent." })
+        drafts["mac/1", a].text += "ght"
+        #expect(await eventually { Drafts(directory: dir)["mac/1", a].text == "half a thought" })
+        // Sent: nothing is left. A machine forgotten takes its own.
+        drafts["mac/1", a].text = ""
+        drafts.keep(machines: ["mac/2"])
+        let saved = Drafts(directory: dir)
+        #expect(saved["mac/1", a].text.isEmpty && saved["mac/1", b].text.isEmpty && saved["mac/2", b].notice != nil)
+    }
+
+    @Test func theOldestGo() {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let drafts = Drafts(directory: dir), ids = (0...Drafts.most).map { _ in UUID() }
+        for id in ids { drafts["m", id].text = "x" }
+        #expect(drafts["m", ids[0]].text.isEmpty && drafts["m", ids[1]].text == "x" && drafts["m", ids.last!].text == "x")
+    }
+
+    /// Longer than the field: it scrolls at once, not only after the next key.
+    @Test func aLongOneCanBeReadAtOnce() async throws {
+        let text = (1...12).map { "line \($0)" }.joined(separator: "\n")
+        let host = UIHostingController(rootView: MessageField(text: .constant(text), placeholder: "Message", onSubmit: {}))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 300, height: 400))
+        window.rootViewController = host
+        window.isHidden = false
+        window.layoutIfNeeded()
+        func field(_ v: UIView) -> UITextView? {
+            if let t = v as? UITextView { return t }
+            for s in v.subviews { if let t = field(s) { return t } }
+            return nil
+        }
+        #expect(await eventually { field(host.view)?.isScrollEnabled == true })
+        let v = try #require(field(host.view))
+        #expect(v.text == text && v.contentSize.height > v.bounds.height)
+    }
+}
+
 @MainActor
 struct ModelTests {
     @Test func machinesPersistAndReplaceAPairing() throws {
@@ -260,15 +309,69 @@ struct ModelTests {
         #expect(shown(log) == Array(10..<15) + Array(20..<35))
         log.take(ConversationPage(size: 35, file: "a"))
         #expect(shown(log).count == 20 && log.size == 35)
+        // A short look for news keeps a first page that went further back.
+        var first = ConversationLog()
+        first.take(page(20..<60, size: 60))
+        first.take(page(55..<70, size: 70))
+        #expect(shown(first) == Array(20..<70) && first.earliest == 20)
+        // A look that reached further back (long tool output): the next page before ends there.
+        first.take(page(10..<72, size: 72))
+        #expect(shown(first) == Array(10..<72) && first.earliest == 10)
         // A gap, or another conversation, starts over.
         var gap = log
         gap.take(page(50..<60, size: 60))
-        #expect(shown(gap) == Array(50..<60) && !gap.paged)
+        #expect(shown(gap) == Array(50..<60) && gap.earliest == 50)
         log.take(page(0..<3, size: 3, file: "b"))
         #expect(shown(log) == [0, 1, 2] && !log.hasEarlier)
+        // What opens next time: the last whole lines, with the rest still to load.
+        #expect(gap.tail() == gap)
+        let tail = gap.tail(4)
+        #expect(shown(tail) == [56, 57, 58, 59] && tail.earliest == 56 && tail.size == gap.size && tail.hasEarlier)
         // One that can't go further back ends it.
         gap.prepend(ConversationPage(messages: [], size: 60, start: 50, file: "a"), before: 50)
         #expect(!gap.hasEarlier)
+    }
+
+    @Test func theListNarrowsToAState() throws {
+        func s(_ activity: String, need: String = "") throws -> SessionStatus {
+            try #require(SessionStatus(["session": UUID().uuidString, "agent": "claude", "activity": activity, "need": need, "cwd": "/w"]))
+        }
+        let all = try [s("working"), s("working"), s("done"), s("needsInput", need: "permission"), s("error"), s("idle")]
+        #expect(all.map(SessionFilter.of) == [.working, .working, .done, .needsYou, .error, .idle])
+        var chosen = SessionFilter.toggled(.working, in: [])
+        chosen = SessionFilter.toggled(.done, in: chosen)
+        #expect(chosen == [.working, .done])
+        #expect(SessionFilter.toggled(.done, in: chosen) == [.working])
+        #expect(SessionFilter.toggled(.working, in: [.working]) == [], "none chosen shows all")
+        #expect(SessionFilter.toggled(.idle, in: [.needsYou, .working, .done, .error]) == [], "all chosen is all")
+    }
+
+    @Test func botsShowAsTheirChats() throws {
+        let pairing = UUID(), bot = UUID(), seat = UUID()
+        func session(_ id: UUID, _ activity: String) throws -> SessionStatus {
+            try #require(SessionStatus(["session": id.uuidString, "agent": "claude", "activity": activity, "need": "", "cwd": "/w"]))
+        }
+        let model = BotsModel()
+        model.take(["rooms": [["id": bot.uuidString, "kind": "bot", "name": "Scout", "unread": 2, "activity": "idle",
+                               "last": ["text": "hi", "ts": 5.0, "name": "Scout"]], ["name": "no id"]],
+                    "sessions": [seat.uuidString]], pairing)
+        let room = try #require(model.rooms(pairing).first)
+        #expect(model.rooms(pairing).count == 1 && room.unread == 2 && room.last?.text == "hi" && room.state == .done && model.room(room.link) == room)
+        #expect(try model.hides(session(seat, "working"), pairing) && !model.hides(session(seat, "needsInput"), pairing))
+        #expect(try !model.hides(session(UUID(), "working"), pairing) && !model.hides(session(seat, "working"), UUID()))
+
+        let chat = try #require(BotChat(["version": "a", "more": true, "messages": [
+            ["id": UUID().uuidString, "text": "go", "ts": 1.0], ["id": UUID().uuidString, "text": "ok", "ts": 2.0, "bot": bot.uuidString, "name": "Scout", "replies": 3]],
+            "work": [["bot": bot.uuidString, "state": "waiting", "text": "Bash", "prompt": "p", "canAllow": true, "session": seat.uuidString, "machine": "mac"]]]))
+        #expect(chat.lines.map(\.bot) == [nil, bot] && chat.lines[1].replies == 3 && chat.more)
+        #expect(chat.work.first?.state == .waiting(text: "Bash", prompt: "p", canAllow: true) && chat.work.first?.session?.session == seat)
+        #expect(BotChat(["unchanged": true, "version": "a"]) == nil)
+    }
+
+    @Test func terminalHistoryComesInBlocks() {
+        #expect(Remote.blocks("") == [] && Remote.blocks("a\n\nb\n") == ["a\n\nb"])
+        let many = Remote.blocks((0..<120).map { "\($0)" }.joined(separator: "\n"), limit: 110, size: 50)
+        #expect(many.count == 3 && many[0].hasPrefix("10\n") && many[2].hasSuffix("\n119"))
     }
 
     @Test func hiddenTerminalsDrawWhenShown() async throws {
@@ -383,6 +486,45 @@ struct LinkTests {
         _ = try await mac.request("resize", ["session": id.uuidString, "cols": 50, "rows": 7])
         #expect(await eventually { screen.cols == 50 && screen.rows == 7 && screen.lines.count == 7 })
 
+        _ = try await client.request("close", ["session": id.uuidString])
+    }
+
+    /// Sent right after each other: each goes in with its own Return.
+    @Test(.enabled(if: configured)) func messagesGoInOneAfterAnother() async throws {
+        let client = WireClient()
+        try await client.connect(to: Self.machine(), key: try Self.key())
+        defer { client.close() }
+        let script = "while IFS= read -r line; do echo \"got <$line>\"; done"
+        let spawned = try await client.request("spawn", ["path": "/bin/sh", "args": ["-c", script], "env": ["PATH": "/usr/bin:/bin"],
+                                                         "cwd": "/", "cols": 40, "rows": 12])
+        let id = try #require((spawned["session"] as? String).flatMap(UUID.init(uuidString:)))
+        let remote = Remote(machine: Machine(pairing: UUID(), info: Self.machine()))
+        await remote.connect()
+        defer { remote.disconnect() }
+        #expect(remote.state == .ready && remote.canType)
+        let screen = try await remote.attach(id, dark: false)
+        var problems = 0
+        for text in ["one", "two", "three"] {
+            let taken = remote.send(message: text, to: id, screen: screen, failed: { problems += 1 }, withheld: { problems += 1 },
+                                    unsure: { problems += 1 })
+            #expect(taken)
+        }
+        func got() -> [String] {
+            screen.lines.map { String($0.characters).trimmingCharacters(in: .whitespaces) }.filter { $0.hasPrefix("got <") }
+        }
+        #expect(await eventually { got().count == 3 })
+        #expect(got() == ["got <one>", "got <two>", "got <three>"] && problems == 0, "\(got())")
+
+        // The terminal is attached anew meanwhile: neither goes through, and the next one isn't held back.
+        for text in ["four", "five"] {
+            _ = remote.send(message: text, to: id, screen: screen, failed: { problems += 1 }, withheld: { problems += 1 }, unsure: { problems += 1 })
+        }
+        let again = try await remote.attach(id, dark: false)
+        #expect(await eventually { problems == 2 })
+        let taken = remote.send(message: "six", to: id, screen: again, failed: { problems += 1 }, withheld: { problems += 1 })
+        #expect(taken)
+        #expect(await eventually { again.lines.contains { String($0.characters).contains("six>") } })
+        #expect(problems == 2)
         _ = try await client.request("close", ["session": id.uuidString])
     }
 

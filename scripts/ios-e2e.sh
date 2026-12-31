@@ -26,6 +26,8 @@ export TEST_RUNNER_CORRAL_E2E_USER=$(id -un)
 export TEST_RUNNER_CORRAL_E2E_HOSTKEY=$(sandbox_fingerprint "$T/m")
 export TEST_RUNNER_CORRAL_E2E_PHONE=$PHONE
 export TEST_RUNNER_CORRAL_E2E_KEY=$(base64 < "$T/client" | tr -d '\n')
+# What the app itself connects with (`Remote`), instead of the simulator's own key.
+export TEST_RUNNER_CORRAL_DEMO_KEY=$TEST_RUNNER_CORRAL_E2E_KEY
 export TEST_RUNNER_CORRAL_E2E_WATCHER=$(base64 < "$T/watcher" | tr -d '\n')
 mkdir -p "$T/media"
 export TEST_RUNNER_CORRAL_E2E_MEDIA=$T/media

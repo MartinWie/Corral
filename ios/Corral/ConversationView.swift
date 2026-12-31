@@ -38,34 +38,41 @@ struct ConversationLog: Equatable {
     private(set) var file: String?
     /// Where the first message shown starts: earlier pages end there (0 or nil: none).
     private(set) var earliest: Int64?
-    /// Earlier pages are shown: a refresh keeps them.
-    private(set) var paged = false
 
     /// What one screen keeps at most (earlier pages stop loading there).
-    static let maxMessages = 1000
+    static let maxMessages = 5000
 
     var hasEarlier: Bool { (earliest ?? 0) > 0 && (messages?.count ?? 0) < Self.maxMessages }
 
-    /// The latest page. With earlier pages shown, what it doesn't cover stays (unless a gap opened since
-    /// the last look, or it's another conversation: then it starts over).
+    /// The latest page. What came before it stays, unless a gap opened since the last look or it's another
+    /// conversation: then it starts over.
     mutating func take(_ r: ConversationPage) {
         guard let latest = r.messages else { return }
         let start = r.start ?? 0
         defer { size = r.size }
-        if paged, r.file == file, let messages, let size, start <= size, latest.allSatisfy({ $0.at != nil }) {
-            self.messages = messages.filter { ($0.at ?? .max) < start } + latest
+        if r.file == file, let messages, let size, start <= size, (r.size ?? 0) >= size, latest.allSatisfy({ $0.at != nil }) {
+            // Fewer bytes of messages than before may reach further back.
+            if let e = earliest { earliest = min(e, start) }
+            self.messages = Array((messages.filter { ($0.at ?? .max) < start } + latest).suffix(Self.maxMessages))
             return
         }
         file = r.file
-        paged = false
         earliest = r.start
         messages = latest
+    }
+
+    /// Its last messages (whole lines), to open with next time; what came before loads again.
+    func tail(_ count: Int = 100) -> ConversationLog {
+        guard let messages, messages.count > count, let first = messages[messages.count - count].at else { return self }
+        var out = self
+        out.messages = messages.filter { ($0.at ?? .max) >= first }
+        out.earliest = first
+        return out
     }
 
     /// The page before `end`. One without messages (long tool output) still moves `earliest` back.
     mutating func prepend(_ r: ConversationPage, before end: Int64) {
         guard let older = r.messages, let current = messages, r.file == file, earliest == end else { return }
-        paged = true
         let start = r.start ?? 0
         earliest = start < end ? start : 0
         messages = Array((older.filter { ($0.at ?? 0) < end } + current).suffix(Self.maxMessages))
@@ -98,15 +105,25 @@ extension Remote {
 }
 
 /// An agent session as a conversation: what was asked, answered and run, in readable text. Reloaded when
-/// its status changes, and every 2 s while it works and this is on screen. Scrolling to the top loads
-/// the messages before.
+/// its status changes (and a few times after: agents write their last message once they report being done),
+/// and every 2 s while it works and this is on screen. Scrolling to the top loads the messages before.
 struct ConversationView: View {
     let remote: Remote
     let session: UUID
-    @State private var log = ConversationLog()
+    @State private var log: ConversationLog
     @State private var note: String?
     @State private var failure: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Opens with what was read last time, then catches up.
+    init(remote: Remote, session: UUID) {
+        self.remote = remote
+        self.session = session
+        _log = State(initialValue: remote.conversations[session] ?? ConversationLog())
+    }
+
+    /// Seconds between the looks after a status change that isn't "working".
+    static let settling = [0.5, 1, 2, 4]
 
     private var messages: [ChatMessage]? { log.messages }
     private var status: SessionStatus? { remote.sessions.first { $0.id == session } }
@@ -120,45 +137,37 @@ struct ConversationView: View {
                 ContentUnavailableView("No Messages Yet", systemImage: "text.bubble",
                                        description: Text(note ?? "The conversation shows here once the agent writes it."))
             } else if let messages {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        if log.hasEarlier {
-                            ProgressView()
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
-                                .task(id: Earlier(end: log.earliest, file: log.file, connection: remote.connection)) { await loadEarlier() }
-                        }
-                        ForEach(messages) { m in
-                            MessageRow(message: m, waiting: m.id == messages.last?.id && status?.asksQuestion == true)
-                        }
-                        if activity == "working" {
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.small)
-                                Text("Working…").font(.subheadline).foregroundStyle(.secondary)
-                            }
-                            .transition(.opacity)
-                        }
+                MessageScroll(messages: messages) {
+                    if log.hasEarlier {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .task(id: Earlier(end: log.earliest, file: log.file, connection: remote.connection)) { await loadEarlier() }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: 760)
-                    .frame(maxWidth: .infinity)
+                } row: { m in
+                    MessageRow(message: m, waiting: m.id == messages.last?.id && status?.asksQuestion == true)
+                } bottom: {
+                    if activity == "working" {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Working…").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        .transition(.opacity)
+                    }
                 }
-                .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .defaultScrollAnchor(.bottom, for: .sizeChanges)
-                .scrollDismissesKeyboard(.interactively)
             } else {
                 ProgressView()
             }
         }
-        .animation(reduceMotion ? nil : .snappy, value: messages?.last?.id)
+        .onDisappear { if log.messages?.isEmpty == false { remote.conversations[session] = log.tail() } }
         .task(id: Refresh(connection: remote.connection, activity: activity)) {
+            var after = Self.settling[...]
             repeat {
                 await load()
                 // Nothing shown yet and it failed: tried again, less often.
                 let failed = failure != nil && messages == nil
-                guard activity == "working" || failed,
-                      (try? await Task.sleep(for: .seconds(failed ? 5 : 2))) != nil else { return }
+                guard let wait = failed ? 5 : activity == "working" ? 2 : after.popFirst(),
+                      (try? await Task.sleep(for: .seconds(wait))) != nil else { return }
             } while !Task.isCancelled
         }
     }
@@ -182,7 +191,10 @@ struct ConversationView: View {
             note = r.note
             var next = log
             next.take(r)
-            if next != log { log = next }
+            guard next != log else { return }
+            // New messages slide in; the first ones are there at once.
+            let slides = !reduceMotion && log.messages?.isEmpty == false && next.messages?.last?.id != log.messages?.last?.id
+            withAnimation(slides ? .snappy : nil) { log = next }
         } catch {
             if !(error is CancellationError) { failure = error.localizedDescription }
         }
@@ -199,6 +211,51 @@ struct ConversationView: View {
     }
 }
 
+/// Messages that open at their end and follow new ones, with `top` above the first (the loader of earlier ones).
+struct MessageScroll<Message: Identifiable, Top: View, Row: View, Bottom: View>: View {
+    let messages: [Message]
+    @ViewBuilder let top: () -> Top
+    @ViewBuilder let row: (Message) -> Row
+    @ViewBuilder let bottom: () -> Bottom
+
+    /// The last ones are laid out at once: a lazy stack can stay blank until its content changes.
+    private var eager: Int { 40 }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    top()
+                    ForEach(messages.dropLast(eager)) { row($0) }
+                }
+                ForEach(messages.suffix(eager)) { row($0) }
+                bottom()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: 760)
+            .frame(maxWidth: .infinity)
+        }
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(.bottom, for: .sizeChanges)
+        .scrollDismissesKeyboard(.interactively)
+    }
+}
+
+/// What the user said.
+struct UserBubble: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.body)
+            .textSelection(.enabled)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Theme.accent.opacity(0.16), in: .rect(cornerRadius: 18))
+    }
+}
+
 private struct MessageRow: View {
     let message: ChatMessage
     /// The question up now (its card answers it).
@@ -211,12 +268,7 @@ private struct MessageRow: View {
         case "user":
             HStack {
                 Spacer(minLength: 48)
-                Text(message.text)
-                    .font(.body)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(Theme.accent.opacity(0.16), in: .rect(cornerRadius: 18))
+                UserBubble(text: message.text)
             }
         case "tool":
             Label {
@@ -226,21 +278,30 @@ private struct MessageRow: View {
             }
             .padding(.leading, 2)
         default:
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(Self.blocks(message.text).enumerated()), id: \.offset) { _, block in
-                    if block.code {
-                        ScrollView(.horizontal) {
-                            Text(block.text).font(.footnote.monospaced()).textSelection(.enabled).padding(12)
-                        }
-                        .scrollIndicators(.hidden)
-                        .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 12))
-                    } else {
-                        Text(Self.markdown(block.text)).font(.body).textSelection(.enabled)
+            AgentText(text: message.text)
+        }
+    }
+}
+
+/// What an agent said: prose with inline Markdown, and code.
+struct AgentText: View {
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(Self.blocks(text).enumerated()), id: \.offset) { _, block in
+                if block.code {
+                    ScrollView(.horizontal) {
+                        Text(block.text).font(.footnote.monospaced()).textSelection(.enabled).padding(12)
                     }
+                    .scrollIndicators(.hidden)
+                    .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 12))
+                } else {
+                    Text(Self.markdown(block.text)).font(.body).textSelection(.enabled)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// Prose and ``` code blocks.

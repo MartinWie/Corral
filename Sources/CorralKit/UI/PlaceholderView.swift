@@ -8,7 +8,11 @@ final class PlaceholderView: NSView {
     enum Page: Equatable {
         case empty
         case closed(UUID)
+        /// Its agent waits for macOS to let Corral read its folder.
+        case waiting(UUID)
         case background(String)
+        /// Not drawn here: the bots' chat covers the card instead.
+        case bots
     }
 
     /// Primary action of a preview page (Reopen / Attach); ↩ triggers it.
@@ -407,6 +411,26 @@ final class PlaceholderView: NSView {
         command.setCommand(r.reopenInput)
         setButton("Reopen")
         action = reopen
+        showPreview()
+    }
+
+    func showWaiting(_ r: SessionRecord, folder: String, start: @escaping () -> Void) {
+        page = .waiting(r.id)
+        shownBackground = nil
+        previewAgent = r.agent
+        statusIcon.isHidden = true
+        previewTile.setSymbol(GlyphCache.agentSymbol(r.agent), size: 20, weight: .regular, color: Theme.tokens.ramp(.card).secondary)
+        chip.stringValue = "Waiting for access"
+        chipAttention = true
+        Self.assign(titleLabel, r.displayTitle)
+        Self.assign(detailLabel, "macOS doesn’t let Corral read this folder yet. The session continues once you allow it, in the question "
+            + "macOS shows or in System Settings › Privacy & Security › Files & Folders.")
+        detailLabel.isHidden = false
+        callout.isHidden = true
+        setGrid([("Directory", RelativeTime.abbreviatePath(folder)), ("Agent", r.agent.displayName)])
+        command.setCommand(nil)
+        setButton("Start Anyway")
+        action = start
         showPreview()
     }
 

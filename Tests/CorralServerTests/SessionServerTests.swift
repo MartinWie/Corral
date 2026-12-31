@@ -104,6 +104,23 @@ struct SessionServerTests {
         #expect(c.output(id).contains("END"))
     }
 
+    /// The phone shows it above the screen it has: nothing of that twice, and nothing under a full-screen program.
+    @Test func historyIsWhatScrolledOff() throws {
+        let s = try server()
+        defer { s.stop() }
+        let c = try TestClient(path: s.path)
+        let session = try spawnShell(c, rows: 10)
+        func history() -> String? { c.waitReply(c.request(["t": "text", "session": session.uuidString, "history": true]))?["history"] as? String }
+        #expect(history() == "")
+        c.send(ServerWire.input(session: session, bytes: Data("i=1; while [ $i -le 40 ]; do echo line-$i-; i=$((i+1)); done; echo EN''D\n".utf8)))
+        #expect(c.until { _ in screen(c, session).contains("END") && screen(c, session).hasSuffix("$") || screen(c, session).contains("END\n$") })
+        let past = try #require(history())
+        #expect(past.contains("line-1-") && past.contains("line-25-") && !past.contains("line-40-") && !past.contains("END\n"))
+        #expect(screen(c, session).hasPrefix(past))
+        c.send(ServerWire.input(session: session, bytes: Data("printf '\\033[?1049h\\033[Hfull'\n".utf8)))
+        #expect(c.until { _ in history() == "" })
+    }
+
     @Test func helloAndListAnswer() throws {
         let s = try server()
         defer { s.stop() }
