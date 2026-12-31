@@ -65,24 +65,28 @@ public enum AgentLaunch {
     /// Claude's fullscreen renderer, even after Claude turned it off on its own: two starts that never
     /// finished (a session closed or restarted while starting) switch every later one to the classic renderer.
     public static let claudeFullscreen = "CLAUDE_CODE_NO_FLICKER"
-    /// Set by a host's server for `remoteCommand`: Claude's theme there follows the terminal (`followingTerminal`).
+    /// Set by a host's server: Claude's theme there follows the terminal (`followingTerminal`).
     public static let claudeFollows = "CORRAL_CLAUDE_FOLLOWS"
     /// A full-access bot's: skips Claude's one-time warning about that mode, which would wait unseen.
     static let botSettings = #"{"skipDangerousModePermissionPrompt":true}"#
 
-    /// What to replace in a Claude command, so its theme matches the terminal's background. Claude takes only the last
-    /// `--settings`: a bot's gets the theme too, the user's own stays as it is.
-    private static func themeChange(_ input: String) -> (from: String, to: String)? {
-        guard input.hasPrefix("claude --") else { return nil }
-        let bots = shellQuote(botSettings)
-        if input.contains(bots) { return (bots, shellQuote(#"{"skipDangerousModePermissionPrompt":true,"theme":"auto"}"#)) }
-        return input.contains("--settings") ? nil : ("claude ", "claude --settings " + shellQuote(#"{"theme":"auto"}"#) + " ")
-    }
-
-    /// `input` with Claude's theme set to match the terminal, for this start only. `/theme` still changes and saves it.
-    public static func followingTerminal(_ input: String) -> String {
-        guard let change = themeChange(input), let at = input.range(of: change.from) else { return input }
-        return input.replacingCharacters(in: at, with: change.to)
+    /// A Claude command with its theme set to match the terminal's background, for this start only; `/theme` still changes
+    /// and saves it. `onHost`: only where the server there says so (`claudeFollows`).
+    /// Claude takes only the last `--settings`: a bot's gets the theme too, and the user's own stays, in `extra` (the
+    /// agent's arguments) or in their `claude` alias or function.
+    public static func followingTerminal(_ input: String, extra: [String], onHost: Bool = false) -> String {
+        guard input.hasPrefix("claude --") else { return input }
+        let rest = input.dropFirst("claude ".count), follows = "${\(claudeFollows)-}"
+        if extra.contains(botSettings), let at = rest.range(of: shellQuote(botSettings)) {
+            let both = shellQuote(#"{"skipDangerousModePermissionPrompt":true,"theme":"auto"}"#)
+            guard onHost else { return "claude " + rest.replacingCharacters(in: at, with: both) }
+            return "__corral_s=\(shellQuote(botSettings)); case \(follows) in 1) __corral_s=\(both) ;; esac; claude "
+                + rest.replacingCharacters(in: at, with: "\"$__corral_s\"")
+        }
+        guard !extra.contains(where: { $0.hasPrefix("--settings") }) else { return input }
+        return "__corral_s=; case \(onHost ? follows : "1")$(alias claude 2>/dev/null; typeset -f claude 2>/dev/null) in *--settings*) ;; "
+            + "1*) __corral_s=\(shellQuote(#"{"theme":"auto"}"#)) ;; esac; "
+            + "claude ${__corral_s:+--settings} ${__corral_s:+\"$__corral_s\"} \(rest)"
     }
 
     /// Claude takes `CLAUDE_CODE_SESSION_NAME` as a name the user gave; a background job passes its own on.
@@ -136,11 +140,7 @@ public enum AgentLaunch {
     /// command through a variable and hand it to sh, never parsing it themselves.
     public static func remoteCommand(input: String) -> String {
         let q = shellQuote(input), v = inputVariable
-        // The same as `followingTerminal`, where the server says so.
-        let theme = themeChange(input).map {
-            "f=\(shellQuote($0.from)); [ -z \"$\(claudeFollows)\" ] || \(v)=\"${\(v)%%\"$f\"*}\"\(shellQuote($0.to))\"${\(v)#*\"$f\"}\"; unset f \(claudeFollows); "
-        } ?? ""
-        return "\(v)=\(q); \(theme)export \(v); s=${SHELL:-/bin/sh}; case ${s##*/} in "
+        return "\(v)=\(q); export \(v); s=${SHELL:-/bin/sh}; case ${s##*/} in "
             + "csh|tcsh) \"$s\" -i -c 'sh -c $\(v):q' ;; "
             + "fish) \"$s\" -lic 'sh -c \"$\(v)\"' ;; "
             + "nu) \"$s\" -l -i -c 'sh -c $env.\(v)' ;; "

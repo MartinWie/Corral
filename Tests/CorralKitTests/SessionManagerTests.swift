@@ -14,7 +14,7 @@ struct SessionManagerTests {
         let t = try! #require(f.terminal(id))
         // Claude starts under an id Corral picks, so it can resume without the status hooks.
         let sid = try! #require(f.manager.workspace.sessions[id]?.agentSessionId)
-        #expect(t.launch.agentInput == AgentLaunch.followingTerminal("claude --session-id \(sid)"))
+        #expect(t.launch.agentInput == AgentLaunch.followingTerminal("claude --session-id \(sid)", extra: []))
         #expect(f.manager.workspace.sessions[id]?.agentCwd == f.dir.path)
         #expect(f.manager.workspace.sessions[id]?.restoreInput == "claude --resume \(sid)")
         #expect(t.launch.cwd == f.dir.path)
@@ -182,7 +182,7 @@ struct SessionManagerTests {
         f.manager.close(id)
         f.manager.reopen(id)
         let t = try! #require(f.terminal(id))
-        #expect(t.launch.agentInput == AgentLaunch.followingTerminal("claude --resume sid-1"))
+        #expect(t.launch.agentInput == AgentLaunch.followingTerminal("claude --resume sid-1", extra: []))
         #expect(t.launch.cwd == f.dir.path)
         #expect(f.manager.status(id)?.agent == .claude)
         // Reopening something already open just selects it.
@@ -273,7 +273,7 @@ struct SessionManagerTests {
         let fresh = SearchHit(key: "claude:new", agent: .claude, sessionId: "new", cwd: f.dir.path, title: "Old work", updated: nil, snippets: [])
         f.manager.open(hit: fresh)
         let created = f.selected!
-        #expect(f.terminal(created)?.launch.agentInput == AgentLaunch.followingTerminal("claude --resume new"))
+        #expect(f.terminal(created)?.launch.agentInput == AgentLaunch.followingTerminal("claude --resume new", extra: []))
         #expect(f.manager.workspace.sessions[created]?.agentCwd == f.dir.path)
 
         f.manager.newSession(agent: .claude, cwd: f.dir.path)
@@ -504,7 +504,7 @@ struct SessionManagerTests {
         f.makeManager()
         f.manager.start()
         #expect(f.manager.live.count == 2)
-        #expect(f.terminal(id)?.launch.agentInput == AgentLaunch.followingTerminal("claude --resume keep"))
+        #expect(f.terminal(id)?.launch.agentInput == AgentLaunch.followingTerminal("claude --resume keep", extra: []))
         #expect(f.manager.status(id)?.agentSessionId == "keep")
         // After termination signals are ignored.
         f.manager.prepareForTermination()

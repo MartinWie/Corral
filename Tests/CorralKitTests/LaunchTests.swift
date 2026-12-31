@@ -17,7 +17,7 @@ struct LaunchTests {
         let id = try #require(f.selected)
         let t = try #require(f.terminal(id))
         #expect(t.launch.initialInput == nil)
-        let start = AgentLaunch.followingTerminal("claude --session-id \(try #require(f.manager.workspace.sessions[id]?.agentSessionId))")
+        let start = AgentLaunch.followingTerminal("claude --session-id \(try #require(f.manager.workspace.sessions[id]?.agentSessionId))", extra: [])
         #expect(t.launch.agentInput == start)
         #expect(t.launch.command == AgentLaunch.command(input: start, shell: "/bin/zsh", agent: .claude))
         #expect(t.launch.env["CORRAL_HOOK"] == "/bin/true")
@@ -61,7 +61,7 @@ struct LaunchTests {
         for (saved, follows) in [(#"{"theme":"dark"}"#, true), ("{}", true), (#"{"theme":"light"}"#, false), (#"{"theme":"auto"}"#, false)] {
             try Data(saved.utf8).write(to: settings)
             f.manager.newSession(agent: .claude, cwd: f.dir.path)
-            #expect(f.terminal(f.selected)?.launch.agentInput?.contains(#"--settings '{"theme":"auto"}'"#) == follows, "\(saved)")
+            #expect(f.terminal(f.selected)?.launch.agentInput?.contains(#"{"theme":"auto"}"#) == follows, "\(saved)")
         }
     }
 

@@ -588,7 +588,7 @@ final class BotDesk: TriggerOwner {
             ?? bot.agent.startInput(sessionId: fresh, model: order.model, prompt: start.preamble + text, extra: start.extra)
         guard let input else { return fail("\(bot.agent.displayName) can't be started.") }
         do {
-            let id = try server.open(command: AgentLaunch.remoteCommand(input: input), env: start.env, cwd: directory)
+            let id = try server.open(command: AgentLaunch.remoteCommand(input: AgentLaunch.followingTerminal(input, extra: start.extra, onHost: true)), env: start.env, cwd: directory)
             let known = conversation ?? fresh
             server.board.setMeta(["name": place.title, "agent": bot.agent.rawValue, "folder": "Bots", "conversation": known ?? "",
                                   "bot": bot.name, "botId": bot.id.uuidString, "room": place.room.uuidString], for: id)

@@ -1084,9 +1084,9 @@ final class SessionManager: TerminalActionHandler {
         if let hook = env.hookBinary { vars["CORRAL_HOOK"] = hook }
         var input = input
         // A host's server looks at its own Claude settings.
-        if let plain = input, record.agent == .claude, record.host == nil,
-           Integrations.claudeFollowsTerminal(settings: env.integrationPaths.claudeSettings, directory: cwd) {
-            input = AgentLaunch.followingTerminal(plain)
+        if let plain = input, record.agent == .claude,
+           record.host != nil || Integrations.claudeFollowsTerminal(settings: env.integrationPaths.claudeSettings) {
+            input = AgentLaunch.followingTerminal(plain, extra: record.extra ?? [], onHost: record.host != nil)
         }
         var spec = LaunchSpec(cwd: cwd, agentInput: input, env: vars)
         var launch: LaunchState?

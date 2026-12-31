@@ -143,6 +143,7 @@ struct AttachClientTests {
         try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
         let path = NSTemporaryDirectory() + "cs-\(UInt32.random(in: 0...UInt32.max)).sock"
         let server = SessionServer(path: path)
+        server.home = home.path
         server.environment["HOME"] = home.path
         server.environment["CLAUDE_CONFIG_DIR"] = nil
         try server.start()

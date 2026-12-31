@@ -467,11 +467,12 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   actions). Ghostty reports `window-theme` "system" for any light/dark `theme`; the chrome reads it as "auto"
   (colors from the terminal) unless the user sets `window-theme` (`GhosttyDefaults.chromeWindowTheme`).
 - Claude brings its own colors: its dark theme is unreadable on a light terminal, and its first setup saved "dark" unless
-  another was picked (until 2.1.326). With "dark" or no theme saved (`Integrations.claudeFollowsTerminal`; a project's own
-  theme stays) Corral starts it with `--settings '{"theme":"auto"}'`, so it asks the terminal for its background
-  (`AgentLaunch.followingTerminal`). For that start only: nothing is saved, and `/theme` still works. Claude takes only the last
-  `--settings`, so a full-access bot's gets the theme too, and a session with the user's own is left alone. A host's
-  server decides by its own settings (`CORRAL_CLAUDE_FOLLOWS`, read by `AgentLaunch.remoteCommand`).
+  another was picked (until 2.1.326). With "dark" or no theme saved (`Integrations.claudeFollowsTerminal`) Corral starts it
+  with `--settings '{"theme":"auto"}'`, so it asks the terminal for its background (`AgentLaunch.followingTerminal`). For that
+  start only: nothing is saved, and `/theme` still works. Claude takes only the last `--settings`, so a full-access bot's gets
+  the theme too, and the user's own (arguments, a `claude` alias or function; not a wrapper script on the PATH) is left
+  alone. A host's server decides by its own settings (`CORRAL_CLAUDE_FOLLOWS`). Attached background jobs and a `claude`
+  typed in a shell don't get it, and one started while no terminal is attached gets no answer to its question.
 - Corral loads Ghostty's default config files only when one exists (Ghostty otherwise writes a template into
   Application Support). Fixes that must beat the user's includes go in `GhosttyDefaults.lateConfig` (loaded after
   `config-file` includes), e.g. ssh-env/ssh-terminfo off.

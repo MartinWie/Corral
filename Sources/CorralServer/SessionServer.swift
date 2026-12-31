@@ -985,7 +985,7 @@ public final class SessionServer {
             // Corral starts Claude fullscreen; picking the classic renderer on this machine wins.
             if Integrations.claudePicksClassic(settings: settings) { l.env[AgentLaunch.claudeFullscreen] = nil }
             if (m["command"] as? String)?.contains(AgentLaunch.claudeFollows) == true,
-               Integrations.claudeFollowsTerminal(settings: settings, directory: dir) { l.env[AgentLaunch.claudeFollows] = "1" }
+               Integrations.claudeFollowsTerminal(settings: settings) { l.env[AgentLaunch.claudeFollows] = "1" }
         }
         // Who the hooks are for: the server takes only its own sessions' (`hooked`).
         l.env["CORRAL_SURFACE_ID"] = session.uuidString
@@ -1041,7 +1041,7 @@ public final class SessionServer {
             let conversation = agent == .claude ? UUID().uuidString.lowercased() : nil
             let env = agent == .claude ? [AgentLaunch.claudeFullscreen: "1"] : [:]
             let id = UUID()
-            let input = agent.startInput(sessionId: conversation)
+            let input = agent.startInput(sessionId: conversation).map { AgentLaunch.followingTerminal($0, extra: [], onHost: true) }
             let (launch, dir) = terminalLaunch(["command": input.map(AgentLaunch.remoteCommand(input:)) ?? "", "env": env], terminal: [:], session: id, cwd: cwd)
             do { _ = try open(id, launch, cwd: dir, cols: 100, rows: 40) } catch { return ["t": "error", "error": "It couldn't start: \(error)"] }
             var meta = ["title": agent.displayName, "agent": agent.rawValue]
