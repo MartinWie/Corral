@@ -687,6 +687,7 @@ final class SessionManager: TerminalActionHandler {
         push.changed()
         if reachChanged {
             schedulePhoneMachines()
+            bots.servers.readersChanged()
             bots.servers.changed()
         }
     }

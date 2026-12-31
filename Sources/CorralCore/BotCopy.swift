@@ -45,9 +45,59 @@ public struct BotCopy: Codable, Equatable, Sendable {
 
 /// An iPhone that may use the bots' chats on a server, and who holds it.
 public struct BotReader: Codable, Equatable, Sendable {
+    /// Servers that hold an iPhone to the chats shared with it: only those get its key.
+    public static let feature = "bot-guests"
+
     public var phone: UUID
     /// nil: the user.
     public var author: BotAuthor?
+    /// The chats there that are shared with it, each from then on; nil: all.
+    public var rooms: [UUID: Date]?
+    /// With `rooms`: read on the Mac up to then.
+    public var seen: [UUID: Date]?
 
-    public init(phone: UUID, author: BotAuthor?) { (self.phone, self.author) = (phone, author) }
+    public init(phone: UUID, author: BotAuthor?, rooms: [UUID: Date]? = nil, seen: [UUID: Date]? = nil) {
+        (self.phone, self.author, self.rooms, self.seen) = (phone, author, rooms, seen)
+    }
+
+    public var viewer: PhoneViewer { PhoneViewer(author: author, rooms: rooms) }
+}
+
+/// Whose iPhone asks about bots, and what it may see. The same on the Mac and on servers.
+public struct PhoneViewer: Sendable {
+    /// nil: the user.
+    public var author: BotAuthor?
+    /// The chats it may see, each from then on; nil: all, and what they are made of.
+    public var rooms: [UUID: Date]?
+
+    public init(author: BotAuthor?, rooms: [UUID: Date]?) { (self.author, self.rooms) = (author, rooms) }
+
+    public var isGuest: Bool { rooms != nil }
+    public func sees(_ room: UUID) -> Bool { rooms.map { $0[room] != nil } ?? true }
+    public func sees(_ m: BotMessage, in room: UUID) -> Bool { rooms.map { r in r[room].map { m.date >= $0 } ?? false } ?? true }
+
+    /// What `m` says to them. Notices are the user's (`owner`): they may name folders and servers.
+    public func text(_ m: BotMessage, owner: String?) -> String {
+        guard isGuest else { return m.text }
+        if m.notice == true, !BotTalk.openNotices.contains(m.text) { return "Something here needs \(owner ?? "the owner")." }
+        return AttachedFile.split(m.text).text
+    }
+
+    /// Who wrote a person's message; nil: they did.
+    public func writer(_ m: BotMessage, owner: String?) -> String? {
+        let mine = if let a = m.author?.id, let b = author?.id { a == b } else { m.author?.name == author?.name }
+        return mine ? nil : m.author?.name ?? owner ?? "Owner"
+    }
+
+    /// Its answer is theirs to give: a bot's plain question, never a permission.
+    public func mayAnswer(_ p: BotPrompt) -> Bool { !isGuest || p.isForAnyone }
+}
+
+extension BotTalk {
+    /// Of a message from an iPhone: a character can have any number of marks.
+    public static let maxPostBytes = 256 << 10
+    public static let stopped = "Stopped.", finished = "Finished without a message."
+    public static let nobody = "Nobody was asked. Mention a bot with @, or give the channel a lead."
+    /// Notices that say the same to people a chat is shared with.
+    public static let openNotices: Set = [stopped, finished, nobody]
 }

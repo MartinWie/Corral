@@ -678,8 +678,13 @@ this Mac or on a server, and need Corral running to pass messages on.
   named by the iPhone's key) under the iPhone's id for it, so one sent twice, or to Mac and server, is said once. A
   connected Mac gets 8 s to take it. What was read there is told back (`News.seen`). Stop ends what the server runs, and tells a connected Mac to
   stop its own (`stop`; after 3 s the server does). A turn the Mac began before it left shows its answer in the copy
-  (`finishedAlone`). Not there: channels, threads,
-  attachments, and people with shared chats only; those need the Mac. What a bot asks is answered in its session.
+  (`finishedAlone`). Not there: channels, threads and attachments; those need the Mac. What a bot asks is answered in its session.
+- People with shared chats reach theirs there too: the Mac sends each `BotReader` its rooms and since when, and what they read
+  on the Mac. The server applies the same rules (`PhoneViewer`, shared with the Mac): no older messages, bot descriptions,
+  sessions or foreign notices, and permission questions wait for the owner. A connection let in for chats finds nothing
+  without such a list, and one with it is held to it however it was let in. What they read goes back with their iPhone's id (`Seen.by`).
+  They may be hostile: a post is limited in bytes too (`maxPostBytes`), few of theirs wait at once (`maxTheirWaiting`), and what
+  ended has a quota per person (`maxTheirKept`), so it never pushes out what the Mac still has to fetch.
 - A Hermes or OpenClaw on that server is talked with by the server itself then (`DeskTalks`): `ACPClient` on the server's
   queue, one connection per bot, only the bot's own chat, a run in the phase `talking` with what it asks. Its order carries
   the agent's conversation and the introduction's hash. Whoever goes on reloads that conversation: the server lets go at
@@ -876,13 +881,15 @@ question counts only sessions that end with the app (`endsWithApp`).
   whether the phone is theirs or someone else's; only that counts.
 - **Shared chats** (`PairedPhone.Access.chats`, `shared`: rooms and since when): for someone else's phone. Its line runs
   `corral-server chats --phone <id>`, a command of its own, so an older binary lets it in nowhere instead of everywhere, and
-  is written on this Mac only; servers are told to drop it. The bridge asks for `restrict {to: chats}` and passes nothing on
+  is written on this Mac and on servers where a bot shared with them runs (`guestRooms`, `BotServers.syncGuests`: it comes and
+  goes with the bot and the sharing; only servers with `BotReader.feature` get one, all others are told to drop it). Their
+  pairing code lists those servers only. The bridge asks for `restrict {to: chats}` and passes nothing on
   until exactly that is confirmed. `ClientReach.chats` allows `chatRequests` only; hello says nothing of the machine. Corral
   holds such a phone to its rooms twice, by its own list and by how the connection was let in (`PhoneViewer`): messages,
   threads, files and pictures from the sharing on, no sessions, folders or bot descriptions. Permission questions stay the
   owner's ("Waits for …"); only a connected agent's plain question may be answered (`Ask.isHarmless`). Notices, which may name
   folders and servers, show as "Something here needs …" (`openNotices` aside). Its unread counts are its own
-  (`BotStore.State.seenBy`). They upload 1 GB a day at most (`maxGuestUploads`). `bots-changed` tells phones to ask again. Sharing more takes Touch ID.
+  (`BotStore.State.seenBy`). They upload 1 GB a day at most (`maxGuestUploads`), to the Mac only. `bots-changed` tells phones to ask again. Sharing more takes Touch ID.
 - sshd reads a line only when a connection begins. The server keeps the line that let a phone in (`AuthorizedKeys.rule`, without
   the binary's path) and ends the connection once it is gone, over (a timer for the next expiry) or says something else
   (`phones-check`, after every change and when Corral connects; `phones` on servers). A connection that names a phone without

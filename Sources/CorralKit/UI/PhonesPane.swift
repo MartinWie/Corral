@@ -142,9 +142,12 @@ final class PhonesPane: NSObject {
             f.unitsStyle = .full
             parts.append("Last connected " + f.localizedString(for: min(seen, now), relativeTo: now))
         }
-        let places = [PairingInfo.Machine.thisMac] + (p.access == .chats ? [] : manager.workspace.settings.hosts.map(\.id.uuidString))
-        let missing = places.filter { !p.installed.contains($0) }.map(placeName)
+        let hosts = manager.workspace.settings.hosts.filter { p.access != .chats || manager.guestRooms(on: $0.id)[p.id] != nil }.map(\.id.uuidString)
+        let places = [PairingInfo.Machine.thisMac] + hosts, missing = places.filter { !p.installed.contains($0) }.map(placeName)
         if !missing.isEmpty { parts.append("Not set up yet on " + missing.joined(separator: ", ")) }
+        // Shared no more while that server was away.
+        let left = p.installed.filter { !places.contains($0) }.map(placeName)
+        if !left.isEmpty { parts.append("Key still to be removed from " + left.joined(separator: ", ")) }
         return parts.joined(separator: " · ")
     }
 
@@ -364,8 +367,9 @@ final class PhonesPane: NSObject {
         let loose = bots.bots.filter { bots.access($0) == .full }, free = loose.map(\.name)
         // A connected agent's access is its own.
         let advice = loose.contains { $0.connection == nil } ? " Set “Ask first” in a bot's settings before you share it." : ""
+        let away = bots.bots.contains { $0.host != nil } ? " Bots on a server answer them there too, also while this Mac is off: their iPhone gets a key for that server, for these chats only, and learns its address." : ""
         let a = NSAlert("Which chats may \(who) use?",
-                        "They see what is written there from now on, by you too, and can write and send files. A bot knows what you told it before and could mention it. They reach no sessions and no terminal, and permission questions stay yours."
+                        "They see what is written there from now on, by you too, and can write and send files. A bot knows what you told it before and could mention it. They reach no sessions and no terminal, and permission questions stay yours." + away
                             + (free.isEmpty ? "" : "\n\n\(free.joined(separator: ", ")) \(free.count == 1 ? "works" : "work") without asking: anyone who writes there can have \(free.count == 1 ? "it" : "them") run commands and read files where \(free.count == 1 ? "it runs" : "they run").\(advice)"),
                         buttons: ["Share", "Cancel"])
         a.accessoryView = list

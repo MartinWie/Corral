@@ -9,6 +9,8 @@ struct BotCopies {
         var readers: [BotReader] = []
         /// Read on an iPhone here; `count`: the desk's then, until the Mac knows.
         var seen: [UUID: Seen] = [:]
+        /// The same by people with shared chats, by their iPhone.
+        var guests: [UUID: [UUID: Seen]]?
         struct Seen: Codable { var date: Date, count: Int? }
     }
 
@@ -36,8 +38,8 @@ struct BotCopies {
     }
 
     /// Whose bots this iPhone may use, and who holds it.
-    func owners(of phone: UUID) -> [(owner: String, kept: Kept, author: BotAuthor?)] {
-        state.owners.sorted { $0.key < $1.key }.compactMap { owner, k in k.readers.first { $0.phone == phone }.map { (owner, k, $0.author) } }
+    func owners(of phone: UUID) -> [(owner: String, kept: Kept, reader: BotReader)] {
+        state.owners.sorted { $0.key < $1.key }.compactMap { owner, k in k.readers.first { $0.phone == phone }.map { (owner, k, $0) } }
     }
 
     func picture(_ name: String) -> Data? { state.pictures.contains(name) ? url(name).flatMap { try? Data(contentsOf: $0) } : nil }
@@ -68,12 +70,18 @@ struct BotCopies {
     }
 
     func seen(_ owner: String) -> [BotWire.Seen]? {
-        let new = (state.owners[owner]?.seen ?? [:]).filter { $0.value.count != nil }
-        return new.isEmpty ? nil : new.map { .init(bot: $0.key, date: $0.value.date) }
+        func new(_ seen: [UUID: Kept.Seen], _ by: UUID?) -> [BotWire.Seen] { seen.filter { $0.value.count != nil }.map { .init(bot: $0.key, date: $0.value.date, by: by) } }
+        guard let k = state.owners[owner] else { return nil }
+        let all = new(k.seen, nil) + (k.guests ?? [:]).flatMap { new($0.value, $0.key) }
+        return all.isEmpty ? nil : all
     }
 
     mutating func sawTold(_ owner: String, _ count: Int) {
-        for (bot, s) in state.owners[owner]?.seen ?? [:] where (s.count ?? .max) <= count { self[owner]!.seen[bot]!.count = nil }
+        guard var k = state.owners[owner] else { return }
+        let told: (Kept.Seen) -> Kept.Seen = { ($0.count ?? .max) <= count ? .init(date: $0.date, count: nil) : $0 }
+        k.seen = k.seen.mapValues(told)
+        k.guests = k.guests?.mapValues { $0.mapValues(told) }
+        self[owner] = k
     }
 
     mutating func forget(_ owner: String) {
@@ -97,8 +105,8 @@ struct BotCopies {
 /// answer while it is connected, else done here, and in the Mac's chat once it is back.
 extension BotDesk {
     static let maxPost = 100_000, maxChat = 1 << 20
-    /// Messages of a chat that may wait for their bot.
-    static let maxWaiting = 50
+    /// Messages of a chat that may wait for their bot; of someone it is shared with.
+    static let maxWaiting = 50, maxTheirWaiting = 10
 
     // MARK: From the Mac
 
@@ -107,7 +115,7 @@ extension BotDesk {
         guard let new = BotWire.value([BotCopy].self, m["chats"]), let readers = BotWire.value([BotReader].self, m["readers"]) else { return ["t": "error", "error": "not chats"] }
         let all = (m["all"] as? [String] ?? []).compactMap(UUID.init(uuidString:))
         var k = copies[owner] ?? .init()
-        let had = k.chats.map(\.bot)
+        let had = k.chats.map(\.bot), shared = k.readers.map(\.rooms)
         for c in new {
             // What was said here since the Mac looked isn't in it: those runs are still here (`lines`).
             if let i = k.chats.firstIndex(where: { $0.bot == c.bot }) { k.chats[i] = c } else { k.chats.append(c) }
@@ -115,12 +123,13 @@ extension BotDesk {
         k.chats = all.compactMap { id in k.chats.first { $0.bot == id } }
         k.seen = k.seen.filter { all.contains($0.key) }
         k.readers = readers
+        k.guests = k.guests?.filter { g in readers.contains { $0.phone == g.key && $0.rooms != nil } }.mapValues { $0.filter { all.contains($0.key) } }
         copies[owner] = k
         for (name, png) in m["pictures"] as? [String: String] ?? [:] { if let d = Data(base64Encoded: png) { copies.set(d, for: name) } }
         let want = copies.missing()
         saveCopies()
         // Said on the Mac, which may not reach them itself.
-        if !new.isEmpty || all != had { server.tellPhones() }
+        if !new.isEmpty || all != had || readers.map(\.rooms) != shared { server.tellPhones() }
         return ["t": BotWire.feature, "want": want]
     }
 
@@ -139,7 +148,8 @@ extension BotDesk {
     func finishedAlone(_ session: UUID, _ text: String?) {
         guard let (owner, bot) = chat(at: session), server.botClient(owner) == nil else { return }
         guard let text else { return server.lastAnswer(session) { [weak self] in if let t = $0, self?.started == true { self?.finishedAlone(session, t) } } }
-        let said = BotTalk.clip(text.trimmingCharacters(in: .whitespacesAndNewlines), BotCopy.maxText)
+        // Files are the Mac's to fetch; their paths say how the server is laid out.
+        let said = BotTalk.clip(BotFiles.plain(text).trimmingCharacters(in: .whitespacesAndNewlines), BotCopy.maxText)
         guard !said.isEmpty, said != BotTalk.silent, var k = copies[owner], let i = k.chats.firstIndex(where: { $0.bot == bot }),
               lines(k.chats[i], owner).last(where: { $0.bot != nil })?.text != said else { return }
         k.chats[i].messages = BotCopy.newest(k.chats[i].messages + [BotMessage(bot: bot, name: k.chats[i].name, text: said)])
@@ -158,13 +168,18 @@ extension BotDesk {
 
     // MARK: From an iPhone
 
-    /// nil: not about bots here.
-    func phone(_ request: [String: Any], _ phone: UUID?) -> [String: Any]? {
+    /// nil: not about bots here. `guest`: let in for shared chats only. That or what its Mac says holds it to them.
+    func phone(_ request: [String: Any], _ phone: UUID?, guest: Bool) -> [String: Any]? {
         guard let cmd = request["cmd"] as? String, cmd == "bots" || cmd.hasPrefix("bot-"), let phone else { return nil }
-        let owners = copies.owners(of: phone)
+        let owners = copies.owners(of: phone).filter { !guest || $0.reader.rooms != nil }.map { o in
+            var o = o
+            o.kept.chats.removeAll { !o.reader.viewer.sees($0.bot) }
+            return o
+        }
         guard !owners.isEmpty else { return nil }
         func fail(_ why: String) -> [String: Any] { ["t": "error", "ok": false, "error": why] }
-        if cmd == "bots" { return ["t": "app", "ok": true, "rooms": owners.flatMap { o in o.kept.chats.map { room($0, o.owner) } }, "sessions": owners.flatMap { sessions($0.owner) }] }
+        if cmd == "bots" { return ["t": "app", "ok": true, "rooms": owners.flatMap { o in o.kept.chats.map { room($0, o.owner, o.reader) } },
+                                      "sessions": owners.filter { $0.reader.rooms == nil }.flatMap { sessions($0.owner) }] }
         if cmd == "bot-picture" {
             guard let name = request["picture"] as? String, owners.contains(where: { $0.kept.chats.contains { $0.picture == name } }), let png = copies.picture(name) else {
                 return fail("That picture isn’t here yet.")
@@ -173,22 +188,22 @@ extension BotDesk {
         }
         guard let id = (request["room"] as? String).flatMap(UUID.init(uuidString:)), request["thread"] == nil,
               let o = owners.first(where: { $0.kept.chats.contains { $0.bot == id } }), let chat = o.kept.chats.first(where: { $0.bot == id }) else {
-            return fail("Only your Mac has that chat. It isn’t connected right now.")
+            return fail(owners.contains { $0.reader.rooms != nil } ? "That chat needs the Mac it was shared from." : "Only your Mac has that chat. It isn’t connected right now.")
         }
         switch cmd {
         case "bot-chat":
-            if request["seen"] as? Bool == true { saw(chat, o.owner) }
-            return self.chat(chat, o.owner, request, o.author)
+            if request["seen"] as? Bool == true { saw(chat, o.owner, o.reader) }
+            return self.chat(chat, o.owner, request, o.reader)
         case "bot-post":
             let text = (request["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return fail("Nothing to send.") }
-            guard text.count <= Self.maxPost else { return fail("That message is too long.") }
-            return post(text, (request["id"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID(), chat, o.owner, o.author).map(fail) ?? ["t": "app", "ok": true]
+            guard text.count <= Self.maxPost, text.utf8.count <= BotTalk.maxPostBytes else { return fail("That message is too long.") }
+            return post(text, (request["id"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID(), chat, o.owner, o.reader).map(fail) ?? ["t": "app", "ok": true]
         case "bot-stop":
             halt(id, o.owner)
             return ["t": "app", "ok": true]
         case "bot-answer":
-            guard let ask = talks.ask(id), request["prompt"] as? String == ask.token, let allow = request["allow"] as? Bool,
+            guard let ask = talks.ask(id), o.reader.viewer.mayAnswer(ask), request["prompt"] as? String == ask.token, let allow = request["allow"] as? Bool,
                   talks.answer(id, token: ask.token, allow: allow, pick: request["pick"] as? Int) else { return fail("That prompt isn’t up anymore.") }
             return ["t": "app", "ok": true]
         default:
@@ -197,14 +212,17 @@ extension BotDesk {
     }
 
     /// Why not, or nil.
-    private func post(_ text: String, _ id: UUID, _ chat: BotCopy, _ owner: String, _ author: BotAuthor?) -> String? {
+    private func post(_ text: String, _ id: UUID, _ chat: BotCopy, _ owner: String, _ r: BotReader) -> String? {
         guard let runs = state.owners[owner]?.runs, order(owner, chat.bot)?.places.contains(where: { $0.room == chat.bot }) == true else {
-            return "\(chat.name) isn’t set up on its server yet. Open Corral on your Mac once."
+            return "\(chat.name) isn’t set up on its server yet. Corral has to be opened on its Mac once."
         }
         // Sent again: the answer to the first time got lost.
         guard !runs.contains(where: { $0.id == id }), !chat.messages.contains(where: { $0.id == id }) else { return nil }
-        guard runs.count(where: { $0.bot == chat.bot && $0.isPending }) < Self.maxWaiting else { return "\(chat.name) still has \(Self.maxWaiting) messages to answer." }
-        add(.wrote(text, author, id: id, to: chat.bot, phase: .waiting), owner)
+        let waiting = runs.filter { $0.bot == chat.bot && $0.isPending }
+        guard waiting.count < Self.maxWaiting, r.rooms == nil || waiting.count(where: { $0.person?.author?.id == r.phone }) < Self.maxTheirWaiting else {
+            return "\(chat.name) still has \(waiting.count) messages to answer."
+        }
+        add(.wrote(text, r.author, id: id, to: chat.bot, phase: .waiting), owner)
         return nil
     }
 
@@ -247,12 +265,16 @@ extension BotDesk {
             d.server.end(s)
         }
     }
-    static let stopped = "Stopped."
+    static let stopped = BotTalk.stopped
 
-    private func saw(_ chat: BotCopy, _ owner: String) {
-        guard unread(chat, owner) > 0, let last = lines(chat, owner).last?.date else { return }
+    private func saw(_ chat: BotCopy, _ owner: String, _ r: BotReader) {
+        guard unread(chat, owner, r) > 0, let last = lines(chat, owner).last?.date else { return }
         state.count += 1
-        copies[owner]?.seen[chat.bot] = .init(date: last, count: state.count)
+        let seen = BotCopies.Kept.Seen(date: last, count: state.count)
+        if r.rooms == nil { copies[owner]?.seen[chat.bot] = seen } else if var k = copies[owner] {
+            k.guests = (k.guests ?? [:]).merging([r.phone: [chat.bot: seen]]) { $0.merging($1) { $1 } }
+            copies[owner] = k
+        }
         // Both: its count means nothing without the desk's.
         saveCopies()
         save()
@@ -272,8 +294,8 @@ extension BotDesk {
         for r in runs {
             if !r.isTold, !r.trigger.quiet { add(r.message()) }
             switch r.phase {
-            case .answered(let a) where !a.text.isEmpty && a.text != BotTalk.silent: add(BotMessage(id: a.id, bot: r.bot, name: name, text: a.text, date: a.date))
-            case .answered(let a) where !r.trigger.quiet: add(BotMessage(id: a.id, bot: r.bot, name: name, text: "Finished without a message.", date: a.date, notice: true))
+            case .answered(let a) where !a.text.isEmpty && a.text != BotTalk.silent: add(BotMessage(id: a.id, bot: r.bot, name: name, text: BotFiles.plain(a.text), date: a.date))
+            case .answered(let a) where !r.trigger.quiet: add(BotMessage(id: a.id, bot: r.bot, name: name, text: BotTalk.finished, date: a.date, notice: true))
             // Its own id: the run's is the message's.
             case .failed(let why, let date): add(BotMessage(id: derived(r.id), bot: r.bot, name: name, text: why, date: date, notice: true))
             default: break
@@ -289,7 +311,11 @@ extension BotDesk {
         return UUID(uuid: u)
     }
 
-    private func unread(_ c: BotCopy, _ owner: String) -> Int {
+    private func unread(_ c: BotCopy, _ owner: String, _ r: BotReader) -> Int {
+        if let since = r.rooms?[c.bot] {
+            let seen = [since, r.seen?[c.bot], copies[owner]?.guests?[r.phone]?[c.bot]?.date].compactMap { $0 }.max()!
+            return lines(c, owner).count { $0.bot != nil && $0.notice != true && $0.date > seen }
+        }
         let seen = copies[owner]?.seen[c.bot]?.date ?? .distantPast, had = Set(c.messages.map(\.id))
         let here = lines(c, owner).count { $0.bot != nil && $0.date > seen && !had.contains($0.id) }
         return here + ((c.messages.last?.date ?? .distantPast) > seen ? c.unread : 0)
@@ -298,13 +324,15 @@ extension BotDesk {
     private func sessions(_ owner: String) -> [String] { (state.owners[owner]?.orders ?? []).flatMap { $0.sessions + $0.places.compactMap(\.session) }.map(\.uuidString) }
 
     /// At work, what it asks, or waiting; nil: idle.
-    private func work(_ bot: UUID, _ owner: String) -> [String: Any]? {
+    private func work(_ bot: UUID, _ owner: String, _ v: PhoneViewer) -> [String: Any]? {
         let place = order(owner, bot)?.places.first { $0.room == bot }, runs = (state.owners[owner]?.runs ?? []).filter { $0.bot == bot && $0.room == bot && $0.isPending }
         var o: [String: Any] = [:]
         var session = place?.session.flatMap { server.sessions[$0] == nil ? nil : $0 }, state = runs.isEmpty ? nil : "queued"
         for r in runs {
             switch r.phase {
             case .running(let s, _, let began): (session, state) = (s, began ? "working" : "starting")
+            // What it may do is the owner's to decide, and what it asks them may be private.
+            case .talking(_, let ask?) where !v.mayAnswer(ask): state = "asking"
             case .talking(_, let ask?):
                 o = ["state": "waiting", "text": ask.text, "canAllow": ask.canAllow]
                 (o["prompt"], o["answers"]) = (ask.token, ask.answers)
@@ -326,17 +354,19 @@ extension BotDesk {
             }
         }
         guard let state else { return nil }
+        if v.isGuest { return ["bot": bot.uuidString].merging(state == "asking" ? ["state": "owner", "text": self.order(owner, bot)?.user ?? "the owner"] : ["state": state]) { $1 } }
         o["state"] = state
         return o
     }
 
-    private func room(_ c: BotCopy, _ owner: String) -> [String: Any] {
+    private func room(_ c: BotCopy, _ owner: String, _ r: BotReader) -> [String: Any] {
         var o = face(c)
-        (o["kind"], o["about"], o["unread"]) = ("bot", c.about, unread(c, owner))
-        o["activity"] = switch work(c.bot, owner)?["state"] as? String { case "asking", "waiting": "needsInput"; case nil: "idle"; default: "working" }
-        if let last = lines(c, owner).last {
-            o["last"] = ["text": String((last.notice == true ? last.text : AttachedFile.plain(last.text)).prefix(200)), "ts": last.date.timeIntervalSince1970,
-                         "name": last.bot == nil ? last.trigger?.name ?? last.from ?? last.author?.name ?? "You" : c.name]
+        let v = r.viewer, user = order(owner, c.bot)?.user
+        (o["kind"], o["about"], o["unread"]) = ("bot", v.isGuest ? "" : c.about, unread(c, owner, r))
+        o["activity"] = switch work(c.bot, owner, v)?["state"] as? String { case "asking", "waiting": "needsInput"; case nil: "idle"; default: "working" }
+        if let last = lines(c, owner).last, v.sees(last, in: c.bot) {
+            o["last"] = ["text": String((last.notice == true ? v.text(last, owner: user) : AttachedFile.plain(last.text)).prefix(200)), "ts": last.date.timeIntervalSince1970,
+                         "name": last.bot == nil ? last.trigger?.name ?? last.from ?? v.writer(last, owner: user) ?? "You" : c.name]
         }
         return o
     }
@@ -346,8 +376,9 @@ extension BotDesk {
     }
 
     /// As the Mac answers it (`phoneChat`); `served`: from here.
-    private func chat(_ c: BotCopy, _ owner: String, _ request: [String: Any], _ viewer: BotAuthor?) -> [String: Any] {
-        let all = lines(c, owner), count = max(1, request["count"] as? Int ?? BotCopy.most)
+    private func chat(_ c: BotCopy, _ owner: String, _ request: [String: Any], _ r: BotReader) -> [String: Any] {
+        let v = r.viewer, user = order(owner, c.bot)?.user
+        let all = lines(c, owner).filter { v.sees($0, in: c.bot) }, count = max(1, request["count"] as? Int ?? BotCopy.most)
         // Far below a frame; the newest always.
         var size = 0
         let fit = all.suffix(count).reversed().prefix {
@@ -355,18 +386,16 @@ extension BotDesk {
             return size <= Self.maxChat || $0.id == all.last?.id
         }
         let messages = fit.reversed().map { m in
-            var o: [String: Any] = ["id": m.id.uuidString, "text": m.text, "ts": m.date.timeIntervalSince1970]
+            var o: [String: Any] = ["id": m.id.uuidString, "text": v.text(m, owner: user), "ts": m.date.timeIntervalSince1970]
             if let bot = m.bot { (o["bot"], o["name"]) = (bot.uuidString, c.name) }
             if m.notice == true { o["notice"] = true }
-            if let name = m.trigger?.name ?? m.from { o["trigger"] = name } else if m.bot == nil, m.notice != true, m.author?.id != viewer?.id {
-                o["author"] = m.author?.name ?? order(owner, c.bot)?.user ?? "Owner"
-            }
+            if let name = m.trigger?.name ?? m.from { o["trigger"] = name } else if m.bot == nil, m.notice != true, let name = v.writer(m, owner: user) { o["author"] = name }
             // On the Mac: named, not loaded from here.
             let files = AttachedFile.split(m.text).files
             if !files.isEmpty { o["files"] = files.map { ["file": $0.id, "name": $0.name] } }
             return o
         }
-        let work = work(c.bot, owner)
+        let work = work(c.bot, owner, v)
         var out: [String: Any] = ["messages": messages, "more": messages.count < all.count, "bots": [face(c)], "work": work.map { [$0] } ?? [], "served": true,
                                   "sessions": (work?["session"] as? String).map { [["session": $0]] } ?? []]
         let data = (try? JSONSerialization.data(withJSONObject: out, options: .sortedKeys)) ?? Data()

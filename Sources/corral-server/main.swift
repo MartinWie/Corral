@@ -49,7 +49,7 @@ if args.first == "stdio" {
                          phone: option("--phone").flatMap(UUID.init(uuidString:))))
 }
 // corral-server chats --phone ID: an iPhone's connection that reaches only the chats shared with it, through Corral on
-// this Mac (its authorized_keys line).
+// this Mac or, on a server, of the bots that run there (its authorized_keys line).
 if args.first == "chats" {
     guard let phone = option("--phone").flatMap(UUID.init(uuidString:)) else { exit(64) }
     exit(StdioBridge.run(socketPath: path, binary: executable?.path, reach: .chats, phone: phone))

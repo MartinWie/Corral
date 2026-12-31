@@ -53,8 +53,23 @@ final class BotServers {
         settle.run(after: Self.delay) { [weak self, weak manager = manager] in
             guard let self, manager != nil else { return }
             self.hostsChanged()
+            self.syncGuests()
             for host in self.links.keys { self.tell(host) }
         }
+    }
+
+    /// A bot moved, came or went: the keys of those it is shared with follow. A server that is away gets them as it connects.
+    private func syncGuests() {
+        let settings = manager.workspace.settings, theirs = settings.phones.filter { $0.access == .chats }
+        for host in settings.hosts.map(\.id) where manager.hosts.state(host).isConnected {
+            let there = Set(theirs.filter { $0.installed.contains(host.uuidString) }.map(\.id))
+            if there != manager.guests(on: host) { manager.syncPhoneKeys(host: host) }
+        }
+    }
+
+    /// Who may see what changed: at once, as Corral may quit next. One in the middle of something else hears after it.
+    func readersChanged() {
+        for (host, link) in links { if case .idle(.some) = link { copy(to: host) } }
     }
 
     /// A server came or went.
@@ -200,10 +215,32 @@ final class BotServers {
 }
 
 extension SessionManager {
-    /// iPhones that may write to the bots there, with their key on that server. Shared chats stay the Mac's to give.
+    /// iPhones that may write to the bots there: the user's with their key on that server, and those with shared chats, for
+    /// these only.
     func botReaders(on host: UUID) -> [BotReader] {
-        workspace.settings.phones.filter { $0.access == .full && $0.installed.contains(host.uuidString) }.map { BotReader(phone: $0.id, author: author($0.id)) }
+        let guests = holdsGuests(host) ? guestRooms(on: host) : [:]
+        return workspace.settings.phones.compactMap { p in
+            if p.access == .full, p.installed.contains(host.uuidString) { return BotReader(phone: p.id, author: author(p.id)) }
+            return guests[p.id].map { rooms in
+                let seen = bots.store.state.seenBy[p.id.uuidString] ?? [:]
+                return BotReader(phone: p.id, author: author(p.id), rooms: rooms, seen: Dictionary(rooms.keys.compactMap { r in seen[r.uuidString].map { (r, $0) } }) { a, _ in a })
+            }
+        }
     }
+
+    /// Chats of the bots there by the iPhone they are shared with, each from then on. Channels need this Mac.
+    func guestRooms(on host: UUID) -> [UUID: [UUID: Date]] {
+        let there = Set(bots.bots.filter { $0.host == host }.map(\.id))
+        guard !there.isEmpty else { return [:] }
+        return workspace.settings.phones.reduce(into: [:]) { out, p in
+            if let rooms = p.rooms?.filter({ there.contains($0.key) }), !rooms.isEmpty { out[p.id] = rooms }
+        }
+    }
+
+    /// Whose key belongs there for shared chats only: a server that can't hold them to these gets none.
+    func guests(on host: UUID) -> Set<UUID> { holdsGuests(host) ? Set(guestRooms(on: host).keys) : [] }
+
+    private func holdsGuests(_ host: UUID) -> Bool { hosts.state(host).info?.features.contains(BotReader.feature) == true }
 
     /// Open sessions there that are bots', or were started from one.
     func botKin(on host: UUID) -> [UUID] { workspace.openSessionsInOrder.filter { workspace.sessions[$0]?.host == host && isBots($0) } }

@@ -81,7 +81,8 @@ extension SessionManager {
             let remove = workspace.settings.phoneRemovals[key] ?? []
             guard !workspace.settings.phones.isEmpty || !remove.isEmpty, case .connected = hosts.state(host.id) else { continue }
             waiting += 1
-            hosts.request(host.id, Self.phonesMessage(workspace.settings.phones, reach: host.phoneReach, remove: remove)) { [weak self] reply in
+            hosts.request(host.id, Self.phonesMessage(workspace.settings.phones, reach: host.phoneReach, remove: remove,
+                                                         guests: guests(on: host.id))) { [weak self] reply in
                 waiting -= 1
                 defer { if waiting == 0 { finish() } }
                 guard let self, let installed = reply?["installed"] as? [String] else { return }
@@ -95,11 +96,11 @@ extension SessionManager {
 
     static let syncWait: TimeInterval = 8
 
-    /// A server's `phones` request: each phone's line from where that server lets iPhones in.
-    static func phonesMessage(_ phones: [PairedPhone], reach: PhoneReach, remove: [UUID]) -> [String: Any] {
-        // Whoever only chats has nothing to do on a server, and may have had more before.
-        let chats = phones.filter { $0.access == .chats }.map(\.id)
-        return ["t": "phones", "set": phones.filter { $0.access != .chats }.map { $0.grant(on: reach).wire }, "remove": Array(Set(remove + chats)).map(\.uuidString)]
+    /// A server's `phones` request: each phone's line from where that server lets iPhones in. Whoever only chats has one
+    /// where a bot shared with them runs (`guests`), and may have had more before.
+    static func phonesMessage(_ phones: [PairedPhone], reach: PhoneReach, remove: [UUID], guests: Set<UUID> = []) -> [String: Any] {
+        let out = phones.filter { $0.access == .chats && !guests.contains($0.id) }.map(\.id)
+        return ["t": "phones", "set": phones.filter { !out.contains($0.id) }.map { $0.grant(on: reach).wire }, "remove": Array(Set(remove + out)).map(\.uuidString)]
     }
 
     /// This Mac's file holds the paired phones' lines; it drops only lines of phones removed here (another
@@ -342,14 +343,18 @@ extension SessionManager {
         guard env.serverSocket != nil else { return }
         machinesGeneration += 1
         let generation = machinesGeneration
-        let known = [PairingInfo.Machine.thisMac] + workspace.settings.hosts.map(\.id.uuidString)
+        let servers = workspace.settings.hosts.map(\.id), known = [PairingInfo.Machine.thisMac] + servers.map(\.uuidString)
         if workspace.settings.phones.isEmpty, machinesSent == Self.noMachines { return }
         // Resolving servers can take seconds: an older pass finishing late is dropped.
         pairingInfos(for: workspace.settings.phones) { [weak self] infos in
             guard let self, generation == self.machinesGeneration else { return }
-            let chats = Set(self.workspace.settings.phones.filter { $0.access == .chats }.map(\.id))
+            let guests = servers.map { (host: $0.uuidString, phones: self.guestRooms(on: $0)) }
+            // Someone else's hears only of the servers its bots are on.
+            let chats = Dictionary(self.workspace.settings.phones.filter { $0.access == .chats }.map { p in
+                (p.id, [PairingInfo.Machine.thisMac] + guests.filter { $0.phones[p.id] != nil }.map(\.host))
+            }) { a, _ in a }
             let lists: [[String: Any]] = infos.keys.sorted { $0.uuidString < $1.uuidString }.map {
-                ["phone": $0.uuidString, "code": infos[$0]!.qr, "known": chats.contains($0) ? [PairingInfo.Machine.thisMac] : known]
+                ["phone": $0.uuidString, "code": infos[$0]!.qr, "known": chats[$0] ?? known]
             }
             let data = try? JSONSerialization.data(withJSONObject: lists, options: .sortedKeys)
             guard data != self.machinesSent else { return }
@@ -400,7 +405,7 @@ extension SessionManager {
                 if !keys.isEmpty, !here.isEmpty {
                     machines.append(.init(id: PairingInfo.Machine.thisMac, name: name, user: NSUserName(), port: 22, addresses: here, hostKeys: keys))
                 }
-                infos[phone.id] = PairingInfo(phone: phone.id, machines: machines + remote.filter { phone.access != .chats && phone.installed.contains($0.id) })
+                infos[phone.id] = PairingInfo(phone: phone.id, machines: machines + remote.filter { phone.installed.contains($0.id) })
             }
             DispatchQueue.main.async { done(infos) }
         }

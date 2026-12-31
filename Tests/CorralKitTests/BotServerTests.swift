@@ -698,12 +698,12 @@ import Testing
     }
 
     /// What an iPhone's line on the server gets: it says which one it is, then asks.
-    nonisolated static func phone(_ id: UUID, _ request: [String: Any], _ socket: String) -> [String: Any]? {
+    nonisolated static func phone(_ id: UUID, _ request: [String: Any], _ socket: String, chats: Bool = false) -> [String: Any]? {
         guard let fd = UnixSocket.connect(socket) else { return nil }
         defer { close(fd) }
         var tv = timeval(tv_sec: 5, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-        let frames = ServerWire.json(["t": "seen", "phone": id.uuidString]) + ServerWire.json(["t": "app", "id": 7, "request": request])
+        let frames = ServerWire.json(["t": "seen", "phone": id.uuidString]) + (chats ? ServerWire.json(["t": "restrict", "to": "chats"]) : Data()) + ServerWire.json(["t": "app", "id": 7, "request": request])
         guard frames.withUnsafeBytes({ write(fd, $0.baseAddress, $0.count) }) == frames.count else { return nil }
         var decoder = ServerWire.Decoder(), buffer = [UInt8](repeating: 0, count: 65536)
         while true {
@@ -804,6 +804,77 @@ import Testing
         bots.servers.changed()
         for _ in 0..<50 where (await ask("bots"))?["rooms"] != nil { try await Task.sleep(for: .milliseconds(100)) }
         #expect((await ask("bots"))?["rooms"] == nil)
+    }
+
+    /// Someone else's iPhone gets a key on the server while a bot shared with it runs there, for that chat only.
+    @Test func aGuestReachesASharedBotWithoutThisMac() async throws {
+        BotServers.delay = 0.05
+        BotServers.retry = 0.2
+        defer { (BotServers.delay, BotServers.retry) = (1, 2) }
+        let b = try box()
+        defer { b.stop() }
+        try Data(ScriptedClaude.script.utf8).write(to: b.home.appendingPathComponent(".local/bin/claude"))
+        try Data("PATH=\"$HOME/.local/bin:/usr/bin:/bin\"; export PATH\n".utf8).write(to: b.home.appendingPathComponent(".profile"))
+        let m = b.f.manager!, bots = b.bots, keys = b.home.appendingPathComponent(".ssh/authorized_keys")
+        try bots.save(Bot(name: "Ada", host: b.host.id), soul: "You are Ada.")
+        try bots.save(Bot(name: "Eve", host: b.host.id), soul: "You are Eve.")
+        try bots.save(Bot(name: "Home"), soul: "Here.")
+        let (ada, eve, home) = (bots.bots[0], bots.bots[1], bots.bots[2]), place = BotPlace(room: ada.id)
+        let kim = m.addPhone(key: PhoneTests.key(6), name: "K", access: .chats, shared: [.init(room: ada.id)], person: "Kim")
+        let lee = m.addPhone(key: PhoneTests.key(7), name: "L", access: .chats, shared: [.init(room: home.id)], person: "Lee")
+        await connect(b)
+        func file() -> String { (try? String(contentsOf: keys, encoding: .utf8)) ?? "" }
+        func isIn(_ p: PairedPhone) -> Bool { m.workspace.settings.phones.first { $0.id == p.id }?.installed.contains(b.host.id.uuidString) == true }
+        func ask(_ cmd: String, _ fields: [String: Any] = [:]) async -> [String: Any]? {
+            nonisolated(unsafe) let request = ["cmd": cmd, "room": ada.id.uuidString].merging(fields) { $1 }
+            let phone = kim.id, socket = b.socket
+            nonisolated(unsafe) let reply = await Task.detached { Self.phone(phone, request, socket, chats: true) }.value
+            return reply
+        }
+        func said(_ r: [String: Any]?) -> [String] { (r?["messages"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String } }
+        await waitUntil(timeout: 10) { isIn(kim) }
+        let line = AuthorizedKeys.rule(of: kim.id, in: file())
+        #expect(line?.onlyChats == true && file().contains("restrict,command=") && file().contains("from=") && !isIn(lee) && AuthorizedKeys.rule(of: lee.id, in: file()) == nil)
+        for _ in 0..<100 where (await ask("bots"))?["rooms"] == nil { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(((await ask("bots"))?["rooms"] as? [[String: Any]])?.map { $0["name"] as? String } == ["Ada"])
+        #expect((await ask("bot-chat", ["room": eve.id.uuidString]))?["ok"] as? Bool != true)
+
+        m.hosts.connects = false
+        m.hosts.stopAll()
+        await waitUntil { !m.hosts.state(b.host.id).isConnected }
+        #expect((await ask("bot-post", ["text": "Anyone?"]))?["ok"] as? Bool == true)
+        for _ in 0..<200 where said(await ask("bot-chat")).count < 2 { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(said(await ask("bot-chat", ["seen": true])) == ["Anyone?", "done with it"])
+        await connect(b)
+        await waitUntil(timeout: 15) { bots.messages(place).count == 2 && bots.unread(ada.id, by: kim.id, since: nil) == 0 }
+        #expect(bots.messages(place).first?.author == BotAuthor(id: kim.id, name: "Kim") && bots.unread(ada.id, by: kim.id, since: nil) == 0 && bots.unread(ada.id) == 1)
+
+        // Read there up to then, whatever came since.
+        let first = bots.messages(place)[0].date
+        bots.store.change { $0.seenBy = [:] }
+        bots.take(.init(runs: [], places: [], count: 0, seen: [.init(bot: ada.id, date: first, by: kim.id), .init(bot: ada.id, date: Date(), by: lee.id)]), from: b.host.id)
+        #expect(bots.store.state.seenBy[kim.id.uuidString]?[ada.id.uuidString] == first && bots.store.state.seenBy[lee.id.uuidString] == nil)
+
+        // The key follows the bot: gone with it, back with it, and gone once it isn't shared.
+        func move(_ host: UUID?) { bots.store.change { $0.bots[$0.bots.firstIndex { $0.id == ada.id }!].host = host }; bots.servers.changed() }
+        move(nil)
+        await waitUntil(timeout: 10) { !isIn(kim) }
+        let gone = await ask("bots")
+        #expect(!isIn(kim) && AuthorizedKeys.rule(of: kim.id, in: file()) == nil && gone == nil)
+        move(b.host.id)
+        await waitUntil(timeout: 10) { isIn(kim) }
+        #expect(isIn(kim))
+        var none = m.workspace.settings.phones.first { $0.id == kim.id }!
+        let pane = PhonesPane(manager: m)
+        #expect(!pane.caption(none).contains("box"))
+        let saved = m.workspace.settings.phones
+        none.shared = []
+        m.workspace.settings.phones = saved.map { $0.id == kim.id ? none : $0 }
+        #expect(pane.caption(none).contains("Key still to be removed from box"))
+        m.workspace.settings.phones = saved
+        m.updatePhone(none)
+        await waitUntil(timeout: 10) { !isIn(kim) }
+        #expect(!isIn(kim) && AuthorizedKeys.rule(of: kim.id, in: file()) == nil)
     }
 
     /// A stand-in for Hermes. `via` runs with this Mac's HOME, and the agent writes into its home: always the box's here.

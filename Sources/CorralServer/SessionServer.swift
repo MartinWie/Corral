@@ -539,7 +539,7 @@ public final class SessionServer {
         case "app":
             guard let request = m["request"] as? [String: Any] else { return fail("Nothing asked.") }
             // Bots that run here: also with their Mac away.
-            if client.isPhone, client.reach == .everything, let answer = desk.phone(request, client.phone) { return reply(answer) }
+            if client.isPhone, client.reach != .watching, let answer = desk.phone(request, client.phone, guest: client.reach == .chats) { return reply(answer) }
             // Corral's own connection, never a phone's.
             guard let app = clients.values.first(where: { $0.subscribed && $0.isApp && !$0.isPhone }) else {
                 guard client.reach == .everything, let answer = standIn(request) else { return fail("Corral on your Mac isn't connected here right now.") }
@@ -739,7 +739,8 @@ public final class SessionServer {
             attachmentQueue.async { later(BotFiles.reply(m, home: home, homes: homes), bulk: true) }
         case AttachedFile.feature:
             if client.reach == .chats {
-                guard let phone = client.phone else { return fail("This connection may only use the chats shared with it.") }
+                // Only on the Mac it is paired with (its Corral left the phone's list here).
+                guard let phone = client.phone, phoneMachines.all[phone] != nil else { return fail("Files need the Mac this chat was shared from.") }
                 var used: (since: Date, bytes: Int) = guestUploads[phone].flatMap { $0.since.timeIntervalSinceNow > -86_400 ? $0 : nil } ?? (Date(), 0)
                 used.bytes += (m["data"] as? String)?.utf8.count ?? 0
                 guard used.bytes <= Self.maxGuestUploads else { return fail("That is enough for today. Try again tomorrow.") }

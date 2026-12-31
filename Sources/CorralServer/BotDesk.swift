@@ -65,6 +65,8 @@ final class BotDesk: TriggerOwner {
     static let maxCalls = 20
     /// Ended runs kept for a Mac that stays away: the oldest go.
     static let maxEnded = 500, maxKept = 2 << 20
+    /// The same for each other person who writes here: theirs never push out the user's.
+    static let maxTheirEnded = 100, maxTheirKept = 512 << 10
     /// Of them at a time: well within a frame, whatever JSON makes of it.
     static let maxNews = 1 << 20
     static let offerPerson: TimeInterval = 8
@@ -400,11 +402,13 @@ final class BotDesk: TriggerOwner {
         // Its to keep or close from now on.
         for p in places { if let id = p.session { own.removeValue(forKey: id)??.cancel() } }
         save()
-        var size = 0
+        var size = 0, first = true
         let runs = state.owners[owner]!.runs.prefix { r in
             if case .answered(let a) = r.phase { size += a.text.utf8.count }
             size += (r.trigger.data?.utf8.count ?? 0) + r.prompt.utf8.count
-            return size < Self.maxNews
+            // One always: nothing behind it would ever get there.
+            defer { first = false }
+            return first || size < Self.maxNews
         }
         // Taken, but its Mac may be gone before it kept them.
         let taken = Set(runs.filter { $0.phase == .taken }.map(\.id))
@@ -464,11 +468,15 @@ final class BotDesk: TriggerOwner {
 
     func trim(_ owner: String) {
         // The newest that fit: all of it is written anew with each change.
-        var size = 0, old: Set<UUID> = []
-        for (n, r) in state.owners[owner]!.runs.reversed().filter({ !$0.isPending }).enumerated() {
-            if case .answered(let a) = r.phase { size += a.text.utf8.count }
-            size += (r.trigger.data?.utf8.count ?? 0) + r.prompt.utf8.count
-            if n > 0, n >= Self.maxEnded || size > Self.maxKept { old.insert(r.id) }
+        var old: Set<UUID> = []
+        for (who, runs) in Dictionary(grouping: state.owners[owner]!.runs.reversed().filter { !$0.isPending }, by: { $0.person?.author?.id }) {
+            let (most, kept) = who == nil ? (Self.maxEnded, Self.maxKept) : (Self.maxTheirEnded, Self.maxTheirKept)
+            var size = 0
+            for (n, r) in runs.enumerated() {
+                if case .answered(let a) = r.phase { size += a.text.utf8.count }
+                size += (r.trigger.data?.utf8.count ?? 0) + r.prompt.utf8.count
+                if n > 0, n >= most || size > kept { old.insert(r.id) }
+            }
         }
         guard !old.isEmpty else { return }
         state.owners[owner]!.runs.removeAll { old.contains($0.id) }
