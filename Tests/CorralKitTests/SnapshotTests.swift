@@ -157,6 +157,7 @@ struct SnapshotTests {
             ("channel", BotChannelEditor(bots, channel: bots.channels.first)),
             ("triggers", BotTriggersForm(bot: bot.id, triggers, channels: [], botName: bot.name, control: true)),
             ("server", HostForm(host: host, keys: ["~/.ssh/id_ed25519"], hasPassword: false).view),
+            ("iphone", PhonesPane.choiceGrid(access: .full, expiryDays: nil, person: "Kim", lan: false).grid),
             ("application", AppForm(app: TerminalApp.defaults[0], manager: f.manager).view),
         ]
         for (name, form) in forms {

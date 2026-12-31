@@ -22,7 +22,7 @@ final class PhonesPane: NSObject {
     let keysOnly = QuietButton(title: "Keys Only…", target: nil, action: nil)
     /// The scanning alert while it shows, and how to end it from a scan.
     private var scanning: (alert: NSAlert, scanner: PhoneScanner)?
-    /// Add Device asked the server whether it's current; a second click waits.
+    /// Pair iPhone asked the server whether it's current; a second click waits.
     private var checkingServer = false
     static let scanned = NSApplication.ModalResponse(rawValue: 1500)
 
@@ -523,7 +523,8 @@ final class PhonesPane: NSObject {
         // Another name than the user's: probably someone else's phone.
         let other = person != nil || !suggested.isEmpty && me.map { $0.caseInsensitiveCompare(suggested) != .orderedSame } == true
         let o = popup(["Me", "Someone else"], other ? 1 : 0)
-        let who = NSTextField(string: person ?? suggested)
+        let who = BoxField()
+        who.stringValue = person ?? suggested
         who.placeholderString = "Name"
         who.setAccessibilityLabel("Name")
         who.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
@@ -533,7 +534,7 @@ final class PhonesPane: NSObject {
                                       [NSTextField(labelWithString: "Used by"), o],
                                       [NSTextField(labelWithString: "Name"), who]])
         grid.rowSpacing = 8
-        grid.frame = NSRect(x: 0, y: 0, width: width, height: 150)
+        grid.frame = NSRect(x: 0, y: 0, width: width, height: grid.fittingSize.height)
         return Choices(grid: grid, access: a, expiry: e, network: n, owner: o, person: who)
     }
 

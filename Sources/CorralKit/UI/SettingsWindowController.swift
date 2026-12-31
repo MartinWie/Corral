@@ -638,7 +638,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         gatePopup.action = #selector(gateChanged(_:))
         gatePopup.setAccessibilityLabel("Requests that skip permission prompts")
         gatePopup.widthAnchor.constraint(equalToConstant: FieldBox.width).isActive = true
-        let gate = SettingsRow(title: "Requests that skip permission prompts", caption: Self.gateCaption, accessory: gatePopup)
+        let gate = SettingsRow(title: SessionManager.gateTitle, caption: Self.gateCaption, accessory: gatePopup)
         let quiet = SettingsRow(title: "Fewer notifications from started sessions", caption: Self.quietCaption, accessory: quietSwitch)
         let remoteIO = SettingsRow(title: "Allow file copies and port forwarding",
                                    caption: "Programs on this Mac can then use corral cp and corral forward with your connected servers. Programs on a server can't use them.",
@@ -1244,9 +1244,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         manager.setUnrestrictedSpawn(Self.gateChoices[sender.indexOfSelectedItem].0)
     }
 
-    static let undoCloseCaption = "A closed agent session keeps running for this long, so that Undo Close can bring it back."
-    static let keepClosedCaption = "Corral removes the oldest sessions first, from the Closed list and from search. "
-        + "Conversations with agents stay on your Mac."
+    static let undoCloseCaption = "An agent session on this Mac keeps running for this long after you close it. Undo Close brings it back."
+    static let keepClosedCaption = "Corral removes the oldest sessions from the Closed list first. "
+        + "Your conversations with agents stay on your Mac, and you can still search them."
 
     static let customTitle = "Custom…"
 
@@ -1324,7 +1324,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             return refreshKeepClosed()
         }
         let alert = NSAlert(n == 1 ? "Forget 1 closed session?" : "Forget \(n) closed sessions?",
-                            "Corral removes them from the Closed list and from search. Conversations with agents stay on your Mac.",
+                            "Corral removes them from the Closed list. Your conversations with agents stay on your Mac, and you can still search them.",
                             buttons: ["Forget", "Cancel"])
         Presenter.alert(alert, window) { [weak self] answer in
             guard let self else { return }

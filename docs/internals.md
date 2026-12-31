@@ -240,7 +240,7 @@ when Corral isn't running it starts it with `open -g`.
   `wait`. Without ids it watches the sessions started from the caller's session.
 - `approve` / `deny` type 1 / Esc into a Claude permission prompt, like the notification buttons, and
   Return / Esc into OpenCode's (its "Allow once" is preselected). A session may approve, type into and
-  close only the sessions it started and theirs, unless **Let sessions steer any session** is on;
+  close only the sessions it started and theirs, unless **Let sessions control every session** is on;
   commands from outside any session always may. The caller is read from the environment
   (`CORRAL_SESSION`), so this keeps sessions out of each other's way; it is not a security boundary: any
   process of the user can set that variable, or leave it out and count as a script. The boundary is the
@@ -260,7 +260,7 @@ when Corral isn't running it starts it with `open -g`.
   started session hands back a value with `corral report [--fail] TEXT` (kept for the turn, shown as
   `report`). While someone waits for a session's next event the user gets no notification for it.
 - `bot` and `channel` (`BotCLI.swift`, `BotControl`) make, change, read and write to bots, their triggers and
-  channels. Reading is free. What could run code past permission prompts follows **Commands and agent arguments** like
+  channels. Reading is free. What could run code past permission prompts follows **Requests that skip permission prompts** like
   a spawn: making a bot with full access or giving it to one, telling one what to do (message, soul, trigger, folder),
   and the command of an output trigger; not for a full-access bot the session made, since the user agreed to that.
   Changing or deleting a bot the session (or one it started) didn't make (`Bot.madeBy`) asks the user unless sessions
@@ -315,13 +315,13 @@ when Corral isn't running it starts it with `open -g`.
   for a new session and "closed"), as text or with `--json` as JSON lines. It reports nothing twice
   per state and doesn't use up what `wait` reports.
 - Sessions started through `corral` (`SessionRecord.spawned`) can be closed a while after they finish
-  (**Close finished started sessions**: done or exited, never errors, not the one on screen; they stay
-  in Closed, and folders the command made go once empty) and kept quiet (**Quiet started sessions**:
+  (**Close started sessions when done**: done or exited, never errors, not the one on screen; they stay
+  in Closed, and folders the command made go once empty) and kept quiet (**Fewer notifications from started sessions**:
   a notification only for a failure, or for a prompt that has waited five minutes).
 - `status` of a session that sits in `starting` or `idle` includes the screen's last lines: a prompt
   Corral can't see (folder trust) shows there.
 - Settings › Agents › Command line also holds a standing addition to every spawned session's prompt
-  (off by default) and **Measure sessions** (off by default): `corral stats [ID]` reads Claude
+  (off by default) and **Measure token use** (off by default): `corral stats [ID]` reads Claude
   transcripts (`SessionAnalysis`, off the main thread) for tokens per response (input, output, cache
   read and write), turns, tool calls and failures, compactions and duration, and flags failed or
   repeated calls, files read again and again, compactions, a prompt cache that isn't reused and a large
@@ -1010,7 +1010,7 @@ question counts only sessions that end with the app (`endsWithApp`).
   a call or Siri takes the microphone; another headset is fine. Nothing is written over a selection. The simulator gets `ScriptedSpeech`, never the Mac's microphone; real speech is
   checked with `scripts/ios-speech.sh` (recorded German and English through the same code, on the Mac).
 - Settings › Mobile notes when sshd still takes passwords
-  (`SSHLoginMethods`). Add Device asks the background server for `machines` first and offers a restart when it's
+  (`SSHLoginMethods`). Pair iPhone asks the background server for `machines` first and offers a restart when it's
   older; Scan Updated Code (`PairView(updating:)`) without Remote Login.
 - Scripts: `scripts/ios-e2e.sh` (throwaway sshd on 127.0.0.1:2222 with a full and an approve-only key, sandboxed
   `corral-server stdio`; Face ID path not covered), `scripts/ios-demo.sh` (sandbox machines with made-up sessions,

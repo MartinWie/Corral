@@ -87,7 +87,7 @@ final class SkillsPane: NSObject {
         addButton.action = #selector(addSourceClicked)
         addField.placeholderString = "github.com/owner/repo, a .zip or a SKILL.md link"
         addField.setAccessibilityLabel("Source to add")
-        addField.frame = NSRect(x: 0, y: 0, width: 380, height: 22)
+        addField.frame = NSRect(x: 0, y: 0, width: 380, height: FieldBox.height)
         sourcesList = SettingsList([])
         page.add(sourcesHead(), after: 8)
         page.addSection(nil, sourcesList)

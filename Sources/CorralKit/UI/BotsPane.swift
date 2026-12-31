@@ -98,8 +98,11 @@ final class BotsPane: NSObject {
         newChannelButton.isHidden = bots.bots.isEmpty
         let places = bots.places
         hostRow.isHidden = places.count < 2
-        hostPopup.removeAllItems()
-        for p in places { hostPopup.menu?.addItem(Self.item(p.name, p.host)) }
+        // Filled again only when they changed: its list may be open.
+        if hostPopup.itemArray.map({ Place(host: $0.representedObject as? UUID, name: $0.title, fits: true) }) != places.map({ Place(host: $0.host, name: $0.name, fits: true) }) {
+            hostPopup.removeAllItems()
+            for p in places { hostPopup.menu?.addItem(Self.item(p.name, p.host)) }
+        }
         hostPopup.selectItem(at: places.firstIndex { $0.host == manager.workspace.settings.botHost } ?? 0)
         let items = bots.bots.map { b in
             // An agent of its own stays where it is.

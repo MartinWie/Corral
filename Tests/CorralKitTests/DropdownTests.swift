@@ -12,8 +12,8 @@ final class DropdownTests: NSObject {
 
     @objc func chose(_ sender: NSControl) { sent.append((sender as? NSPopUpButton)?.titleOfSelectedItem ?? sender.stringValue) }
 
-    func key(_ code: Int, _ chars: String = "", _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
-        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 1, windowNumber: window.windowNumber, context: nil,
+    func key(_ code: Int, _ chars: String = "", _ flags: NSEvent.ModifierFlags = [], at: Double = 1) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: at, windowNumber: window.windowNumber, context: nil,
                          characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: UInt16(code))!
     }
 
@@ -50,6 +50,18 @@ final class DropdownTests: NSObject {
             #expect(list.handle(key(kVK_ANSI_R, "r")) && list.view.highlighted == 2)
             #expect(list.handle(key(kVK_Return)))
             #expect(d.list == nil && DropList.current == nil && d.indexOfSelectedItem == 2 && sent == ["Rear"])
+            // A pause ends the typing: Space picks then, and an unknown key says nothing.
+            d.openList()
+            _ = d.list?.handle(key(kVK_ANSI_T, "t", at: 5))
+            #expect(d.list?.handle(key(kVK_F5, "\u{F708}", at: 5.1)) == true && d.list?.view.highlighted == 3)
+            #expect(d.list?.handle(key(kVK_Space, " ", at: 7)) == true && d.list == nil && d.indexOfSelectedItem == 3)
+            d.selectItem(at: 2)
+            sent.removeLast()
+            // Hidden with its page.
+            d.openList()
+            d.isHidden = true
+            #expect(d.list == nil)
+            d.isHidden = false
             // Esc changes nothing; a shortcut closes it and goes on to the window.
             d.openList()
             #expect(d.list?.handle(key(kVK_Escape)) == true && d.list == nil)
@@ -131,6 +143,10 @@ final class DropdownTests: NSObject {
             #expect(field.list?.view.rows.map(\.title) == ["sonnet", "sonnet-long"])
             // Letters stay the field's; the arrows move in the list.
             #expect(field.list?.handle(key(kVK_ANSI_N, "n")) == false && field.isOpen)
+            // The pointer passing over a row doesn't choose it.
+            field.list?.view.highlighted = 1
+            #expect(field.list?.handle(key(kVK_Return)) == false && field.stringValue == "son" && !field.isOpen)
+            field.openList(matching: "son")
             #expect(field.list?.handle(key(kVK_DownArrow)) == true)
             #expect(field.list?.handle(key(kVK_Return)) == true)
             #expect(field.model == "sonnet" && editor.string == "sonnet" && !field.isOpen && sent == ["sonnet"])

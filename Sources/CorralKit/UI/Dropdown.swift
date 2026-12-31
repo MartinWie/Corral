@@ -10,9 +10,14 @@ struct FieldColors {
     var panel, panelLine, rowHover, rowOn: NSColor
 
     static func of(_ view: NSView) -> FieldColors {
+        isPage(view) ? card : system
+    }
+
+    /// On a page of Settings, not in a dialog.
+    static func isPage(_ view: NSView) -> Bool {
         var v: NSView? = view
         while let at = v, !(at is SettingsPage) { v = at.superview }
-        return v == nil ? system : card
+        return v != nil
     }
 
     static var card: FieldColors {
@@ -88,6 +93,25 @@ enum FieldBox {
         return NSRect(x: rect.minX + padding - 2, y: rect.minY + ((rect.height - h) / 2).rounded(), width: max(0, rect.width - padding + 2 - trailing), height: h)
     }
 
+    /// What all the text fields have in common; `themed` is called when the theme changes.
+    @MainActor static func dress(_ f: NSTextField, _ themed: Selector) {
+        f.isBezeled = false
+        f.isBordered = false
+        f.drawsBackground = false
+        f.isEditable = true
+        f.isSelectable = true
+        f.focusRingType = .none
+        f.font = font
+        f.cell?.usesSingleLineMode = true
+        f.cell?.isScrollable = true
+        NotificationCenter.default.addObserver(f, selector: themed, name: .corralThemeDidChange, object: nil)
+    }
+
+    @MainActor static func recolor(_ f: NSTextField) {
+        f.textColor = FieldColors.of(f).text
+        f.needsDisplay = true
+    }
+
     static func width(_ s: String) -> CGFloat { ceil((s as NSString).size(withAttributes: [.font: font]).width) }
 }
 
@@ -128,10 +152,23 @@ final class Dropdown: NSPopUpButton {
         return NSSize(width: min(max(widest + FieldBox.padding + FieldBox.chevronWidth, 90), 320), height: FieldBox.height)
     }
 
+    /// Settings pages draw a ring of their own.
+    private var hasFocus: Bool { window?.firstResponder === self && window?.isKeyWindow == true && !FieldColors.isPage(self) }
+
+    override func becomeFirstResponder() -> Bool {
+        defer { needsDisplay = true }
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        defer { needsDisplay = true }
+        return super.resignFirstResponder()
+    }
+
     override func draw(_ dirty: NSRect) {
         let c = FieldColors.of(self)
         if !isEnabled { NSGraphicsContext.current?.cgContext.setAlpha(0.45) }
-        FieldBox.draw(bounds, c, hovered: hovered && isEnabled, active: list != nil)
+        FieldBox.draw(bounds, c, hovered: hovered && isEnabled, active: list != nil || hasFocus)
         var x = FieldBox.padding
         let item = pullsDown ? itemArray.first : selectedItem
         if let image = item?.image {
@@ -155,6 +192,11 @@ final class Dropdown: NSPopUpButton {
         super.viewWillMove(toWindow: window)
         if window !== self.window { list?.close() }
         hovered = false
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        list?.close()
     }
 
     // MARK: The list
@@ -220,16 +262,7 @@ class BoxField: NSTextField {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        isBezeled = false
-        isBordered = false
-        drawsBackground = false
-        isEditable = true
-        isSelectable = true
-        focusRingType = .none
-        font = FieldBox.font
-        cell?.usesSingleLineMode = true
-        cell?.isScrollable = true
-        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged), name: .corralThemeDidChange, object: nil)
+        FieldBox.dress(self, #selector(themeChanged))
     }
 
     convenience init() { self.init(frame: .zero) }
@@ -238,10 +271,7 @@ class BoxField: NSTextField {
 
     @objc private func themeChanged() { MainActor.assumeIsolated { recolor() } }
 
-    private func recolor() {
-        textColor = FieldColors.of(self).text
-        needsDisplay = true
-    }
+    private func recolor() { FieldBox.recolor(self) }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -324,20 +354,29 @@ final class BoxSearchField: NSSearchField {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        isBezeled = false
-        isBordered = false
-        drawsBackground = false
-        focusRingType = .none
-        isEditable = true
-        isSelectable = true
         controlSize = .small
-        font = FieldBox.font
-        cell?.usesSingleLineMode = true
-        cell?.isScrollable = true
+        FieldBox.dress(self, #selector(themeChanged))
     }
 
     convenience init() { self.init(frame: .zero) }
     required init?(coder: NSCoder) { fatalError() }
+    @objc private func themeChanged() { MainActor.assumeIsolated { FieldBox.recolor(self) } }
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        FieldBox.recolor(self)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        defer { needsDisplay = true }
+        return super.becomeFirstResponder()
+    }
+
+    override func textDidEndEditing(_ notification: Notification) {
+        super.textDidEndEditing(notification)
+        needsDisplay = true
+    }
 
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: FieldBox.height) }
 
@@ -355,16 +394,18 @@ final class BoxSecureField: NSSecureTextField {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        isBezeled = false
-        isBordered = false
-        drawsBackground = false
-        isEditable = true
-        focusRingType = .none
-        font = FieldBox.font
+        FieldBox.dress(self, #selector(themeChanged))
     }
 
     convenience init() { self.init(frame: .zero) }
     required init?(coder: NSCoder) { fatalError() }
+    @objc private func themeChanged() { MainActor.assumeIsolated { FieldBox.recolor(self) } }
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        FieldBox.recolor(self)
+    }
 
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: FieldBox.height) }
@@ -434,7 +475,7 @@ class ChoiceField: BoxField, NSTextFieldDelegate {
         addCursorRect(arrow, cursor: .arrow)
     }
 
-    private var arrow: NSRect { NSRect(x: bounds.maxX - FieldBox.chevronWidth, y: 0, width: FieldBox.chevronWidth, height: bounds.height) }
+    var arrow: NSRect { NSRect(x: bounds.maxX - FieldBox.chevronWidth, y: 0, width: FieldBox.chevronWidth, height: bounds.height) }
 
     override func mouseDown(with event: NSEvent) {
         guard isEnabled, !items.isEmpty, arrow.contains(convert(event.locationInWindow, from: nil)) else { return super.mouseDown(with: event) }
@@ -445,6 +486,17 @@ class ChoiceField: BoxField, NSTextFieldDelegate {
     override func viewWillMove(toWindow window: NSWindow?) {
         super.viewWillMove(toWindow: window)
         if window !== self.window { list?.close() }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        list?.close()
+    }
+
+    override func isAccessibilityExpanded() -> Bool { isOpen }
+    override func accessibilityPerformShowMenu() -> Bool {
+        openList()
+        return isOpen
     }
 
     override func textDidChange(_ notification: Notification) {
@@ -559,7 +611,7 @@ final class DropList: NSObject {
         for name in [NSWindow.didResignKeyNotification, NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.willCloseNotification] {
             center.addObserver(self, selector: #selector(away), name: name, object: window)
         }
-        center.addObserver(self, selector: #selector(away), name: NSApplication.didResignActiveNotification, object: nil)
+        for name in [NSApplication.didResignActiveNotification, NSMenu.didBeginTrackingNotification] { center.addObserver(self, selector: #selector(away), name: name, object: nil) }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]) { [weak self] e in
             MainActor.assumeIsolated { self?.handle(e) == true } ? nil : e
         }
@@ -622,11 +674,13 @@ final class DropList: NSObject {
     /// true: the event was the list's.
     func handle(_ e: NSEvent) -> Bool {
         guard e.type == .keyDown else {
-            if e.window === panel { return false }
+            // Fingers resting on the trackpad scroll by nothing.
+            if e.window === panel || e.type == .scrollWheel && e.scrollingDeltaX == 0 && e.scrollingDeltaY == 0 { return false }
             let onOwner = owner.map { o in e.window === o.window && o.bounds.contains(o.convert(e.locationInWindow, from: nil)) } ?? false
             close()
-            // A second click on the box only closes it.
-            return onOwner && !typing && e.type == .leftMouseDown
+            // A second click on the box, or on the arrow of one that is typed in, only closes it.
+            let onArrow = (owner as? ChoiceField).map { $0.arrow.contains($0.convert(e.locationInWindow, from: nil)) } ?? true
+            return onOwner && onArrow && e.type == .leftMouseDown
         }
         let modifiers = e.modifierFlags.intersection([.command, .control, .option])
         guard modifiers.isEmpty else { close(); return false }
@@ -635,14 +689,18 @@ final class DropList: NSObject {
         case kVK_UpArrow: view.move(-1)
         case kVK_Escape: close()
         case kVK_Return, kVK_ANSI_KeypadEnter:
-            guard let i = view.highlighted else { close(); return !typing }
+            // What was typed counts, unless the arrow keys chose a row.
+            guard let i = view.highlighted, !typing || view.isChosen else { close(); return !typing }
             take(i)
         case kVK_Tab: close(); return false
         case _ where typing: return false
-        case kVK_Space where typed.isEmpty: view.highlighted.map(take)
+        case kVK_Space where typed.isEmpty || e.timestamp - typedAt > 1: view.highlighted.map(take)
         case kVK_Home, kVK_PageUp: view.highlighted = nil; view.move(1)
         case kVK_End, kVK_PageDown: view.highlighted = nil; view.move(-1)
-        default: jump(e.characters ?? "", at: e.timestamp)
+        default:
+            // Arrow and function keys come as characters of a private range.
+            guard let s = e.characters, !s.isEmpty, s.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7f && !(0xF700...0xF8FF).contains($0.value) }) else { break }
+            jump(s, at: e.timestamp)
         }
         return true
     }
@@ -681,7 +739,11 @@ private final class DropListBack: NSView {
 final class DropListView: NSView {
     private(set) var rows: [DropList.Row]
     var highlighted: Int? { didSet { if highlighted != oldValue { needsDisplay = true; announce() } } }
+    /// `highlighted` comes from the arrow keys, not from the pointer passing by.
+    private(set) var isChosen = false
     var onPick: ((Int) -> Void)?
+    /// Kept: VoiceOver may come back to one.
+    private var elements: [DropListElement]?
     private let colors: FieldColors
     private var tracking: NSTrackingArea?
     private static let separatorHeight: CGFloat = 9
@@ -700,6 +762,7 @@ final class DropListView: NSView {
 
     func set(_ next: [DropList.Row]) {
         rows = next
+        elements = nil
         highlighted = nil
         needsDisplay = true
     }
@@ -723,6 +786,7 @@ final class DropListView: NSView {
         repeat { i += step } while rows.indices.contains(i) && !rows[i].canPick
         guard rows.indices.contains(i) else { return }
         highlighted = i
+        isChosen = true
         scrollToVisible(rect(i))
     }
 
@@ -734,7 +798,8 @@ final class DropListView: NSView {
     }
 
     override func accessibilityChildren() -> [Any]? {
-        rows.indices.filter { !rows[$0].isSeparator }.map { i in
+        if let elements { return elements }
+        let new = rows.indices.filter { !rows[$0].isSeparator }.map { i in
             let e = DropListElement()
             e.setAccessibilityRole(.menuItem)
             e.setAccessibilityLabel(rows[i].title)
@@ -745,6 +810,8 @@ final class DropListView: NSView {
             e.press = { [weak self] in self?.onPick?(i) }
             return e
         }
+        elements = new
+        return new
     }
 
     override func draw(_ dirty: NSRect) {
@@ -777,7 +844,10 @@ final class DropListView: NSView {
         tracking = trackHover(tracking, moves: true, .activeAlways)
     }
 
-    override func mouseMoved(with event: NSEvent) { highlighted = row(at: convert(event.locationInWindow, from: nil)) }
+    override func mouseMoved(with event: NSEvent) {
+        highlighted = row(at: convert(event.locationInWindow, from: nil))
+        isChosen = false
+    }
     override func mouseExited(with event: NSEvent) { highlighted = nil }
     override func mouseUp(with event: NSEvent) { row(at: convert(event.locationInWindow, from: nil)).map { onPick?($0) } }
 }
