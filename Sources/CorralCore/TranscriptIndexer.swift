@@ -232,7 +232,7 @@ enum TranscriptIndexer {
                     guard let nl = chunk.lastIndex(of: 0x0A) else { return }
                     let lastNewline = carry.startIndex + before + (nl - chunk.startIndex)
                     let complete = carry[carry.startIndex...lastNewline]
-                    let lines = complete.split(separator: 0x0A)
+                    let lines = complete.lineSlices()
                     if agent == .claude {
                         try parseClaude(db: db, lines: lines, key: key, sessionId: sessionId, state: &state)
                     } else if agent == .codex {
@@ -370,7 +370,7 @@ public enum TranscriptTail {
         let size = (try? handle.seekToEnd()) ?? 0
         try? handle.seek(toOffset: size > UInt64(window) ? size - UInt64(window) : 0)
         guard let data = try? handle.readToEnd() else { return nil }
-        for line in data.split(separator: 0x0A).reversed() {
+        for line in data.lineSlices().reversed() {
             // Byte check first: the tail is mostly large tool results, not worth parsing.
             guard line.range(of: assistantMarker) != nil,
                   let obj = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],

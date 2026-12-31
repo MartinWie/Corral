@@ -224,7 +224,7 @@ public enum Conversation {
         var out: [Message] = []
         // Claude's questions by tool call, for the answer a later line brings.
         var questions: [String: Int] = [:]
-        for line in data.split(separator: 0x0A) {
+        for line in data.lineSlices() {
             guard let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { continue }
             let ts = timestamp(o["timestamp"])
             let found: [Message]
