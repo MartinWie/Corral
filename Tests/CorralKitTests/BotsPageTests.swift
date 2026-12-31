@@ -684,7 +684,7 @@ import Testing
         try bots.save(Bot(name: "Ada", access: .ask), soul: "x")
         let id = bots.bots[0].id, form = BotEditor(bots, bot: bots.bots[0]), gone = BotEditor(bots, bot: bots.bots[0])
         bots.save(triggers: [BotTrigger(bot: id, name: "New", prompt: "p", when: .call)], of: id)
-        #expect(form.save()?.contains("was changed while this was open") == true && bots.triggers(of: id).count == 1)
+        #expect(form.save()?.contains("was changed while you were editing") == true && bots.triggers(of: id).count == 1)
         #expect(form.save() == nil && bots.triggers(of: id).isEmpty)
         try bots.save(Bot(name: "Ben"), soul: "x")
         let channel = BotChannelEditor(bots, channel: nil)
@@ -743,23 +743,19 @@ import Testing
         try bots.save(b, soul: "x")
         b = bots.bots[0]
         let form = BotEditor(bots, bot: b)
-        await waitUntil { form.model.numberOfItems == 3 }
-        #expect(form.model.objectValues as? [String] == [ModelField.standard, "opus", "haiku"])
+        await waitUntil { form.model.items.count == 3 }
+        #expect(form.model.items == [ModelField.standard, "opus", "haiku"])
         #expect(form.model.stringValue == "my-model")
         // Claude's model means nothing to another agent; back again it is there.
         let other = try #require(form.agent.itemTitles.first { $0 != AgentKind.claude.displayName })
         form.agent.selectItem(withTitle: other)
         form.agentChanged()
         #expect(form.model.stringValue.isEmpty)
-        await waitUntil { form.model.numberOfItems == 2 }
-        #expect(form.model.objectValues.last as? String == "openai/x")
+        await waitUntil { form.model.items.count == 2 }
+        #expect(form.model.items.last == "openai/x")
         form.agent.selectItem(withTitle: AgentKind.claude.displayName)
         form.agentChanged()
-        #expect(form.model.stringValue == "my-model" && form.model.numberOfItems == 3)
-        NotificationCenter.default.post(name: NSComboBox.willPopUpNotification, object: form.model)
-        #expect(form.model.isOpen)
-        NotificationCenter.default.post(name: NSComboBox.willDismissNotification, object: form.model)
-        #expect(!form.model.isOpen)
+        #expect(form.model.stringValue == "my-model" && form.model.items.count == 3)
         form.model.stringValue = ModelField.standard
         #expect(form.save() == nil && bots.bots[0].model.isEmpty)
     }

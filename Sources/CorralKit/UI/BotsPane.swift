@@ -7,13 +7,13 @@ final class BotsPane: NSObject {
     let manager: SessionManager
     private var bots: BotManager { manager.bots }
     let page = SettingsPage(title: SettingsPane.bots.title, subtitle: SettingsPane.bots.subtitle)
-    let accessPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    let hostPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let accessPopup = Dropdown()
+    let hostPopup = Dropdown()
     private var hostRow: SettingsRow!
     let pictureView = BotsPane.icon(nil)
     let list = SettingsList([])
     private let emptyRow = SettingsRow(title: "No bots yet")
-    let nameField = NSTextField(string: "")
+    let nameField = BoxField()
     let newBotButton = QuietButton(title: "New Bot", kind: .prominent)
     let newChannelButton = QuietButton(title: "New Channel")
     private(set) lazy var editing = BotEditing(bots) { [weak self] in self?.page.sheetWindow }
@@ -34,31 +34,28 @@ final class BotsPane: NSObject {
         var fits: Bool
     }
     private var shown: [Item]?
-    static let accessCaption = "What bots may do unless one has its own setting. Full access runs commands and edits "
-        + "files without asking; Ask first shows each permission prompt in the chat."
-    static let hostCaption = "Each bot can run somewhere else, below. It moves with its soul, its memory and, with Claude Code or PI, its conversations."
+    static let accessCaption = "With “Full access”, bots run commands and edit files without asking. With “Ask first”, they ask you in the chat. "
+        + "You can choose this for each bot."
+    static let hostCaption = "You can move a bot later, in the list below. Its soul and memory move with it. With Claude Code or PI, its conversations do too."
     private static let iconSize: CGFloat = 24
 
     let writeSwitch = NSSwitch()
-    static let writeCaption = "A bot can send you a message while it still works. Needs the corral command (Settings › Agents)."
+    static let writeCaption = "Bots can message you while they still work. This needs the corral command (Settings › Agents)."
 
     @objc func writeChanged(_ sender: NSSwitch) { manager.setBotsWrite(sender.state == .on) }
 
     init(manager: SessionManager) {
         self.manager = manager
         super.init()
-        let small = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .small))
         accessPopup.addItems(withTitles: BotAccess.allCases.map { BotEditor.accessNames[$0]! })
         accessPopup.target = self
         accessPopup.action = #selector(accessChanged(_:))
-        accessPopup.controlSize = .small
-        accessPopup.font = small
         accessPopup.setAccessibilityLabel("Bot access")
-        accessPopup.setContentCompressionResistancePriority(.required, for: .horizontal)
+        for v in [accessPopup, hostPopup, nameField] { v.widthAnchor.constraint(equalToConstant: FieldBox.width).isActive = true }
         writeSwitch.controlSize = .small
         writeSwitch.target = self
         writeSwitch.action = #selector(writeChanged(_:))
-        writeSwitch.setAccessibilityLabel("Bots may write first")
+        writeSwitch.setAccessibilityLabel("Let bots message you first")
         let choose = QuietButton(title: "Choose…", target: self, action: #selector(choosePicture(_:)))
         choose.setAccessibilityLabel("Choose your picture")
         nameField.placeholderString = "The user"
@@ -66,19 +63,16 @@ final class BotsPane: NSObject {
         nameField.action = #selector(nameChanged(_:))
         nameField.cell?.sendsActionOnEndEditing = true
         nameField.setAccessibilityLabel("Your name")
-        nameField.widthAnchor.constraint(equalToConstant: 180).isActive = true
         hostPopup.target = self
         hostPopup.action = #selector(hostChanged(_:))
-        hostPopup.controlSize = .small
-        hostPopup.font = small
         hostPopup.setAccessibilityLabel("New bots run on")
         hostRow = SettingsRow(title: "New bots run on", caption: Self.hostCaption, accessory: hostPopup)
         page.addSection(nil, SettingsList([
             SettingsRow(title: "Bot access", caption: Self.accessCaption, accessory: accessPopup),
             hostRow,
-            SettingsRow(title: "Bots may write first", caption: Self.writeCaption, accessory: writeSwitch),
-            SettingsRow(title: "Your name", caption: "What bots call you. Other people’s names are set for their iPhone, in Settings › Mobile.", accessory: nameField),
-            SettingsRow(title: "Your picture", caption: "Shown next to your messages in the chats.", leading: pictureView, accessory: choose),
+            SettingsRow(title: "Let bots message you first", caption: Self.writeCaption, accessory: writeSwitch),
+            SettingsRow(title: "Your name", caption: "Bots call you by this name. You set other people's names in Settings › Mobile.", accessory: nameField),
+            SettingsRow(title: "Your picture", caption: "It appears next to your messages in chats.", leading: pictureView, accessory: choose),
         ]))
         page.addSection("Bots and channels", list)
         for (b, action) in [(newBotButton, #selector(newBot(_:))), (newChannelButton, #selector(newChannel(_:)))] {
@@ -89,7 +83,8 @@ final class BotsPane: NSObject {
         let buttons = NSStackView(views: [newChannelButton, newBotButton])
         buttons.orientation = .horizontal
         buttons.spacing = 8
-        page.addSection(nil, SettingsList([SettingsRow(title: "Another one to chat with", accessory: buttons)]))
+        buttons.setHuggingPriority(.required, for: .horizontal)
+        page.addSection(nil, SettingsList([SettingsRow(title: "Add a bot or a channel", accessory: buttons)]))
         bots.observe { [weak self] in self?.refresh() }
         refresh()
     }
@@ -103,8 +98,11 @@ final class BotsPane: NSObject {
         newChannelButton.isHidden = bots.bots.isEmpty
         let places = bots.places
         hostRow.isHidden = places.count < 2
-        hostPopup.removeAllItems()
-        for p in places { hostPopup.menu?.addItem(Self.item(p.name, p.host)) }
+        // Filled again only when they changed: its list may be open.
+        if hostPopup.itemArray.map({ Place(host: $0.representedObject as? UUID, name: $0.title, fits: true) }) != places.map({ Place(host: $0.host, name: $0.name, fits: true) }) {
+            hostPopup.removeAllItems()
+            for p in places { hostPopup.menu?.addItem(Self.item(p.name, p.host)) }
+        }
         hostPopup.selectItem(at: places.firstIndex { $0.host == manager.workspace.settings.botHost } ?? 0)
         let items = bots.bots.map { b in
             // An agent of its own stays where it is.
@@ -129,7 +127,7 @@ final class BotsPane: NSObject {
         let image = item.picture.map { _ in BotPictures.image(bots.bot(item.id), bots.store, size: Self.iconSize) }
             ?? NSImage(systemSymbolName: "number", accessibilityDescription: nil)
         guard !item.places.isEmpty else { return SettingsRow(title: item.title, caption: item.caption, leading: Self.icon(image), accessory: edit) }
-        let place = NSPopUpButton(frame: .zero, pullsDown: false)
+        let place = Dropdown()
         place.autoenablesItems = false
         for p in item.places {
             let i = Self.item(p.name, p.host)
@@ -140,9 +138,8 @@ final class BotsPane: NSObject {
         place.identifier = edit.identifier
         place.target = self
         place.action = #selector(placeChanged(_:))
-        place.controlSize = .small
-        place.font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .small))
         place.setAccessibilityLabel("\(item.title) runs on")
+        place.widthAnchor.constraint(equalToConstant: 150).isActive = true
         let both = NSStackView(views: [place, edit])
         both.spacing = 8
         for v in [place, edit] { v.setContentHuggingPriority(.required, for: .horizontal) }
@@ -182,7 +179,7 @@ final class BotsPane: NSObject {
         do { try bots.move(id, to: host) } catch {
             shown = nil
             refresh()
-            Presenter.tell("Couldn’t move \(bot.name)", error.localizedDescription, on: page.sheetWindow)
+            Presenter.tell("Couldn't move \(bot.name)", error.localizedDescription, on: page.sheetWindow)
         }
     }
 

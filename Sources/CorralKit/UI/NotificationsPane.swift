@@ -23,25 +23,25 @@ final class NotificationsPane: NSObject, NSTextFieldDelegate {
     private(set) var permission: Notifier.Permission?
 
     static let entries: [(kind: NotificationKind, title: String, caption: String)] = [
-        (.permission, "Permission requests", "An agent wants to run a command, edit a file or use a tool. "
-            + "Claude Code's can be allowed or denied right from the notification."),
-        (.question, "Questions", "An agent asks you something, has a plan for you to review, or waits on a prompt."),
-        (.finished, "Finished turns", "An agent is done and waits for your follow-up."),
-        (.failed, "Errors", "A turn stopped on an API or tool error."),
-        (.command, "Long commands", "A command in a plain terminal session finished after 10 seconds or more."),
+        (.permission, "Permission requests", "An agent asks to run a command, edit a file or use a tool. "
+            + "You can answer Claude Code in the notification."),
+        (.question, "Questions", "An agent asks you something, wants you to check a plan or waits for your choice."),
+        (.finished, "Finished work", "An agent is done and waits for your next message."),
+        (.failed, "Errors", "An agent stopped because of an error."),
+        (.command, "Long commands", "A terminal command that ran for 10 seconds or longer has finished."),
     ]
     /// What goes to iPhones, besides whether anything does (`pushSwitch`).
     static let pushEntries: [(key: WritableKeyPath<PushSettings, Bool>, title: String, caption: String)] = [
-        (\.needs, "Permission requests and questions", "An agent can't go on without you."),
-        (\.finished, "Finished turns and errors", "Also long commands in a terminal."),
-        (\.bots, "Messages from bots", "Their answers, and what they write by themselves."),
-        (\.details, "Show details", "The command, question or message, also on the lock screen if the iPhone shows previews there."),
-        (\.always, "While you use this Mac", "Off: only once the Mac is locked, asleep or untouched for two minutes."),
+        (\.needs, "Permission requests and questions", "An agent waits for your answer."),
+        (\.finished, "Finished work and errors", "This includes long terminal commands."),
+        (\.bots, "Messages from bots", "You get their answers, and messages they send on their own."),
+        (\.details, "Show details", "Notifications show the command, question or message. The lock screen can show it too."),
+        (\.always, "While you use this Mac", "When off, your iPhone is notified only while this Mac is locked, asleep or unused for 2 minutes."),
     ]
     let pushSwitch = NSSwitch()
     private(set) var pushRow: SettingsRow!
     private(set) var pushSwitches: [NSSwitch] = []
-    let relayField = NSTextField(string: "")
+    let relayField = BoxField()
     private(set) var relayRow: SettingsRow!
     let pushTestButton = QuietButton(title: "Send Test", target: nil, action: nil)
 
@@ -60,7 +60,7 @@ final class NotificationsPane: NSObject, NSTextFieldDelegate {
         testButton.action = #selector(sendTest(_:))
         testButton.controlSize = .small
         testButton.font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .small))
-        testButton.toolTip = "Post a sample notification"
+        testButton.toolTip = "Show a test notification"
         page = SettingsPage(title: SettingsPane.notifications.title, subtitle: SettingsPane.notifications.subtitle)
 
         noticeIcon.symbolConfiguration = .init(pointSize: 15, weight: .semibold)
@@ -111,20 +111,20 @@ final class NotificationsPane: NSObject, NSTextFieldDelegate {
         whileActiveSwitch.target = self
         whileActiveSwitch.action = #selector(whileActiveChanged(_:))
         whileActiveSwitch.setAccessibilityLabel("Notify while Corral is in front")
-        whileActiveRow = SettingsRow(title: "While Corral is in front",
-                                     caption: "Also for the sessions you aren't looking at. Off: only while you're in another app.",
+        whileActiveRow = SettingsRow(title: "While you use Corral",
+                                     caption: "Corral notifies you about sessions you aren't looking at. When off, it does so only while you use another app.",
                                      accessory: whileActiveSwitch)
         detailsSwitch.controlSize = .small
         detailsSwitch.target = self
         detailsSwitch.action = #selector(detailsChanged(_:))
         detailsSwitch.setAccessibilityLabel("Show details in notifications")
         detailsRow = SettingsRow(title: "Show details",
-                                 caption: "The command, file or question, also on the lock screen if macOS shows previews "
-                                     + "there. Off: just the session and what it needs.",
+                                 caption: "Notifications show the command, file or question. The lock screen can show it too. "
+                                     + "When off, you see only the session and what it needs.",
                                  accessory: detailsSwitch)
         page.addSection("Delivery", SettingsList([
             whileActiveRow, detailsRow,
-            SettingsRow(title: "Test notification", caption: "Shows one on this Mac now.", accessory: testButton),
+            SettingsRow(title: "Test notification", caption: "Show a notification on this Mac now.", accessory: testButton),
         ]))
         buildPhones()
         applyTheme()
@@ -139,7 +139,7 @@ final class NotificationsPane: NSObject, NSTextFieldDelegate {
         for c in [pushSwitch, pushTestButton] as [NSControl] { c.controlSize = .small }
         pushTestButton.font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .small))
         pushRow = SettingsRow(title: "Notify on iPhones", caption: " ", accessory: pushSwitch)
-        relayField.placeholderString = PushRelay.standard == nil ? "https://push.example.com" : "Corral’s relay"
+        relayField.placeholderString = PushRelay.standard == nil ? "https://push.example.com" : "Corral's relay"
         relayField.delegate = self
         relayField.setAccessibilityLabel("Relay")
         relayField.widthAnchor.constraint(equalToConstant: 230).isActive = true
@@ -155,7 +155,7 @@ final class NotificationsPane: NSObject, NSTextFieldDelegate {
             pushSwitches.append(toggle)
             rows.append(SettingsRow(title: entry.title, caption: entry.caption, accessory: toggle))
         }
-        rows.append(SettingsRow(title: "Test notification", caption: "Sends one to every iPhone that wants them, also while you are here.", accessory: pushTestButton))
+        rows.append(SettingsRow(title: "Test notification", caption: "Send a notification now to every iPhone that has them turned on.", accessory: pushTestButton))
         page.addSection("iPhone", SettingsList(rows))
     }
 
@@ -172,20 +172,20 @@ final class NotificationsPane: NSObject, NSTextFieldDelegate {
         relayField.isEnabled = push.on
         pushTestButton.isEnabled = manager.push.isOn
         pushRow.caption = Self.phonesCaption(push, phones, manager.push.last, unable: manager.workspace.settings.hosts.map(\.id).filter(manager.push.unable.contains).map(manager.serverName))
-        relayRow.caption = push.url == nil && !push.relay.isEmpty ? "That is no https address."
-            : "It passes notes on to Apple. They are encrypted for your iPhone: neither can read them."
-                + (PushRelay.standard == nil ? "" : " Leave it empty for Corral’s own, or enter one you host.")
+        relayRow.caption = push.url == nil && !push.relay.isEmpty ? "Enter an address that starts with https://."
+            : "The relay sends notifications to your iPhone through Apple. They are encrypted, so neither the relay nor Apple can read them."
+                + (PushRelay.standard == nil ? "" : " Leave this empty to use Corral's relay, or enter your own.")
     }
 
     static func phonesCaption(_ push: PushSettings, _ phones: [PairedPhone], _ last: [UUID: PushDelivery.Last], unable: [String]) -> String {
-        guard push.on else { return "When you are away from the Mac. Servers send them too while it sleeps." }
-        guard push.url != nil else { return "Enter the relay that passes them on." }
+        guard push.on else { return "Your iPhone notifies you when you are away from this Mac. Your servers can do this while the Mac sleeps." }
+        guard push.url != nil else { return "Enter the address of a relay below." }
         guard !phones.isEmpty else { return "Pair an iPhone in Settings › Mobile first." }
-        guard phones.contains(where: { $0.push != nil }) else { return "Now turn on Notifications in the iPhone app’s settings, while it is connected to this Mac." }
+        guard phones.contains(where: { $0.push != nil }) else { return "Open Corral on the iPhone while it is connected to this Mac. Then turn on Notifications in its settings." }
         var parts = phones.filter { $0.push != nil }.map { p in
-            if case .failed(let why)? = last[p.id] { "\(p.name): the last one failed. \(why)" } else { "\(p.name): on." }
+            if case .failed(let why)? = last[p.id] { "\(p.name): the last notification failed. \(why)" } else { "\(p.name): on." }
         }
-        if !unable.isEmpty { parts.append("Can’t send from \(unable.joined(separator: ", ")): curl is missing there.") }
+        if !unable.isEmpty { parts.append("Install curl on \(unable.joined(separator: ", ")) to get notifications from there.") }
         return parts.joined(separator: " ")
     }
 
@@ -232,15 +232,15 @@ final class NotificationsPane: NSObject, NSTextFieldDelegate {
             break
         case .denied:
             noticeRow.titleLabel.stringValue = "Notifications are off for Corral"
-            noticeRow.caption = "macOS blocks them. Turn on Allow Notifications for Corral in System Settings."
+            noticeRow.caption = "macOS blocks them. To get them, turn on Allow Notifications for Corral in System Settings."
             noticeButton.title = "Open System Settings"
         case .undecided:
             noticeRow.titleLabel.stringValue = "Allow notifications"
-            noticeRow.caption = "macOS asks once: now, or the first time Corral has something to show."
+            noticeRow.caption = "macOS asks you only once. Click Allow to answer now."
             noticeButton.title = "Allow…"
         case nil:
             noticeRow.titleLabel.stringValue = "Notifications need the Corral app"
-            noticeRow.caption = "This build runs outside an app bundle, and macOS only notifies for apps."
+            noticeRow.caption = "This copy of Corral doesn't run as an app, so macOS can't show its notifications."
         }
         noticeButton.isHidden = p == nil
         testButton.isEnabled = p != nil && p != .denied

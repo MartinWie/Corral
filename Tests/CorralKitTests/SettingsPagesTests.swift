@@ -125,8 +125,8 @@ struct SettingsPagesTests {
             #expect(w.installButtons[agent]?.isHidden == false)
             #expect(w.installedLabels[agent]?.isHidden == true)
         }
-        #expect(w.integrationCaption(.claude).contains("report working, needs input and done"))
-        #expect(w.integrationCaption(.shell).hasPrefix("Your login shell"))
+        #expect(w.integrationCaption(.claude).contains("works, needs you or is done"))
+        #expect(w.integrationCaption(.shell).hasPrefix("This is your login shell"))
         #expect(w.integrationCaption(.opencode).contains("plugin") && w.integrationCaption(.pi).contains("extension"))
         w.installIntegration(try #require(w.installButtons[.opencode]))
         #expect(f.manager.integrations.opencode && !f.manager.integrations.claude)
@@ -173,7 +173,7 @@ struct SettingsPagesTests {
         let f = Fixture()
         defer { f.cleanup() }
         let w = SettingsWindowController(manager: f.manager)
-        #expect(w.pages[.general]?.lists.count == 4 && w.pages[.sessions]?.lists.count == 4)
+        #expect(w.pages[.general]?.lists.count == 3 && w.pages[.sessions]?.lists.count == 4)
         #expect(w.diagnosticsSwitch.state == .off)
         w.diagnosticsSwitch.state = .on
         w.diagnosticsChanged(w.diagnosticsSwitch)
@@ -192,7 +192,7 @@ struct SettingsPagesTests {
         w.ghosttyConfigPath = { config.path }
         w.overridesURL = f.dir.appendingPathComponent("corral/ghostty")
         w.refreshTerminal()
-        #expect(w.configButton.title == "Create" && w.configRow.caption.hasPrefix("None yet"))
+        #expect(w.configButton.title == "Create" && w.configRow.caption.hasPrefix("You have no Ghostty settings file yet"))
         #expect(w.overridesButton.title == "Create" && w.overridesRow.caption.contains("not created"))
         #expect(w.shellLabel.stringValue == RelativeTime.abbreviatePath(f.manager.env.loginShell))
         w.openConfig(nil)
@@ -201,7 +201,7 @@ struct SettingsPagesTests {
         #expect(w.configButton.title == "Open" && w.configRow.caption == RelativeTime.abbreviatePath(config.path))
         w.openOverrides(nil)
         #expect(try String(contentsOf: w.overridesURL, encoding: .utf8).contains("Corral only"))
-        #expect(w.overridesButton.title == "Open" && w.overridesRow.caption.contains("loaded last"))
+        #expect(w.overridesButton.title == "Open" && w.overridesRow.caption.contains("overrides your Ghostty settings"))
         w.openOverrides(nil)
         #expect(f.effects.opened.count == 3)
         let reloads = f.factory.reloads
@@ -254,7 +254,7 @@ struct SettingsPagesTests {
             let row = try #require(list.rows.first as? SettingsRow)
             #expect(row.titleLabel.textColor == r.primary && row.captionLabel.textColor == r.secondary)
             let general = try #require(w.pages[.general])
-            #expect(general.sectionLabels.map(\.1) == ["Power", "Menu bar", "Sidebar", "Troubleshooting"])
+            #expect(general.sectionLabels.map(\.1) == ["Power", "Appearance", "Troubleshooting"])
             let sessions = try #require(w.pages[.sessions])
             #expect(sessions.sectionLabels.map(\.1).prefix(4) == ["Background sessions", "Closed sessions", "Servers", "Search"])
         }
@@ -409,8 +409,8 @@ struct SettingsPagesTests {
         let w = SettingsWindowController(manager: f.manager)
         #expect(w.installButtons[.claude]?.isHidden == false)
         #expect(w.installButtons[.pi]?.isHidden == true && w.installedLabels[.pi]?.isHidden == true)
-        #expect(w.agentHeaders[.pi]?.caption.hasPrefix("Not set up on this Mac") == true)
-        #expect(w.agentHeaders[.claude]?.caption.contains("backed up") == true)
+        #expect(w.agentHeaders[.pi]?.caption.contains("this Mac") == true)
+        #expect(w.agentHeaders[.claude]?.caption.contains("makes a backup") == true)
         _ = try Integrations.installClaude(settingsURL: f.env.integrationPaths.claudeSettings)
         f.manager.refreshIntegrations()
         #expect(f.manager.missingIntegrations.isEmpty)

@@ -35,7 +35,8 @@ final class ApplicationsPane: NSObject {
         let buttons = NSStackView(views: [restoreButton, addButton])
         buttons.orientation = .horizontal
         buttons.spacing = 8
-        page.addSection(nil, SettingsList([SettingsRow(title: "Something else that runs in a terminal", accessory: buttons)]))
+        buttons.setHuggingPriority(.required, for: .horizontal)
+        page.addSection(nil, SettingsList([SettingsRow(title: "Add a terminal program", accessory: buttons)]))
         refresh()
     }
 
@@ -69,7 +70,7 @@ final class ApplicationsPane: NSObject {
         let icon = NSImageView(image: AppIcons.image("symbol:arrow.clockwise", size: 20) ?? NSImage())
         icon.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([icon.widthAnchor.constraint(equalToConstant: 20), icon.heightAnchor.constraint(equalToConstant: 20)])
-        return SettingsRow(title: program, caption: "Starts again after a restart", leading: icon, accessory: remove)
+        return SettingsRow(title: program, caption: "Corral starts this again after a restart", leading: icon, accessory: remove)
     }
 
     @objc func removeResumeClicked(_ sender: NSButton) {
@@ -96,7 +97,7 @@ final class ApplicationsPane: NSObject {
         accessory.orientation = .horizontal
         accessory.spacing = 8
         accessory.setHuggingPriority(.required, for: .horizontal)
-        let caption = app.agent.map { "Starts \($0.displayName) with its status hooks" } ?? app.command
+        let caption = app.agent.map { "Starts \($0.displayName) and shows its status" } ?? app.command
         return SettingsRow(title: app.name, caption: caption, leading: icon, accessory: accessory)
     }
 
@@ -114,7 +115,7 @@ final class ApplicationsPane: NSObject {
 
     @objc func removeClicked(_ sender: NSButton) {
         guard let app = app(tag: sender.tag) else { return }
-        Presenter.confirm("Remove \(app.name)?", "Its menu item and shortcut go too. Sessions it started stay.",
+        Presenter.confirm("Remove \(app.name)?", "This also removes its menu item and shortcut. Its open sessions stay.",
                           button: "Remove", on: page.window) { [weak self] in
             self?.manager.removeApplication(app.id)
             self?.refresh()
@@ -152,12 +153,12 @@ final class ApplicationsPane: NSObject {
 
 /// The Add/Edit form: name, command and directory (not for agents: they start as their shortcut does) and icon.
 final class AppForm: NSObject, NSTextFieldDelegate {
-    let name = NSTextField()
-    let command = NSTextField()
-    let directory = NSTextField()
-    let iconMenu = NSPopUpButton(frame: .zero, pullsDown: false)
+    let name = BoxField()
+    let command = BoxField()
+    let directory = BoxField()
+    let iconMenu = Dropdown()
     /// An emoji, a letter or two, or an SF Symbol's name.
-    let iconText = NSTextField()
+    let iconText = BoxField()
     let preview = NSImageView()
     /// Its program comes back in a restored session (`AppSettings.resumePrograms`); not for agents.
     let restarts = NSButton(checkboxWithTitle: "Start again after a restart", target: nil, action: nil)
@@ -178,10 +179,10 @@ final class AppForm: NSObject, NSTextFieldDelegate {
         name.stringValue = app.name
         name.placeholderString = "Name"
         command.stringValue = app.command
-        command.placeholderString = "Command, e.g. htop or lazygit"
+        command.placeholderString = "For example htop or lazygit"
         command.isEnabled = app.agent == nil
         directory.stringValue = app.directory ?? ""
-        directory.placeholderString = "Optional, e.g. ~/Projects"
+        directory.placeholderString = "Optional, for example ~/Projects"
         for b in AppIcons.builtins {
             iconMenu.addItem(withTitle: TerminalApp.defaults.first { $0.icon == "builtin:\(b)" }?.name ?? b)
             iconMenu.lastItem?.image = AppIcons.image("builtin:\(b)", size: 16)
@@ -199,19 +200,19 @@ final class AppForm: NSObject, NSTextFieldDelegate {
         }
         preview.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([preview.widthAnchor.constraint(equalToConstant: 24), preview.heightAnchor.constraint(equalToConstant: 24)])
-        for (field, label) in [(name, "Name"), (command, "Command"), (directory, "Default working directory"),
+        for (field, label) in [(name, "Name"), (command, "Command"), (directory, "Start folder"),
                                (iconText, "Emoji or SF Symbol")] { field.setAccessibilityLabel(label) }
         iconMenu.setAccessibilityLabel("Icon")
         restarts.state = app.program.map(manager.workspace.settings.resumePrograms.contains) == true ? .on : .off
-        restarts.toolTip = "When its session's process is gone after a restart, it starts again where it was."
+        restarts.toolTip = "If the program isn't running after a restart, Corral starts it again in the same folder."
         let iconRow = NSStackView(views: [iconMenu, preview])
         iconRow.spacing = 8
         let plain = app.agent == nil
         let grid = NSGridView(views: [
-            [NSTextField(labelWithString: "Name:"), name],
-            [NSTextField(labelWithString: "Command:"), command],
-        ] + (plain ? [[NSTextField(labelWithString: "Default path:"), directory]] : []) + [
-            [NSTextField(labelWithString: "Icon:"), iconRow],
+            [NSTextField(labelWithString: "Name"), name],
+            [NSTextField(labelWithString: "Command"), command],
+        ] + (plain ? [[NSTextField(labelWithString: "Start folder"), directory]] : []) + [
+            [NSTextField(labelWithString: "Icon"), iconRow],
             [NSTextField(labelWithString: ""), iconText],
         ] + (plain ? [[NSTextField(labelWithString: ""), restarts]] : []))
         grid.column(at: 0).xPlacement = .trailing

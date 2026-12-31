@@ -10,11 +10,11 @@ final class SkillsPane: NSObject {
     private(set) var page: SettingsPage!
     let devicesTabs = PillTabs()
     let filterTabs = PillTabs(small: true)
-    let search = NSSearchField()
+    let search = BoxSearchField()
     private(set) var list: SettingsList!
     private(set) var sourcesList: SettingsList!
     /// The URL typed into Add Source….
-    let addField = NSTextField()
+    let addField = BoxField()
     let addButton = QuietButton(title: "Add Source…")
     private(set) var device: SkillManager.Device = .mac
     private var deviceList: [SkillManager.Device] = []
@@ -72,7 +72,6 @@ final class SkillsPane: NSObject {
         filterTabs.items = ["All", "Installed", "From Sources"].map { PillTabs.Item(title: $0) }
         filterTabs.setAccessibilityLabel("Show")
         filterTabs.onSelect = { [weak self] _ in self?.refresh() }
-        search.controlSize = .small
         search.placeholderString = "Search skills"
         search.sendsSearchStringImmediately = true
         search.target = self
@@ -88,13 +87,13 @@ final class SkillsPane: NSObject {
         addButton.action = #selector(addSourceClicked)
         addField.placeholderString = "github.com/owner/repo, a .zip or a SKILL.md link"
         addField.setAccessibilityLabel("Source to add")
-        addField.frame = NSRect(x: 0, y: 0, width: 380, height: 22)
+        addField.frame = NSRect(x: 0, y: 0, width: 380, height: FieldBox.height)
         sourcesList = SettingsList([])
         page.add(sourcesHead(), after: 8)
         page.addSection(nil, sourcesList)
     }
 
-    static let addCaption = "Corral reads what it holds before anything is installed. Skills can contain scripts your agents run."
+    static let addCaption = "Corral shows you its skills before it installs any. Skills can contain scripts that your agents run."
 
     // MARK: State
 
@@ -245,7 +244,7 @@ final class SkillsPane: NSObject {
     }
 
     static func emptyCaption(_ f: Filter) -> String {
-        f == .sources ? "Add a source below to install skills from it." : "Nothing matches."
+        f == .sources ? "Add a source below. Then you can install its skills." : "No skill matches your search."
     }
 
     private func toolsRow() -> NSView {
@@ -434,7 +433,7 @@ final class SkillsPane: NSObject {
             f.isSelectable = true
             lines.append(SkillRow.field("Files", f))
         }
-        if e.scripts { lines.append(SkillRow.field("Scripts", SkillRow.text("Has scripts your agents can run.", wraps: true))) }
+        if e.scripts { lines.append(SkillRow.field("Scripts", SkillRow.text("This skill has scripts that your agents can run.", wraps: true))) }
         if device == .mac, skills.devices.count > 1 {
             let chips = NSStackView(views: serverChips(e).map { SkillRow.chip($0.text, color: $0.color) })
             chips.spacing = 6
@@ -503,7 +502,7 @@ final class SkillsPane: NSObject {
     func uninstall(_ name: String) {
         guard let e = entries.first(where: { $0.name == name }) else { return }
         let d = device
-        Presenter.confirm("Uninstall \(name) from \(skills.name(d))?", "It's deleted from every agent there, also where it's turned off.",
+        Presenter.confirm("Uninstall \(name) from \(skills.name(d))?", "Corral deletes it for every agent there, even where it is turned off.",
                           button: "Uninstall", destructive: true, on: page.window) { [weak self] in
             guard let self else { return }
             for agent in e.byAgent.keys { self.skills.remove(d, agent: agent, name: name) { [weak self] in self?.report($0) } }
@@ -548,8 +547,8 @@ final class SkillsPane: NSObject {
             grid.addRow(with: cells)
         }
         for c in 1...SkillFolders.agents.count { grid.column(at: c).xPlacement = .center }
-        let alert = NSAlert("Install “\(name)” on servers", "Corral copies it into each agent's skills folder there. "
-            + "Agents that never ran on a server are left out.", buttons: ["Install", "Cancel"])
+        let alert = NSAlert("Install “\(name)” on servers", "Corral copies it to the skills folder of each agent there. "
+            + "It skips agents that have never run on that server.", buttons: ["Install", "Cancel"])
         grid.layoutSubtreeIfNeeded()
         grid.frame.size = grid.fittingSize
         alert.accessoryView = grid
@@ -592,12 +591,12 @@ final class SkillsPane: NSObject {
             let (status, warn) = sourceStatus(s)
             return SourceRow(title: title, sub: sourceCount(s), status: status, warn: warn, toggle: sw, buttons: [action, remove])
         }
-        if rows.isEmpty { rows.append(SettingsRow(title: "No sources yet", caption: "Add one above: GitHub and elsewhere, kept up to date when you choose.")) }
+        if rows.isEmpty { rows.append(SettingsRow(title: "No sources yet", caption: "Add a collection of skills, for example from GitHub. Corral tells you about updates.")) }
         sourcesList.setRows(rows)
     }
 
     private let sourcesLabel = NSTextField(labelWithString: "")
-    private let sourcesHint = NSTextField(labelWithString: "Skill collections Corral keeps up to date")
+    private let sourcesHint = NSTextField(labelWithString: "Collections of skills that you can install")
 
     /// "SOURCES", what they are, and Add Source…, as the mock's group head.
     private func sourcesHead() -> NSView {
@@ -670,13 +669,13 @@ final class SkillsPane: NSObject {
     @objc func removeSource(_ sender: NSButton) {
         guard let id = sourceButtons[ObjectIdentifier(sender)], let s = skills.source(id) else { return }
         let title = SkillSourceFetch.parse(s.url).map(SkillSourceFetch.title) ?? s.url
-        Presenter.confirm("Remove \(title)?", "Skills installed from it stay where they are; they no longer update.",
+        Presenter.confirm("Remove \(title)?", "Skills that you installed from it stay, but they no longer update.",
                           button: "Remove", on: page.window) { [weak self] in self?.skills.removeSource(id) }
     }
 
     /// Asks for the URL, then reads the source.
     @objc func addSourceClicked() {
-        let alert = NSAlert("Add a skill source", "A GitHub repository, a folder in one, or a link to a .zip, .tar.gz or SKILL.md. "
+        let alert = NSAlert("Add a skill source", "Enter a GitHub repository, a folder in one, or a link to a .zip, .tar.gz or SKILL.md. "
             + Self.addCaption, buttons: ["Add", "Cancel"])
         addField.stringValue = ""
         alert.accessoryView = addField
@@ -714,7 +713,7 @@ final class SkillsPane: NSObject {
         var boxes: [(String, NSButton)] = []
         let have = Set((skills.listing(.mac)?.skills ?? []).map(\.name))
         for f in found.prefix(40) {
-            let note = have.contains(f.name) ? "You have one by this name" : f.scripts ? "Has scripts" : f.description
+            let note = have.contains(f.name) ? "You already have a skill with this name" : f.scripts ? "Has scripts" : f.description
             let box = NSButton(checkboxWithTitle: f.name, target: nil, action: nil)
             box.state = f.scripts || have.contains(f.name) ? .off : .on
             let line = NSTextField(labelWithString: note)
@@ -734,8 +733,8 @@ final class SkillsPane: NSObject {
         stack.frame.size = stack.fittingSize
         let names = agents.map { Self.agentTitles[$0] ?? $0 }.joined(separator: ", ")
         let alert = NSAlert("Turn on skills from \(SkillSourceFetch.parse(s.url).map(SkillSourceFetch.title) ?? s.url)?",
-                            "For \(names) on this Mac. Skills with scripts can run code: look at those first. The rest stay "
-                            + "available in Settings › Skills.", buttons: ["Turn On", "Not Now"])
+                            "This turns them on for \(names) on this Mac. Skills with scripts can run code, so look at those first. "
+                            + "You can turn on the others later in Settings › Skills.", buttons: ["Turn On", "Not Now"])
         alert.accessoryView = stack
         Presenter.alert(alert, page.window) { [weak self] r in
             guard r == .alertFirstButtonReturn, let self else { return }
@@ -786,9 +785,12 @@ final class SkillRow: NSView {
         subtitleLabel.lineBreakMode = .byTruncatingTail
         subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let line = NSStackView(views: [Self.chip(tag, color: tagColor), subtitleLabel])
+        subtitleLabel.maximumNumberOfLines = 2
+        subtitleLabel.cell?.wraps = true
+        subtitleLabel.cell?.truncatesLastVisibleLine = true
+        let line = NSStackView(views: [titleLabel, Self.chip(tag, color: tagColor)])
         line.spacing = 6
-        let text = NSStackView(views: [titleLabel, line])
+        let text = NSStackView(views: [line, subtitleLabel])
         text.orientation = .vertical
         text.alignment = .leading
         text.spacing = 3

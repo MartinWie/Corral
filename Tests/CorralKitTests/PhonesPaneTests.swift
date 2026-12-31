@@ -47,7 +47,7 @@ struct PhonesPaneTests {
 
         // The words don't match: nothing is paired, Touch ID isn't asked.
         pane.addClicked(nil)
-        #expect(asked == ["Paste the phone's key", "Do these words match the phone?"])
+        #expect(asked == ["Paste the iPhone's key", "Do these words match the iPhone?"])
         #expect(f.manager.workspace.settings.phones.isEmpty && authenticated == 0)
 
         // They match, but Touch ID fails.

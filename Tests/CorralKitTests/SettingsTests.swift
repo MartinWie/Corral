@@ -84,7 +84,7 @@ struct SettingsTests {
         f.manager.setAgentDefaults(AgentDefaults(folder: b), for: .pi)
         let w = SettingsWindowController(manager: f.manager)
         let popup = w.folderPopups[.pi]!
-        #expect(popup.itemTitles == ["Next to selection", "Agents", "Nested", "Agents"])
+        #expect(popup.itemTitles == ["Next to open session", "Agents", "Nested", "Agents"])
         #expect(popup.itemArray.map(\.indentationLevel) == [0, 0, 1, 0])
         #expect(popup.itemArray.allSatisfy { $0.image != nil })
         #expect(popup.indexOfSelectedItem == 3)
@@ -235,7 +235,7 @@ struct SettingsTests {
         f.manager.rename(a, to: "Renamed")
         w.refresh()
         #expect(popup.menu !== menu)
-        #expect(popup.itemTitles == ["Next to selection", "Renamed"])
+        #expect(popup.itemTitles == ["Next to open session", "Renamed"])
         let renamed = popup.menu
         _ = f.manager.newFolder(name: "First", in: nil)
         w.refresh()
