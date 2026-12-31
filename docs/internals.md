@@ -411,7 +411,7 @@ session), `agent_launch_orphans` (must stay 0). A server-mode pass
 (`measureServerMode`, its own socket, its server killed after): `server_session_ready`, `server_command_round_trip`,
 `server_memory`, `server_idle_cpu`, `server_hook_delivery`. Swift performance suites: `SessionServerPerformanceTests`
 (spawn, keystroke round trip, throughput vs a raw PTY, snapshot at 10k lines, attach, idle memory and CPU),
-`ServerWirePerformanceTests`, `CorePerformanceTests` (PI first index, search, no-op passes, transcript listing,
+`ServerWirePerformanceTests`, `CorePerformanceTests` (PI and Claude first index, opening a conversation, search, no-op passes, transcript listing,
 Subprocess round trip, closed pruning at 10k). `PerformanceTests` has a worn-in state too: names synced over 600
 saved sessions, which happens after every index refresh.
 

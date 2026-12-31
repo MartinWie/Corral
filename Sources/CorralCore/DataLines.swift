@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#endif
 
 extension Data {
     /// The non-empty lines, as slices with this data's indices: `split(separator: 0x0A)`, but scanned
