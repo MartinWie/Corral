@@ -62,10 +62,9 @@ struct ConversationCopyTests {
     }
 
     func stop(_ f: Fixture, _ h: Host) async {
-        if case .connected = f.manager.hosts.state(h.remote.id) {
-            _ = await withCheckedContinuation { done in f.manager.hosts.request(h.remote.id, ["t": "quit"]) { done.resume(returning: $0) } }
-        }
         f.manager.hosts.stopAll()
+        // Asked directly: a test that removed the host has no connection to it anymore.
+        _ = ServerClient.request(["t": "quit"], path: h.socket)
         f.cleanup()
         try? FileManager.default.removeItem(at: h.home)
     }
