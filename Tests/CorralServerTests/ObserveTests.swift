@@ -358,7 +358,7 @@ struct ObserveTests {
         #expect(phone.waitReply(phone.request(["t": "restrict", "to": "everything"]))?["to"] as? String == "chats")
         let hello = try #require(phone.waitReply(phone.request(["t": "hello"])))
         #expect(hello["reach"] as? String == "chats" && hello["restricted"] as? Bool == true && hello["sessions"] == nil && hello["home"] == nil && hello["agents"] == nil)
-        for t in ["list", "observe", "attach", "text", "answer", "choose", "conversation", "spawn", "media", "media-read", "bot-file", "phones", "phones-check", "subscribe", "kill", "input", "meta"] {
+        for t in ["list", "observe", "attach", "text", "answer", "choose", "conversation", "conversation-image", "spawn", "media", "media-read", "bot-file", "phones", "phones-check", "subscribe", "kill", "input", "meta"] {
             #expect(phone.waitReply(phone.request(["t": t, "session": id.uuidString, "path": "/etc/hosts"]))?["t"] as? String == "error", "\(t)")
         }
         let asked = phone.request(["t": "app", "request": ["cmd": "bots"]])
@@ -467,6 +467,24 @@ struct ObserveTests {
         #expect((reply["messages"] as? [[String: Any]])?.first?["text"] as? String == "Fix it" && reply["agent"] as? String == "claude")
         let again = phone.waitReply(phone.request(["t": "conversation", "session": id.uuidString, "since": reply["size"] as Any]))
         #expect(again?["unchanged"] as? Bool == true)
+        // An image of the conversation, and what still waits: full access only for the first.
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg=="
+        let h = try FileHandle(forWritingTo: file)
+        try h.seekToEnd()
+        let added = [#"{"type":"user","message":{"content":[{"type":"tool_result","content":[{"type":"image","source":{"data":"\#(png)"}}]}]}}"#,
+                     #"{"type":"queue-operation","operation":"enqueue","timestamp":"2020-01-01T00:00:00Z","content":"left by an ended one"}"#,
+                     #"{"type":"queue-operation","operation":"enqueue","content":"next"}"#]
+        try h.write(contentsOf: Data((added.joined(separator: "\n") + "\n").utf8))
+        try h.close()
+        let news = try #require(phone.waitReply(phone.request(["t": "conversation", "session": id.uuidString, "since": reply["size"] as Any])))
+        #expect((news["queued"] as? [[String: Any]])?.map { $0["text"] as? String } == ["next"])
+        let shown = try #require((news["messages"] as? [[String: Any]])?.last)
+        #expect(shown["images"] as? [[Int]] == [[2, 1]])
+        var ask: [String: Any] = ["t": "conversation-image", "session": id.uuidString, "file": "t.jsonl", "at": shown["at"] as Any, "n": 0]
+        #expect(phone.waitReply(phone.request(ask))?["t"] as? String == "error")
+        #expect(c.waitReply(c.request(ask))?["data"] as? String == png)
+        ask["file"] = "other.jsonl"
+        #expect(c.waitReply(c.request(ask))?["t"] as? String == "error")
         #expect(EventClient.send(SessionServerTests.hookLine(id, "Stop", payload: #"{"transcript_path":"/etc/hosts"}"#), to: hooks))
         #expect(c.until { _ in s.sync { s.board.transcripts[id] } == "/etc/hosts" })
         let refused = phone.waitReply(phone.request(["t": "conversation", "session": id.uuidString]))

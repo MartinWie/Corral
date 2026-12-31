@@ -55,7 +55,9 @@ import Foundation
 ///   asking phone's current pairing code and the machine ids it may keep (servers added or removed since it scanned)
 ///   app {request} → app {…} (the app's answer): a phone's request for Corral on the Mac, pushed to the subscribed app as
 ///   phone {phone, request, restricted}, answered with phoneReply {phone, reply} · conversation {session, since?} →
-///   conversation {agent, messages: [{role, text, ts?}] | unchanged, size?, note?}: the transcript's end (`Conversation`)
+///   conversation {agent, messages: [{role, text, title?, images?, ts?}] | unchanged, queued?, size?, note?}: the transcript's end
+///   (`Conversation`), and what the agent has yet to read · conversation-image {session, file, at, n, pixels?} →
+///   conversation-image {data (base64)}: the `n`th image of the message at `at`; full connections only
 ///   bots {op: pull | done | set, owner, …} → bots (`BotWire`): the bots that run here for one Mac, pushed as bots when
 ///   something happened to them (`BotDesk`)
 ///   restrict {to: watching | chats} → restricted {to}: from now on only `watchingRequests` (`stdio --approve-only` sends it
@@ -752,13 +754,16 @@ public final class SessionServer {
                 if let path = o["path"] as? String { o["mention"] = AttachedFile.split("\"\(path)\"").files.first?.mention(agent: agent) }
                 later(o)
             }
-        case "conversation":
+        case "conversation", "conversation-image":
             // What the terminal shows over time, as messages: watching, so approve-only phones may too.
             guard let (session, s) = running("This session has ended.") else { return }
             let status = board.statuses[session]
             let (agent, conversationId, path) = conversation(session)
+            let image = (m["t"] as? String == "conversation-image" ? m["at"] as? NSNumber : nil)?.int64Value, n = m["n"] as? Int ?? 0, side = m["pixels"] as? Int
+            if m["t"] as? String != "conversation", image == nil || agent == "opencode" { return fail("No image there.") }
             // `before`: an earlier page, ending where the phone's first message starts.
             let since = (m["since"] as? NSNumber)?.int64Value, before = (m["before"] as? NSNumber)?.int64Value
+            let started = s.started.timeIntervalSince1970
             var env = agentEnvironment
             env["PATH"] = searchPath
             let send: ([String: Any]) -> Void = { fields in
@@ -771,13 +776,24 @@ public final class SessionServer {
                 let key = [agent, path ?? "", conversationId ?? ""].joined(separator: "\u{0}")
                 let known = board.places[session].flatMap { $0.key == key ? $0.place : nil }
                 return conversationQueue.async { [weak self] in
-                    guard let place = known ?? Conversation.locate(agent: agent, path: path, id: conversationId, roots: .standard(env)),
-                          let page = Conversation.read(agent: agent, place, before: before, since: since) else { return send(["messages": []]) }
+                    let place = known ?? Conversation.locate(agent: agent, path: path, id: conversationId, roots: .standard(env))
+                    if let image {
+                        // `file`: the conversation the phone means; after a `/clear` the same place is in another.
+                        guard let place, place.parts.last == m["file"] as? String, let data = Conversation.picture(agent: agent, place, at: image, n: n, side: side) else {
+                            return later(["t": "error", "error": "This image can’t be shown."])
+                        }
+                        return later(["t": "conversation-image", "data": data.base64EncodedString()], bulk: true)
+                    }
+                    guard let place, let page = Conversation.read(agent: agent, place, before: before, since: since) else { return send(["messages": []]) }
                     if known == nil { self?.queue.async { if self?.sessions[session] === s { self?.board.places[session] = (key, place) } } }
                     // `file`: a new conversation (Claude's /clear) starts the phone's list over.
                     let file = place.parts.last ?? ""
                     guard let messages = page.messages else { return send(["unchanged": true, "size": page.size, "file": file]) }
-                    send(["messages": messages.map(\.wire), "size": page.size, "start": page.start, "file": file])
+                    var o: [String: Any] = ["messages": messages.map(\.wire), "size": page.size, "start": page.start, "file": file]
+                    // What an agent that was ended left in its queue isn't waiting any more.
+                    let queued = page.queued.filter { ($0.ts ?? .infinity) >= started }
+                    if !queued.isEmpty { o["queued"] = queued.map(\.wire) }
+                    send(o)
                 }
             }
             guard let conversationId else { return send(["messages": []]) }
@@ -1337,20 +1353,16 @@ public final class SessionServer {
         var env = agentEnvironment
         env["PATH"] = searchPath
         let queue = queue, home = home
-        func last(_ messages: [Conversation.Message]?) -> String? {
-            guard let m = messages?.last, m.role == "assistant" else { return nil }
-            return m.text.count < Conversation.maxText ? m.text : m.text + "…\n\n(Cut here. The rest is in its terminal.)"
-        }
         guard agent == "opencode" else {
             return conversationQueue.async {
                 let place = Conversation.locate(agent: agent, path: path, id: id, roots: .standard(env))
-                let text = last(place.flatMap { Conversation.read(agent: agent, $0)?.messages })
+                let text = Conversation.lastAnswer(place.flatMap { Conversation.read(agent: agent, $0)?.messages })
                 queue.async { done(text) }
             }
         }
         guard let id else { return done(nil) }
         Task {
-            let text = last(await Conversation.openCode(id: id, home: home, environment: env))
+            let text = Conversation.lastAnswer(await Conversation.openCode(id: id, home: home, environment: env))
             queue.async { done(text) }
         }
     }

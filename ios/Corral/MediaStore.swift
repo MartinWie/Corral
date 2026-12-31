@@ -284,8 +284,15 @@ final class MediaStore {
 
     /// Off the main actor; ImageIO scales without decoding the whole image.
     @concurrent static func downsample(_ url: URL, to pixels: Int) async -> UIImage? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { downsample($0, to: pixels) }
+    }
+
+    nonisolated static func downsample(_ data: Data, to pixels: Int) -> UIImage? {
+        CGImageSourceCreateWithData(data as CFData, nil).flatMap { downsample($0, to: pixels) }
+    }
+
+    nonisolated private static func downsample(_ source: CGImageSource, to pixels: Int) -> UIImage? {
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceShouldCacheImmediately: true,
