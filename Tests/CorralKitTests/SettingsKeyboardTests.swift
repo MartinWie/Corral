@@ -396,13 +396,18 @@ struct SettingsKeyboardTests {
         // An empty search field: Esc leaves it.
         editor.string = ""
         #expect(s.keys.leaveField(esc) && s.window.firstResponder === s.w.pages[searchPane])
-        // A combo box (Servers' field to add) keeps Esc for its list.
-        let combo = NSComboBox()
-        combo.isEditable = true
-        s.w.pages[searchPane]!.addSubview(combo)
-        #expect(s.window.makeFirstResponder(combo))
-        #expect(!s.keys.leaveField(esc))
-        combo.removeFromSuperview()
+        // A field with an open list (Servers' field to add) keeps Esc for the list.
+        let shown = Presenter.list
+        defer { Presenter.list = shown }
+        Presenter.list = { _, _ in }
+        let choice = ChoiceField()
+        choice.offer(["box"])
+        s.w.pages[searchPane]!.addSubview(choice)
+        #expect(s.window.makeFirstResponder(choice))
+        choice.openList()
+        #expect(choice.isOpen && !s.keys.leaveField(esc))
+        choice.removeFromSuperview()
+        #expect(!choice.isOpen)
     }
 
     @Test func escFromThePageDuringASearchGoesBackToItsField() {

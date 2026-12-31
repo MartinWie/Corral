@@ -155,6 +155,13 @@ loads after it. ⌘/ (or the keyboard icon next to the sidebar counts) shows eve
   section and search while Settings is in front: their items have no target, so the front window's
   controller gets them first, with the user's own keys (Settings › Shortcuts) on any keyboard layout.
   A recording shortcut field still gets every key first.
+- Dropdowns and fields (`Dropdown.swift`): `Dropdown`, `ChoiceField` (a list that can be typed in, as models are), `BoxField`,
+  `BoxSearchField` and `BoxSecureField` share one box (`FieldBox`, 220 by 28) and its colours (`FieldColors`: the card's in Settings, the
+  system's in dialogs). Never a plain `NSPopUpButton` or `NSTextField()` there. The open list (`DropList`) is a child panel that never
+  becomes key, shown through `Presenter.list`; alert keys wait while one is open. `CORRAL_SNAPSHOTS=<dir>` with
+  `SnapshotTests.settingsPages` and `settingsDialogs` renders all of it.
+- Texts follow ISO 24495 (plain language): what it does for the reader, full short sentences, one word per thing, no jargon that
+  the reader needn't know. A title names the setting, a caption says what happens.
 - Search (Find in Scrollback's key, ⌘F by default, `SettingsSearch`): a field above the
   section list. Its results replace the list while it has text: one list across all pages (row title,
   then page › section), so a match on another page shows without switching, and no page re-lays out

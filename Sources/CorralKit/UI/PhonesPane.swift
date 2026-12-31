@@ -13,7 +13,7 @@ final class PhonesPane: NSObject {
     private(set) var loginRow: SettingsRow!
     private(set) var emptyRow: SettingsRow!
     let openSharing = QuietButton(title: "Open Sharing Settings", target: nil, action: nil)
-    let addButton = QuietButton(title: "Add Device…", kind: .prominent)
+    let addButton = QuietButton(title: "Pair iPhone…", kind: .prominent)
     private(set) var rows: [UUID: PhoneRow] = [:]
     private var signature: [String]?
     private(set) var remoteLoginOn: Bool?
@@ -78,12 +78,12 @@ final class PhonesPane: NSObject {
         buttons.setHuggingPriority(.required, for: .horizontal)
         loginRow = SettingsRow(title: "Remote Login", caption: "Checking…", accessory: buttons)
         page.addSection("This Mac", SettingsList([loginRow]))
-        emptyRow = SettingsRow(title: "No devices yet", caption: "Pair one with Corral on the phone, with both in front of you.")
+        emptyRow = SettingsRow(title: "No iPhones yet", caption: "Install Corral on the iPhone and keep it next to this Mac to pair it.")
         list = SettingsList([emptyRow])
         page.addSection("iPhones", list)
         small(addButton, #selector(addClicked(_:)))
-        page.addSection(nil, SettingsList([SettingsRow(title: "Pair a Device",
-                                                       caption: "The iPhone shows a code for this Mac's camera, then scans one back.",
+        page.addSection(nil, SettingsList([SettingsRow(title: "Pair an iPhone",
+                                                       caption: "This Mac scans a code on the iPhone. Then the iPhone scans a code on this Mac.",
                                                        accessory: addButton)]))
     }
 
@@ -134,7 +134,7 @@ final class PhonesPane: NSObject {
         } else {
             parts.append("Key doesn't expire")
         }
-        if p.lan { parts.append("This Mac over Tailscale and local network") }
+        if p.lan { parts.append("Reaches this Mac over Tailscale and the local network") }
         let open = manager.workspace.settings.hosts.filter { p.installed.contains($0.id.uuidString) && $0.phoneReach == .anywhere }
         if !open.isEmpty { parts.append("Any network for " + open.map(\.name).joined(separator: ", ")) }
         if let seen = p.lastSeen {
@@ -186,11 +186,11 @@ final class PhonesPane: NSObject {
         remoteLoginOn = on
         acceptsPasswords = passwords
         let tailnet = !manager.env.localAddresses().tailnet.isEmpty
-        var caption = !on ? "Off: iPhones can't reach this Mac, only your servers, and don't learn of servers added here until they scan its Pairing Code again. Turn on Remote Login in Sharing."
-            : tailnet ? "On: paired iPhones reach this Mac over Tailscale."
-            : "On: no Tailscale here, so only iPhones allowed on the local network reach this Mac, at home."
+        var caption = !on ? "Off. iPhones can reach your servers, but not this Mac. They also learn about new servers only when they scan the Pairing Code again. To change this, turn on Remote Login in Sharing."
+            : tailnet ? "On. Paired iPhones reach this Mac over Tailscale."
+            : "On. This Mac has no Tailscale. Only iPhones that you allow on the local network can reach it, and only at home."
         if passwords {
-            caption += " It also takes your account password from the network; iPhones only use keys, so consider turning passwords off."
+            caption += " This Mac also accepts your password over the network. iPhones don't need that, so we recommend turning it off."
         }
         loginRow.caption = caption
         openSharing.isHidden = on
@@ -204,8 +204,8 @@ final class PhonesPane: NSObject {
         command.isSelectable = true
         command.frame = NSRect(x: 0, y: 0, width: 380, height: 58)
         let a = NSAlert("Turn off SSH passwords?",
-                        "Run this in Terminal; it asks for your password once. Logging in at this Mac, Touch ID and sudo stay as "
-                            + "they are; SSH from elsewhere then needs a key. To undo it: sudo rm \(SSHLoginMethods.keysOnlyFile)",
+                        "Run this command in Terminal. It asks for your password once. After that, SSH connections to this Mac need a key. "
+                            + "Nothing changes when you log in at this Mac. To undo it, run: sudo rm \(SSHLoginMethods.keysOnlyFile)",
                         buttons: ["Copy Command", "Close"])
         a.accessoryView = command
         Presenter.alert(a, page.sheetWindow) { r in
@@ -236,7 +236,7 @@ final class PhonesPane: NSObject {
                 return self.scan()
             }
             let a = NSAlert("Restart the background server?",
-                            "It's from an earlier Corral and can't serve iPhones yet. " + ServerRestart.text(sessions: hello?["sessions"] as? Int ?? 0),
+                            "It is from an older version of Corral and can't work with iPhones. " + ServerRestart.text(sessions: hello?["sessions"] as? Int ?? 0),
                             buttons: ["Restart", "Cancel"])
             Presenter.alert(a, self.page.sheetWindow) { [weak self] r in
                 self?.checkingServer = false
@@ -249,7 +249,7 @@ final class PhonesPane: NSObject {
     private func scan() {
         guard scanning == nil else { return }
         guard let scanner = makeScanner() else { return paste() }
-        let a = NSAlert("Pair a Device", "On the phone, open Corral and tap Pair with a Mac. Hold its code up to this Mac's camera.",
+        let a = NSAlert("Pair an iPhone", "On the iPhone, open Corral and tap Pair with a Mac. Then hold its code in front of this Mac's camera.",
                         buttons: ["Cancel", "Paste Key Instead…"])
         a.accessoryView = scanner.view
         scanning = (a, scanner)
@@ -262,7 +262,7 @@ final class PhonesPane: NSObject {
             else { NSApp.stopModal(withCode: Self.scanned) }
         }
         scanner.start { [weak a] in
-            a?.informativeText = "No camera answered. Paste the key from the iPhone instead."
+            a?.informativeText = "Corral found no camera. Paste the key from the iPhone instead."
         }
         Presenter.alert(a, page.sheetWindow) { [weak self] r in
             guard let self else { return }
@@ -290,21 +290,21 @@ final class PhonesPane: NSObject {
            PhoneQR.decode(text) != nil {
             field.stringValue = text
         }
-        let a = NSAlert("Paste the phone's key", "On the phone, tap Copy Key under its code.", buttons: ["Continue", "Cancel"])
+        let a = NSAlert("Paste the iPhone's key", "On the iPhone, tap Copy Key below the code.", buttons: ["Continue", "Cancel"])
         a.accessoryView = field
         Presenter.alert(a, page.sheetWindow) { [weak self] r in
             guard let self, r == .alertFirstButtonReturn else { return }
             let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if let (key, name, person) = PhoneQR.decode(text) { return self.confirm(key, name: name, person: person) }
             if let key = PhoneKey(openSSH: text) { return self.confirm(key, name: "iPhone") }
-            self.alert("That isn't a phone key", "Copy it again from Corral on the phone.")
+            self.alert("This isn't an iPhone key", "Copy it again from Corral on the iPhone.")
         }
     }
 
     /// The words must match what the phone shows; then Touch ID or the password, then the phone's code.
     func confirm(_ key: PhoneKey, name: String, person suggested: String = "") {
         guard (try? P256.Signing.PublicKey(x963Representation: key.point)) != nil else {
-            return alert("That isn't a phone key", "Its numbers don't form a P-256 key.")
+            return alert("This isn't an iPhone key", "The key is damaged. Copy it again from Corral on the iPhone.")
         }
         let grid = Self.wordGrid(key.words)
         // What Edit offers, asked now. Without Tailscale here, Tailscale only would leave it nothing to reach.
@@ -314,9 +314,9 @@ final class PhonesPane: NSObject {
         grid.frame.origin.y = words.frame.height - grid.frame.height
         words.addSubview(grid)
         words.addSubview(choices.grid)
-        let a = NSAlert("Do these words match the phone?",
-                        "Corral on \(name.isEmpty ? "the phone" : name) shows six words. Pair only if they are the same, in the same order. "
-                            + "Approve only lets it watch sessions and answer their prompts; full access also types, starts and closes them. For someone else, share only some chats.",
+        let a = NSAlert("Do these words match the iPhone?",
+                        "Corral on \(name.isEmpty ? "the iPhone" : name) shows six words. Pair only if they are the same, in the same order.\n\n"
+                            + "“Approve only”: it can watch sessions and answer their prompts.\n“Full access”: it can also type in sessions, start them and close them.\n“Only some chats”: for another person.",
                         buttons: ["Don't Match", "They Match"])
         a.accessoryView = words
         Presenter.alert(a, page.sheetWindow) { [weak self] r in
@@ -367,10 +367,10 @@ final class PhonesPane: NSObject {
         let loose = bots.bots.filter { bots.access($0) == .full }, free = loose.map(\.name)
         // A connected agent's access is its own.
         let advice = loose.contains { $0.connection == nil } ? " Set “Ask first” in a bot's settings before you share it." : ""
-        let away = bots.bots.contains { $0.host != nil } ? " Bots on a server answer them there too, also while this Mac is off: their iPhone gets a key for that server, for these chats only, and learns its address." : ""
+        let away = bots.bots.contains { $0.host != nil } ? " Bots on a server also answer while this Mac is off. For that, their iPhone gets the server's address and a key that opens only these chats." : ""
         let a = NSAlert("Which chats may \(who) use?",
-                        "They see what is written there from now on, by you too, and can write and send files. A bot knows what you told it before and could mention it. They reach no sessions and no terminal, and permission questions stay yours." + away
-                            + (free.isEmpty ? "" : "\n\n\(free.joined(separator: ", ")) \(free.count == 1 ? "works" : "work") without asking: anyone who writes there can have \(free.count == 1 ? "it" : "them") run commands and read files where \(free.count == 1 ? "it runs" : "they run").\(advice)"),
+                        "They see all new messages there, yours too. They can write and send files. They can't open sessions or terminals, and only you answer permission questions. A bot remembers what you told it before and could mention it." + away
+                            + (free.isEmpty ? "" : "\n\n\(free.joined(separator: ", ")) \(free.count == 1 ? "works" : "work") without asking. Anyone who writes there can make \(free.count == 1 ? "it" : "them") run commands and read files where \(free.count == 1 ? "it runs" : "they run").\(advice)"),
                         buttons: ["Share", "Cancel"])
         a.accessoryView = list
         Presenter.alert(a, page.sheetWindow) { [weak self] r in
@@ -484,7 +484,7 @@ final class PhonesPane: NSObject {
     static let networkTitles = ["Tailscale only", "Tailscale and local network"]
     static func expiryTitle(_ days: Int?) -> String {
         switch days {
-        case nil: return "No end"
+        case nil: return "No end date"
         case 365: return "1 year"
         case let d?: return "\(d) days"
         }
@@ -512,7 +512,7 @@ final class PhonesPane: NSObject {
     /// `suggested`: what the phone's user calls themselves.
     static func choiceGrid(access: PairedPhone.Access, expiryDays: Int?, person: String?, suggested: String = "", me: String? = nil, lan: Bool, width: CGFloat = 360) -> Choices {
         func popup(_ titles: [String], _ selected: Int) -> NSPopUpButton {
-            let b = NSPopUpButton(frame: .zero, pullsDown: false)
+            let b = Dropdown()
             b.addItems(withTitles: titles)
             b.selectItem(at: selected)
             return b
@@ -540,7 +540,7 @@ final class PhonesPane: NSObject {
     func edit(_ p: PairedPhone) {
         let choices = Self.choiceGrid(access: p.access, expiryDays: p.expiryDays, person: p.person, lan: p.lan)
         let grid = choices.grid, access = choices.access
-        let a = NSAlert("Edit \(p.name)", "Bots are told who uses it when they get a message from it. Approve only lets it watch sessions and answer their prompts; “Only some chats” is for someone else. A new key time counts from today.",
+        let a = NSAlert("Edit \(p.name)", "“Approve only”: it can watch sessions and answer their prompts.\n“Only some chats”: for another person.\n\nBots learn who uses this iPhone. A new key period starts today.",
                         buttons: ["Save", "Cancel"])
         a.accessoryView = grid
         Presenter.alert(a, page.sheetWindow) { [weak self] r in
@@ -586,7 +586,7 @@ final class PhonesPane: NSObject {
         }
         guard full, p.access != .full else { return confirm() }
         let warn = NSAlert("Give \(p.name) full access?",
-                           "It can then type into sessions and start new ones: the same as running any command as you on this Mac and your servers.",
+                           "It can then type in sessions and start new ones. That lets it run any command as you, on this Mac and on your servers.",
                            buttons: ["Cancel", "Give Full Access"])
         Presenter.alert(warn, self.page.sheetWindow) { r in
             if r == .alertSecondButtonReturn { confirm() }
@@ -595,7 +595,7 @@ final class PhonesPane: NSObject {
 
     @objc func removeClicked(_ sender: NSButton) {
         guard let p = phone(for: sender, { $0.remove }) else { return }
-        Presenter.confirm("Remove \(p.name)?", "Its key goes from this Mac now, and from each server when Corral next reaches it.",
+        Presenter.confirm("Remove \(p.name)?", "Corral deletes its key from this Mac now, and from each server at the next connection.",
                           button: "Remove", on: page.sheetWindow) { [weak self] in
             self?.manager.removePhone(p.id)
             self?.refresh()

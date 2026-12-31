@@ -118,6 +118,66 @@ struct SnapshotTests {
         }
     }
 
+    /// Every Settings page at full length, dark and light.
+    @Test(.ownsGlobals, .enabled(if: dir != nil)) func settingsPages() throws {
+        let out = URL(fileURLWithPath: Self.dir!)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let f = Fixture.withHooks()
+        defer { f.cleanup(); Theme.update(background: nil, foreground: nil, windowTheme: nil) }
+        _ = try BotsPageTests.populate(f)
+        f.manager.setHosts([RemoteHost(name: "Build Server", target: "box")])
+        for (name, bg, fg) in [("dark", UInt32(0x282C34), UInt32(0xFFFFFF)), ("light", 0xFFFFFF, 0x1D1D1F)] {
+            Theme.update(background: RGB(hex: bg).color, foreground: RGB(hex: fg).color, windowTheme: nil)
+            let c = SettingsWindowController(manager: f.manager), window = try #require(c.window)
+            for pane in SettingsPane.allCases {
+                c.show(pane, animated: false)
+                window.setContentSize(SettingsWindowController.minSize)
+                window.contentView?.layoutSubtreeIfNeeded()
+                let long = c.pages[pane]?.stack.fittingSize.height ?? 0
+                window.setContentSize(NSSize(width: SettingsWindowController.minSize.width, height: max(SettingsWindowController.minSize.height, long + 60)))
+                Self.render(try #require(window.contentView), to: out.appendingPathComponent("page-\(pane)-\(name).png"))
+            }
+        }
+    }
+
+    /// The dialogs of the settings, as an alert holds them, and an open list.
+    @Test(.ownsGlobals, .enabled(if: dir != nil)) func settingsDialogs() throws {
+        let out = URL(fileURLWithPath: Self.dir!)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let f = Fixture.withHooks(), shown = Presenter.list
+        defer { f.cleanup(); Presenter.list = shown }
+        Presenter.list = { _, _ in }
+        _ = try BotsPageTests.populate(f)
+        let host = RemoteHost(name: "Build Server", target: "me@box")
+        f.manager.setHosts([host])
+        let bots = f.manager.bots, bot = bots.bots[0]
+        let triggers = [BotTrigger(bot: bot.id, name: "Morning", prompt: "Look at the open issues.", when: .every(minutes: 30))]
+        let forms: [(String, NSView)] = [
+            ("bot", BotEditor(bots, bot: bot)), ("kind", BotKindForm()), ("hermes", ConnectedBotEditor(bots, bot: nil, kind: .hermes)),
+            ("channel", BotChannelEditor(bots, channel: bots.channels.first)),
+            ("triggers", BotTriggersForm(bot: bot.id, triggers, channels: [], botName: bot.name, control: true)),
+            ("server", HostForm(host: host, keys: ["~/.ssh/id_ed25519"], hasPassword: false).view),
+            ("application", AppForm(app: TerminalApp.defaults[0], manager: f.manager).view),
+        ]
+        for (name, form) in forms {
+            for look in [NSAppearance.Name.darkAqua, .aqua] {
+                form.layoutSubtreeIfNeeded()
+                let size = NSSize(width: max(form.frame.width, form.fittingSize.width), height: max(form.frame.height, form.fittingSize.height))
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: size.width + 40, height: size.height + 40), styleMask: [.titled], backing: .buffered, defer: true)
+                window.isReleasedWhenClosed = false
+                window.appearance = NSAppearance(named: look)
+                let back = NSView(frame: NSRect(origin: .zero, size: window.frame.size))
+                back.wantsLayer = true
+                window.contentView = back
+                form.frame = NSRect(origin: NSPoint(x: 20, y: 20), size: size)
+                back.addSubview(form)
+                window.effectiveAppearance.performAsCurrentDrawingAppearance { back.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor }
+                Self.render(back, to: out.appendingPathComponent("dialog-\(name)-\(look == .aqua ? "light" : "dark").png"))
+                form.removeFromSuperview()
+            }
+        }
+    }
+
     /// Settings › Bots with a few bots and a channel, at its smallest.
     @Test(.ownsGlobals, .enabled(if: dir != nil)) func botSettings() throws {
         let out = URL(fileURLWithPath: Self.dir!)
