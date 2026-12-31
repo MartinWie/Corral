@@ -648,9 +648,12 @@ public final class BotStore {
             defer { try? h.close() }
             let size = (try? h.seekToEnd()) ?? 0
             try? h.seek(toOffset: size > UInt64(window) ? size - UInt64(window) : 0)
-            // A line cut by the window (or a crash) doesn't decode: skipped.
-            for line in ((try? h.readToEnd()) ?? Data()).split(separator: 0x0A) {
-                if let m = try? WorkspaceStore.decoder.decode(BotMessage.self, from: Data(line)) { out.append(m) }
+            // Split as raw bytes: `Data`'s own split took a third of a long chat's load.
+            ((try? h.readToEnd()) ?? Data()).withUnsafeBytes { bytes in
+                // A line cut by the window (or a crash) doesn't decode: skipped.
+                for line in bytes.split(separator: 0x0A) {
+                    if let m = try? WorkspaceStore.decoder.decode(BotMessage.self, from: Data(line)) { out.append(m) }
+                }
             }
         }
         return out
