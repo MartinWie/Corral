@@ -87,9 +87,10 @@ final class BotsPane: NSObject {
         for p in places { hostPopup.menu?.addItem(Self.item(p.name, p.host)) }
         hostPopup.selectItem(at: places.firstIndex { $0.host == manager.workspace.settings.botHost } ?? 0)
         let items = bots.bots.map { b in
-            var at = places.map { Place(host: $0.host, name: $0.name, fits: bots.agents(on: $0.host).contains(b.agent)) }
+            // An agent of its own stays where it is.
+            var at = b.connection != nil ? [] : places.map { Place(host: $0.host, name: $0.name, fits: bots.agents(on: $0.host).contains(b.agent)) }
             // One it can't run on now stays named until another is chosen.
-            if !at.contains(where: { $0.host == b.host }) { at.append(Place(host: b.host, name: b.host.map(manager.serverName) ?? "This Mac", fits: true)) }
+            if b.connection == nil, !at.contains(where: { $0.host == b.host }) { at.append(Place(host: b.host, name: b.host.map(manager.serverName) ?? "This Mac", fits: true)) }
             return Item(id: b.id, title: b.name, caption: bots.describe(b), picture: BotPictures.picture(b), host: b.host, places: at.count > 1 ? at : [])
         }
             + bots.channels.map { c in

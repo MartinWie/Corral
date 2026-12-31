@@ -233,7 +233,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         let kept = manager.serverSessionsLive.count
         // An update always restarts everything, so its server is the new one too: Update or Later only.
         if let updater, updater.installing || updater.installsOnQuit {
-            if !quitDecided, kept > 0 || manager.busyStoppedByQuit > 0 {
+            if !quitDecided, kept > 0 || manager.busyStoppedByQuit > 0 || manager.bots.talking > 0 {
                 let alert = NSAlert("Update Corral now?", "Your sessions restart with it. \(ServerRestart.afterRestart)", buttons: ["Update", "Later"])
                 guard runAlert(alert) == .alertFirstButtonReturn else { return cancelQuit() }
             }
@@ -255,9 +255,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
             return .terminateNow
         }
         let busy = manager.busyStoppedByQuit
-        guard busy > 0 else { return quit() }
-        let alert = NSAlert(busy == 1 ? "Quit while an agent is working?" : "Quit while \(busy) agents are working?",
-                            "\(busy == 1 ? "It continues" : "They continue") when Corral opens.", buttons: ["Quit", "Cancel"])
+        let talking = manager.bots.talking, all = busy + talking
+        guard all > 0 else { return quit() }
+        // A connected agent works on by itself; only its answer has nowhere to go.
+        let what = [busy == 0 ? nil : "\(busy == 1 && all == 1 ? "It continues" : busy == 1 ? "One continues" : "\(busy == all ? "They" : "\(busy)") continue") when Corral opens.",
+                    talking == 0 ? nil : "What \(talking == 1 ? "a connected bot is" : "\(talking) connected bots are") answering now won't arrive."].compactMap { $0 }
+        let alert = NSAlert(all == 1 ? "Quit while an agent is working?" : "Quit while \(all) agents are working?", what.joined(separator: " "), buttons: ["Quit", "Cancel"])
         guard runAlert(alert) == .alertFirstButtonReturn else { return cancelQuit() }
         return quit()
     }
@@ -282,21 +285,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         let info = response.notification.request.content.userInfo
         let id = (info["session"] as? String).flatMap(UUID.init)
         let prompt = info["prompt"] as? String
+        func uuid(_ key: String) -> UUID? { (info[key] as? String).flatMap(UUID.init) }
+        let place = uuid("room").map { BotPlace(room: $0, thread: uuid("thread")) }
         let action = response.actionIdentifier
         DispatchQueue.main.async { [weak self] in
             guard let self, let manager = self.manager,
                   manager.respondToNotification(action: action, session: id, prompt: prompt) else { return }
-            self.openNotification(session: id)
+            self.openNotification(session: id, place: place)
         }
         completionHandler()
     }
 
     /// A clicked notification brings Corral forward on its session (the test one just on the window).
-    func openNotification(session id: UUID?) {
+    func openNotification(session id: UUID?, place: BotPlace? = nil) {
         guard let main, let manager else { return }
         main.showWindow(nil)
         NSApp.activate()
-        if let id { manager.reveal(id) }
+        if let id { manager.reveal(id) } else if let place, manager.bots.bot(place.room) != nil || manager.bots.channel(place.room) != nil { main.showBots(place, focus: true) }
     }
 
     /// Corral in front: still a banner (Settings › Notifications decides whether one is posted at all).

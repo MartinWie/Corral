@@ -410,6 +410,7 @@ import Testing
         #expect(!page.empty.isHidden && page.chat.isHidden && page.header.isHidden)
         var asked: [NSAlert] = []
         Presenter.alert = { alert, _, done in
+            if alert.accessoryView is BotKindForm { return done(.alertFirstButtonReturn) }
             asked.append(alert)
             guard let form = alert.accessoryView as? BotEditor else { return done(.alertFirstButtonReturn) }
             // Without a name first, then with one.

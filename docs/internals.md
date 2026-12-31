@@ -684,6 +684,18 @@ this Mac or on a server, and need Corral running to pass messages on.
   chat) is a gray figure until chosen.
 - Live check: `CORRAL_LIVE_BOTS=1 CORRAL_LIVE_HOOK=$PWD/.build/debug/corral-hook scripts/test.sh --filter LiveBotTests`
   (real Claude, the user's login, smallest model).
+- Connected agents (`Bot.connection`, `BotConnection`): a Hermes or OpenClaw that runs on its own, on this Mac or a saved
+  server, in a Docker container or not. `BotConnection.find` looks for them (a read-only script; in containers whose name
+  or image says so) with the user who owns their files. Corral starts `<program> acp` there over ssh and talks the Agent
+  Client Protocol (`ACPClient`: JSON-RPC, a line each, `LineProcess`), offering no files and no terminal. `BotLinks` keeps
+  one connection per bot, opened with a message and closed after `idleClose`; each chat, channel and thread is a
+  conversation of the agent's (`BotSeat.conversation`), loaded again on the next connection. A new one starts only when
+  the agent says the old one is gone, and is then told what was said. The seat is `.talking` meanwhile; quitting Corral
+  ends that turn. Soul, memory, tools and access are the agent's own, so it counts as full access here; its permission
+  questions, and questions with answers to pick (`BotPrompt.answers`), show in the chat, and Allow is offered only for "just this once" and when the whole input is shown. Settings:
+  `ConnectedBotEditor`, with a page of the options the agent reports (`configOptions`); chosen ones are set for each
+  conversation it opens, and one it refuses or no longer offers fails the message. Triggers go off on this Mac, while Corral is open; a server can't add ones that watch files or run commands. The icon
+  behind a bot's name is `BotMark`; the phone gets its symbol.
 
 ## Session server
 
@@ -875,11 +887,16 @@ question counts only sessions that end with the app (`endsWithApp`).
   setting for the terminal), reloaded on status changes, a few times in the seconds after (agents write their last message
   after reporting done), and every 2 s while working. A shell's earlier output (`text` with `history`, 3000 lines) shows as
   plain text above the live rows, as of the last drag up from the end.
-  A conversation opens with the last 100 messages read before (`Remote.conversations`), then catches up; its newest 40
-  are laid out at once, since a lazy stack can stay blank until its content changes.
+  A conversation opens with the last 100 messages read before (`Remote.conversations`), then catches up.
+  `MessageScroll` is a UIKit list of its own (`MessageListView`): one layout pass makes and measures the rows near the view (the others count
+  with an estimate), sizes the content and sets the offset, so what is read stays and the end is followed until the user's hand leaves it.
+  SwiftUI's scroll views settle these one after the other, which jumped. The loader of earlier messages is a row too: it runs only near the
+  top. Rows are hosted apart from the navigation stack: no `NavigationLink` in them. `CORRAL_LIVE=1 scripts/ios-demo.sh` swipes through a
+  chat that grows meanwhile; `MessageScrollTests` compares every frame.
 - List filters (`SessionFilter`): each session is in one state, and several can be chosen (none is All); a filtered list
   is flat, by machine, without folders. Rows open with the plain push: the zoom transition hides its source row until
-  well after going back.
+  well after going back. The Bots chip behind them shows or hides the bots (`showsBots`, kept); one without a session that
+  asks something shows all the same.
 - Bots (`BotsModel`, `BotChatView`): the Mac app answers `bots` and `bot-…` requests (`SessionManager+PhoneBots`) through its
   own connection with full access only, never a server's relay. The phone lists rooms instead of the bots' sessions (one
   that needs an answer stays under Needs You), asks again when any session's state changes (`AppModel.pulse`) and every 2 s
@@ -887,7 +904,7 @@ question counts only sessions that end with the app (`endsWithApp`).
   (`phoneId`). Without Corral running on the Mac there is no Bots section and their sessions are listed.
 - Unsent messages (`Drafts`, `drafts.json`, the newest 100) belong to the app, not to the session's screen: one that
   couldn't go out comes back to its field even after the user left. They go with their machine.
-- Dictation fills the message field, never sends. Settings › Mobile notes when sshd still takes passwords
+- Dictation fills the message field, never sends; Speech begins its text anew after a pause, `Transcript` keeps what came before. Settings › Mobile notes when sshd still takes passwords
   (`SSHLoginMethods`). Add Device asks the background server for `machines` first and offers a restart when it's
   older; Scan Updated Code (`PairView(updating:)`) without Remote Login.
 - Scripts: `scripts/ios-e2e.sh` (throwaway sshd on 127.0.0.1:2222 with a full and an approve-only key, sandboxed

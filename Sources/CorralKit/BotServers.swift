@@ -134,7 +134,7 @@ final class BotServers {
 
     /// The bots there with a trigger that is on, once their files are there.
     private func orders(_ host: UUID) -> [BotOrder] {
-        bots.bots.filter { $0.host == host }.compactMap { bot in
+        bots.bots.filter { $0.host == host && $0.connection == nil }.compactMap { bot in
             let triggers = bots.triggers(of: bot.id).filter { $0.on && $0.problem == nil }
             guard !triggers.isEmpty else { return nil }
             if bot.unsent != nil { bots.sendFiles(bot) }

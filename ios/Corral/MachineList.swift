@@ -7,6 +7,7 @@ struct MachineList: View {
     @State private var search = SearchModel()
     /// The states shown; none chosen shows all.
     @State private var filter: Set<SessionFilter> = []
+    @AppStorage("showsBots") private var showsBots = true
 
     var body: some View {
         @Bindable var search = search
@@ -20,8 +21,8 @@ struct MachineList: View {
                 SearchResults(search: search)
             } else {
             let states = model.remotes.flatMap { r in listed(r).map(SessionFilter.of) } + rooms.compactMap(\.state)
-            if states.count > 1 || !filter.isEmpty {
-                FilterBar(filter: $filter, counts: Dictionary(states.map { ($0, 1) }, uniquingKeysWith: +), total: states.count)
+            if states.count > 1 || !filter.isEmpty || !allRooms.isEmpty {
+                FilterBar(filter: $filter, showsBots: $showsBots, bots: allRooms.count, counts: Dictionary(states.map { ($0, 1) }, uniquingKeysWith: +), total: states.count)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
@@ -77,11 +78,14 @@ struct MachineList: View {
 
 extension MachineList {
     /// Every Mac's chats, those with an unread answer or a question first.
-    private var rooms: [BotRoom] {
+    private var allRooms: [BotRoom] {
         let all = Set(model.remotes.map(\.machine.pairing)).sorted { $0.uuidString < $1.uuidString }.flatMap(model.bots.rooms)
         func isNews(_ r: BotRoom) -> Bool { r.unread > 0 || r.activity == "needsInput" }
         return all.filter(isNews) + all.filter { !isNews($0) }
     }
+
+    /// Hidden, one that asks still shows: nothing else would tell.
+    private var rooms: [BotRoom] { showsBots ? allRooms : allRooms.filter { $0.state == .needsYou } }
 
     private func listed(_ r: Remote) -> [SessionStatus] { r.listed.filter { !model.bots.hides($0, r.machine.pairing) } }
 
@@ -193,20 +197,26 @@ enum SessionFilter: String, CaseIterable, Identifiable {
     }
 }
 
-/// All, and the states there are sessions in, with how many; chosen ones stay when they empty.
-private struct FilterBar: View {
+/// All, and the states there are sessions in, with how many; chosen ones stay when they empty. Then whether bots show.
+struct FilterBar: View {
     @Binding var filter: Set<SessionFilter>
+    @Binding var showsBots: Bool
+    let bots: Int
     let counts: [SessionFilter: Int]
     let total: Int
 
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
-                chip("All", id: "all", count: total, tint: Theme.accent, on: filter.isEmpty) { [] }
+                chip("All", id: "all", count: total, tint: Theme.accent, on: filter.isEmpty) { filter = [] }
                 ForEach(SessionFilter.allCases.filter { filter.contains($0) || counts[$0, default: 0] > 0 }) { f in
                     chip(f.title, id: f.rawValue, count: counts[f, default: 0], tint: f.tint, on: filter.contains(f)) {
-                        SessionFilter.toggled(f, in: filter)
+                        filter = SessionFilter.toggled(f, in: filter)
                     }
+                }
+                if bots > 0 {
+                    Divider().frame(height: 20)
+                    chip("Bots", id: "bots", count: bots, tint: Theme.accent, on: showsBots) { showsBots.toggle() }
                 }
             }
         }
@@ -215,9 +225,9 @@ private struct FilterBar: View {
     }
 
     private func chip(_ title: String, id: String, count: Int, tint: Color, on: Bool,
-                      next: @escaping () -> Set<SessionFilter>) -> some View {
+                      _ tap: @escaping () -> Void) -> some View {
         Button {
-            withAnimation(.snappy) { filter = next() }
+            withAnimation(.snappy, tap)
         } label: {
             HStack(spacing: 6) {
                 Text(title).fontWeight(.medium)

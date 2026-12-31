@@ -122,7 +122,7 @@ struct BotControl {
 
     private func wire(_ bot: Bot) -> [String: Any] {
         let state = switch bots.activity(bot.id) { case .idle: "idle"; case .working: "working"; case .needsInput: "needs_input"; default: "idle" }
-        var out: [String: Any] = ["name": bot.name, "id": bot.id.uuidString.lowercased(), "agent": bot.agent.rawValue, "state": state,
+        var out: [String: Any] = ["name": bot.name, "id": bot.id.uuidString.lowercased(), "agent": bot.connection?.kind.rawValue ?? bot.agent.rawValue, "state": state,
                                   "access": bots.access(bot).rawValue, "triggers": bots.triggers(of: bot.id).count, "unread": bots.unread(bot.id)]
         if !bot.model.isEmpty { out["model"] = bot.model }
         if let dir = bot.directory { out["cwd"] = dir }
@@ -201,6 +201,9 @@ struct BotControl {
         if let name = old == nil ? string("name") : string("newName") {
             b.name = Bot.cleanName(name)
             guard !b.name.isEmpty else { throw refuse("Give the bot a name.") }
+        }
+        if let c = b.connection, let what = ["host", "agent", "model", "access", "soulRule", "cwd", "soul", "memory"].first(where: { request[$0] != nil }) {
+            throw refuse("\(b.name) is a \(c.kind.displayName) with settings of its own: \(what) is changed there, or in its settings in Corral.")
         }
         guard !bots.nameTaken(b.name, except: b.id) else { throw refuse("“\(b.name)” is taken. Mentions need different names.") }
         if let raw = string("host") {
@@ -364,6 +367,14 @@ struct BotControl {
     private func changeTrigger() throws -> (() -> Void)? {
         let b = try bot(string("name")), old = string("action") == "trigger-edit" ? try trigger(string("trigger"), of: b) : nil
         let new = try wantedTrigger(b, old?.id)
+        // Those of a connected bot go off on the Mac: its files and commands aren't a server's to use.
+        let place = b.connection == nil ? machine(b) : "this Mac"
+        if origin != nil, b.connection != nil {
+            switch new.when {
+            case .output, .file: throw refuse("\(b.name)'s triggers run on the user's Mac: from a server only --every, --at and --call.")
+            default: break
+            }
+        }
         let what = "“\(shown(new.name))”: \(shown(new.summary(), limit: 200))\nPrompt:\n\(shown(new.prompt, limit: 1_000))"
         var gated: [String] = [], confirm: [String] = [], full = what
         if case .output(let command, _) = new.when { full += "\nCommand:\n\(shown(command, limit: 1_000))" }
@@ -371,7 +382,7 @@ struct BotControl {
         let wakes = new.on && (old.map { !$0.on || $0.when != new.when || $0.prompt != new.prompt || $0.channel != new.channel } ?? true)
         if wakes || old?.prompt != new.prompt || old?.when != new.when {
             if case .output(let command, _) = new.when, old?.on != true || old?.when != new.when {
-                gated.append("run this command again and again on \(machine(b)):\n\(shown(command, limit: 1_000))")
+                gated.append("run this command again and again on \(place):\n\(shown(command, limit: 1_000))")
             }
             if isFree(b), !made(b.madeBy) { gated.append("wake the bot “\(shown(b.name))”, which runs commands and edits files without asking, by the trigger \(what)") }
         }

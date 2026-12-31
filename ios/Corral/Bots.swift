@@ -12,6 +12,9 @@ struct BotRoom: Identifiable, Equatable {
     let unread: Int
     let activity: String
     let last: Last?
+    let mark: BotMark?
+    /// It has no session that would be listed when it asks.
+    let isAlone: Bool
 
     struct Last: Equatable {
         let name: String
@@ -29,6 +32,8 @@ struct BotRoom: Identifiable, Equatable {
         about = m["about"] as? String ?? ""
         unread = m["unread"] as? Int ?? 0
         activity = m["activity"] as? String ?? "idle"
+        mark = BotMark(m)
+        isAlone = m["alone"] as? Bool == true
         last = (m["last"] as? [String: Any]).flatMap { l in
             guard let text = l["text"] as? String, let ts = l["ts"] as? Double else { return nil }
             return Last(name: l["name"] as? String ?? "", text: text, date: Date(timeIntervalSince1970: ts))
@@ -37,12 +42,31 @@ struct BotRoom: Identifiable, Equatable {
 
     var link: BotLink { BotLink(pairing: pairing, room: id, thread: nil) }
 
-    /// Where the list's filter has it: an answer not read yet is done. nil: it needs you, and its session is listed.
+    /// Where the list's filter has it: an answer not read yet is done. nil: it needs you, and its session is listed for that.
     var state: SessionFilter? {
         switch activity {
-        case "needsInput": nil
+        case "needsInput": isAlone ? .needsYou : nil
         case "working": .working
         default: unread > 0 ? .done : .idle
+        }
+    }
+}
+
+/// Which agent a bot is, as the Mac draws it: a system symbol and its name.
+struct BotMark: Equatable {
+    let symbol: String
+    let name: String
+
+    init?(_ m: [String: Any]) {
+        guard let symbol = m["mark"] as? String, let name = m["kindName"] as? String else { return nil }
+        (self.symbol, self.name) = (symbol, name)
+    }
+
+    /// Behind the bot's name.
+    struct Icon: View {
+        let mark: BotMark?
+        var body: some View {
+            if let mark { Image(systemName: mark.symbol).font(.caption2).foregroundStyle(.secondary).accessibilityLabel(mark.name) }
         }
     }
 }
@@ -58,8 +82,10 @@ struct BotFace: Identifiable, Equatable {
     let id: UUID
     let name: String
     let picture: String?
+    let mark: BotMark?
 
     init?(_ m: [String: Any]) {
+        mark = BotMark(m)
         guard let id = (m["id"] as? String).flatMap(UUID.init(uuidString:)), let name = m["name"] as? String else { return nil }
         self.id = id
         self.name = name
@@ -99,6 +125,8 @@ struct BotWork: Identifiable, Equatable {
         /// Only its terminal can answer.
         case asking(String)
         case waiting(text: String, prompt: String, canAllow: Bool)
+        /// A question of a bot without a terminal.
+        case question(text: String, prompt: String, answers: [String])
     }
 
     let bot: UUID
@@ -119,6 +147,7 @@ struct BotWork: Identifiable, Equatable {
         case "starting": state = .busy("Starting…")
         case "offline": state = .busy("Waiting for \(text) to connect…")
         case "asking": state = .asking(text)
+        case "waiting" where m["answers"] is [String]: state = .question(text: text, prompt: m["prompt"] as? String ?? "", answers: m["answers"] as? [String] ?? [])
         case "waiting": state = .waiting(text: text, prompt: m["prompt"] as? String ?? "", canAllow: m["canAllow"] as? Bool == true)
         default: state = .busy("Working…")
         }
@@ -276,7 +305,10 @@ struct BotRoomRow: View {
         HStack(spacing: 12) {
             BotAvatar(pairing: room.pairing, picture: room.picture, channel: room.channel)
             VStack(alignment: .leading, spacing: 2) {
-                Text(room.name).font(.body.weight(room.unread > 0 ? .semibold : .medium)).lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(room.name).font(.body.weight(room.unread > 0 ? .semibold : .medium)).lineLimit(1)
+                    BotMark.Icon(mark: room.mark)
+                }
                 Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)

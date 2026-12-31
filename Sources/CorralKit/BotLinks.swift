@@ -1,0 +1,208 @@
+import CorralCore
+import Foundation
+
+/// The bots that are agents of their own (`Bot.connection`): one connection each, opened with a message and closed
+/// once nobody writes for a while. Each chat, channel and thread is a conversation of the agent's.
+final class BotLinks {
+    /// An answer may still come while everything goes away.
+    private weak var bots: BotManager?
+    private var manager: SessionManager? { bots?.manager }
+
+    private final class Link {
+        let client: ACPClient
+        let connection: BotConnection, host: UUID?
+        var turns: [BotPlace: Turn] = [:]
+        /// Those opened on this connection.
+        var conversations: [BotPlace: Conversation] = [:]
+        var idle: DispatchWorkItem?
+
+        init(_ client: ACPClient, _ connection: BotConnection, _ host: UUID?) { (self.client, self.connection, self.host) = (client, connection, host) }
+        var isBusy: Bool { !turns.isEmpty || client.isAnswering }
+        var hasEnded: Bool { if case .ended = client.state { true } else { false } }
+    }
+
+    private struct Conversation {
+        let id: String
+        /// It was told nothing yet.
+        var isNew: Bool
+    }
+
+    private struct Turn {
+        let id = UUID()
+        /// It has the message.
+        var said = false
+    }
+
+    private var links: [UUID: Link] = [:]
+    /// Clients of open forms.
+    private var looks: [UUID: ACPClient] = [:]
+    var idleClose: TimeInterval = 10 * 60
+    /// An agent that doesn't stop by then is disconnected.
+    var stopLimit: TimeInterval = 15
+
+    /// What an agent on this Mac is looked for and started with.
+    var environment: () -> [String: String] = { ShellEnvironment.full }
+
+    init(_ bots: BotManager) { self.bots = bots }
+
+    private func client(_ command: String, on host: UUID?) -> ACPClient? {
+        guard let host else {
+            // No script of the user's: `corral` takes it for a bot.
+            return ACPClient(["/bin/sh", "-c", command], environment: environment().merging([CorralCLI.sessionVariable: UUID().uuidString]) { $1 })
+        }
+        guard let manager, let h = manager.workspace.settings.hosts.first(where: { $0.id == host }) else { return nil }
+        return ACPClient(h.command(running: command), environment: manager.hosts.environment(for: h), askpass: h.askpassHost)
+    }
+
+    private func link(_ bot: Bot, _ connection: BotConnection) -> Link? {
+        if let known = links[bot.id] {
+            // Set otherwise now: taken up once it is done with what it is at.
+            if !known.hasEnded, isSame(known, bot, connection), known.isBusy || known.connection == connection { return known }
+            drop(bot.id)
+        }
+        guard let client = client(connection.command, on: bot.host) else { return nil }
+        let link = Link(client, connection, bot.host)
+        links[bot.id] = link
+        client.onChange = { [weak self] in self?.bots?.linkChanged(bot.id) }
+        return link
+    }
+
+    private func isSame(_ link: Link, _ bot: Bot, _ connection: BotConnection) -> Bool { link.connection.isSame(connection) && link.host == bot.host }
+
+    /// It still talks with the agent this bot was until now.
+    func isElsewhere(_ bot: Bot, _ connection: BotConnection) -> Bool {
+        links[bot.id].map { !$0.hasEnded && $0.isBusy && !isSame($0, bot, connection) } ?? false
+    }
+
+    /// `text` gets whether the conversation is a new one; `told` its id, once the message goes there. `done` comes once,
+    /// unless `stop` came first.
+    func say(_ bot: Bot, _ connection: BotConnection, in place: BotPlace, conversation: String?, text: @escaping (Bool) -> String,
+             told: @escaping (String) -> Void, done: @escaping (ACPClient.End) -> Void) {
+        guard let link = link(bot, connection) else { return done(.failed("Its server was removed.")) }
+        link.idle?.cancel()
+        let turn = Turn()
+        link.turns[place] = turn
+        func end(_ e: ACPClient.End) {
+            guard link.turns[place]?.id == turn.id else { bots?.linkChanged(bot.id); return }
+            link.turns[place] = nil
+            scheduleIdle(bot.id, link)
+            done(e)
+        }
+        func say(again: Bool) {
+            guard link.turns[place]?.id == turn.id, let c = link.conversations[place] else { return }
+            link.turns[place]!.said = true
+            link.conversations[place]!.isNew = false
+            told(c.id)
+            bots?.linkChanged(bot.id)
+            link.client.say(text(c.isNew), in: c.id) { e in
+                guard e == .gone else { return end(e) }
+                // Lost meanwhile: once more, in a new one.
+                if link.conversations[place]?.id == c.id { link.conversations[place] = nil }
+                guard link.turns[place]?.id == turn.id, !again else { return end(.failed("It doesn't find its conversation.")) }
+                link.turns[place]!.said = false
+                open(nil, again: true)
+            }
+        }
+        func open(_ known: String?, again: Bool) {
+            link.client.open(known, folder: connection.folder, choices: connection.options) { [weak bots] r in
+                switch r {
+                case .failure(let p): end(.failed(p.text))
+                case .success(let new):
+                    // Stopped meanwhile, or the bot left: only the turn that asked for it has a use for it.
+                    guard link.turns[place]?.id == turn.id else { bots?.linkChanged(bot.id); return }
+                    link.conversations[place] = Conversation(id: new.session, isNew: new.isNew)
+                    say(again: again)
+                }
+            }
+        }
+        if link.conversations[place] != nil { say(again: false) } else { open(conversation, again: false) }
+    }
+
+    /// Still at the turn that was stopped.
+    func isEnding(_ bot: UUID, _ place: BotPlace) -> Bool {
+        guard let link = links[bot], link.turns[place] == nil, let c = link.conversations[place] else { return false }
+        return link.client.turn(in: c.id) != nil
+    }
+
+    func stop(_ bot: UUID, _ place: BotPlace) {
+        guard let link = links[bot], let turn = link.turns.removeValue(forKey: place) else { return }
+        scheduleIdle(bot, link)
+        guard turn.said, let id = link.conversations[place]?.id, let its = link.client.turn(in: id) else { return }
+        link.client.cancel(id)
+        endStopped(bot, link, id, its)
+    }
+
+    /// Not while it is at something in another chat: that would end too.
+    private func endStopped(_ bot: UUID, _ link: Link, _ conversation: String, _ turn: UUID) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + stopLimit) { [weak self, weak link] in
+            guard let self, let link, self.links[bot] === link, link.client.turn(in: conversation) == turn else { return }
+            guard link.turns.isEmpty else { return self.endStopped(bot, link, conversation, turn) }
+            self.drop(bot)
+            self.bots?.linkChanged(bot)
+        }
+    }
+
+    /// The bot is no longer there.
+    func leave(_ bot: UUID, _ place: BotPlace) {
+        stop(bot, place)
+        links[bot]?.conversations[place] = nil
+    }
+
+    /// At something, not waiting for the user.
+    func isWorking(_ bot: UUID, _ place: BotPlace) -> Bool { links[bot]?.turns[place] != nil && ask(bot, place) == nil }
+
+    func hasStarted(_ bot: UUID, _ place: BotPlace) -> Bool { links[bot]?.turns[place]?.said == true }
+
+    func ask(_ bot: UUID, _ place: BotPlace) -> ACPClient.Ask? {
+        guard let link = links[bot], link.turns[place] != nil else { return nil }
+        return link.conversations[place].flatMap { link.client.ask(in: $0.id) }
+    }
+
+    func answer(_ bot: UUID, _ ask: ACPClient.Ask, _ answer: ACPClient.Answer) -> Bool { links[bot]?.client.answer(ask, answer) ?? false }
+
+    func drop(_ bot: UUID) {
+        guard let link = links.removeValue(forKey: bot) else { return }
+        link.idle?.cancel()
+        link.client.onChange = {}
+        link.client.stop()
+    }
+
+    private func scheduleIdle(_ bot: UUID, _ link: Link) {
+        link.idle?.cancel()
+        let work = DispatchWorkItem { [weak self, weak link] in
+            guard let self, let link, self.links[bot] === link else { return }
+            if link.isBusy { self.scheduleIdle(bot, link) } else { self.drop(bot) }
+        }
+        link.idle = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + idleClose, execute: work)
+    }
+
+    // MARK: For the form
+
+    /// The agents of that kind on a machine; nil: it can't be asked.
+    func find(_ kind: BotConnection.Kind, on host: UUID?, _ done: @escaping ([BotConnection]?) -> Void) {
+        var env = environment()
+        var argv = ["/bin/sh", "-c", BotConnection.find], askpass: UUID?
+        if let host {
+            guard let manager, let h = manager.workspace.settings.hosts.first(where: { $0.id == host }) else { return done(nil) }
+            (argv, env, askpass) = (h.command(running: BotConnection.find), manager.hosts.environment(for: h), h.askpassHost)
+        }
+        BotConnection.search(argv, environment: env, askpass: askpass) { found in done(found.map { $0.filter { $0.kind == kind } }) }
+    }
+
+    /// Connects once to see the settings an agent offers. Returns how to end that early.
+    func look(_ connection: BotConnection, on host: UUID?, _ done: @escaping (Result<[BotConnection.Option], ACPClient.Problem>) -> Void) -> () -> Void {
+        guard let client = client(connection.command, on: host) else {
+            done(.failure(.init(text: "Its server was removed.")))
+            return {}
+        }
+        let id = UUID()
+        looks[id] = client
+        client.open(nil, folder: connection.folder, choices: [:]) { [weak self] r in
+            guard self?.looks.removeValue(forKey: id) != nil else { return }
+            done(r.map { _ in client.options })
+            client.stop()
+        }
+        return { [weak self] in self?.looks.removeValue(forKey: id)?.stop() }
+    }
+}

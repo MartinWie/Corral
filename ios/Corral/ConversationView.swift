@@ -211,37 +211,6 @@ struct ConversationView: View {
     }
 }
 
-/// Messages that open at their end and follow new ones, with `top` above the first (the loader of earlier ones).
-struct MessageScroll<Message: Identifiable, Top: View, Row: View, Bottom: View>: View {
-    let messages: [Message]
-    @ViewBuilder let top: () -> Top
-    @ViewBuilder let row: (Message) -> Row
-    @ViewBuilder let bottom: () -> Bottom
-
-    /// The last ones are laid out at once: a lazy stack can stay blank until its content changes.
-    private var eager: Int { 40 }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    top()
-                    ForEach(messages.dropLast(eager)) { row($0) }
-                }
-                ForEach(messages.suffix(eager)) { row($0) }
-                bottom()
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .frame(maxWidth: 760)
-            .frame(maxWidth: .infinity)
-        }
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(.bottom, for: .sizeChanges)
-        .scrollDismissesKeyboard(.interactively)
-    }
-}
-
 /// What the user said.
 struct UserBubble: View {
     let text: String
@@ -326,8 +295,19 @@ struct AgentText: View {
         return out
     }
 
+    private final class Parsed { let text: AttributedString; init(_ t: AttributedString) { text = t } }
+    /// Rows are drawn again with every look at the conversation: parsing took longer than drawing.
+    private static let parsed: NSCache<NSString, Parsed> = {
+        let c = NSCache<NSString, Parsed>()
+        c.countLimit = 400
+        return c
+    }()
+
     static func markdown(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        if let known = parsed.object(forKey: text as NSString) { return known.text }
+        let made = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        parsed.setObject(Parsed(made), forKey: text as NSString)
+        return made
     }
 }
 

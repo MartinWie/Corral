@@ -45,6 +45,11 @@ public struct Bot: Codable, Identifiable, Equatable, Sendable {
     public var folder: String
     /// The session that made it with `corral`; nil: the user.
     public var madeBy: UUID?
+    /// An agent of its own: `agent`, `model`, `access` and the bot's files don't count then.
+    public var connection: BotConnection?
+
+    /// What it runs on.
+    public var kindName: String { connection?.kind.displayName ?? agent.displayName }
 
     public enum Unsent: Codable, Equatable, Sendable {
         /// These files were changed here.
@@ -193,6 +198,8 @@ public struct BotSeat: Codable, Equatable, Sendable {
     public var carried: Carried?
     /// The last message there when it was last put in order (`Tidy`).
     public var tidied: UUID?
+    /// A connected agent's name for its conversation here.
+    public var conversation: String?
 
     public enum Carried: Codable, Equatable, Sendable {
         /// There under this id: the next start goes on with it.
@@ -212,6 +219,8 @@ public struct BotSeat: Codable, Equatable, Sendable {
         case resumed(Turn, instance: String?, started: Bool)
         /// That server answers it, a trigger's that came while Corral was away; what came of it is told (`BotRun`).
         case onServer(Turn, host: UUID)
+        /// A connected agent has it (`BotLinks`).
+        case talking(Turn)
         /// Over: its closing message is being read, for the reader with this id.
         case ending(Turn, UUID)
         /// Answered with a command still running in the background: the agent may add to it once that ends.
@@ -232,7 +241,7 @@ public struct BotSeat: Codable, Equatable, Sendable {
     /// The message being answered.
     public var running: Turn? {
         switch phase {
-        case .starting(let t, _), .working(let t), .resumed(let t, _, _), .onServer(let t, _), .ending(let t, _): t
+        case .starting(let t, _), .working(let t), .resumed(let t, _, _), .onServer(let t, _), .talking(let t), .ending(let t, _): t
         case .idle, .open, .tidying: nil
         }
     }
@@ -240,7 +249,8 @@ public struct BotSeat: Codable, Equatable, Sendable {
     public var current: Turn? { if case .open(let t) = phase { t } else { running } }
     public var hasStarted: Bool {
         switch phase {
-        case .starting: false
+        // A connected agent may not have got it: it is told again with the next message.
+        case .starting, .talking: false
         case .resumed(_, _, let started): started
         default: running != nil
         }
@@ -263,6 +273,7 @@ public struct BotSeat: Codable, Equatable, Sendable {
         setup = try c.decodeIfPresent(String.self, forKey: .setup)
         carried = try c.decodeIfPresent(Carried.self, forKey: .carried)
         tidied = try c.decodeIfPresent(UUID.self, forKey: .tidied)
+        conversation = try c.decodeIfPresent(String.self, forKey: .conversation)
     }
 }
 
@@ -379,6 +390,14 @@ public enum BotTalk {
         let memory = memory.trimmingCharacters(in: .whitespacesAndNewlines)
         out += "\n\n# MEMORY.md\n\n" + (memory.isEmpty ? "(empty)" : clip(memory, maxMemory))
         return out
+    }
+
+    /// Before the first message to a connected agent in a channel: it has its own idea of who it is, but not of where.
+    public static func introduction(_ bot: Bot, _ channel: BotChannel, _ members: [Bot]) -> String {
+        let others = members.filter { $0.id != bot.id }.map { "@\($0.name)" }
+        return "You are in the channel #\(channel.name) in the app Corral, as “\(bot.name)”. Only the final message of your turn is posted there."
+            + (others.isEmpty ? "" : " Other bots here: \(others.joined(separator: ", ")). Writing @Name wakes that bot, so do it only to hand it work or ask it something.")
+            + " If you have nothing to add, answer only \(silent).\n\n---\n\n"
     }
 
     /// The text typed into the bot's session for one message. In a direct chat that is what the user
@@ -738,17 +757,19 @@ public struct BotPrompt: Equatable, Sendable {
     public var token: String?
     /// All of it is shown and Allow means just that; else the terminal answers it.
     public var canAllow: Bool
+    /// A question of a connected agent, with its answers; nil: a permission.
+    public var answers: [String]?
 
-    public init(text: String, token: String? = nil, canAllow: Bool) {
+    public init(text: String, token: String? = nil, canAllow: Bool, answers: [String]? = nil) {
+        self.answers = answers
         self.text = text
         self.token = token
         self.canAllow = canAllow
     }
 
-    static let maxText = 2_000, maxLines = 24
 
     /// `call` is "Bash {json}" (`LiveStatus.promptCall`); nil when it isn't a tool with its whole input.
-    public static func describe(call: String) -> (text: String, whole: Bool)? {
+    public static func describe(call: String, maxText: Int = 2_000, maxLines: Int = 24) -> (text: String, whole: Bool)? {
         guard let space = call.firstIndex(of: " "),
               let input = try? JSONSerialization.jsonObject(with: Data(call[call.index(after: space)...].utf8)) as? [String: Any]
         else { return nil }

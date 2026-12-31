@@ -8,6 +8,9 @@ final class BotHeader: NSView {
     let picture = NSImageView()
     let title = NSTextField(labelWithString: "")
     let subtitle = NSTextField(labelWithString: "")
+    /// Which agent it is.
+    let mark = NSImageView()
+    private var bot: Bot?
     let edit = GhostButton(symbol: "slider.horizontal.3", size: 14, frame: NSRect(x: 0, y: 0, width: 30, height: 28))
     let toggle = GhostButton(symbol: BotHeader.terminalSymbol, size: 15, frame: NSRect(x: 0, y: 0, width: 34, height: 28))
     static let terminalSymbol = "apple.terminal", chatSymbol = "text.bubble"
@@ -29,7 +32,7 @@ final class BotHeader: NSView {
         edit.toolTip = "Settings"
         edit.setAccessibilityLabel("Settings")
         line.wantsLayer = true
-        for v in [picture, title, subtitle, edit, toggle, line] as [NSView] {
+        for v in [picture, title, mark, subtitle, edit, toggle, line] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
@@ -41,7 +44,9 @@ final class BotHeader: NSView {
             picture.widthAnchor.constraint(equalToConstant: Self.pictureSize), picture.heightAnchor.constraint(equalToConstant: Self.pictureSize),
             titleLeading,
             title.bottomAnchor.constraint(equalTo: centerYAnchor, constant: 2),
-            title.trailingAnchor.constraint(lessThanOrEqualTo: edit.leadingAnchor, constant: -8),
+            mark.leadingAnchor.constraint(equalTo: title.trailingAnchor, constant: 6), mark.centerYAnchor.constraint(equalTo: title.centerYAnchor),
+            mark.widthAnchor.constraint(equalToConstant: 14), mark.heightAnchor.constraint(equalToConstant: 14),
+            mark.trailingAnchor.constraint(lessThanOrEqualTo: edit.leadingAnchor, constant: -8),
             subtitle.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 1),
             subtitle.leadingAnchor.constraint(equalTo: title.leadingAnchor),
             subtitle.trailingAnchor.constraint(lessThanOrEqualTo: edit.leadingAnchor, constant: -8),
@@ -71,10 +76,13 @@ final class BotHeader: NSView {
         line.layer?.backgroundColor = r.hairlineStrong.cgColor
         title.textColor = r.primary
         subtitle.textColor = r.secondary
+        BotMark.show(bot, in: mark, size: 11, color: r.secondary)
         needsDisplay = true
     }
 
-    func fill(_ name: String, _ detail: String, picture image: NSImage?, terminal: Bool) {
+    func fill(_ name: String, _ detail: String, picture image: NSImage?, bot: Bot?, terminal: Bool) {
+        self.bot = bot
+        BotMark.show(bot, in: mark, size: 11, color: Theme.ramp(.card).secondary)
         title.stringValue = name
         subtitle.stringValue = detail
         picture.image = image
@@ -215,12 +223,14 @@ final class BotsPage: NSView {
     func fillHeader(_ place: BotPlace, session: UUID?) {
         let speaker = session.flatMap(bots.seat(session:)).flatMap { bots.bot($0.bot) }
         if let bot = bots.bot(place.room) {
-            header.fill(bot.name, bots.describe(bot), picture: BotPictures.image(bot, bots.store, size: BotHeader.pictureSize), terminal: session != nil)
+            header.fill(bot.name, bots.describe(bot), picture: BotPictures.image(bot, bots.store, size: BotHeader.pictureSize), bot: bot, terminal: session != nil)
         } else if let channel = bots.channel(place.room) {
             let members = bots.members(channel).map { $0.id == channel.lead ? "\($0.name) (lead)" : $0.name }.joined(separator: ", ")
             header.fill("# \(channel.name)", speaker.map { "\($0.name)’s terminal" + (place.thread == nil ? "" : ", thread") } ?? members,
-                        picture: speaker.map { BotPictures.image($0, bots.store, size: BotHeader.pictureSize) }, terminal: session != nil)
+                        picture: speaker.map { BotPictures.image($0, bots.store, size: BotHeader.pictureSize) }, bot: speaker, terminal: session != nil)
         }
+        // A connected agent has none.
+        header.toggle.isHidden = session == nil && bots.bot(place.room)?.connection != nil
         header.toggle.isEnabled = session != nil || !sessions(place).isEmpty
         if !header.toggle.isEnabled { header.toggle.toolTip = "Its terminal starts with the first message" }
     }
