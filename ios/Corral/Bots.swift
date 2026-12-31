@@ -12,7 +12,6 @@ struct BotRoom: Identifiable, Equatable {
     let unread: Int
     let activity: String
     let last: Last?
-    let mark: BotMark?
     /// It has no session that would be listed when it asks.
     let isAlone: Bool
 
@@ -32,7 +31,6 @@ struct BotRoom: Identifiable, Equatable {
         about = m["about"] as? String ?? ""
         unread = m["unread"] as? Int ?? 0
         activity = m["activity"] as? String ?? "idle"
-        mark = BotMark(m)
         isAlone = m["alone"] as? Bool == true
         last = (m["last"] as? [String: Any]).flatMap { l in
             guard let text = l["text"] as? String, let ts = l["ts"] as? Double else { return nil }
@@ -46,7 +44,7 @@ struct BotRoom: Identifiable, Equatable {
     var state: SessionFilter? {
         switch activity {
         case "needsInput": isAlone ? .needsYou : nil
-        case "working": .working
+        case "working", "background": .working
         default: unread > 0 ? .done : .idle
         }
     }
@@ -54,37 +52,6 @@ struct BotRoom: Identifiable, Equatable {
 
 extension ShareBoard.Chat {
     init(_ r: BotRoom) { self.init(pairing: r.pairing, room: r.id, name: r.name, channel: r.channel) }
-}
-
-/// Which agent a bot is, as the Mac draws it: a system symbol, or `builtin:` and a logo in the assets.
-struct BotMark: Equatable {
-    let symbol: String
-    let name: String
-
-    init?(_ m: [String: Any]) {
-        guard let symbol = m["mark"] as? String, let name = m["kindName"] as? String else { return nil }
-        (self.symbol, self.name) = (symbol, name)
-    }
-
-    var logo: String? { symbol.hasPrefix("builtin:") ? String(symbol.dropFirst(8)) : nil }
-
-    /// Behind the bot's name.
-    struct Icon: View {
-        let mark: BotMark?
-        @ScaledMetric(relativeTo: .caption2) private var side = 15.0
-        var body: some View {
-            if let mark {
-                if let logo = mark.logo {
-                    Image(logo).resizable().scaledToFit().frame(width: side, height: side)
-                        .alignmentGuide(.firstTextBaseline) { $0.height * 0.85 }
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel(mark.name)
-                } else {
-                    Image(systemName: mark.symbol).font(.caption2).foregroundStyle(.secondary).accessibilityLabel(mark.name)
-                }
-            }
-        }
-    }
 }
 
 struct BotLink: Hashable {
@@ -98,10 +65,8 @@ struct BotFace: Identifiable, Equatable {
     let id: UUID
     let name: String
     let picture: String?
-    let mark: BotMark?
 
     init?(_ m: [String: Any]) {
-        mark = BotMark(m)
         guard let id = (m["id"] as? String).flatMap(UUID.init(uuidString:)), let name = m["name"] as? String else { return nil }
         self.id = id
         self.name = name
@@ -144,6 +109,8 @@ struct BotLine: Identifiable, Equatable {
 struct BotWork: Identifiable, Equatable {
     enum State: Equatable {
         case busy(String)
+        /// It answered, and goes on when a command it started ends.
+        case background
         /// For whoever shared the chat to answer.
         case owner(String)
         /// Only its terminal can answer.
@@ -169,6 +136,7 @@ struct BotWork: Identifiable, Equatable {
         switch now {
         case "queued": state = .busy("Waiting for its turn…")
         case "starting": state = .busy("Starting…")
+        case "background": state = .background
         case "offline": state = .busy("Waiting for \(text) to connect…")
         case "owner": state = .owner(text)
         case "asking": state = .asking(text)
@@ -459,16 +427,14 @@ struct BotRoomRow: View {
         HStack(spacing: 12) {
             BotAvatar(pairing: room.pairing, picture: room.picture, channel: room.channel)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Text(room.name).font(.body.weight(room.unread > 0 ? .semibold : .medium)).lineLimit(1)
-                    BotMark.Icon(mark: room.mark)
-                }
+                Text(room.name).font(.body.weight(room.unread > 0 ? .semibold : .medium)).lineLimit(1)
                 Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)
             switch room.activity {
             case "needsInput": Text("Your turn").font(.footnote.weight(.medium)).foregroundStyle(Theme.attention).fixedSize()
             case "working": Text("Working").font(.footnote.weight(.medium)).foregroundStyle(Theme.working).fixedSize()
+            case "background": Text("Waiting for job").font(.footnote.weight(.medium)).foregroundStyle(.secondary).fixedSize()
             default: EmptyView()
             }
             if room.unread > 0 {
@@ -487,7 +453,7 @@ struct BotRoomRow: View {
     }
 
     private var subtitle: String {
-        guard let last = room.last else { return room.about }
+        guard let last = room.last else { return room.about.isEmpty ? "No messages yet" : room.about }
         let text = last.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return room.channel || last.name == "You" ? "\(last.name): \(text)" : text
     }

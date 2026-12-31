@@ -5,6 +5,8 @@ import Foundation
 public struct AttachedFile: Equatable, Hashable, Sendable {
     public static let folder = "attachments"
     public static let feature = "attach-file"
+    /// A server takes them for its bots too, without the Mac.
+    public static let chatFeature = "bot-chat-files"
     /// Per part of an upload: small enough to share a slow link with typing.
     public static let maxPart = 256 << 10
     public static let maxSize: Int64 = 200 << 20
@@ -47,6 +49,13 @@ public struct AttachedFile: Equatable, Hashable, Sendable {
         guard !mentions.isEmpty else { return text }
         // The blank ends the last one: agents offer completions while the cursor is on it.
         return mentions.joined(separator: " ") + (text.isEmpty ? " " : "\n" + text)
+    }
+
+    /// The message with each file as `mention` names it where it is read; of others (nil) only the name.
+    public static func renamed(_ message: String, _ mention: (AttachedFile) -> String?) -> String {
+        let (files, text) = split(message), mentions = files.map(mention)
+        let left = zip(files, mentions).filter { $1 == nil }.map { "[\($0.0.name)]" }
+        return self.message(mentions.compactMap { $0 }, (left + [text]).filter { !$0.isEmpty }.joined(separator: " "))
     }
 
     /// The files a message begins with, and the rest of it.

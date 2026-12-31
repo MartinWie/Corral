@@ -105,6 +105,7 @@ final class Effects {
     var opened: [URL] = []
     var alerts: [String] = []
     var badges: [String?] = []
+    var icons: [NSImage?] = []
     var terminated = 0
     var active = true
     /// Keep-awake assertions taken (reasons) and released (ids).
@@ -194,6 +195,7 @@ final class Fixture {
         env.backgroundWork = { work, done in done(work()) }
         env.alert = { title, _ in fx.alerts.append(title) }
         env.setBadge = { fx.badges.append($0) }
+        env.setAppIcon = { fx.icons.append($0) }
         env.terminate = { fx.terminated += 1 }
         env.appIsActive = { fx.active }
         env.userIdle = { fx.away ? .infinity : fx.idle }

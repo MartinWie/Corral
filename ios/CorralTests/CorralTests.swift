@@ -458,12 +458,17 @@ struct ModelTests {
         #expect(chat.work.first?.state == .waiting(text: "Bash", prompt: "p", canAllow: true) && chat.work.first?.session?.session == seat)
         #expect(BotWork(["bot": bot.uuidString, "state": "waiting", "text": "Which?", "prompt": "p", "canAllow": false, "answers": ["A", "B"]])?.state
             == .question(text: "Which?", prompt: "p", answers: ["A", "B"]))
-        #expect(BotMark(["mark": "sparkle", "kindName": "Claude"])?.logo == nil && BotMark(["kindName": "Hermes"]) == nil)
-        for name in ["hermes", "openclaw"] {
-            let logo = BotMark(["mark": "builtin:" + name, "kindName": name])?.logo
-            #expect(logo == name && UIImage(named: name) != nil)
-        }
+        // It has answered: nothing to stop, and it isn't done.
+        let waits = BotWork(["bot": bot.uuidString, "state": "background"])
+        #expect(waits?.state == .background && waits?.runs == false)
+        #expect(BotRoom(["id": bot.uuidString, "name": "A", "activity": "background"], pairing: pairing)?.state == .working)
         #expect(BotChat(["unchanged": true, "version": "a"]) == nil)
+    }
+
+    @Test func everyAppIconIsThere() throws {
+        let known = try #require((Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any])?["CFBundleAlternateIcons"] as? [String: Any])
+        #expect(Set(known.keys) == Set(AppIconSection.icons.compactMap(\.name)))
+        for i in AppIconSection.icons { #expect(UIImage(named: AppIconSection.preview(i.name)) != nil, "\(i.title)") }
     }
 
     @Test func terminalHistoryComesInBlocks() {
@@ -1477,6 +1482,8 @@ nonisolated final class Lines: SoundSource, Recognizer {
         var rooms: [String] = []
         var closed = 0
         var opened = 0
+        /// Its server takes no files for bots.
+        var outdated = false
 
         func open(_ m: Machine) async throws -> ShareSender.Link {
             if away.contains(m.info.id) {
@@ -1486,7 +1493,7 @@ nonisolated final class Lines: SoundSource, Recognizer {
             // As a connection that comes up while it is being cancelled.
             if let wait = slow[m.info.id] { await Task.detached { try? await Task.sleep(for: wait) }.value }
             opened += 1
-            return .init(features: ["bot-chats", AttachedFile.feature], request: { [self] type, fields, _ in
+            return .init(features: Set(["bot-chats", AttachedFile.feature] + (outdated ? [] : [AttachedFile.chatFeature])), request: { [self] type, fields, _ in
                 if type == AttachedFile.feature {
                     let have = (fields["offset"] as? Int64 ?? 0) + Int64((fields["data"] as? String).flatMap { Data(base64Encoded: $0) }?.count ?? 0)
                     return Message(fields: have == fields["size"] as? Int64 ? ["mention": "@/in/\(fields["name"]!)"] : ["have": NSNumber(value: have)])
@@ -1580,7 +1587,7 @@ nonisolated final class Lines: SoundSource, Recognizer {
         #expect(s.phase == .sent && f.texts == ["one"] && f.ids.count == 1)
     }
 
-    @Test func filesGoThroughTheMac() async throws {
+    @Test func filesGoToTheMacOrTheServer() async throws {
         defer { try? FileManager.default.removeItem(at: box.root) }
         let f = Fake(), mac = PairingInfo.Machine.thisMac, file = FileManager.default.temporaryDirectory.appending(path: "Plan \(UUID().uuidString).txt")
         try Data("hello".utf8).write(to: file)
@@ -1590,11 +1597,16 @@ nonisolated final class Lines: SoundSource, Recognizer {
         await items.load([NSItemProvider(contentsOf: file)!, NSItemProvider(object: URL(string: "https://a.b/c")! as NSURL), NSItemProvider(object: "Read this" as NSString)])
         #expect(items.files.map(\.size) == [5] && items.links == ["https://a.b/c"] && items.texts == ["Read this"] && items.problem == nil && !items.isLoading)
         f.rooms = [room.uuidString]
-        f.away = [mac]
+        (f.away, f.outdated) = ([mac], true)
         var s = sender(f)
         await s.send("x", items.files, from: box, to: chat, on: board)
         #expect(s.phase == .failed(SSHLink.LinkError.unreachable("").localizedDescription) && f.asked.isEmpty)
-        f.away = []
+        // Its server takes them.
+        f.outdated = false
+        s = sender(f)
+        await s.send("x", items.files, from: box, to: chat, on: board)
+        #expect(s.phase == .sent && f.asked == ["hub bots", "hub bot-post"] && f.texts.count == 1 && f.texts[0].contains("@/in/"))
+        (f.away, f.texts, f.asked) = ([], [], [])
         s = sender(f)
         await s.send("x", items.files, from: box, to: chat, on: board)
         #expect(s.phase == .sent && f.texts.count == 1 && f.texts[0].contains("@/in/") && f.texts[0].hasSuffix("x"))

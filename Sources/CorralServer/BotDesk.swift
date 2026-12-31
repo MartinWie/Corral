@@ -53,6 +53,8 @@ final class BotDesk: TriggerOwner {
     var macStops: TimeInterval = 3
     /// Turns nobody here began, by session: answered once each.
     private var alone: [UUID: Int] = [:]
+    /// How the iPhones last saw a bot's session.
+    private var looks: [UUID: Phase] = [:]
     private var savingCopies = false
     /// An agent that hasn't begun by then won't (a login it waits for).
     var startLimit: TimeInterval = 5 * 60
@@ -524,7 +526,8 @@ final class BotDesk: TriggerOwner {
     }
 
     private func type(_ owner: String, _ run: BotRun, _ place: BotOrder.Place, _ s: Session) {
-        let id = s.id, text = TypedMessage.clean(BotTalk.turn(run.message(), history: place.history, channel: place.channel, from: nil, user: order(owner, run.bot)?.user))
+        let id = s.id, order = order(owner, run.bot), agent = order?.bot.agent.rawValue ?? ""
+        let text = TypedMessage.clean(BotTalk.turn(readable(run.message(), agent), history: place.history, channel: place.channel, from: nil, user: order?.user))
         begin(owner, run, id, turns: server.board.statuses[id]?.turn ?? 0)
         s.input(Data(TypedMessage.payload(text, bracketedPaste: true).utf8))
         after(TypedMessage.submitDelay) { [weak s] `self` in
@@ -579,7 +582,7 @@ final class BotDesk: TriggerOwner {
         }
         let start = BotStart(bot, access: order.access, home: path, soul: soul, memory: files["MEMORY.md"] ?? "", channel: place.channel,
                              members: place.members, corral: order.control, tells: order.tells == true, user: order.user)
-        let text = BotTalk.turn(run.message(), history: place.history, channel: place.channel, from: nil, user: order.user)
+        let text = BotTalk.turn(readable(run.message(), bot.agent.rawValue), history: place.history, channel: place.channel, from: nil, user: order.user)
         let fresh = bot.agent == .claude ? UUID().uuidString.lowercased() : nil
         let input = conversation.flatMap { bot.agent.resumeCommand(sessionId: $0, model: order.model, extra: start.extra, prompt: (place.renewed ? start.changed : "") + text) }
             ?? bot.agent.startInput(sessionId: fresh, model: order.model, prompt: start.preamble + text, extra: start.extra)
@@ -621,6 +624,10 @@ final class BotDesk: TriggerOwner {
     func changed(_ session: UUID) {
         guard !state.owners.isEmpty else { return }
         let status = server.board.statuses[session]
+        if bot(at: session) != nil, looks[session] != status?.phase {
+            looks[session] = status?.phase
+            server.tellPhones()
+        }
         if status?.activity == .done, let bot = bot(at: session) { runner.turnEnded(bot) }
         guard let now = running(session), !busy.contains(now.run.id) else {
             if let status, status.activity == .done, status.hooksSeen, running(session) == nil, alone[session] != status.turn {
@@ -724,8 +731,9 @@ final class BotDesk: TriggerOwner {
         own[session]??.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.started, self.own[session] != nil, self.running(session) == nil else { return }
-            // Someone looks at it or uses it.
-            guard !self.server.isWatched(session), self.server.board.statuses[session].map(self.takesMessage) ?? true else { return self.closeLater(session) }
+            let status = self.server.board.statuses[session]
+            // Someone looks at it or uses it, or a job of its runs.
+            guard !self.server.isWatched(session), status?.inBackground != true, status.map(self.takesMessage) ?? true else { return self.closeLater(session) }
             self.close(session)
         }
         own[session] = work
@@ -743,6 +751,7 @@ final class BotDesk: TriggerOwner {
         confirming.remove(session)
         alone[session] = nil
         changed(session)
+        looks[session] = nil
         replies[session] = nil
     }
 

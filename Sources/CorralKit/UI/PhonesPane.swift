@@ -534,6 +534,9 @@ final class PhonesPane: NSObject {
                                       [NSTextField(labelWithString: "Used by"), o],
                                       [NSTextField(labelWithString: "Name"), who]])
         grid.rowSpacing = 8
+        grid.rowAlignment = .firstBaseline
+        grid.column(at: 0).xPlacement = .trailing
+        grid.column(at: 1).xPlacement = .fill
         grid.frame = NSRect(x: 0, y: 0, width: width, height: grid.fittingSize.height)
         return Choices(grid: grid, access: a, expiry: e, network: n, owner: o, person: who)
     }

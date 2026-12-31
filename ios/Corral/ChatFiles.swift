@@ -2,7 +2,7 @@ import CorralWire
 import QuickLook
 import SwiftUI
 
-/// A file of a bot's chat, kept on the Mac.
+/// A file of a bot's chat, kept on the Mac or the bot's server.
 struct ChatFile: Identifiable, Hashable, Sendable {
     let id: String
     let name: String
@@ -165,7 +165,7 @@ private struct ChatFileTile: View {
     var body: some View {
         Button {
             if store.progress[file.id] != nil { return store.stop(file) }
-            Task { if let url = await store.open(file, room: link.room, from: model.mac(link.pairing)) { shown = url } }
+            Task { if let url = await store.open(file, room: link.room, from: model.bots.door(link, model)) { shown = url } }
         } label: {
             if file.kind == .document { document } else { picture }
         }
@@ -175,9 +175,9 @@ private struct ChatFileTile: View {
         .accessibilityLabel("\(file.name), \(about)")
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("chatFile-" + file.name)
-        .task(id: Need(here: file.size != nil, ready: model.mac(link.pairing)?.hasBots == true)) {
+        .task(id: Need(here: file.size != nil, ready: model.bots.door(link, model) != nil)) {
             guard file.kind != .document, image == nil else { return }
-            image = await store.preview(file, room: link.room, from: model.mac(link.pairing))
+            image = await store.preview(file, room: link.room, from: model.bots.door(link, model))
         }
     }
 

@@ -155,6 +155,8 @@ loads after it. ⌘/ (or the keyboard icon next to the sidebar counts) shows eve
   section and search while Settings is in front: their items have no target, so the front window's
   controller gets them first, with the user's own keys (Settings › Shortcuts) on any keyboard layout.
   A recording shortcut field still gets every key first.
+- App icon (`DockIcon`, `AppSettings.appIcon`): set on the running app only. The bundle's icon is part of its signature, so the Finder and
+  a closed app keep the first one. On the iPhone they are alternate icons in the asset catalog (`AppIconSection`).
 - Dropdowns and fields (`Dropdown.swift`): `Dropdown`, `ChoiceField` (a list that can be typed in, as models are), `BoxField`,
   `BoxSearchField` and `BoxSecureField` share one box (`FieldBox`, 220 by 28) and its colours (`FieldColors`: the card's in Settings, the
   system's in dialogs). Never a plain `NSPopUpButton` or `NSTextField()` there. The open list (`DropList`) is a child panel that never
@@ -685,7 +687,9 @@ this Mac or on a server, and need Corral running to pass messages on.
   named by the iPhone's key) under the iPhone's id for it, so one sent twice, or to Mac and server, is said once. A
   connected Mac gets 8 s to take it. What was read there is told back (`News.seen`). Stop ends what the server runs, and tells a connected Mac to
   stop its own (`stop`; after 3 s the server does). A turn the Mac began before it left shows its answer in the copy
-  (`finishedAlone`). Not there: channels, threads and attachments; those need the Mac. What a bot asks is answered in its session.
+  (`finishedAlone`). Files for a bot (feature `bot-chat-files`) go to its server's `AttachmentStore` then, and `bot-file` shows them from
+  there; the Mac brings them along with the run (`BotInbox.fetch`). Not there: channels and threads, and files the bot sends
+  (they come with the Mac); those need the Mac. What a bot asks is answered in its session.
 - People with shared chats reach theirs there too: the Mac sends each `BotReader` its rooms and since when, and what they read
   on the Mac. The server applies the same rules (`PhoneViewer`, shared with the Mac): no older messages, bot descriptions,
   sessions or foreign notices, and permission questions wait for the owner. A connection let in for chats finds nothing
@@ -720,10 +724,17 @@ this Mac or on a server, and need Corral running to pass messages on.
   own folder is trusted unasked; a chosen folder's trust question shows in the chat. No `--add-dir`: it asks for trust too.
 - The model lists (the form's, Settings › Agents: `ModelField`) are `AgentModelList`: `opencode models`, `pi --list-models`, Codex's `models_cache.json`, Claude's short
   names (it has no list). Any other name can be typed.
-- Pictures (`Bot.picture`, `BotPictures`): `art:<name>` from `Resources/app/avatars` (sea creatures, drawn and as pixel art;
+- What a bot is doing (`BotManager.work`): its turn, and between turns what its session does by itself. `background`: it answered, a
+  command it started still runs, and it may go on after that ("waiting for job", nothing to stop). A server says the same (`BotDesk+Phones`)
+  and closes no session while such a command runs. iPhones ask again when it changes.
+- Order: dragged in the sidebar, bots among bots and channels among channels (`BotManager.move`); iPhones and Settings list them the same way.
+- Pictures (`Bot.picture`, `BotPictures`): `art:<name>` from `Resources/app/avatars` (sea creatures by mood, drawn and as pixel art;
   made with `scripts/make-avatars.swift`, which drops the generator's metadata), `file:<name>` in `bots/pictures` (the user's
-  image as a 256 px square), else a creature by the bot's id. The user's (`BotStore.State.me`, set in Settings › Bots or by clicking it in a
+  image as a 256 px square), else a creature by the bot's id (always out of the first 24, so it stays the same). The user's (`BotStore.State.me`, set in Settings › Bots or by clicking it in a
   chat) is a gray figure until chosen.
+- Files from the user in the Mac's chat (`BotOutgoing`): pasted, dropped on the chat or picked with the paperclip. They are copied into
+  `unsent/` as they are added (emptied at the next start), move to `attachments/` with the message, and show above the field until sent, per chat like the draft; a message sent meanwhile goes once they are
+  copied. Copied text that also comes as a picture (tables, web pages) is pasted as text.
 - Files from bots (`BotFiles`, `BotInbox`): a line of its own in what a bot says, `![](path)` or `MEDIA:path` (Hermes' and
   OpenClaw's own way), not in code, 10 per message. The message shows at once, its files as on their way; they are copied into
   `attachments/` from this Mac, in parts from the bot's server (`bot-file`, never for phones) or out of the container (64 MB at
@@ -749,8 +760,8 @@ this Mac or on a server, and need Corral running to pass messages on.
   `ConnectedBotEditor`, with a page of the options the agent reports (`configOptions`); chosen ones are set for each
   conversation it opens, and one it refuses or no longer offers fails the message. An answer over 50,000 characters is
   cut and says so; past `maxAsks` open questions the next are cancelled. Triggers go off on this Mac, while Corral is open; a server can't add ones that watch files or run commands. The icon
-  behind a bot's name is `BotMark`: Hermes' and OpenClaw's own logos (`AppIcons`), a symbol for the rest. The phone gets
-  its name and has the same logos in its assets.
+  behind a bot's name is `BotMark`: the agents' own logos (`AppIcons`), a symbol for Codex. iPhones get a bot's name and picture
+  only: which agent it is doesn't matter there.
 
 ## Session server
 
@@ -947,10 +958,12 @@ question counts only sessions that end with the app (`endsWithApp`).
   (`attach-file`, `AttachmentStore`, up to 200 MB each, 10 per message), into `attachments/<id>/<name>` in Corral's own folder, never into
   the project. An upload cut short goes on where it stopped; one nobody went on with goes after a week, nothing else is deleted. The
   message then begins with the paths (`AttachedFile`), worded by the server for the session's agent: Claude reads what `@"…"` names
-  without asking, a bare path outside its folder needs permission. The chats show them as files (`AttachedFile.split`). For a bot the
-  files are on the Mac: `BotParcels` takes them to its server, under the same id, before the turn begins. A connected agent that can't
-  read there (a container, a server) gets images (at most 2048 px) and text files up to 128 KB inside the message (`AgentAttachments`), of others
-  the name, and the chat says so. A file that can't reach a server fails its own message; later ones go without it. Picked files are copied (`Outbox`) and stay with the draft until sent.
+  without asking, a bare path outside its folder needs permission. The chats show them as files (`AttachedFile.split`). A bot's files are always found by their id, never by the path a message has (`AttachedFile.renamed` puts in the
+  reader's own; one that isn't there becomes its name). `BotParcels` takes them where the bot can open them (`Spot`: its server, its
+  container, or first the one, then the other), under the same id, before the turn begins; in a container that is
+  `/tmp/corral[-<user>]/attachments` (`BotConnection.placing`, one at a time per machine). On a server without the Mac `DeskTalks.handOver` does the same. A connected
+  agent also gets images inside the message (`AgentAttachments`, at most 2048 px; Linux sends them as they are, up to 5 MB). A file that
+  can't get there fails its own message; later ones go without it. Picked files are copied (`Outbox`) and stay with the draft until sent.
 - Media (full connections only): `SessionMedia` lists images and videos changed in the session's folder (never `/`,
   home or above) since it started, and only those its conversation names (`MediaMentions`: a full path, or a name along with
   its folder; a name whose folder came up only elsewhere counts unless the session has a file of that name), as several
@@ -997,7 +1010,7 @@ question counts only sessions that end with the app (`endsWithApp`).
 - **Share › Corral** in other apps (`CorralShare`, an extension): links, text, photos, videos and files to a bot's chat or a channel, sent by the
   extension itself with the app's key and connection code (files listed in `ios/project.yml`, `SHARE` set). It never makes or replaces the key.
   Chats and machines come from the app through the shared keychain group (`ShareBoard`), pictures from `PushFaces`. `ShareSender` asks the Mac and
-  the servers at once; a server takes text after 4 s without the Mac, files and channels need the Mac. Tried again, a message keeps its id.
+  the servers at once; a server takes it after 4 s without the Mac; channels need the Mac. Tried again, a message keeps its id.
   HEIC becomes JPEG (`SharedItems`). `CORRAL_SWIPES=1 CORRAL_LIVE=testAPhotoIsShared scripts/ios-demo.sh` shares one from Photos.
 - Unsent messages (`Drafts`, `drafts.json`, the newest 100) belong to the app, not to the session's screen: one that
   couldn't go out comes back to its field even after the user left. They go with their machine; pairing it again keeps them.

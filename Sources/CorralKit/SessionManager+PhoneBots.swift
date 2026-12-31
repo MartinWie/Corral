@@ -118,8 +118,7 @@ extension SessionManager {
             }
             o["activity"] = switch bots.activity(id) {
             case .needsInput: theirs ? "needsInput" : "working"
-            case .working: "working"
-            default: "idle"
+            case let state: state.rawValue
             }
             if let last = bots.store.last(id), viewer.sees(last, in: id) {
                 o["last"] = ["text": String((last.notice == true ? viewer.text(last, owner: bots.store.state.myName) : AttachedFile.plain(last.text)).prefix(200)), "ts": last.date.timeIntervalSince1970,
@@ -127,7 +126,7 @@ extension SessionManager {
             }
             return o
         }
-        let direct = bots.bots.filter { viewer.sees($0.id) }.map { b in room(b.id, phoneBot(b).merging(["kind": "bot", "about": viewer.rooms == nil ? bots.describe(b) : ""]) { _, new in new }) }
+        let direct = bots.bots.filter { viewer.sees($0.id) }.map { b in room(b.id, phoneBot(b).merging(["kind": "bot"]) { _, new in new }) }
         let channels = bots.channels.filter { viewer.sees($0.id) }.map { c in
             room(c.id, ["kind": "channel", "name": c.name, "about": bots.members(c).map(\.name).joined(separator: ", ")])
         }
@@ -137,9 +136,9 @@ extension SessionManager {
         return out
     }
 
+    /// Its name and picture: which agent it is, is for the Mac.
     private func phoneBot(_ b: Bot) -> [String: Any] {
-        ["id": b.id.uuidString, "name": b.name, "picture": MainActor.assumeIsolated { BotPictures.picture(b) },
-         "mark": BotMark.symbol(b), "kindName": b.kindName, "alone": b.connection != nil]
+        ["id": b.id.uuidString, "name": b.name, "picture": MainActor.assumeIsolated { BotPictures.picture(b) }, "alone": b.connection != nil]
     }
 
     /// The newest messages, who is at work, and `version`: the same one again answers `unchanged`.
@@ -209,6 +208,7 @@ extension SessionManager {
         case .queued: o["state"] = "queued"
         case .starting: o["state"] = "starting"
         case .working: o["state"] = "working"
+        case .background: o["state"] = "background"
         case .offline(let server):
             o["state"] = "offline"
             o["text"] = viewer.rooms == nil ? server : "its server"

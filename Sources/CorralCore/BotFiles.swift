@@ -163,6 +163,25 @@ public struct BotIncoming: Codable, Equatable, Sendable {
 }
 
 extension BotConnection {
+    /// Where a file from the user lies in its container. In `/tmp`: a copy, gone when the container is made anew.
+    /// Each user's own: nobody else may write there.
+    var inbox: URL {
+        let name = user.map { "-" + String($0.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "-" }) } ?? ""
+        return URL(fileURLWithPath: "/tmp/corral\(name)/attachments", isDirectory: true)
+    }
+    public func inside(_ file: AttachedFile) -> AttachedFile? { container == nil ? nil : AttachedFile(root: inbox, id: file.id, name: file.name) }
+
+    /// For `sh`, on its machine: copies `file`, which lies there, to where `inside` says.
+    public func placing(_ file: AttachedFile, size: Int64) -> String? {
+        guard let container else { return nil }
+        let script = #"""
+        umask 077; d=$1/$2; f=$d/$3; has() { [ -f "$1" ] && [ "$(wc -c <"$1")" -eq "$2" ]; }
+        has "$f" "$4" && exit 0; mkdir -p "$d" && cat >"$d/.part" && has "$d/.part" "$4" && mv -f "$d/.part" "$f"
+        """#
+        return "exec docker exec -i " + (user.map { "-u \(shellQuote($0)) " } ?? "") + shellQuote(container) + " sh -c " + shellQuote(script)
+            + " sh \(shellQuote(inbox.path)) \(file.id) \(shellQuote(file.name)) \(size) < \(shellQuote(file.path))"
+    }
+
     /// For `sh`, where its container runs: prints a file of the agent's. Ends with 3: not there, 4: too large, 5: empty.
     public func reading(_ path: String) -> String? {
         guard let container else { return nil }

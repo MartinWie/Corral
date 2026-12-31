@@ -739,8 +739,8 @@ public final class SessionServer {
             attachmentQueue.async { later(BotFiles.reply(m, home: home, homes: homes), bulk: true) }
         case AttachedFile.feature:
             if client.reach == .chats {
-                // Only on the Mac it is paired with (its Corral left the phone's list here).
-                guard let phone = client.phone, phoneMachines.all[phone] != nil else { return fail("Files need the Mac this chat was shared from.") }
+                // On the Mac it is paired with (its Corral left the phone's list here), or where a bot shared with it runs.
+                guard let phone = client.phone, phoneMachines.all[phone] != nil || desk.shares(with: phone) else { return fail("Files need the Mac this chat was shared from.") }
                 var used: (since: Date, bytes: Int) = guestUploads[phone].flatMap { $0.since.timeIntervalSinceNow > -86_400 ? $0 : nil } ?? (Date(), 0)
                 used.bytes += (m["data"] as? String)?.utf8.count ?? 0
                 guard used.bytes <= Self.maxGuestUploads else { return fail("That is enough for today. Try again tomorrow.") }

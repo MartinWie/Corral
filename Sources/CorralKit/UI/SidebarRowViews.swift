@@ -774,7 +774,7 @@ struct RoomRowModel: Equatable {
     var picture: NSImage?
     var bot: Bot?
     var server: String?
-    var activity: Activity
+    var activity: BotManager.RoomState
     var unread: Int
 }
 
@@ -827,7 +827,8 @@ final class RoomRowView: NSTableCellView, SidebarCell {
         let state: (String, NSColor) = switch m.activity {
         case .needsInput: ("needs you", t.status.needsInput.text)
         case .working: ("working", t.status.working.text)
-        default: (m.server ?? "", r.tertiary)
+        case .background: ("waiting for job", r.tertiary)
+        case .idle: (m.server ?? "", r.tertiary)
         }
         trailing.setIfChanged(state.0.uppercased())
         trailing.setIfChanged(color: state.1)

@@ -41,6 +41,18 @@ final class BotInbox {
         return AttachedFile.message(files.map { $0.mention(agent: nil) }, said)
     }
 
+    /// The same for what a person sent a bot on `host` while this Mac was away.
+    func fetch(_ text: String, of run: BotRun, from host: UUID) -> String {
+        let new = AttachedFile.split(text).files.filter { store.find($0) == nil && !isComing($0) }
+        if !new.isEmpty {
+            bots.store.change { s in
+                s.incoming += new.map { BotIncoming(file: $0.id, name: $0.name, bot: run.bot, room: run.room, thread: nil, path: $0.path, folder: nil, host: host, connection: nil, within: nil) }
+            }
+            DispatchQueue.main.async { [weak self] in self?.start() }
+        }
+        return AttachedFile.renamed(text) { AttachedFile(root: store.root, id: $0.id, name: $0.name)?.mention(agent: nil) }
+    }
+
     /// Whatever can be fetched and isn't yet.
     func start() {
         for f in bots.store.state.incoming where !active.contains(f.file) {

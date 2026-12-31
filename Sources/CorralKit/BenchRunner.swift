@@ -124,6 +124,7 @@ final class BenchRunner {
         env.openURL = { _ in }
         env.alert = { _, _ in }
         env.setBadge = { _ in }
+        env.setAppIcon = { _ in }
         return env
     }
 

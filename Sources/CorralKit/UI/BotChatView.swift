@@ -181,6 +181,8 @@ final class BotMessageRow: NSView {
 /// The message field: Return sends, Shift-Return (or Option-Return) starts a line.
 final class BotComposer: NSTextView {
     var onSend: (() -> Void)?
+    /// Files and pictures pasted or dropped; false: it was text.
+    var onFiles: ((NSPasteboard) -> Bool)?
     var placeholder = "" { didSet { needsDisplay = true } }
 
     override func doCommand(by selector: Selector) {
@@ -190,6 +192,13 @@ final class BotComposer: NSTextView {
             return
         }
         super.doCommand(by: selector)
+    }
+
+    /// Lets Paste and drops take more than text.
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [.fileURL] + super.readablePasteboardTypes + [.pdf, .png, .tiff] }
+
+    override func readSelection(from board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        onFiles?(board) == true || super.readSelection(from: board, type: type)
     }
 
     override func didChangeText() {
@@ -238,9 +247,14 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private let field = NSScrollView()
     private let fieldBox = BotFieldBox()
     private let send = GhostButton(symbol: "paperplane.fill", size: 14, frame: NSRect(x: 0, y: 0, width: 28, height: 28))
+    let attach = GhostButton(symbol: "paperclip", size: 14, frame: NSRect(x: 0, y: 0, width: 28, height: 28))
+    /// What goes with the message.
+    let outgoing: BotOutgoing
+    /// Sent while a file was still being copied: goes once it is.
+    private var sendsSoon = false
     private var fieldHeight: NSLayoutConstraint!
     private(set) var rows: [BotMessageRow] = []
-    private var drafts: [BotPlace: String] = [:]
+    private var drafts: [BotPlace: (text: String, files: [BotOutgoing.Item])] = [:]
     private var activityKey: [String] = []
     /// Newest messages shown; the rest stay in the room's file.
     static let shown = 200
@@ -264,6 +278,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
 
     init(_ bots: BotManager, bar: String? = nil) {
         self.bots = bots
+        outgoing = BotOutgoing(bots.unsent)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         fieldBox.wantsLayer = true
@@ -311,7 +326,22 @@ final class BotChatView: NSView, NSTextViewDelegate {
         send.action = #selector(sendMessage)
         send.toolTip = "Send"
         send.setAccessibilityLabel("Send")
-        for v in [title, close, scroll, activity, mentions, fieldBox, field, send] as [NSView] {
+        attach.surface = .card
+        attach.target = self
+        attach.action = #selector(attachClicked)
+        attach.toolTip = "Attach files. You can also paste them or drop them on the field."
+        attach.setAccessibilityLabel("Attach files")
+        composer.onFiles = { [weak self] in self?.outgoing.add($0) ?? false }
+        outgoing.onChange = { [weak self] in
+            guard let self, self.sendsSoon, self.outgoing.isReady else { return }
+            self.sendMessage()
+        }
+        outgoing.onProblem = { [weak self] in
+            guard let self else { return }
+            self.sendsSoon = false
+            Presenter.tell("This file wasn't added", $0, on: self.window)
+        }
+        for v in [title, close, scroll, activity, mentions, outgoing, fieldBox, field, attach, send] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
@@ -333,8 +363,12 @@ final class BotChatView: NSView, NSTextViewDelegate {
             mentions.topAnchor.constraint(equalTo: activity.bottomAnchor, constant: 6),
             mentions.leadingAnchor.constraint(equalTo: activity.leadingAnchor),
             mentions.trailingAnchor.constraint(lessThanOrEqualTo: activity.trailingAnchor),
-            field.topAnchor.constraint(equalTo: mentions.bottomAnchor, constant: 6),
-            field.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            outgoing.topAnchor.constraint(equalTo: mentions.bottomAnchor, constant: 6),
+            outgoing.leadingAnchor.constraint(equalTo: field.leadingAnchor), outgoing.trailingAnchor.constraint(equalTo: field.trailingAnchor),
+            attach.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            attach.bottomAnchor.constraint(equalTo: field.bottomAnchor, constant: -3),
+            field.topAnchor.constraint(equalTo: outgoing.bottomAnchor),
+            field.leadingAnchor.constraint(equalTo: attach.trailingAnchor, constant: 6),
             field.trailingAnchor.constraint(equalTo: send.leadingAnchor, constant: -6),
             field.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14),
             fieldHeight,
@@ -351,10 +385,15 @@ final class BotChatView: NSView, NSTextViewDelegate {
         }
         scroll.contentView.postsBoundsChangedNotifications = true
         nc.addObserver(self, selector: #selector(moved), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        registerForDraggedTypes([.fileURL])
         applyColors()
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    // Files may be dropped anywhere on the chat.
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { place == nil ? [] : .copy }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { outgoing.add(sender.draggingPasteboard) }
 
     func applyColors() {
         let r = Theme.ramp(.card)
@@ -362,13 +401,15 @@ final class BotChatView: NSView, NSTextViewDelegate {
         composer.textColor = r.primary
         composer.insertionPointColor = r.primary
         fieldBox.needsDisplay = true
+        outgoing.refresh()
         rows.forEach { $0.applyColors() }
         activityKey = []
     }
 
     func show(_ place: BotPlace?) {
         guard place != self.place else { return refresh() }
-        if let old = self.place { drafts[old] = composer.string.isEmpty ? nil : composer.string }
+        if let old = self.place { drafts[old] = composer.string.isEmpty && outgoing.items.isEmpty ? nil : (composer.string, outgoing.items) }
+        sendsSoon = false
         self.place = place
         rows.forEach { $0.removeFromSuperview() }
         rows = []
@@ -376,7 +417,8 @@ final class BotChatView: NSView, NSTextViewDelegate {
         activityKey = []
         follows = true
         limit = Self.step
-        composer.string = place.flatMap { drafts[$0] } ?? ""
+        composer.string = place.flatMap { drafts[$0]?.text } ?? ""
+        outgoing.show(place.flatMap { drafts[$0]?.files } ?? [])
         undo.removeAllActions()
         resize()
         refresh()
@@ -468,6 +510,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
             case .offline(let server): label.stringValue = "\(name) waits for \(server), which isn’t connected"
             case .starting: label.stringValue = "\(name) is starting…"
             case .working: label.stringValue = "\(name) is working…"
+            case .background: label.stringValue = "\(name) waits for a job that is still running"
             case .asking(let what):
                 label.stringValue = "\(name) needs an answer" + (what.isEmpty ? "" : ": \(what)")
                 spell(label, row)
@@ -497,7 +540,8 @@ final class BotChatView: NSView, NSTextViewDelegate {
             }
             activity.addArrangedSubview(row)
         }
-        if !busy.isEmpty, let last = activity.arrangedSubviews.last as? NSStackView {
+        // A job isn't stopped from here: its bot has answered.
+        if busy.contains(where: { $0.1 != .background }), let last = activity.arrangedSubviews.last as? NSStackView {
             last.addArrangedSubview(BotActionButton("Stop", .destructive) { [weak self] in self?.bots.stop(place) })
         }
     }
@@ -550,13 +594,30 @@ final class BotChatView: NSView, NSTextViewDelegate {
     // MARK: Message field
 
     @objc func sendMessage() {
-        guard let place, !composer.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let text = composer.string
+        sendsSoon = false
+        guard let place, !outgoing.items.isEmpty || !composer.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard outgoing.isReady else { return sendsSoon = true }
+        let files = outgoing.items.compactMap { bots.attachments.take($0.file, from: bots.unsent) ?? bots.attachments.find($0.file) }
+        guard files.count == outgoing.items.count else { return Presenter.tell("This message wasn't sent", "A file couldn't be read any more. Remove it and add it again.", on: window) }
+        let text = AttachedFile.message(files.map { $0.mention(agent: nil) }, composer.string)
         composer.string = ""
+        outgoing.clear()
         undo.removeAllActions()
         composer.didChangeText()
         bots.post(text, in: place)
         scrollToEnd()
+    }
+
+    @objc private func attachClicked() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.prompt = "Attach"
+        Presenter.openPanel(panel, window) { [weak self] in
+            guard let self, let url = $0 else { return }
+            self.outgoing.add(panel.urls.isEmpty ? [url] : panel.urls)
+            self.window?.makeFirstResponder(self.composer)
+        }
     }
 
     func undoManager(for view: NSTextView) -> UndoManager? { undo }

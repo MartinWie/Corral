@@ -954,6 +954,41 @@ import Testing
         #expect(log().contains("cancel") && texts().last == "Stopped.")
     }
 
+    /// Sent to a server while this Mac was away: here once it is back. From here, its agent opens files there.
+    @Test func filesSentWithoutThisMacComeAlong() async throws {
+        BotServers.delay = 0.05
+        BotServers.retry = 0.2
+        defer { (BotServers.delay, BotServers.retry) = (1, 2) }
+        let b = try box(), m = b.f.manager!, bots = b.bots
+        defer { b.stop() }
+        let program = try hermes(b)
+        await connect(b)
+        var bot = Bot(name: "Cora", host: b.host.id)
+        bot.connection = BotConnection(kind: .hermes, program: program.path, folder: b.home.path)
+        try bots.save(bot)
+        let cora = bots.bots[0], place = BotPlace(room: cora.id), there = AttachmentStore(root: b.home.appendingPathComponent("support/attachments", isDirectory: true))
+        let data = Data((0..<600_000).map { UInt8(truncatingIfNeeded: $0 / 7) })
+        func left(_ name: String, _ phase: BotRun.Phase, saved: Bool = true) throws -> (AttachedFile, BotRun) {
+            let file = try #require(AttachedFile(root: there.root, id: AttachedFile.newId(), name: name))
+            if saved { try there.adopt(data, as: file) }
+            return (file, .wrote(AttachedFile.message([file.mention(agent: nil)], "about \(name)"), nil, id: UUID(), to: cora.id, phase: phase))
+        }
+        // One it answered there, one this Mac takes, one that is gone.
+        let (plan, answered) = try left("plan.pdf", .answered(.init(text: "A plan."))), (notes, taken) = try left("notes.pdf", .taken)
+        bots.take(.init(runs: [answered, taken], places: [], count: 1), from: b.host.id)
+        let first = try #require(AttachedFile.split(bots.messages(place)[0].text).files.first)
+        #expect(first.id == plan.id && first.path.hasPrefix(bots.attachments.root.path) && bots.messages(place)[0].text.hasSuffix("about plan.pdf"))
+        await waitUntil(timeout: 15) { bots.messages(place).last?.text == "re: about notes.pdf" }
+        #expect(!bots.inbox.isWaiting && (try? Data(contentsOf: URL(fileURLWithPath: first.path))) == data)
+        let log = { (try? String(contentsOf: b.home.appendingPathComponent("log"), encoding: .utf8)) ?? "" }
+        #expect(log().contains("\"\(notes.path)\"") && !log().contains(bots.attachments.root.path), "\(log())")
+        let (_, gone) = try left("gone.pdf", .taken, saved: false)
+        bots.take(.init(runs: [gone], places: [], count: 2), from: b.host.id)
+        await waitUntil(timeout: 15) { bots.messages(place).last?.text == "re: [gone.pdf] about gone.pdf" }
+        #expect(bots.messages(place).contains { $0.notice == true && $0.text.contains("gone.pdf") } && bots.messages(place).last?.text.hasPrefix("re: ") == true, "\(bots.messages(place).map(\.text))")
+        #expect(m.workspace.sessions.isEmpty)
+    }
+
     /// An agent of its own there: its connection goes when the server's does, or may have.
     @Test func aConnectedAgentFollowsItsServer() async throws {
         let b = try box()

@@ -53,12 +53,50 @@ import Testing
 
     @Test func everyShippedPictureIsThere() {
         Self.useShippedPictures()
-        #expect(BotPictures.shipped.count == 24)
+        #expect(BotPictures.shipped.count == 60 && Set(BotPictures.shipped).count == 60)
         for p in BotPictures.shipped {
             let file = BotPictures.folder!.appendingPathComponent("\(p.dropFirst(4)).png")
             #expect(NSImage(contentsOf: file) != nil, "\(p)")
         }
-        #expect(BotPictures.name("art:crab-pixel") == "Crab, pixel art")
+        #expect(BotPictures.name("art:crab-pixel") == "Crab, pixel art" && BotPictures.name("art:happy-crab") == "Crab, happy" && BotPictures.name("art:crab") == "Crab")
+    }
+
+    /// A mood at a time, opened at the picture's own; the app icon has the coral besides.
+    @Test(.ownsGlobals) func picturesByMoodAndTheAppIcon() throws {
+        let f = Fixture.withHooks(), alert = Presenter.alert, folder = DockIcon.folder
+        defer { f.cleanup(); Presenter.alert = alert; DockIcon.folder = folder }
+        Self.useShippedPictures()
+        DockIcon.folder = BotPictures.folder!.deletingLastPathComponent().appendingPathComponent("icons")
+        let form = BotPicturePicker(f.manager.bots.store, picture: "art:walrus-pixel"), size = form.fittingSize
+        #expect(form.mood.titleOfSelectedItem == "Pixel art" && form.tiles.last?.selected == true && form.tiles.count == 12)
+        form.mood.selectItem(at: 1)
+        _ = form.mood.target?.perform(form.mood.action, with: form.mood)
+        #expect(form.tiles.first?.picture == "art:calm-octopus" && form.picture == "art:walrus-pixel" && form.fittingSize == size && form.ownTile.superview != nil)
+        if let out = SnapshotTests.dir {
+            form.frame.size = size
+            SnapshotTests.render(form, to: URL(fileURLWithPath: out).appendingPathComponent("picture-picker.png"))
+        }
+
+        let settings = SettingsWindowController(manager: f.manager)
+        var pick: String? = DockIcon.cute
+        Presenter.alert = { a, _, done in
+            let picker = a.accessoryView as? BotPicturePicker
+            #expect(picker?.ownTile.superview == nil && picker?.mood.itemTitles.first == "Corral")
+            picker?.choose(pick)
+            if let out = SnapshotTests.dir, let picker { SnapshotTests.render(picker, to: URL(fileURLWithPath: out).appendingPathComponent("icon-picker.png")) }
+            done(.alertFirstButtonReturn)
+        }
+        settings.chooseAppIcon(nil)
+        #expect(f.manager.workspace.settings.appIcon == DockIcon.cute && f.effects.icons.count == 1 && f.effects.icons[0] != nil)
+        let saved = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(f.manager.workspace.settings))
+        #expect(saved.appIcon == DockIcon.cute)
+        settings.chooseAppIcon(nil)
+        #expect(f.effects.icons.count == 1)
+        pick = nil
+        settings.chooseAppIcon(nil)
+        #expect(f.manager.workspace.settings.appIcon == nil && f.effects.icons.count == 2 && f.effects.icons[1] == nil)
+        // One whose picture is gone: the bundle's.
+        #expect(DockIcon.image("art:gone") == nil && DockIcon.image("file:x") == nil && DockIcon.image("art:happy-crab")?.size.width == 512)
     }
 
     @Test(.ownsGlobals) func aPickedPictureIsKeptSquareAndRetired() throws {
@@ -67,10 +105,10 @@ import Testing
         Self.useShippedPictures()
         let bots = f.manager.bots, form = BotEditor(bots, bot: nil)
         // A new bot has a creature; the next one another.
-        #expect(form.picture.picture == "art:octopus")
+        #expect(form.picture.picture == "art:happy-octopus")
         form.name.stringValue = "Ada"
         #expect(form.save() == nil)
-        #expect(BotEditor(bots, bot: nil).picture.picture == "art:shark")
+        #expect(BotEditor(bots, bot: nil).picture.picture == "art:happy-shark")
 
         let wide = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 900, pixelsHigh: 300, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
                                     isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
@@ -126,7 +164,7 @@ import Testing
         }
         #expect(bots.tell("After", from: scout.id, in: place))
         let home = ask("bots"), rooms = home["rooms"] as? [[String: Any]] ?? []
-        #expect(rooms.map { $0["name"] as? String } == ["Scout"] && rooms[0]["about"] as? String == "" && rooms[0]["unread"] as? Int == 1)
+        #expect(rooms.map { $0["name"] as? String } == ["Scout"] && rooms[0]["about"] == nil && rooms[0]["kindName"] == nil && rooms[0]["unread"] as? Int == 1)
         #expect((home["sessions"] as? [String])?.isEmpty == true)
         let chat = ask("bot-chat", ["room": scout.id.uuidString, "seen": true])
         #expect((chat["messages"] as? [[String: Any]])?.map { $0["text"] as? String } == ["After"] && (chat["sessions"] as? [[String: Any]])?.isEmpty == true)
@@ -554,6 +592,84 @@ import Testing
         #expect(page.chat.rows.map(\.message.text) == ["half a thought"])
     }
 
+    /// Pasted or dropped, files and pictures go with the message; text stays text.
+    @Test(.ownsGlobals) func filesArePastedIntoTheChat() async throws {
+        let f = Fixture.withHooks(), alert = Presenter.alert
+        var told: [String] = []
+        Presenter.alert = { a, _, done in told.append(a.informativeText); done(.alertFirstButtonReturn) }
+        defer { f.cleanup(); Presenter.alert = alert }
+        let c = try Self.populate(f), bots = f.manager.bots
+        let w = Self.window(f), chat = w.container.bots.chat, scout = bots.bots[0]
+        w.showBots(BotPlace(room: scout.id), focus: true)
+        let board = NSPasteboard(name: .init("corral-test-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        func paste() -> Bool { chat.composer.preferredPasteboardType(from: board.types ?? [], restrictedToTypesFrom: chat.composer.readablePasteboardTypes)
+            .map { chat.composer.readSelection(from: board, type: $0) } ?? false }
+        let plan = f.dir.appendingPathComponent("My plan.pdf"), folder = f.dir.appendingPathComponent("folder", isDirectory: true)
+        try Data("%PDF".utf8).write(to: plan)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // As the Finder copies it: with its name as text.
+        board.clearContents()
+        board.writeObjects([plan as NSURL, "My plan.pdf" as NSString])
+        #expect(paste() && chat.composer.string.isEmpty && chat.outgoing.items.map(\.file.name) == ["My-plan.pdf"])
+        // A screenshot.
+        let shot = NSImage(size: NSSize(width: 4, height: 4), flipped: false) { NSColor.red.setFill(); $0.fill(); return true }
+        board.clearContents()
+        board.setData(shot.tiffRepresentation, forType: .tiff)
+        #expect(paste())
+        // Text that comes with a picture of itself.
+        board.clearContents()
+        board.setData(shot.tiffRepresentation, forType: .tiff)
+        board.setString("Look at these", forType: .string)
+        #expect(paste() && chat.composer.string == "Look at these" && chat.outgoing.items.count == 2)
+        // Sent at once: goes when both are copied. Another chat keeps its own.
+        chat.sendMessage()
+        await waitUntil { !bots.messages(BotPlace(room: scout.id)).isEmpty }
+        let (files, text) = AttachedFile.split(try #require(bots.messages(BotPlace(room: scout.id)).last { $0.bot == nil && $0.notice != true }).text)
+        #expect(files.map(\.name) == ["My-plan.pdf", "Pasted-picture.png"] && text == "Look at these" && chat.outgoing.items.isEmpty && chat.composer.string.isEmpty)
+        #expect(files.allSatisfy { bots.attachments.find($0) != nil } && NSImage(contentsOfFile: files[1].path)?.isValid == true)
+
+        // A folder can't go; one taken out leaves nothing behind.
+        chat.outgoing.add([folder])
+        await waitUntil { !told.isEmpty }
+        #expect(told.first?.contains("it is a folder") == true && chat.outgoing.items.isEmpty)
+        chat.outgoing.add([plan])
+        await waitUntil { chat.outgoing.isReady }
+        let kept = try #require(chat.outgoing.items.first)
+        w.showBots(BotPlace(room: c.id), focus: true)
+        #expect(chat.outgoing.items.isEmpty)
+        w.showBots(BotPlace(room: scout.id), focus: true)
+        #expect(chat.outgoing.items.map(\.file) == [kept.file])
+        chat.outgoing.remove(kept)
+        await waitUntil { bots.unsent.find(kept.file) == nil }
+        #expect(bots.unsent.find(kept.file) == nil && FileManager.default.fileExists(atPath: plan.path))
+        // Sent while one is copied that can't be: nothing goes without it.
+        chat.composer.string = "With the folder"
+        chat.outgoing.add([plan, folder])
+        chat.sendMessage()
+        await waitUntil { told.count == 2 && chat.outgoing.isReady }
+        #expect(chat.composer.string == "With the folder" && chat.outgoing.items.count == 1 && bots.messages(BotPlace(room: scout.id)).filter { $0.bot == nil && $0.notice != true }.count == 1)
+        // Only files, sent and taken out while they are copied: what comes later waits for Send.
+        chat.composer.string = ""
+        chat.outgoing.items.forEach(chat.outgoing.remove)
+        chat.outgoing.add([plan])
+        chat.sendMessage()
+        chat.outgoing.items.forEach(chat.outgoing.remove)
+        chat.composer.string = "Half a tho"
+        chat.outgoing.add([plan])
+        await waitUntil { chat.outgoing.isReady }
+        #expect(chat.composer.string == "Half a tho" && chat.outgoing.items.count == 1)
+        chat.outgoing.items.forEach(chat.outgoing.remove)
+        // At most ten, told once.
+        told = []
+        chat.outgoing.add(Array(repeating: plan, count: BotFiles.maxFiles + 5))
+        #expect(told.count == 1 && chat.outgoing.items.count == BotFiles.maxFiles && told.last?.contains("up to 10") == true)
+        await waitUntil { chat.outgoing.isReady }
+        w.window?.layoutIfNeeded()
+        #expect(chat.outgoing.frame.height == BotOutgoing.rowHeight && chat.outgoing.frame.width == chat.composer.enclosingScrollView!.frame.width)
+        if let out = SnapshotTests.dir { SnapshotTests.render(chat, to: URL(fileURLWithPath: out).appendingPathComponent("chat-files.png")) }
+    }
+
     /// Its buttons act on the chat on screen, a long prompt leaves room for the rest, and what was sent isn't undone back.
     @Test func eachChatHasItsOwn() throws {
         let f = Fixture.withHooks()
@@ -706,6 +822,7 @@ import Testing
         let w = Self.window(f), page = w.container.bots
         w.showBots(nil, focus: true)
         #expect(!page.empty.isHidden && page.chat.isHidden && page.header.isHidden)
+        Self.snapshot(w, "no-bots")
         var asked: [NSAlert] = []
         Presenter.alert = { alert, _, done in
             if alert.accessoryView is BotKindForm { return done(.alertFirstButtonReturn) }

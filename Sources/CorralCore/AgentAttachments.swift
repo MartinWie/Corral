@@ -1,6 +1,7 @@
-#if canImport(ImageIO)
 import Foundation
+#if canImport(ImageIO)
 import ImageIO
+#endif
 
 /// What is in files that came with a message, for an agent that can't open them where it runs: images (made smaller) and text.
 enum AgentAttachments {
@@ -8,8 +9,12 @@ enum AgentAttachments {
     /// Bigger images gain a model nothing.
     static let side = 2048
     static let maxSource: Int64 = 64 << 20, maxPixels = 100_000_000
-    /// As it is, up to this size.
+    /// As it is, up to this size. Linux can't make them smaller.
+    #if canImport(ImageIO)
     static let small: Int64 = 1 << 20
+    #else
+    static let small: Int64 = 5 << 20
+    #endif
     private static let types = ["png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"]
 
     struct Prepared: @unchecked Sendable {
@@ -22,7 +27,7 @@ enum AgentAttachments {
     static func prepare(_ files: [AttachedFile], images: Bool) -> Prepared {
         var out = Prepared(left: Array(files.dropLast(maxFiles))), texts = 0
         for file in files.suffix(maxFiles) {
-            if images, file.kind == .image, let p = autoreleasepool(invoking: { picture(file) }) {
+            if images, file.kind == .image, let p = pooled({ picture(file) }) {
                 out.blocks.append(["type": "text", "text": "The attached image \(file.name):"])
                 out.blocks.append(["type": "image", "mimeType": p.type, "data": p.data.base64EncodedString()])
             } else if file.kind == .document, let t = text(file), texts + t.utf8.count <= maxTextInAll {
@@ -35,6 +40,19 @@ enum AgentAttachments {
         return out
     }
 
+    #if canImport(ImageIO)
+    private static func pooled<T>(_ body: () -> T) -> T { autoreleasepool(invoking: body) }
+    #else
+    private static func pooled<T>(_ body: () -> T) -> T { body() }
+
+    private static func picture(_ file: AttachedFile) -> (type: String, data: Data)? {
+        guard let type = types[(file.name as NSString).pathExtension.lowercased()], let size = AttachmentStore.size(file.path), size <= small,
+              let data = AttachmentStore.read(file.path, offset: 0, count: Int(size)) else { return nil }
+        return (type, data)
+    }
+    #endif
+
+    #if canImport(ImageIO)
     private static func picture(_ file: AttachedFile) -> (type: String, data: Data)? {
         guard let size = AttachmentStore.size(file.path), size <= maxSource, let data = AttachmentStore.read(file.path, offset: 0, count: Int(size)),
               let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -51,6 +69,7 @@ enum AgentAttachments {
         CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
         return CGImageDestinationFinalize(dest) ? ("image/jpeg", out as Data) : nil
     }
+    #endif
 
     private static func text(_ file: AttachedFile) -> String? {
         guard let size = AttachmentStore.size(file.path), size <= maxTextFile, let data = AttachmentStore.read(file.path, offset: 0, count: Int(size)),
@@ -58,4 +77,3 @@ enum AgentAttachments {
         return String(data: data, encoding: .utf8)
     }
 }
-#endif

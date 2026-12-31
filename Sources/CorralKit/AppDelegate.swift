@@ -122,6 +122,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
                      windowTheme: terminals.windowTheme)
         manager = SessionManager(terminals: terminals, env: benchOutput == nil ? makeEnvironment() : BenchRunner.environment())
         AppIcons.folder = manager.iconsFolder
+        if manager.workspace.settings.appIcon != nil { manager.showAppIcon() }
         main = MainWindowController(manager: manager)
         NSApp.mainMenu = menu
         mainMenu = menu

@@ -7,8 +7,14 @@ import ImageIO
 @MainActor
 enum BotPictures {
     static let creatures = ["octopus", "shark", "crab", "pufferfish", "jellyfish", "seahorse", "whale", "turtle", "anglerfish", "manta", "lobster", "walrus"]
-    /// Drawn ones, then the same as pixel art.
-    static let shipped = creatures.map { "art:\($0)" } + creatures.map { "art:\($0)-pixel" }
+    /// Shipped ones that belong together.
+    struct Mood { let title: String, pictures: [String?] }
+    /// The friendly ones first: a new bot gets one of them.
+    static let moods = ["Happy", "Calm", "Curious"].map { m in Mood(title: m, pictures: creatures.map { "art:\(m.lowercased())-\($0)" }) }
+        + [Mood(title: "Cool", pictures: creatures.map { "art:\($0)" }), Mood(title: "Pixel art", pictures: creatures.map { "art:\($0)-pixel" })]
+    static let shipped = moods.flatMap(\.pictures).compactMap { $0 }
+    /// Of these a bot without a picture has one by its id: adding to them would change it.
+    private static let standIns = creatures.map { "art:\($0)" } + creatures.map { "art:\($0)-pixel" }
     /// Where the shipped ones are (tests set the repo's).
     static var folder = Bundle.main.resourceURL?.appendingPathComponent("avatars", isDirectory: true)
     static let side = 256
@@ -18,7 +24,9 @@ enum BotPictures {
 
     static func name(_ picture: String) -> String {
         let name = picture.dropFirst(4)
-        return name.hasSuffix("-pixel") ? "\(name.dropLast(6).capitalized), pixel art" : name.capitalized
+        if name.hasSuffix("-pixel") { return "\(name.dropLast(6).capitalized), pixel art" }
+        let parts = name.split(separator: "-")
+        return parts.count == 2 ? "\(parts[1].capitalized), \(parts[0])" : name.capitalized
     }
 
     /// Its own, or the creature it has until it gets one: always the same.
@@ -32,7 +40,7 @@ enum BotPictures {
 
     private static func standIn(_ id: UUID) -> String {
         let b = id.uuid
-        return shipped[(Int(b.0) << 8 | Int(b.15)) % shipped.count]
+        return standIns[(Int(b.0) << 8 | Int(b.15)) % standIns.count]
     }
 
     /// nil: a bot that is gone.
@@ -128,35 +136,39 @@ enum MyPicture {
     }
 }
 
-/// The form's picture choice: the shipped creatures, an image of the user's and, when `optional`, none.
+/// The form's picture choice, a mood at a time: the shipped creatures, an image of the user's and, when `optional`, none.
+/// Also the app icon's (`DockIcon`), with groups of its own.
 final class BotPicturePicker: NSView {
     private(set) var picture: String?
     /// Picked in this form, kept only when it is saved.
     private(set) var picked: Data?
     private let store: BotStore
+    /// The chosen mood's.
     private(set) var tiles: [BotPictureTile] = []
+    let mood = Dropdown()
+    private let moods: [BotPictures.Mood], optional: Bool, own: Bool
+    private let draw: (String?) -> NSImage, name: (String?) -> String
+    private let grid = NSStackView()
     let plainTile = BotPictureTile(), ownTile = BotPictureTile()
     static let tile: CGFloat = 34, gap: CGFloat = 5, perRow = 8
 
-    init(_ store: BotStore, picture: String?, optional: Bool = false) {
-        self.store = store
-        self.picture = picture
+    /// `draw`, `name`: of other pictures than bots'.
+    init(_ store: BotStore, picture: String?, optional: Bool = false, own: Bool = true, moods: [BotPictures.Mood] = BotPictures.moods,
+         draw: ((String?) -> NSImage)? = nil, name: ((String?) -> String)? = nil) {
+        (self.store, self.picture, self.optional, self.own, self.moods) = (store, picture, optional, own, moods)
+        self.draw = draw ?? { BotPictures.image($0, store, size: Self.tile - 6) }
+        self.name = name ?? { $0.map(BotPictures.name) ?? "" }
         super.init(frame: .zero)
-        let grid = NSStackView()
+        mood.addItems(withTitles: moods.map(\.title))
+        mood.setAccessibilityLabel("Mood")
+        mood.target = self
+        mood.action = #selector(moodChosen)
+        mood.selectItem(at: moods.firstIndex { $0.pictures.contains(picture) } ?? 0)
         grid.orientation = .vertical
         grid.alignment = .leading
         grid.spacing = Self.gap
         grid.translatesAutoresizingMaskIntoConstraints = false
         addSubview(grid)
-        for p in BotPictures.shipped {
-            let t = BotPictureTile()
-            t.picture = p
-            t.image = BotPictures.image(p, store, size: Self.tile - 6)
-            t.setAccessibilityLabel(BotPictures.name(p))
-            t.toolTip = BotPictures.name(p)
-            t.onClick = { [weak self] in self?.choose(p) }
-            tiles.append(t)
-        }
         plainTile.toolTip = "No picture"
         plainTile.setAccessibilityLabel(plainTile.toolTip)
         plainTile.image = BotPictures.person(size: Self.tile - 6)
@@ -164,20 +176,43 @@ final class BotPicturePicker: NSView {
         ownTile.toolTip = "Choose an image…"
         ownTile.setAccessibilityLabel("Choose an image")
         ownTile.onClick = { [weak self] in self?.pick() }
-        let all = tiles + (optional ? [plainTile] : []) + [ownTile]
+        fill()
+        // The same height whatever the mood: a dialog doesn't grow while it is open.
+        let most = moods.map(\.pictures.count).max()! + (optional ? 1 : 0) + (own ? 1 : 0), rows = CGFloat((most + Self.perRow - 1) / Self.perRow)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: FieldBox.height + rows * (Self.tile + Self.gap)),
+            widthAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(Self.perRow) * (Self.tile + Self.gap) - Self.gap),
+            mood.widthAnchor.constraint(equalToConstant: 140),
+            grid.topAnchor.constraint(equalTo: topAnchor),
+            grid.leadingAnchor.constraint(equalTo: leadingAnchor), grid.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func moodChosen() { fill() }
+
+    private func fill() {
+        tiles = moods[max(0, mood.indexOfSelectedItem)].pictures.map { p in
+            let t = BotPictureTile()
+            t.picture = p
+            t.image = draw(p)
+            t.isRound = own
+            t.setAccessibilityLabel(name(p))
+            t.toolTip = name(p)
+            t.onClick = { [weak self] in self?.choose(p) }
+            return t
+        }
+        let all = tiles + (optional ? [plainTile] : []) + (own ? [ownTile] : [])
+        grid.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        grid.addArrangedSubview(mood)
         for start in stride(from: 0, to: all.count, by: Self.perRow) {
             let row = NSStackView(views: Array(all[start..<min(start + Self.perRow, all.count)]))
             row.spacing = Self.gap
             grid.addArrangedSubview(row)
         }
-        NSLayoutConstraint.activate([
-            grid.topAnchor.constraint(equalTo: topAnchor), grid.bottomAnchor.constraint(equalTo: bottomAnchor),
-            grid.leadingAnchor.constraint(equalTo: leadingAnchor), grid.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-        ])
         refresh()
     }
-
-    required init?(coder: NSCoder) { fatalError() }
 
     func choose(_ picture: String?) {
         self.picture = picture
@@ -222,6 +257,7 @@ final class BotPicturePicker: NSView {
 final class BotPictureTile: NSButton {
     var picture: String?
     var onClick: (() -> Void)?
+    var isRound = true
     var selected = false { didSet { needsDisplay = true; setAccessibilityValue(selected ? "selected" : "") } }
 
     init() {
@@ -243,7 +279,7 @@ final class BotPictureTile: NSButton {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard selected else { return }
-        let ring = NSBezierPath(ovalIn: bounds.insetBy(dx: 1, dy: 1))
+        let r = bounds.insetBy(dx: 1, dy: 1), ring = isRound ? NSBezierPath(ovalIn: r) : NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8)
         ring.lineWidth = 2
         NSColor.controlAccentColor.setStroke()
         ring.stroke()
