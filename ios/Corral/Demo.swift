@@ -3,6 +3,7 @@ import CorralWire
 import CryptoKit
 import Foundation
 import Synchronization
+import UIKit
 import UserNotifications
 
 /// Simulator only (screenshots, UI tests): a key and pairing codes from the environment
@@ -15,7 +16,18 @@ enum Demo {
         guard env["CORRAL_NOTES"] != nil else { return }
         // As the Mac sends them; the session is gone by now.
         let info = ["pairing": machines()?.all.first?.pairing.uuidString ?? UUID().uuidString, "session": UUID().uuidString]
+        let face = UIGraphicsImageRenderer(size: CGSize(width: 128, height: 128)).pngData { c in
+            UIColor.systemTeal.setFill()
+            c.fill(CGRect(x: 0, y: 0, width: 128, height: 128))
+        }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in
+            for (n, headline) in ["", "Needs permission", "#team"].enumerated() {
+                let note = UNMutableNotificationContent()
+                (note.title, note.subtitle, note.body, note.threadIdentifier) = ("Ada", headline, "Note from a bot", "bot \(n)")
+                note.userInfo = ["pairing": UUID().uuidString, "bot": UUID().uuidString]
+                let shown = PushContent.message(note) { _, _ in face } ?? note
+                UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "bot \(n)", content: shown, trigger: UNTimeIntervalNotificationTrigger(timeInterval: 10, repeats: false)))
+            }
             for (name, wait) in [("Note while open", 4.0), ("Note to tap", 14.0), ("Note to start it", 45.0)] {
                 let note = UNMutableNotificationContent()
                 note.title = "Corral"

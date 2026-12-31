@@ -685,7 +685,10 @@ final class SessionManager: TerminalActionHandler {
         scheduleSave()
         emit(.settings)
         push.changed()
-        if reachChanged { schedulePhoneMachines() }
+        if reachChanged {
+            schedulePhoneMachines()
+            bots.servers.changed()
+        }
     }
 
     func setControlAll(_ on: Bool) { update(\.controlAll, on, emit: .integrations) }

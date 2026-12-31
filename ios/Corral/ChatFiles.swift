@@ -159,7 +159,7 @@ private struct ChatFileTile: View {
     private var about: String {
         if let p = store.problems[file.id] { return p }
         if file.isComing { return "On its way…" }
-        return file.size?.formatted(.byteCount(style: .file)) ?? "Not on your Mac anymore"
+        return file.size?.formatted(.byteCount(style: .file)) ?? (model.bots.door(link, model)?.machine.info.isMac == false ? "On your Mac, which is away" : "Not on your Mac anymore")
     }
 
     var body: some View {

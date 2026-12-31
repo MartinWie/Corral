@@ -242,6 +242,7 @@ final class AppModel {
         let ids = Set(remotes.map(\.id))
         drafts.keep(machines: ids)
         Push.shared.keep(pairings: Set(machines.all.map(\.pairing)))
+        PushFaces.keep(pairings: Set(machines.all.map(\.pairing)))
         let nameCount = nicknames.count
         nicknames = nicknames.filter { ids.contains($0.key) }
         if nicknames.count != nameCount { UserDefaults.standard.set(nicknames, forKey: "machineNames") }
@@ -278,6 +279,7 @@ struct RootView: View {
     @State private var pairing = false
     @State private var settings = false
     @State private var creating = false
+    @State private var renewing = false
     /// Pairing waits for the settings sheet to go.
     @State private var pairAfterSettings = false
 
@@ -306,12 +308,18 @@ struct RootView: View {
                     }
                 }
             }
-            .sheet(isPresented: $pairing, onDismiss: { model.connectAll() }) { PairView() }
+            .sheet(isPresented: $pairing, onDismiss: {
+                renewing = false
+                model.connectAll()
+            }) { PairView(renewing: renewing) }
             .sheet(isPresented: $creating) { NewSessionView() }
             .sheet(isPresented: $settings, onDismiss: {
                 if pairAfterSettings { pairing = true }
                 pairAfterSettings = false
-            }) { PhoneSettingsView { pairAfterSettings = true } }
+            }) { PhoneSettingsView {
+                renewing = $0
+                pairAfterSettings = true
+            } }
         }
         // Not the list's: a tapped note opens above it.
         .task { model.connectAll() }

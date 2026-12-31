@@ -18,7 +18,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "0.1"
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-    CURRENT_PROJECT_VERSION: "15"
+    CURRENT_PROJECT_VERSION: "16"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     DEAD_CODE_STRIPPING: YES
     OTHER_LDFLAGS: [-lc++]
@@ -45,6 +45,8 @@ targets:
       properties:
         # Exporting for TestFlight makes it production.
         aps-environment: development
+        # A bot's picture in place of the app's icon.
+        com.apple.developer.usernotifications.communication: true
         # New items go into the first one: the SSH key stays the app's own.
         keychain-access-groups: [$(AppIdentifierPrefix)dev.corral.Corral, $(AppIdentifierPrefix)dev.corral.push]
     dependencies:
@@ -59,6 +61,7 @@ targets:
       properties:
         CFBundleDisplayName: Corral
         CorralPushGroup: $(AppIdentifierPrefix)dev.corral.push
+        NSUserActivityTypes: [INSendMessageIntent]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # SSH uses the system's crypto and swift-nio-ssh's standard algorithms.

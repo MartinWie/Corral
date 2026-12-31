@@ -778,7 +778,11 @@ extension SessionManager {
             return
         }
         if message["t"] as? String == "push-sent", let what = message["collapse"] as? String { return push.toldElsewhere(what, message["said"] as? String) }
-        if message["t"] as? String == BotWire.feature { return bots.servers.pushed(host) }
+        if message["t"] as? String == BotWire.feature {
+            // Stopped on an iPhone there.
+            if let id = (message["stop"] as? String).flatMap(UUID.init(uuidString:)), bots.bot(id)?.host == host { bots.stop(BotPlace(room: id)) }
+            return bots.servers.pushed(host)
+        }
         if message["t"] as? String == "gone", let pid = (message["pid"] as? Int).flatMap(pid_t.init(exactly:)) {
             return hostGone(pid, on: host)
         }
@@ -1163,19 +1167,7 @@ extension SessionManager {
 
     /// Text for the Ask dialog: line breaks and tabs kept visible, control and direction characters shown
     /// as �, cut at `limit` with what was left out counted.
-    static func shown(_ text: String, limit: Int = 600) -> String {
-        var out = ""
-        for scalar in text.unicodeScalars {
-            switch scalar.properties.generalCategory {
-            case .control where scalar == "\n": out += "\n"
-            case .control where scalar == "\t": out += "    "
-            case .control, .format, .lineSeparator, .paragraphSeparator: out += "\u{FFFD}"
-            default: out.unicodeScalars.append(scalar)
-            }
-        }
-        guard out.count > limit else { return out }
-        return String(out.prefix(limit)) + "… (\(out.count - limit) more characters)"
-    }
+    static func shown(_ text: String, limit: Int = 600) -> String { BotPrompt.shown(text, limit: limit) }
 
     /// A session name: one line, no control or direction characters.
     static func plainName(_ name: String) -> String {

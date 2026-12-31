@@ -46,6 +46,11 @@ enum BotPictures {
         picture.hasPrefix("art:") ? folder?.appendingPathComponent("\(picture.dropFirst(4)).png") : store.pictureFile(picture)
     }
 
+    /// Its file; nil once that is gone.
+    static func url(_ bot: Bot, _ store: BotStore) -> URL? {
+        [picture(bot), standIn(bot.id)].lazy.compactMap { file($0, store) }.first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
     /// For the phone.
     static func png(_ picture: String, _ store: BotStore, side: Int) -> Data? { file(picture, store).flatMap { square($0, side: side) } }
 

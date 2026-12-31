@@ -1,4 +1,5 @@
 import CorralWire
+import LocalAuthentication
 import SwiftUI
 
 /// What the phone asks Corral on the Mac for (through a machine's server): search, new sessions.
@@ -397,7 +398,8 @@ private struct AgentGrid: View {
 struct PhoneSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("rawTerminal") private var rawTerminal = false
-    let pair: () -> Void
+    /// True: with a new key.
+    let pair: (Bool) -> Void
 
     var body: some View {
         NavigationStack {
@@ -408,10 +410,15 @@ struct PhoneSettingsView: View {
                     Text("Shows agent sessions as their terminal instead of the conversation. Shells always show their terminal.")
                 }
                 PushSection()
+                DictationSection()
+                FaceIDSection {
+                    dismiss()
+                    pair(true)
+                }
                 Section {
                     Button("Pair with a Mac", systemImage: "qrcode.viewfinder") {
                         dismiss()
-                        pair()
+                        pair(false)
                     }
                 }
             }
@@ -420,6 +427,53 @@ struct PhoneSettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done", systemImage: "checkmark") { dismiss() } }
             }
+        }
+    }
+}
+
+private struct FaceIDSection: View {
+    let pairAgain: () -> Void
+    @State private var on = PhoneIdentity.asks
+    @State private var isBusy = false
+    @State private var asksToPair = false
+    @State private var failure: String?
+    @Environment(AppModel.self) private var model
+
+    private static let name: String = {
+        let context = LAContext()
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
+        return switch context.biometryType { case .faceID: "Face ID"; case .touchID: "Touch ID"; default: "Passcode" }
+    }()
+
+    var body: some View {
+        Section {
+            Toggle("Require \(Self.name)", isOn: Binding(get: { on }, set: turn))
+                .disabled(isBusy)
+                .accessibilityIdentifier("requireFaceID")
+        } footer: {
+            Text(failure ?? (on ? "Before Corral connects to your Mac and servers." : "Whoever holds this iPhone unlocked can use Corral, and your Mac and servers through it."))
+        }
+        .alert("Pair Again to Turn This Off", isPresented: $asksToPair) {
+            Button("Pair Again", action: pairAgain)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            let many = Set(model.machines.all.map(\.pairing)).count > 1
+            Text("This iPhone’s key was made to always ask. Pairing again makes one that doesn’t; until that is done nothing changes. "
+                + (many ? "Your other Macs and their servers then refuse this iPhone until you pair it there too. " : "")
+                + "Remove the old entry on the Mac after that, in Settings › Mobile.")
+        }
+    }
+
+    private func turn(_ now: Bool) {
+        guard now || !PhoneIdentity.keyAsks else { return asksToPair = true }
+        (on, isBusy, failure) = (now, true, nil)
+        Task {
+            do { try await PhoneIdentity.setAsks(now) } catch LAError.passcodeNotSet {
+                failure = "This iPhone has no passcode. Set one in iOS Settings first."
+            } catch LAError.userCancel, LAError.appCancel, LAError.systemCancel {} catch {
+                failure = "Couldn’t change it: \(error.localizedDescription)"
+            }
+            (on, isBusy) = (PhoneIdentity.asks, false)
         }
     }
 }

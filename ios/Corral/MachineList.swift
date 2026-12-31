@@ -115,7 +115,7 @@ extension MachineList {
             if !model.folded.contains(Self.botsFold) {
                 ForEach(rooms) { r in
                     NavigationLink(value: r.link) { BotRoomRow(room: r) }
-                        .opacity(model.mac(r.pairing)?.hasBots == true ? 1 : 0.5)
+                        .opacity(model.bots.door(r.link, model) != nil ? 1 : 0.5)
                 }
             }
         } header: {

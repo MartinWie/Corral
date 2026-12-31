@@ -9,7 +9,8 @@ final class NotificationService: UNNotificationServiceExtension {
         guard let content = request.content.mutableCopy() as? UNMutableNotificationContent else { return handler(request.content) }
         (done, plain) = (handler, request.content)
         PushContent.fill(content, keys: PushKeys.all())
-        finish(content)
+        plain = content
+        finish(PushContent.message(content) ?? content)
     }
 
     override func serviceExtensionTimeWillExpire() { if let plain { finish(plain) } }

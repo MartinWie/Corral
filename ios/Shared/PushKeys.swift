@@ -1,5 +1,6 @@
 import CorralWire
 import Foundation
+import Intents
 import Security
 import UserNotifications
 
@@ -10,11 +11,17 @@ nonisolated enum PushKeys {
     /// Info.plist: `$(AppIdentifierPrefix)dev.corral.push`.
     private static let group = Bundle.main.object(forInfoDictionaryKey: "CorralPushGroup") as? String
 
-    private static func query(_ pairing: UUID? = nil) -> [String: Any] {
+    /// An item the extension sees too.
+    static func item(_ service: String) -> [String: Any] {
         var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
         #if !targetEnvironment(simulator)
         q[kSecAttrAccessGroup as String] = group
         #endif
+        return q
+    }
+
+    private static func query(_ pairing: UUID? = nil) -> [String: Any] {
+        var q = item(service)
         if let pairing { q[kSecAttrAccount as String] = pairing.uuidString }
         return q
     }
@@ -52,7 +59,71 @@ nonisolated enum PushKeys {
     static func forget(_ pairing: UUID) { SecItemDelete(query(pairing) as CFDictionary) }
 }
 
+/// Bots' pictures for their notes, in the keychain group the extension shares.
+nonisolated enum PushFaces {
+    private static let service = "dev.corral.push.face"
+
+    private static func query(_ pairing: UUID? = nil, _ bot: UUID? = nil) -> [String: Any] {
+        var q = PushKeys.item(service)
+        if let pairing, let bot { q[kSecAttrAccount as String] = key(pairing, bot) }
+        return q
+    }
+
+    static func png(_ pairing: UUID, _ bot: UUID) -> Data? {
+        var q = query(pairing, bot)
+        q[kSecReturnData as String] = true
+        var out: CFTypeRef?
+        return SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess ? out as? Data : nil
+    }
+
+    /// The picture each has, by pairing and bot.
+    static func names() -> [String: String] {
+        var q = query()
+        q[kSecReturnAttributes as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitAll
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let items = out as? [[String: Any]] else { return [:] }
+        return Dictionary(items.compactMap { i in (i[kSecAttrAccount as String] as? String).map { ($0, i[kSecAttrLabel as String] as? String ?? "") } }) { $1 }
+    }
+
+    static func key(_ pairing: UUID, _ bot: UUID) -> String { "\(pairing.uuidString)|\(bot.uuidString)" }
+
+    static func set(_ png: Data, name: String, _ pairing: UUID, _ bot: UUID) {
+        SecItemDelete(query(pairing, bot) as CFDictionary)
+        var q = query(pairing, bot)
+        q[kSecValueData as String] = png
+        q[kSecAttrLabel as String] = name
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(q as CFDictionary, nil)
+    }
+
+    static func keep(pairings: Set<UUID>) {
+        for key in names().keys where !pairings.contains(where: { key.hasPrefix($0.uuidString) }) { forget(key) }
+    }
+
+    static func forget(_ key: String) {
+        var q = query()
+        q[kSecAttrAccount as String] = key
+        SecItemDelete(q as CFDictionary)
+    }
+}
+
 nonisolated enum PushContent {
+    /// As a message from the bot, its picture in place of the app's icon; nil: no picture here, or not a bot's.
+    static func message(_ content: UNNotificationContent, face: (UUID, UUID) -> Data? = PushFaces.png) -> UNNotificationContent? {
+        func id(_ key: String) -> UUID? { (content.userInfo[key] as? String).flatMap(UUID.init(uuidString:)) }
+        guard let pairing = id("pairing"), let bot = id("bot"), let png = face(pairing, bot),
+              let message = content.mutableCopy() as? UNMutableNotificationContent else { return nil }
+        // A message has no subtitle: what it needs, or the channel, goes behind the name.
+        if !content.subtitle.isEmpty { (message.title, message.subtitle) = ("\(content.title) · \(content.subtitle)", "") }
+        let sender = INPerson(personHandle: INPersonHandle(value: bot.uuidString, type: .unknown), nameComponents: nil, displayName: message.title,
+                              image: INImage(imageData: png), contactIdentifier: nil, customIdentifier: bot.uuidString)
+        let intent = INSendMessageIntent(recipients: nil, outgoingMessageType: .outgoingMessageText, content: content.body, speakableGroupName: nil,
+                                         conversationIdentifier: content.threadIdentifier, serviceName: nil, sender: sender, attachments: nil)
+        // Not donated: Siri needs none of it.
+        return try? message.updating(from: intent)
+    }
+
     /// Opens the sealed note into what is shown; one that no key opens keeps the relay's plain words.
     static func fill(_ content: UNMutableNotificationContent, keys: [UUID: Data]) {
         guard let sealed = content.userInfo["sealed"] as? String,
@@ -68,6 +139,7 @@ nonisolated enum PushContent {
         info["session"] = note.session?.uuidString
         info["room"] = note.room?.uuidString
         info["thread"] = note.thread?.uuidString
+        info["bot"] = note.bot?.uuidString
         content.userInfo = info
     }
 }

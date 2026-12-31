@@ -1,7 +1,6 @@
-#if canImport(Darwin)
 import Foundation
 
-/// Talks with one agent over the Agent Client Protocol: JSON-RPC, a line each, on its stdio. Main queue only. What it says
+/// Talks with one agent over the Agent Client Protocol: JSON-RPC, a line each, on its stdio. Used on `queue` only. What it says
 /// is data: it is shown, and it gets no files or terminals of this Mac.
 public final class ACPClient {
     public enum State: Equatable, Sendable {
@@ -66,6 +65,7 @@ public final class ACPClient {
     public private(set) var options: [BotConnection.Option] = []
     /// State, a prompt, settings.
     public var onChange: () -> Void = {}
+    private let queue: DispatchQueue
     private var process: LineProcess?
     private var nextId = 0
     private var pending: [Int: (Result<[String: Any], Problem>) -> Void] = [:]
@@ -90,9 +90,10 @@ public final class ACPClient {
     /// Its last connection may still be letting go of the conversation: asked again after this long.
     static var openAgain: TimeInterval = 2
 
-    public init(_ argv: [String], environment: [String: String], askpass: UUID? = nil, startLimit: TimeInterval = 45) {
+    public init(_ argv: [String], environment: [String: String], askpass: UUID? = nil, startLimit: TimeInterval = 45, queue: DispatchQueue = .main) {
+        self.queue = queue
         do {
-            process = try LineProcess(argv, environment: environment, askpass: askpass, onLine: { [weak self] in self?.take($0) },
+            process = try LineProcess(argv, environment: environment, askpass: askpass, queue: queue, onLine: { [weak self] in self?.take($0) },
                                       onEnd: { [weak self] status, said in self?.end(Self.reason(status, said)) })
         } catch {
             state = .ended("Couldn't start: \(error.localizedDescription)")
@@ -114,12 +115,16 @@ public final class ACPClient {
                 self.onChange()
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + startLimit) { [weak self] in if self?.state == .starting { self?.end("It didn't answer.") } }
+        queue.asyncAfter(deadline: .now() + startLimit) { [weak self] in if self?.state == .starting { self?.end("It didn't answer.") } }
     }
 
     deinit { process?.stop() }
 
-    public func stop() { end("Disconnected.") }
+    /// `now`: this process ends too.
+    public func stop(now: Bool = false) {
+        if now { process?.endNow() }
+        end("Disconnected.")
+    }
 
     private func end(_ why: String) {
         if case .ended = state { return }
@@ -191,7 +196,7 @@ public final class ACPClient {
             case .failure(let p) where p.isGone || p.code == Self.invalid: new()
             case .failure(let p):
                 guard self.state == .ready, tries > 1 else { return done(.failure(p)) }
-                DispatchQueue.main.asyncAfter(deadline: .now() + Self.openAgain) { [weak self] in
+                queue.asyncAfter(deadline: .now() + Self.openAgain) { [weak self] in
                     self?.open(known, orNew: orNew, folder: folder, choices: choices, tries: tries - 1, done)
                 }
             }
@@ -220,14 +225,19 @@ public final class ACPClient {
         let turn = Turn(done: done), said: [String: Any] = ["type": "text", "text": text]
         turns[session] = turn
         guard !files.isEmpty else { return prompt([said], in: session) }
-        Self.preparing.async { [canSee] in
+        #if canImport(Darwin)
+        Self.preparing.async { [canSee, queue] in
             let ready = AgentAttachments.prepare(files, images: canSee)
-            DispatchQueue.main.async { [weak self] in
+            queue.async { [weak self] in
                 guard let self, self.turns[session]?.id == turn.id else { return }
                 if !ready.left.isEmpty { left(ready.left) }
                 self.prompt([said] + ready.blocks, in: session)
             }
         }
+        #else
+        left(files)
+        prompt([said], in: session)
+        #endif
     }
 
     private func prompt(_ blocks: [[String: Any]], in session: String) {
@@ -304,7 +314,7 @@ public final class ACPClient {
         pending[id] = done
         send(["id": id, "method": method, "params": params])
         guard let limit else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + limit) { [weak self] in
+        queue.asyncAfter(deadline: .now() + limit) { [weak self] in
             self?.pending.removeValue(forKey: id)?(.failure(Problem(text: "It didn't answer.")))
         }
     }
@@ -319,7 +329,7 @@ public final class ACPClient {
                 }
                 asked(id, params)
             } else if method == "$/cancel_request", let id = params["requestId"] {
-                settled { ($0.id as? NSObject) == (id as? NSObject) }
+                settled { "\($0.id)" == "\(id)" }
             } else if method == "session/update", let session = params["sessionId"] as? String, let update = params["update"] as? [String: Any] {
                 updated(session, update)
             }
@@ -448,4 +458,3 @@ public final class ACPClient {
         return rest.allSatisfy { $0.isWhitespace || $0 == "$" || $0 == ":" }
     }
 }
-#endif

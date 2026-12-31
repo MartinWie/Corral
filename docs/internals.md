@@ -670,6 +670,22 @@ this Mac or on a server, and need Corral running to pass messages on.
   with a trigger doesn't exit when idle. Sessions it started close `idleClose` after their last turn. Not there:
   @mentions of other bots (passed on once the Mac is back), what an agent adds after a background command ends,
   putting a chat in order, and a start after a reboot, which waits for Corral to connect.
+- iPhones and a bot on a server, with the Mac away (feature `bot-chats`): `BotServers.copy` gives the server each of its
+  bots' chats (`BotCopy`: the newest 60 messages, 128 KB, what they look like) and the full-access iPhones that have a key
+  there (`BotReader`), a few chats per request, only those that changed, after `set`; the server asks for the pictures it
+  lacks (`want`). Kept in `bot-homes/.chats.json`, pictures in `.pictures` (`BotCopies`). `BotDesk+Phones` answers `bots`, `bot-chat`, `bot-post`,
+  `bot-stop` and `bot-picture` from it, with the runs since then laid over. A message is a `BotRun` of its own (`person`,
+  named by the iPhone's key) under the iPhone's id for it, so one sent twice, or to Mac and server, is said once. A
+  connected Mac gets 8 s to take it. What was read there is told back (`News.seen`). Stop ends what the server runs, and tells a connected Mac to
+  stop its own (`stop`; after 3 s the server does). A turn the Mac began before it left shows its answer in the copy
+  (`finishedAlone`). Not there: channels, threads,
+  attachments, and people with shared chats only; those need the Mac. What a bot asks is answered in its session.
+- A Hermes or OpenClaw on that server is talked with by the server itself then (`DeskTalks`): `ACPClient` on the server's
+  queue, one connection per bot, only the bot's own chat, a run in the phase `talking` with what it asks. Its order carries
+  the agent's conversation and the introduction's hash. Whoever goes on reloads that conversation: the server lets go at
+  the Mac's `pull`, the Mac at `adopt` (`BotLinks.reload`). A Mac that comes back in the middle shows the turn and its
+  question, and stops or answers it there (`BotServers.steer`: `stop`, `answer`). Its triggers still go off on the Mac.
+  A turn the Mac began goes on in the agent's old process until ssh there notices that the Mac left: the server doesn't know of it.
 - A turn (`BotSeat.phase`) starts when the agent's hooks count a new one (`LiveStatus.turn`), not at "working" alone:
   answering the trust question reads as working before the agent is up, and Claude goes on by itself when a background
   command ends. So bots need the status hooks and say so when they're missing; one not started after `startNotice` is said
@@ -938,8 +954,10 @@ question counts only sessions that end with the app (`endsWithApp`).
   every 30 s, reconnect with backoff only while the key is unlocked, at once when the network returns, and on
   `.active` only after a real background trip. The exec request names no real command (`SSHLink.command`), so an sshd
   that ignores the forced command (Tailscale SSH) runs nothing.
-- `PhoneIdentity`: Secure Enclave key with `.userPresence`, replaced only on evidence it's gone (`gone`, then
-  `IdentityError.voided`); one check unlocks it for 5 min; the simulator gets a software key.
+- `PhoneIdentity`: Secure Enclave key, usable only while the phone is unlocked, replaced only on evidence it's gone (`gone`,
+  then `IdentityError.voided`); the simulator gets a software key. Require Face ID (Settings, off) is the app's own check,
+  good for 5 min; turning it off takes one too. The setting is a keychain item, and what can't be read counts as on. Keys from before the setting have `.userPresence` built in and always ask:
+  turning it off there pairs again with a new key (`publicPoint(next:)`), which replaces the old one once the Mac's code is saved (`adopt`).
 - Terminal: attaches ask for `viewport` (no scrollback, 1 MB backlog); libghostty-vt runs on its own queue
   (`VTEngine`), handing the main actor changed rows (`Frame`) at most every 33 ms under load; key encoding there too.
   Rows carry a generation; grids clamped to 1000x500. Agent sessions show as their conversation (Raw Terminal View
@@ -957,17 +975,18 @@ question counts only sessions that end with the app (`endsWithApp`).
   well after going back. The Bots chip behind them shows or hides the bots (`showsBots`, kept); one without a session that
   asks something shows all the same.
 - Bots (`BotsModel`, `BotChatView`): the Mac app answers `bots` and `bot-…` requests (`SessionManager+PhoneBots`) through its
-  own connection only (full access, or shared chats), never a server's relay. The phone lists rooms instead of the bots' sessions (one
+  own connection only (full access, or shared chats), never a server's relay. While the Mac doesn't answer, a server
+  answers for its own bots (`Remote.servesBots`, `BotsModel.door`); the chat then says so (`served`). The phone lists rooms instead of the bots' sessions (one
   that needs an answer stays under Needs You), asks again when any session's state changes (`AppModel.pulse`) and every 2 s
   while a chat on screen has a bot at work. A chat's `version` answers `unchanged`; an answer to a prompt names the one shown
-  (`phoneId`). Without Corral running on the Mac there is no Bots section and their sessions are listed.
+  (`phoneId`). Without Corral running on the Mac only bots on servers are listed; the sessions of the others show as sessions.
 - Unsent messages (`Drafts`, `drafts.json`, the newest 100) belong to the app, not to the session's screen: one that
   couldn't go out comes back to its field even after the user left. They go with their machine; pairing it again keeps them.
   iOS may start the app before the iPhone is unlocked: what can't be read then (`isLocked`) is read later, never written over.
 - Files from bots are kept on the phone up to 500 MB, the oldest go first (`ChatFiles.trim`).
 - Dictation fills the message field, never sends. It runs on the iPhone (`SpeechModel`: `SpeechTranscriber`, on iPhones or
-  for languages without it `DictationTranscriber`; a language's model is downloaded once), in the language picked above the
-  field (first the iPhone's own, then remembered). Words go in at the caret (`DictatedText`): only the sentence being spoken
+  for languages without it `DictationTranscriber`; a language's model is downloaded once), in the language chosen in
+  Settings (else the iPhone's own). Words go in at the caret (`DictatedText`): only the sentence being spoken
   is replaced as more is heard, and typing meanwhile keeps what is there. It ends on a tap, after 60 s without words, or when
   a call or Siri takes the microphone; another headset is fine. Nothing is written over a selection. The simulator gets `ScriptedSpeech`, never the Mac's microphone; real speech is
   checked with `scripts/ios-speech.sh` (recorded German and English through the same code, on the Mac).
@@ -1006,6 +1025,9 @@ Off by default, on the Mac (Settings › Notifications › iPhone, `PushSettings
   (`app` request `push`), only through that Mac's own server: a saved server could name any phone. `PushNote.sealed` cuts
   a note to Apple's size and seals it (`PushSeal`, ChaCha20-Poly1305; `ChaCha` on Linux). Relay and Apple see the token,
   size, time and which notes replace each other: a keyed hash (`PushSeal.mark`), not the session's or bot's id. `PushRelay.standard` is the relay used when none is entered.
+- **Pictures.** A bot's note names it (`PushNote.bot`). The app keeps each bot's picture in the shared keychain group (`PushFaces`,
+  after every list of bots) and the extension shows the note as a message from it (`PushContent.message`, needs the
+  communication entitlement). The Mac's own notifications have it as an attachment. An iPhone paired again is told once (`setPush`).
 - **When, on the Mac.** `PushDelivery.offer`: at once when nobody is there (`Presence`: locked, displays asleep or no
   input for 2 minutes) or "While you use this Mac" is on. Else the note waits: looked at again when the 2 minutes could
   be over, on lock and when the displays sleep, for 30 minutes at most (`Presence.patience`), and sent only while it is
