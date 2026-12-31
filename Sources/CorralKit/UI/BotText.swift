@@ -1,4 +1,5 @@
 import AppKit
+import CorralCore
 
 /// A chat message's Markdown as attributed text: inline styles, headings, lists, quotes and code blocks.
 enum BotText {
@@ -23,8 +24,17 @@ enum BotText {
             code = nil
             add(NSAttributedString(string: lines.joined(separator: "\n"), attributes: [.font: mono, .foregroundColor: r.primary, .backgroundColor: r.sunken]))
         }
-        for line in text.components(separatedBy: "\n") {
-            let t = line.trimmingCharacters(in: .whitespaces)
+        let lines = text.components(separatedBy: "\n")
+        var next = 0
+        while next < lines.count {
+            let line = lines[next], t = line.trimmingCharacters(in: .whitespaces)
+            if code == nil, let (table, end) = MarkdownTable.read(lines, at: next) {
+                if out.length > 0 { out.append(NSAttributedString(string: "\n")) }
+                out.append(render(table, r))
+                next = end
+                continue
+            }
+            next += 1
             if t.hasPrefix("```") {
                 if code == nil { code = [] } else { flush() }
                 continue
@@ -43,6 +53,35 @@ enum BotText {
             }
         }
         flush()
+        return out
+    }
+
+    private static func render(_ table: MarkdownTable, _ r: Ramp) -> NSAttributedString {
+        let out = NSMutableAttributedString(), grid = NSTextTable(), rows = [table.header] + table.rows
+        grid.numberOfColumns = table.header.count
+        grid.collapsesBorders = true
+        // By what is in them: left to itself every column is as wide as the next.
+        let wide = table.header.indices.map { x in CGFloat(min(max(rows.map { $0[x].count }.max() ?? 0, 5), 40)) }, all = wide.reduce(0, +)
+        grid.setContentWidth(min(100, all * 1.8), type: .percentageValueType)
+        for (y, cells) in rows.enumerated() {
+            for (x, cell) in cells.enumerated() {
+                let block = NSTextTableBlock(table: grid, startingRow: y, rowSpan: 1, startingColumn: x, columnSpan: 1)
+                block.setContentWidth(wide[x] / all * 100, type: .percentageValueType)
+                block.setWidth(1, type: .absoluteValueType, for: .border)
+                block.setWidth(5, type: .absoluteValueType, for: .padding)
+                block.setBorderColor(r.tertiary.withAlphaComponent(0.4))
+                if y == 0 { block.backgroundColor = r.sunken }
+                let p = NSMutableParagraphStyle()
+                p.textBlocks = [block]
+                p.alignment = switch table.align[x] { case .left: .left; case .center: .center; case .right: .right }
+                let text = NSMutableAttributedString(attributedString: inline(cell.isEmpty ? " " : cell, r, base: y == 0 ? .systemFont(ofSize: 13, weight: .semibold) : font))
+                text.append(NSAttributedString(string: "\n", attributes: [.font: font]))
+                text.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: text.length))
+                out.append(text)
+            }
+        }
+        // The next line's own break ends the last cell.
+        out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1))
         return out
     }
 

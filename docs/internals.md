@@ -862,6 +862,14 @@ question counts only sessions that end with the app (`endsWithApp`).
   by its file, only beneath each agent's folder, links not followed; OpenCode through `opencode export`, one at a time
   per session, reused for 3 s, 10 s while it works, never past a state change; its newest 1 MB of text); `since` answers
   `unchanged` or the last 80 messages, which the phone merges; else pages of 250, `before` pages back (5000 at most), stepping over up to 16 windows without messages (a tool result can be longer than one).
+- Attachments (full connections only): photos, videos and documents picked for a message go to the machine at once, in parts
+  (`attach-file`, `AttachmentStore`, up to 200 MB each, 10 per message), into `attachments/<id>/<name>` in Corral's own folder, never into
+  the project. An upload cut short goes on where it stopped; one nobody went on with goes after a week, nothing else is deleted. The
+  message then begins with the paths (`AttachedFile`), worded by the server for the session's agent: Claude reads what `@"…"` names
+  without asking, a bare path outside its folder needs permission. The chats show them as files (`AttachedFile.split`). For a bot the
+  files are on the Mac: `BotParcels` takes them to its server, under the same id, before the turn begins. A connected agent that can't
+  read there (a container, a server) gets images (at most 2048 px) and text files up to 128 KB inside the message (`AgentAttachments`), of others
+  the name, and the chat says so. A file that can't reach a server fails its own message; later ones go without it. Picked files are copied (`Outbox`) and stay with the draft until sent.
 - Media (full connections only): `SessionMedia` lists images and videos changed in the session's folder (never `/`,
   home or above) since it started, and only those its conversation names (`MediaMentions`: a full path, or a name along with
   its folder; a name whose folder came up only elsewhere counts unless the session has a file of that name), as several
@@ -891,8 +899,8 @@ question counts only sessions that end with the app (`endsWithApp`).
   `MessageScroll` is a UIKit list of its own (`MessageListView`): one layout pass makes and measures the rows near the view (the others count
   with an estimate), sizes the content and sets the offset, so what is read stays and the end is followed until the user's hand leaves it.
   SwiftUI's scroll views settle these one after the other, which jumped. The loader of earlier messages is a row too: it runs only near the
-  top. Rows are hosted apart from the navigation stack: no `NavigationLink` in them. `CORRAL_LIVE=1 scripts/ios-demo.sh` swipes through a
-  chat that grows meanwhile; `MessageScrollTests` compares every frame.
+  top. Rows are hosted apart from the navigation stack: no `NavigationLink` in them. `CORRAL_LIVE=testALiveChatHoldsStill scripts/ios-demo.sh` swipes through a
+  chat that grows meanwhile, `CORRAL_LIVE=testAPhotoGoesAlong` picks a photo; `MessageScrollTests` compares every frame.
 - List filters (`SessionFilter`): each session is in one state, and several can be chosen (none is All); a filtered list
   is flat, by machine, without folders. Rows open with the plain push: the zoom transition hides its source row until
   well after going back. The Bots chip behind them shows or hides the bots (`showsBots`, kept); one without a session that

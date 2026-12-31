@@ -49,7 +49,7 @@ struct BotChatView: View {
         .animation(.easeInOut(duration: 0.2), value: ready)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let mac, ready, chat != nil {
-                BotComposer(draft: draft(mac), members: room?.channel == true ? chat?.bots ?? [] : [],
+                BotComposer(mac: mac, draft: draft(mac), members: room?.channel == true ? chat?.bots ?? [] : [],
                             working: chat?.work.isEmpty == false, placeholder: link.thread == nil ? "Message" : "Reply",
                             send: { try await tell("bot-post", ["text": $0]) }, stop: { try await tell("bot-stop") })
             }
@@ -305,6 +305,7 @@ private struct BotWorkRow: View {
 
 /// The message field, with a channel's bots to mention, dictation, and Stop while one works.
 private struct BotComposer: View {
+    let mac: Remote
     @Binding var draft: Drafts.Draft
     let members: [BotFace]
     let working: Bool
@@ -344,19 +345,22 @@ private struct BotComposer: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 24)
             }
+            AttachedStrip(remote: mac, session: nil, draft: $draft)
             HStack(spacing: 8) {
+                if mac.takesFiles { AttachButton(draft: $draft) }
                 MessageField(text: $draft.text, placeholder: placeholder, onSubmit: submit,
                              onEdit: { dictation.cancel(); draft.notice = nil }, onFocus: { typing = $0 })
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .glassEffect(.regular, in: .rect(cornerRadius: 20))
-                if dictation.phase != .idle || draft.text.isEmpty {
+                if dictation.phase != .idle || draft.isBlank {
                     MicButton(phase: dictation.phase, start: dictate, stop: { dictation.stop() })
                 } else {
                     Button(action: submit) { ActionIcon(name: "arrow.up") }
                         .buttonStyle(.glassProminent)
                         .buttonBorderShape(.circle)
                         .tint(Theme.accentFill)
+                        .disabled(!draft.isUploaded)
                         .accessibilityLabel("Send")
                         .accessibilityIdentifier("botSend")
                 }
@@ -390,15 +394,19 @@ private struct BotComposer: View {
     /// Cleared at once; back in the field when it didn't get there.
     private func submit() {
         guard dictation.phase == .idle else { return dictation.stop() }
-        let message = draft.text
-        guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard draft.isUploaded else {
+            if !draft.files.isEmpty || draft.adding > 0 { failed += 1 }
+            return
+        }
+        let sent = draft
+        guard !sent.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         draft = Drafts.Draft()
         taps += 1
         Task { [$draft] in
             do {
-                try await send(message)
+                try await send(sent.message)
             } catch {
-                $draft.wrappedValue.text = InputBar.back(message, in: $draft.wrappedValue.text)
+                $draft.wrappedValue.bring(back: sent)
                 // An answer that never came may mean it arrived.
                 $draft.wrappedValue.notice = error is WireClient.ServerError ? error.localizedDescription
                     : "The connection dropped. Your message may not have arrived."

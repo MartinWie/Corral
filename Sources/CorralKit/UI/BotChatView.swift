@@ -108,7 +108,7 @@ final class BotMessageRow: NSView {
         BotMark.show(bot, in: mark, size: 9, color: r.tertiary)
         body.attributedStringValue = message.notice == true
             ? NSAttributedString(string: message.text, attributes: [.font: Fonts.compact, .foregroundColor: r.secondary])
-            : BotText.render(message.text, r)
+            : said(r)
         if let data = message.trigger?.data, !data.isEmpty {
             let all = NSMutableAttributedString(attributedString: body.attributedStringValue)
             let lines = data.split(whereSeparator: \.isNewline).prefix(6).joined(separator: "\n")
@@ -120,6 +120,23 @@ final class BotMessageRow: NSView {
         threadButton?.attributedTitle = NSAttributedString(
             string: replies == 0 ? "Reply in thread" : replies == 1 ? "1 reply" : "\(replies) replies",
             attributes: [.font: Fonts.captionMedium, .foregroundColor: replies == 0 ? r.secondary : Theme.tokens.accent])
+    }
+
+    /// Files it came with are named on top.
+    private func said(_ r: Ramp) -> NSAttributedString {
+        let (files, text) = AttachedFile.split(message.text)
+        guard !files.isEmpty else { return BotText.render(message.text, r) }
+        let out = NSMutableAttributedString()
+        for file in files {
+            let clip = NSTextAttachment()
+            clip.image = NSImage(systemSymbolName: file.kind == .image ? "photo" : file.kind == .video ? "film" : "doc", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 11, weight: .regular).applying(.init(paletteColors: [r.secondary])))
+            out.append(NSAttributedString(attachment: clip))
+            out.append(NSAttributedString(string: "  \(file.name)\n"))
+        }
+        out.addAttributes([.font: BotText.font, .foregroundColor: r.secondary], range: NSRange(location: 0, length: out.length))
+        if text.isEmpty { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) } else { out.append(BotText.render(text, r)) }
+        return out
     }
 
     @objc private func openThread() { onThread?() }

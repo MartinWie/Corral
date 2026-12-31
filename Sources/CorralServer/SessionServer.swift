@@ -49,6 +49,8 @@ import Foundation
 ///   its conversation names, changed in its folder since it started (`SessionMedia`; `note` instead for `/`, home and above) ·
 ///   media-read {session, path, offset, length} → media-read {data (base64), size, modified}: part of one ·
 ///   media-thumb {session, path, pixels} → media-thumb {data (base64 JPEG), modified} (macOS); full connections only
+///   attach-file {file, name, size, offset?, data?, session?} → attach-file {have, path?, mention?}: a part of a file that
+///   goes with a message (`AttachmentStore`), and how that message names it for the session's agent; full connections only
 ///   machines-set {lists: [{phone, code, known}]} (the app, never a phone) · machines → machines {code?, known}: the
 ///   asking phone's current pairing code and the machine ids it may keep (servers added or removed since it scanned)
 ///   app {request} → app {…} (the app's answer): a phone's request for Corral on the Mac, pushed to the subscribed app as
@@ -171,6 +173,8 @@ public final class SessionServer {
     private let listing = DispatchQueue(label: "corral.server.ls")
     /// Media walks and reads: a slow walk doesn't hold transcript copies.
     private let mediaQueue = DispatchQueue(label: "corral.server.media")
+    private let attachmentQueue = DispatchQueue(label: "corral.server.attachments")
+    public var attachments = AttachmentStore()
     /// Transcript reads, apart from `ls` (a hung mount there doesn't stall them).
     private let conversationQueue = DispatchQueue(label: "corral.server.conversation")
     /// Sends of the `conversation` requests waiting for a session's running OpenCode export; emptied when it ends.
@@ -674,6 +678,13 @@ public final class SessionServer {
                     // Parts go behind keys' echo and pings.
                     client?.sendBulk(ServerWire.json(o))
                 }
+            }
+        case AttachedFile.feature:
+            let agent = (m["session"] as? String).flatMap(UUID.init(uuidString:)).map { conversation($0).agent }
+            attachmentQueue.async { [attachments] in
+                var o = attachments.reply(m)
+                if let path = o["path"] as? String { o["mention"] = AttachedFile.split("\"\(path)\"").files.first?.mention(agent: agent) }
+                later(o)
             }
         case "conversation":
             // What the terminal shows over time, as messages: watching, so approve-only phones may too.

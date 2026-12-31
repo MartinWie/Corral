@@ -9,8 +9,18 @@ final class Drafts {
         var text = ""
         /// Why the last message, or its Return, may not have gone out.
         var notice: String?
+        /// Files to go along (nil: none; drafts saved by an older version have no such field).
+        private var attached: [OutgoingFile]?
+        var files: [OutgoingFile] {
+            get { attached ?? [] }
+            set { attached = newValue.isEmpty ? nil : newValue }
+        }
+        /// Files picked and still being copied: the message waits for them.
+        var adding = 0
         fileprivate var changed = Date.distantPast
-        fileprivate var isEmpty: Bool { text.isEmpty && notice == nil }
+        /// `adding` ends with the app.
+        private enum CodingKeys: String, CodingKey { case text, notice, attached, changed }
+        fileprivate var isEmpty: Bool { text.isEmpty && notice == nil && files.isEmpty && adding == 0 }
     }
 
     /// Sessions that ended leave theirs behind: the oldest go.
@@ -18,10 +28,25 @@ final class Drafts {
     private var all: [String: Draft] = [:]
     @ObservationIgnored private var saving: Task<Void, Never>?
     @ObservationIgnored private let url: URL
+    /// Copies of the files, until they are sent.
+    let outbox: Outbox
 
-    init(directory: URL = URL.applicationSupportDirectory) {
+    /// The demo keeps its own.
+    nonisolated static let standard: URL = {
+        #if targetEnvironment(simulator)
+        if Demo.pairings != nil { return Demo.directory }
+        #endif
+        return URL.applicationSupportDirectory
+    }()
+
+    init(directory: URL = Drafts.standard) {
         url = directory.appending(path: "drafts.json")
-        if let data = try? Data(contentsOf: url), let saved = try? JSONDecoder().decode([String: Draft].self, from: data) { all = saved }
+        outbox = Outbox(root: directory.appending(path: "outbox"))
+        if let data = try? Data(contentsOf: url), let saved = try? JSONDecoder().decode([String: Draft].self, from: data) {
+            all = saved
+            // Not after a failed read: it would take every copy.
+            outbox.keep(Set(all.values.flatMap { $0.files.map(\.id) }))
+        }
     }
 
     /// `machine`: its id (`Machine.id`).
@@ -32,8 +57,10 @@ final class Drafts {
             guard newValue != all[key] ?? Draft() else { return }
             var draft = newValue
             draft.changed = Date()
+            let gone = (all[key]?.files ?? []).filter { f in !draft.files.contains { $0.id == f.id } }
             all[key] = draft.isEmpty ? nil : draft
-            if all.count > Self.most, let oldest = all.min(by: { $0.value.changed < $1.value.changed })?.key { all[oldest] = nil }
+            outbox.drop(gone)
+            if all.count > Self.most, let oldest = all.min(by: { $0.value.changed < $1.value.changed })?.key { outbox.drop(all.removeValue(forKey: oldest)?.files ?? []) }
             saveSoon()
         }
     }
@@ -42,6 +69,7 @@ final class Drafts {
     func keep(machines: Set<String>) {
         let kept = all.filter { machines.contains(String($0.key.split(separator: "|", maxSplits: 1)[0])) }
         guard kept.count != all.count else { return }
+        for (key, draft) in all where kept[key] == nil { outbox.drop(draft.files) }
         all = kept
         save()
     }

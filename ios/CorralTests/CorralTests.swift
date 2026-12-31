@@ -200,6 +200,49 @@ struct DraftTests {
         #expect(saved["mac/1", a].text.isEmpty && saved["mac/1", b].text.isEmpty && saved["mac/2", b].notice != nil)
     }
 
+    /// Picked files are kept with the draft, their copies only as long as it needs them.
+    @Test func filesStayWithTheirDraft() throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let drafts = Drafts(directory: dir), id = UUID(), source = dir.appending(path: "My plan (1).pdf")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(repeating: 1, count: 700).write(to: source)
+        let file = try drafts.outbox.add(source), other = try drafts.outbox.add(source)
+        #expect(file.name == "My-plan-1-.pdf" && file.size == 700 && file.id != other.id)
+        #expect(throws: (any Error).self) { try drafts.outbox.add(dir) }
+        drafts["m", id].files = [file, other]
+        #expect(!drafts["m", id].isUploaded && drafts["m", id].message.isEmpty)
+        drafts.save()
+        func copies() -> Set<String> { Set((try? FileManager.default.contentsOfDirectory(atPath: dir.appending(path: "outbox").path)) ?? []) }
+        let again = Drafts(directory: dir)
+        #expect(again["m", id].files == [file, other] && copies() == [file.id, other.id])
+        again["m", id].files.removeLast()
+        #expect(copies() == [file.id])
+        let path = "/x/attachments/\(file.id)/\(file.name)"
+        again["m", id].files[0].mention = "@\"\(path)\""
+        again["m", id].text = "read it"
+        let sent = again["m", id]
+        #expect(sent.isUploaded && AttachedFile.split(sent.message).files.map(\.path) == [path] && AttachedFile.split(sent.message).text == "read it")
+        again["m", id] = Drafts.Draft()
+        #expect(copies().isEmpty)
+        // It didn't go out: back, after what was typed since.
+        again["m", id].text = "new"
+        again["m", id].bring(back: sent)
+        #expect(again["m", id].text == "new\nread it" && again["m", id].isUploaded && again["m", id].files == sent.files)
+        // Not without one still being copied, and never stuck on it after a restart.
+        again["m", id].adding = 1
+        #expect(!again["m", id].isUploaded)
+        again.save()
+        #expect(Drafts(directory: dir)["m", id].isUploaded)
+        // Unreadable: the copies stay.
+        let kept = try again.outbox.add(source)
+        try Data("{".utf8).write(to: dir.appending(path: "drafts.json"))
+        _ = Drafts(directory: dir)
+        #expect(copies().contains(kept.id))
+        // One saved before there were files.
+        try Data(#"{"m|\#(id.uuidString)":{"text":"old","changed":0}}"#.utf8).write(to: dir.appending(path: "drafts.json"))
+        #expect(Drafts(directory: dir)["m", id].text == "old")
+    }
+
     @Test func theOldestGo() {
         defer { try? FileManager.default.removeItem(at: dir) }
         let drafts = Drafts(directory: dir), ids = (0...Drafts.most).map { _ in UUID() }
@@ -565,6 +608,28 @@ struct LinkTests {
         try await watcher.connect(to: Self.machine(), key: try Self.key("CORRAL_E2E_WATCHER"))
         defer { watcher.close() }
         await #expect(throws: WireClient.ServerError.self) { try await watcher.request("media", ["session": id]) }
+    }
+
+    /// A document goes to the session's machine as the app sends it, and goes on where a try before stopped.
+    @Test(.enabled(if: configured)) func aFileGoesAlong() async throws {
+        let remote = Remote(machine: Machine(pairing: UUID(), info: try Self.machine()))
+        await remote.connect()
+        defer { remote.disconnect() }
+        #expect(remote.state == .ready && remote.takesFiles)
+        let dir = FileManager.default.temporaryDirectory.appending(path: "up-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let data = Data((0..<900_000).map { UInt8(truncatingIfNeeded: $0 / 3) }), source = dir.appending(path: "plan.pdf")
+        try data.write(to: source)
+        let outbox = Outbox(root: dir.appending(path: "outbox")), file = try outbox.add(source)
+        _ = try await remote.request(AttachedFile.feature, ["file": file.id, "name": file.name, "size": file.size, "offset": 0,
+                                                            "data": data.prefix(1000).base64EncodedString()])
+        var steps: [Double] = []
+        let mention = try await remote.upload(file, from: outbox.url(file), for: nil) { steps.append($0) }
+        let there = try #require(AttachedFile.split(mention).files.first)
+        #expect((steps.first ?? 0) > 0 && steps == steps.sorted() && there.name == "plan.pdf")
+        // The simulator shares the Mac's disk.
+        #expect(FileManager.default.contents(atPath: there.path) == data)
     }
 
     /// The line a phone gets by default: watching and answering only, through the same server.

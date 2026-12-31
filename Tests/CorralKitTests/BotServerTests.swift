@@ -93,6 +93,89 @@ import Testing
         #expect(bots.bots[0].unsent == nil)
     }
 
+    /// A file from the phone is on this Mac; the bot reads it where it runs.
+    @Test func whatCameWithAMessageGoesThereFirst() async throws {
+        let b = try box()
+        defer { b.stop() }
+        let m = b.f.manager!, bots = b.bots
+        try bots.save(Bot(name: "Ada", host: b.host.id), soul: "x")
+        let ada = bots.bots[0], place = BotPlace(room: ada.id), id = AttachedFile.newId()
+        let data = Data((0..<600_000).map { UInt8(truncatingIfNeeded: $0 / 7) })
+        var have = 0
+        while have < data.count {
+            let part = data[have..<min(have + AttachedFile.maxPart, data.count)]
+            have = Int(try #require(bots.attachments.reply(["file": id, "name": "plan.pdf", "size": data.count, "offset": have, "data": part.base64EncodedString()])["have"] as? Int64))
+        }
+        let here = try #require(AttachedFile(root: bots.attachments.root, id: id, name: "plan.pdf"))
+        bots.post(AttachedFile.message([here.mention(agent: nil)], "what is it?"), in: place)
+        await connect(b)
+        await waitUntil(timeout: 15) { bots.seats(place).first?.session != nil }
+        let session = try #require(bots.seats(place).first?.session)
+        let there = b.home.appendingPathComponent("support/attachments/\(id)/plan.pdf")
+        #expect(try Data(contentsOf: there) == data)
+        let command = try #require(b.f.terminal(session)?.launch.command)
+        #expect(command.contains(there.path) && !command.contains(here.path), "\(command)")
+        // Its next message comes with one that is gone: only its name goes.
+        m.launchReady(session)
+        hook(m, session, "UserPromptSubmit")
+        hook(m, session, "Stop", text: "a plan")
+        let gone = try #require(AttachedFile(root: bots.attachments.root, id: AttachedFile.newId(), name: "gone.txt"))
+        bots.post(AttachedFile.message([gone.mention(agent: nil)], "and this?"), in: place)
+        await waitUntil(timeout: 10) { b.f.terminal(session)?.bindings.contains { $0.contains("and this") } == true }
+        #expect(b.f.terminal(session)?.bindings.contains("text:\\x5bgone\\x2etxt\\x5d and this\\x3f") == true)
+    }
+
+    /// A file here, as the phone left it.
+    func attach(_ bots: BotManager, _ name: String, _ data: Data) throws -> AttachedFile {
+        let file = try #require(AttachedFile(root: bots.attachments.root, id: AttachedFile.newId(), name: name))
+        try FileManager.default.createDirectory(at: URL(fileURLWithPath: file.path).deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: URL(fileURLWithPath: file.path))
+        return file
+    }
+
+    /// The connection goes while a file is on its way: the message waits, and the file goes on where it stopped.
+    @Test func aFileSurvivesALostConnection() async throws {
+        let b = try box()
+        defer { b.stop() }
+        let bots = b.bots
+        await connect(b)
+        try bots.save(Bot(name: "Ada", host: b.host.id), soul: "x")
+        let place = BotPlace(room: bots.bots[0].id), data = Data(repeating: 5, count: 60 << 20), video = try attach(bots, "clip.mov", data)
+        bots.post(AttachedFile.message([video.mention(agent: nil)], "look"), in: place)
+        let part = b.home.appendingPathComponent("support/attachments/\(video.id)/.part").path
+        await waitUntil(timeout: 15) { (AttachmentStore.size(part) ?? 0) > 0 }
+        let cut = try #require(AttachmentStore.size(part))
+        #expect(cut < data.count)
+        let ps = await Subprocess.run(["/bin/ps", "-axo", "pid=,command="], environment: [:], timeout: 10)
+        let bridge = String(decoding: ps.out, as: UTF8.self).split(separator: "\n").filter { $0.contains(" stdio --socket \(b.socket)") }
+        for line in bridge { kill(pid_t(line.split(separator: " ")[0])!, SIGKILL) }
+        #expect(!bridge.isEmpty)
+        await waitUntil(timeout: 10) { !b.f.manager.hosts.state(b.host.id).isConnected }
+        await waitUntil(timeout: 40) { bots.seats(place).first?.session != nil }
+        #expect(bots.seats(place).first?.session != nil && bots.messages(place).count == 1, "\(bots.messages(place).map(\.text))")
+        #expect(FileManager.default.contents(atPath: b.home.path + "/support/attachments/\(video.id)/clip.mov") == data)
+    }
+
+    /// One that can't go there fails its own message only.
+    @Test func aFileThatCantGoHoldsNothingUp() async throws {
+        let b = try box()
+        defer { b.stop() }
+        let bots = b.bots
+        await connect(b)
+        let there = b.home.appendingPathComponent("support/attachments")
+        try FileManager.default.createDirectory(at: there.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: there)
+        try bots.save(Bot(name: "Ada", host: b.host.id), soul: "x")
+        let place = BotPlace(room: bots.bots[0].id), file = try attach(bots, "a.txt", Data("x".utf8))
+        bots.post(AttachedFile.message([file.mention(agent: nil)], "look"), in: place)
+        await waitUntil(timeout: 15) { bots.messages(place).last?.notice == true }
+        #expect(bots.messages(place).last?.text.contains("couldn't be saved there") == true && bots.seats(place).first?.session == nil)
+        bots.post("never mind, do this", in: place)
+        await waitUntil(timeout: 15) { bots.seats(place).first?.session != nil }
+        let session = try #require(bots.seats(place).first?.session), command = try #require(b.f.terminal(session)?.launch.command)
+        #expect(command.contains("never mind") && command.contains("[a.txt] look") && bots.messages(place).count { $0.notice == true } == 1)
+    }
+
     /// There and back: the agent goes on with the same conversation.
     @Test func itsConversationMovesAlong() async throws {
         let b = try box()

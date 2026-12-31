@@ -466,6 +466,16 @@ import Testing
         #expect(form.save() == nil && bots.bots[0].model.isEmpty)
     }
 
+    @Test func aTableIsDrawnAsOne() {
+        let s = BotText.render("Prices:\n| a | b |\n|---|--:|\n| 1 | |\nAfter", Theme.ramp(.card))
+        var cells: [(Int, Int, NSTextAlignment)] = []
+        s.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: s.length)) { v, _, _ in
+            if let p = v as? NSParagraphStyle, let b = p.textBlocks.first as? NSTextTableBlock { cells.append((b.startingRow, b.startingColumn, p.alignment)) }
+        }
+        #expect(cells.map(\.0) == [0, 0, 1, 1] && cells.map(\.1) == [0, 1, 0, 1] && cells[3].2 == .right)
+        #expect(!s.string.contains("|") && s.string.hasSuffix("\nAfter"))
+    }
+
     @Test func markdownKeepsWebLinksOnly() {
         let r = Theme.ramp(.card)
         let s = BotText.render("[a](https://x.example) [b](file:///etc/passwd) **c**\n- d", r)

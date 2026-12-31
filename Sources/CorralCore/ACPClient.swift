@@ -43,6 +43,8 @@ public final class ACPClient {
         var text = "", before = ""
         var message: String?
         var isCancelled = false
+        /// The agent has the message; until then its files are being read.
+        var isTold = false
         let id = UUID()
         let done: (End) -> Void
     }
@@ -64,7 +66,7 @@ public final class ACPClient {
     private var turns: [String: Turn] = [:]
     /// Questions up, the oldest first, with the id of their request.
     private var asks: [Question] = []
-    private var canResume = false, canLoad = false
+    private var canResume = false, canLoad = false, canSee = false
     /// Waits until it is `ready`, or has ended.
     private var unready: [() -> Void] = []
     static let maxText = 50_000, maxTitle = 500
@@ -98,6 +100,7 @@ public final class ACPClient {
                 guard r["protocolVersion"] as? Int == 1 else { return self.end("It speaks another version of the protocol.") }
                 let can = r["agentCapabilities"] as? [String: Any] ?? [:]
                 self.canLoad = can["loadSession"] as? Bool == true
+                self.canSee = (can["promptCapabilities"] as? [String: Any])?["image"] as? Bool == true
                 self.canResume = (can["sessionCapabilities"] as? [String: Any])?["resume"] != nil
                 self.state = .ready
                 self.begin()
@@ -200,10 +203,27 @@ public final class ACPClient {
         }
     }
 
-    public func say(_ text: String, in session: String, _ done: @escaping (End) -> Void) {
+    private static let preparing = DispatchQueue(label: "corral.agent.attachments", qos: .userInitiated)
+
+    /// `files`: their contents go along as far as the agent takes them; `left` gets those of which it only knows the name.
+    public func say(_ text: String, files: [AttachedFile] = [], in session: String, left: @escaping ([AttachedFile]) -> Void = { _ in }, _ done: @escaping (End) -> Void) {
         guard turns[session] == nil else { return done(.failed("It is still answering.")) }
-        turns[session] = Turn(done: done)
-        request("session/prompt", ["sessionId": session, "prompt": [["type": "text", "text": text]]], limit: nil) { [weak self] r in
+        let turn = Turn(done: done), said: [String: Any] = ["type": "text", "text": text]
+        turns[session] = turn
+        guard !files.isEmpty else { return prompt([said], in: session) }
+        Self.preparing.async { [canSee] in
+            let ready = AgentAttachments.prepare(files, images: canSee)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.turns[session]?.id == turn.id else { return }
+                if !ready.left.isEmpty { left(ready.left) }
+                self.prompt([said] + ready.blocks, in: session)
+            }
+        }
+    }
+
+    private func prompt(_ blocks: [[String: Any]], in session: String) {
+        turns[session]?.isTold = true
+        request("session/prompt", ["sessionId": session, "prompt": blocks], limit: nil) { [weak self] r in
             guard let self, let turn = self.turns.removeValue(forKey: session) else { return }
             self.asks.removeAll { $0.ask.session == session }
             switch r {
@@ -223,6 +243,11 @@ public final class ACPClient {
 
     /// Ends the turn there; its `done` comes with the agent's word on it.
     public func cancel(_ session: String) {
+        if let turn = turns[session], !turn.isTold {
+            turns[session] = nil
+            turn.done(.stopped)
+            return onChange()
+        }
         turns[session]?.isCancelled = true
         for a in asks where a.ask.session == session { reply(a.id, ["outcome": ["outcome": "cancelled"]]) }
         asks.removeAll { $0.ask.session == session }

@@ -1,3 +1,4 @@
+import CorralWire
 import SwiftUI
 
 /// One message of an agent session, as the server reads it from the transcript.
@@ -216,12 +217,26 @@ struct UserBubble: View {
     let text: String
 
     var body: some View {
-        Text(text)
-            .font(.body)
-            .textSelection(.enabled)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(Theme.accent.opacity(0.16), in: .rect(cornerRadius: 18))
+        let (files, said) = AttachedFile.split(text)
+        VStack(alignment: .trailing, spacing: 6) {
+            ForEach(files, id: \.path) { file in
+                Label(file.name, systemImage: file.kind.symbol)
+                    .font(.subheadline)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 14))
+            }
+            if !said.isEmpty {
+                Text(said)
+                    .font(.body)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Theme.accent.opacity(0.16), in: .rect(cornerRadius: 18))
+            }
+        }
     }
 }
 
@@ -252,47 +267,26 @@ private struct MessageRow: View {
     }
 }
 
-/// What an agent said: prose with inline Markdown, and code.
+/// What an agent said: prose with inline Markdown, code and tables.
 struct AgentText: View {
     let text: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(Self.blocks(text).enumerated()), id: \.offset) { _, block in
-                if block.code {
+            ForEach(Array(MarkdownBlock.split(text).enumerated()), id: \.offset) { _, block in
+                switch block {
+                case .code(let text):
                     ScrollView(.horizontal) {
-                        Text(block.text).font(.footnote.monospaced()).textSelection(.enabled).padding(12)
+                        Text(text).font(.footnote.monospaced()).textSelection(.enabled).padding(12)
                     }
                     .scrollIndicators(.hidden)
                     .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 12))
-                } else {
-                    Text(Self.markdown(block.text)).font(.body).textSelection(.enabled)
+                case .table(let table): TableText(table: table)
+                case .prose(let text): Text(Self.markdown(text)).font(.body).textSelection(.enabled)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    /// Prose and ``` code blocks.
-    static func blocks(_ text: String) -> [(text: String, code: Bool)] {
-        var out: [(String, Bool)] = []
-        var code = false
-        var current: [Substring] = []
-        func flush() {
-            let t = current.joined(separator: "\n").trimmingCharacters(in: .newlines)
-            if !t.isEmpty { out.append((t, code)) }
-            current = []
-        }
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                flush()
-                code.toggle()
-            } else {
-                current.append(line)
-            }
-        }
-        flush()
-        return out
     }
 
     private final class Parsed { let text: AttributedString; init(_ t: AttributedString) { text = t } }
@@ -308,6 +302,63 @@ struct AgentText: View {
         let made = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
         parsed.setObject(Parsed(made), forKey: text as NSString)
         return made
+    }
+}
+
+/// A table; one wider than the screen scrolls sideways.
+struct TableText: View {
+    let table: MarkdownTable
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+                row(table.header, isHeader: true)
+                ForEach(Array(table.rows.enumerated()), id: \.offset) { _, cells in
+                    Divider().gridCellUnsizedAxes(.horizontal)
+                    row(cells)
+                }
+            }
+            .background(.quaternary.opacity(0.2))
+            .clipShape(.rect(cornerRadius: 12))
+        }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .clipShape(.rect(cornerRadius: 12))
+    }
+
+    private func row(_ cells: [String], isHeader: Bool = false) -> some View {
+        GridRow {
+            ForEach(Array(cells.enumerated()), id: \.offset) { i, cell in
+                let align = table.align[i]
+                WidthCap(limit: 240) {
+                    Text(AgentText.markdown(cell)).font(isHeader ? .subheadline.weight(.semibold) : .subheadline)
+                        .multilineTextAlignment(align == .right ? .trailing : align == .center ? .center : .leading)
+                        .textSelection(.enabled)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                // The whole column: a row's background is drawn cell by cell.
+                .frame(maxWidth: isHeader ? .infinity : nil, alignment: align == .right ? .trailing : align == .center ? .center : .leading)
+                .background(.quaternary.opacity(isHeader ? 0.5 : 0))
+                .gridColumnAlignment(align == .right ? .trailing : align == .center ? .center : .leading)
+            }
+        }
+    }
+}
+
+/// As wide as its content likes, up to `limit`: there it wraps. (A plain frame lets text in a sideways scroll view run on.)
+private struct WidthCap: Layout {
+    let limit: CGFloat
+
+    private func size(_ v: LayoutSubview) -> CGSize {
+        let ideal = v.sizeThatFits(.unspecified)
+        return ideal.width <= limit ? ideal : v.sizeThatFits(.init(width: limit, height: nil))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { subviews.first.map(size) ?? .zero }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let v = subviews.first else { return }
+        v.place(at: bounds.origin, proposal: .init(size(v)))
     }
 }
 
