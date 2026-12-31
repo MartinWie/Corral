@@ -1,7 +1,7 @@
 import Foundation
 
 /// What a Claude conversation cost and where it wasted effort, read from its transcript
-/// (`corral stats`, behind Settings › Agents › Measure sessions).
+/// (`corral stats`, behind Settings › Agents › Measure token use).
 public struct SessionStats: Equatable, Sendable {
     /// Prompts the user (or an orchestrator) sent.
     public var turns = 0

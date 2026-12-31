@@ -37,9 +37,9 @@ final class ConnectedBotEditor: BotForm {
     let bots: BotManager
     private(set) var bot: Bot
     let kind: BotConnection.Kind
-    let name = NSTextField(string: "")
+    let name = BoxField()
     let picture: BotPicturePicker
-    let place = NSPopUpButton(), agent = NSPopUpButton()
+    let place = Dropdown(), agent = Dropdown()
     let status = NSTextField(wrappingLabelWithString: "")
     let triggers: BotTriggersForm
     private let places: [(host: UUID?, name: String)]
@@ -205,7 +205,7 @@ final class ConnectedBotEditor: BotForm {
     }
 
     private func row(_ o: BotConnection.Option) -> NSView {
-        let label = NSTextField(labelWithString: o.name), popup = NSPopUpButton()
+        let label = NSTextField(labelWithString: o.name), popup = Dropdown()
         label.alignment = .right
         label.lineBreakMode = .byTruncatingTail
         label.widthAnchor.constraint(equalToConstant: Self.labelWidth).isActive = true

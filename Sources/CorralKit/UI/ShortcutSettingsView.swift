@@ -35,8 +35,8 @@ final class ShortcutSettingsView: NSView {
 
     static let rowHeight: CGFloat = 38
     static let rowPadding: CGFloat = 14
-    static let introText = "Click a shortcut and type the new keys. ⌫ removes it, esc cancels. "
-        + "Taking a shortcut another command uses leaves that one without."
+    static let introText = "Click a shortcut and press the new keys. ⌫ removes the shortcut, esc cancels. "
+        + "If another command uses the same keys, it loses its shortcut."
 
     init(store: ShortcutStore, places: Places? = nil) {
         self.store = store
@@ -115,7 +115,7 @@ final class ShortcutSettingsView: NSView {
         name.font = NSFont.systemFont(ofSize: 13)
         name.lineBreakMode = .byTruncatingTail
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        if action.isNumbered { name.toolTip = "1–8 pick a session in sidebar order, 9 the last one. Only the modifiers change." }
+        if action.isNumbered { name.toolTip = "1 to 8 open the sessions in sidebar order, 9 opens the last one. You can change only the modifier keys." }
 
         let recorder = ShortcutRecorderView()
         recorder.surface = surface
@@ -165,9 +165,7 @@ final class ShortcutSettingsView: NSView {
     private func placePopup(for action: ShortcutAction) -> NSPopUpButton? {
         guard let places, !places.servers.isEmpty,
               let agent = AgentKind.allCases.first(where: { NSStringFromSelector($0.newSessionAction) == action.id }) else { return nil }
-        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
-        popup.controlSize = .small
-        popup.font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .small))
+        let popup = Dropdown()
         let choices: [(String, Place)] = [("This Mac", .thisMac)] + places.servers.map { ($0.name, .server($0.id)) }
             + [("Ask Each Time", .ask)]
         for (i, (title, place)) in choices.enumerated() {

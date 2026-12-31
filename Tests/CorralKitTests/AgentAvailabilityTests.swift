@@ -198,12 +198,12 @@ struct AgentAvailabilityTests {
         let install = try #require(w.installButtons[.claude])
         w.installIntegration(install)
         #expect(f.manager.integrations.claude && f.manager.workspace.settings.hooksRemoved.isEmpty)
-        #expect(SettingsWindowController.removeText(.claude).contains("backed up"))
+        #expect(SettingsWindowController.removeText(.claude).contains("makes a backup"))
     }
 
     @Test func installPromptNamesTheAgentsWithoutPaths() {
         #expect(AppDelegate.integrationText([.opencode]).hasPrefix("Corral adds status hooks to OpenCode, so"))
-        #expect(!AppDelegate.integrationText([.opencode]).contains("backed up"))
+        #expect(!AppDelegate.integrationText([.opencode]).contains("makes a backup"))
         let all = AppDelegate.integrationText([.claude, .opencode, .pi])
         #expect(all.contains("to Claude Code, OpenCode and PI, so") && all.contains("backed up first"))
         #expect(!all.contains("/") && !all.contains("~"))

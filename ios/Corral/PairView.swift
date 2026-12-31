@@ -149,7 +149,7 @@ struct PairView: View {
 
     @ViewBuilder private var showKey: some View {
         Heading(title: "Show this to your Mac",
-                text: "On your Mac, open:\nSettings › Mobile › Add Device",
+                text: "On your Mac, open:\nSettings › Mobile › Pair iPhone",
                 note: "Needs Local Network or Tailscale")
         if let key {
             let code = PhoneQR.encode(point: key.point, name: name, person: called)

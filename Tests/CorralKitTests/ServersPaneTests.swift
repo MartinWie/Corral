@@ -12,7 +12,7 @@ struct ServersPaneTests {
         let mac = try #require(HostInfo(hello: ["instance": "i", "os": "darwin", "sessions": 2]))
         #expect(ServersPane.status(.connected(mac)) == "Connected · macOS · 2 sessions")
         #expect(ServersPane.status(.connected(mac), sessions: 1) == "Connected · macOS · 1 session")
-        #expect(ServersPane.status(.offline("Connection refused")) == "Offline: Connection refused. Trying again.")
+        #expect(ServersPane.status(.offline("Connection refused")) == "Offline. Connection refused. Corral tries again.")
         #expect(ServersPane.status(.needsLogin("Permission denied (publickey).")) == "SSH needs you to log in: Permission denied (publickey).")
         #expect(ServersPane.status(.needsInstall, installing: true) == "Installing Corral's server…")
         let host = RemoteHost(name: "mini", target: "mini")
@@ -44,7 +44,7 @@ struct ServersPaneTests {
         ] }
         pane.loadSuggestions()
         #expect(await eventually { pane.suggestions.count == 5 })
-        #expect(pane.addField.objectValues as? [String] == ["mini.a.ts.net · Tailscale", "mini.b.ts.net · Tailscale", "box"])
+        #expect(pane.addField.items == ["mini.a.ts.net · Tailscale", "mini.b.ts.net · Tailscale", "box"])
         pane.addField.stringValue = "mini.b.ts.net · Tailscale"
         pane.addClicked(nil)
         #expect(f.manager.workspace.settings.hosts.last.map { [$0.name, $0.target] } == ["mini", "mini.b.ts.net"])
@@ -64,7 +64,7 @@ struct ServersPaneTests {
         pane.loadSuggestions()
         #expect(await eventually { pane.suggestions == [tail] })
         #expect(pane.list.rows == [pane.emptyRow])
-        #expect(pane.addField.objectValues as? [String] == ["mini · Tailscale"])
+        #expect(pane.addField.items == ["mini · Tailscale"])
 
         // A suggestion keeps its name and full address; once saved it's no longer offered.
         pane.addField.stringValue = "mini · Tailscale"
@@ -75,7 +75,7 @@ struct ServersPaneTests {
         let row = try #require(pane.rows[host.id])
         #expect(pane.list.rows == [row.row] && row.row.caption == "mini.tail.ts.net · Connecting…")
         #expect(row.action.isHidden && row.retry.isHidden)
-        #expect(pane.addField.numberOfItems == 0 && pane.addField.stringValue.isEmpty && asked == ["Add a server"])
+        #expect(pane.addField.items.isEmpty && pane.addField.stringValue.isEmpty && asked == ["Add a server"])
         asked = []
 
         pane.addField.stringValue = "mini.tail.ts.net"
@@ -130,7 +130,7 @@ struct ServersPaneTests {
         #expect(f.manager.workspace.settings.hosts.isEmpty)
         pane.refresh()
         #expect(pane.list.rows == [pane.emptyRow] && pane.rows.isEmpty)
-        #expect(pane.addField.objectValues as? [String] == ["mini · Tailscale"])
+        #expect(pane.addField.items == ["mini · Tailscale"])
 
         // Removed while the host answers: nothing asked, nothing sent.
         pane.addField.stringValue = "me@box"
