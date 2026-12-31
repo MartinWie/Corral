@@ -4,7 +4,7 @@
 # (CorralUITests) in light and dark mode. Output: dist/ios-demo/{light,dark}-*.png and tour.mp4.
 # Usage: scripts/ios-demo.sh [simulator name]
 # CORRAL_LIVE=<test>: no tour, only that one of GestureTests, in a chat that grows meanwhile (testALiveChatHoldsStill,
-# testAPhotoGoesAlong, testTheConnectionPage, testSharedChats: with a key that reaches only chats, and only the Mac),
+# testAPhotoGoesAlong, testAConversationShowsItAll, testTheConnectionPage, testSharedChats: with a key that reaches only chats, and only the Mac),
 # or TourTests/<test>.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -17,7 +17,7 @@ T=$(mktemp -d /tmp/cdemo.XXXXXX)
 rec=""
 look_before=""
 finish() {
-    [[ -n ${grow:-} ]] && kill "$grow" 2>/dev/null
+    [[ -n ${grow:-} ]] && kill "$grow" 2>/dev/null || true
     [[ -n $rec ]] && kill -INT "$rec" 2>/dev/null && wait "$rec" 2>/dev/null
     [[ -n $look_before ]] && xcrun simctl ui "$SIM" appearance "$look_before" 2>/dev/null
     sandbox_cleanup
@@ -76,7 +76,26 @@ for look in $looks; do
     export TEST_RUNNER_CORRAL_SHOT_PREFIX="$look-"
     if [[ -n ${CORRAL_LIVE:-} ]]; then
         chat=$(ls "$T"/mac/home/.claude/projects/-work-ios-app/*.jsonl)
-        (for ((i = 1; i < 2000; i++)); do
+        [[ $CORRAL_LIVE != testAConversationShowsItAll ]] || python3 -I - "$chat" "$T/media" <<'PY'
+import base64, glob, json, sys, time
+def image(name): return {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(open(f"{sys.argv[2]}/{name}.png", "rb").read()).decode()}}
+def line(kind, content): return {"type": kind, "message": {"role": kind, "content": content}}
+def call(name, **given): return {"type": "tool_use", "id": name, "name": name, "input": given}
+with open(sys.argv[1], "a") as f:
+    for o in [
+        {"type": "system", "subtype": "compact_boundary"}, {**line("user", "This session is being continued"), "isCompactSummary": True},
+        line("user", "<command-name>/model</command-name><command-args>opus</command-args>"),
+        line("user", [{"type": "text", "text": "[Image #1] Is this the right gray?"}, image("settings-light")]),
+        line("assistant", [call("Bash", command="swift test --filter Settings", description="Run the settings tests"), call("Read", file_path="/work/ios-app/Settings/Colors.swift"),
+                           call("Edit", file_path="/work/ios-app/Settings/Colors.swift"), call("Grep", pattern="Color(.white)")]),
+        line("assistant", [call("Read", file_path="/work/ios-app/screenshots/settings-dark.png")]),
+        line("user", [{"type": "tool_result", "tool_use_id": "Read", "content": [image("settings-dark")]}]),
+        line("assistant", [{"type": "text", "text": "## What changed\n\nNot quite, so I **changed** it:\n\n- The rows use `secondarySystemBackground`\n- The header follows the system\n  1. in light mode\n  2. in dark mode\n- [x] Tests pass\n\n> Gray 6 is for backgrounds only.\n\nNext is the about screen."}]),
+        {"type": "queue-operation", "operation": "enqueue", "content": "Then do the about screen too"},
+    ]: f.write(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), **o}) + "\n")
+PY
+        [[ $CORRAL_LIVE == testAConversationShowsItAll ]] && times=0 || times=2000
+        (for ((i = 1; i < times; i++)); do
             printf '{"type":"assistant","timestamp":"%s","message":{"role":"assistant","content":[{"type":"text","text":"Live %d: one more screen follows the system."}]}}\n' \
                 "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" "$i" >> "$chat"
             sleep 0.7

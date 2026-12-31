@@ -54,36 +54,3 @@ public struct MarkdownTable: Equatable, Sendable {
         return out
     }
 }
-
-/// An agent's text cut into what is drawn differently.
-public enum MarkdownBlock: Equatable, Sendable {
-    case prose(String)
-    case code(String)
-    case table(MarkdownTable)
-
-    public static func split(_ text: String) -> [MarkdownBlock] {
-        var out: [MarkdownBlock] = [], code = false, current: [Substring] = [], i = 0
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        func flush() {
-            let t = current.joined(separator: "\n").trimmingCharacters(in: .newlines)
-            if !t.isEmpty { out.append(code ? .code(t) : .prose(t)) }
-            current = []
-        }
-        while i < lines.count {
-            if lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                flush()
-                code.toggle()
-            } else if !code, let (table, end) = MarkdownTable.read(lines, at: i) {
-                flush()
-                out.append(.table(table))
-                i = end
-                continue
-            } else {
-                current.append(lines[i])
-            }
-            i += 1
-        }
-        flush()
-        return out
-    }
-}

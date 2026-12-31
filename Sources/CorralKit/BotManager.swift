@@ -1670,14 +1670,9 @@ final class BotManager {
 
     private func readReply(_ id: UUID, _ done: @escaping (String?) -> Void) {
         guard let record = manager.workspace.sessions[id], let sid = record.agentSessionId else { return done(nil) }
-        func last(_ messages: [Conversation.Message]?) -> String? {
-            // Something else last: the closing message isn't written yet.
-            guard let m = messages?.last, m.role == "assistant" else { return nil }
-            return m.text.count < Conversation.maxText ? m.text : m.text + "…\n\n(Cut here. The rest is in its terminal.)"
-        }
         if let host = record.host {
             return manager.hosts.request(host, ["t": "conversation", "session": id.uuidString]) { reply in
-                done(last((reply?["messages"] as? [[String: Any]])?.map {
+                done(Conversation.lastAnswer((reply?["messages"] as? [[String: Any]])?.map {
                     Conversation.Message(role: $0["role"] as? String ?? "", text: $0["text"] as? String ?? "")
                 }))
             }
@@ -1685,11 +1680,11 @@ final class BotManager {
         switch record.agent {
         case .opencode:
             Task { @MainActor in
-                done(last(await Conversation.openCode(id: sid, home: NSHomeDirectory(), environment: ShellEnvironment.full)))
+                done(Conversation.lastAnswer(await Conversation.openCode(id: sid, home: NSHomeDirectory(), environment: ShellEnvironment.full)))
             }
         default:
             let place = Conversation.locate(agent: record.agent.rawValue, path: nil, id: sid, roots: localRoots)
-            done(last(place.flatMap { Conversation.read(agent: record.agent.rawValue, $0)?.messages }))
+            done(Conversation.lastAnswer(place.flatMap { Conversation.read(agent: record.agent.rawValue, $0)?.messages }))
         }
     }
 

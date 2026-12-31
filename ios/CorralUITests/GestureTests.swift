@@ -122,6 +122,57 @@ final class GestureTests: XCTestCase {
         XCTAssertLessThan(earliest, 560, "no page before the first one")
     }
 
+    /// Pictures, steps, lists and what still waits for the agent; a message shows as soon as it is sent.
+    @MainActor func testAConversationShowsItAll() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
+            throw XCTSkip("no demo environment")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        app.launch()
+        func shot(_ name: String) {
+            guard let dir = env["CORRAL_SHOTS"] else { return }
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+        }
+        row("Dark mode for settings", in: app).tap()
+        let waiting = app.descendants(matching: .any).matching(identifier: "waiting")
+        XCTAssertTrue(waiting.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertEqual(waiting.count, 1)
+        Thread.sleep(forTimeInterval: 1.5)
+        shot("chat-end")
+        app.textViews["Message"].tap()
+        app.textViews["Message"].typeText("and the profile screen")
+        app.buttons["sendMessage"].tap()
+        let both = expectation(for: NSPredicate { _, _ in waiting.count == 2 }, evaluatedWith: app)
+        wait(for: [both], timeout: 3)
+        app.buttons["hideKeyboard"].tap()
+        Thread.sleep(forTimeInterval: 1)
+        shot("chat-sent")
+        app.swipeDown(velocity: .slow)
+        Thread.sleep(forTimeInterval: 1.5)
+        let steps = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '5 steps'")).firstMatch
+        XCTAssertTrue(steps.waitForExistence(timeout: 5))
+        shot("chat-middle")
+        steps.tap()
+        XCTAssertTrue(app.staticTexts["Run the settings tests"].waitForExistence(timeout: 3))
+        Thread.sleep(forTimeInterval: 0.5)
+        shot("chat-steps")
+        // What comes after makes room.
+        XCTAssertGreaterThan(app.buttons.matching(identifier: "chat-image").allElementsBoundByIndex.map(\.frame.minY).max() ?? 0,
+                             app.staticTexts["Read settings-dark.png"].frame.maxY)
+        app.swipeDown(velocity: .slow)
+        Thread.sleep(forTimeInterval: 1.5)
+        shot("chat-start")
+        app.buttons.matching(identifier: "chat-image").firstMatch.tap()
+        XCTAssertTrue(app.buttons["Share"].waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 1)
+        shot("chat-image")
+        app.buttons["Close"].tap()
+        XCTAssertTrue(app.buttons["Share"].waitForNonExistence(timeout: 5))
+    }
+
     /// Messages come in all the time: the end is followed, further up nothing moves, and flicks go where they should.
     @MainActor func testALiveChatHoldsStill() throws {
         let env = ProcessInfo.processInfo.environment

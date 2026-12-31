@@ -17,9 +17,13 @@ public enum Conversation {
     public static let maxText = 8_000
 
     public struct Message: Equatable, Sendable {
-        /// user, assistant, tool or question.
+        /// user, assistant, tool, question, command (what the user ran: `/compact`, `! ls`), image (a tool's) or note (what happened).
         public var role: String
         public var text: String
+        /// A tool call in short, where there is a better line than `text`.
+        public var title: String?
+        /// The line's images, in order, with their sizes (nil: unknown): `picture` reads one.
+        public var images: [ImageSize?] = []
         public var ts: Double?
         /// A question's parts: what was asked and, once answered, the answer.
         public var asked: [Asked]?
@@ -28,9 +32,10 @@ public enum Conversation {
         /// Where its line starts in the transcript: the phone merges pages by it.
         public var at: Int64?
 
-        public init(role: String, text: String, ts: Double? = nil, asked: [Asked]? = nil) {
+        public init(role: String, text: String, title: String? = nil, ts: Double? = nil, asked: [Asked]? = nil) {
             self.role = role
             self.text = String(text.prefix(Conversation.maxText))
+            self.title = title
             self.ts = ts
             self.asked = asked
         }
@@ -40,6 +45,8 @@ public enum Conversation {
             if let ts { o["ts"] = ts }
             if let asked { o["asked"] = asked.map(\.wire) }
             if let at { o["at"] = at }
+            if let title { o["title"] = title }
+            if !images.isEmpty { o["images"] = images.map { [$0?.width ?? 0, $0?.height ?? 0] } }
             return o
         }
     }
@@ -167,7 +174,7 @@ public enum Conversation {
         }
     }
 
-    /// Windows one request reads at most, looking for messages (long tool output holds none).
+    /// Windows one request reads at most, looking for messages (long tool output holds none) or a long line's start.
     static let maxWindows = 16
 
     public struct Page: Sendable {
@@ -176,25 +183,41 @@ public enum Conversation {
         /// Where the page before ends (0: none earlier).
         public var start: Int64
         public var size: Int64
+        /// Typed while the agent works and not read by it yet (Claude); none on a page before.
+        public var queued: [Message] = []
     }
 
     /// The last messages before `end`, stepping back over windows without any. `since`: the size the phone has.
-    public static func read(agent: String, _ place: Place, before end: Int64? = nil, since: Int64? = nil,
+    public static func read(agent: String, _ place: Place, before: Int64? = nil, since: Int64? = nil,
                             window: Int = Conversation.window) -> Page? {
-        if end == nil, let since, size(place) == since { return Page(messages: nil, start: 0, size: since) }
-        func step(_ end: Int64?) -> Page? {
+        if before == nil, let since, Self.size(place) == since { return Page(messages: nil, start: 0, size: since) }
+        var queue: [Queue] = []
+        /// nil: can't be read. Without data `end` is inside a line that begins further back than `windows`.
+        func step(_ end: Int64?, _ windows: Int) -> (page: Page, inside: Bool)? {
             autoreleasepool {
-                guard let part = tail(place, before: end, window: window) else { return nil }
-                let found = page(agent: agent, part.data, start: part.start, limit: since == nil ? maxMessages : maxNews)
-                return Page(messages: found.messages, start: found.start, size: part.size)
+                guard let part = tail(place, before: end, window: window * windows) else { return nil }
+                let all = parseLines(agent: agent, part.data, base: part.start)
+                let found = page(all.messages, start: part.start, limit: since == nil ? maxMessages : maxNews)
+                queue = all.queue + queue
+                return (Page(messages: found.messages, start: found.start, size: part.size), part.data.isEmpty && part.start > 0)
             }
         }
-        guard var found = step(end) else { return nil }
-        for _ in 1..<maxWindows where found.messages?.isEmpty == true && found.start > 0 {
-            guard let earlier = step(found.start) else { break }
-            found = Page(messages: earlier.messages, start: earlier.start, size: found.size)
+        // News reach back to what the phone has, also past a long line (images): else it would start over.
+        let news = before == nil ? since.map { max(0, (Self.size(place) ?? 0) - $0) } ?? 0 : 0
+        var end = before, windows = min(Int(news / Int64(window)) + 1, maxWindows / 2), read = windows
+        guard var found = step(end, windows) else { return nil }
+        let size = found.page.size
+        while found.page.messages?.isEmpty == true, found.page.start > 0, read < maxWindows {
+            // A long line (images) is read whole; after one without messages it goes on before it.
+            if found.inside { windows *= 2 } else { (end, windows) = (found.page.start, 1) }
+            guard read + windows <= maxWindows else { break }
+            read += windows
+            guard let earlier = step(end, windows) else { break }
+            found = earlier
         }
-        return found
+        found.page.size = size
+        if before == nil { found.page.queued = Queue.left(queue) }
+        return found.page
     }
 
     private static func size(_ place: Place) -> Int64? {
@@ -206,7 +229,10 @@ public enum Conversation {
     /// The last `limit` messages of `data` (read from `start`), and where the first one's line
     /// starts: the page before ends there (0: none earlier).
     public static func page(agent: String, _ data: Data, start: Int64, limit: Int = maxMessages) -> (messages: [Message], start: Int64) {
-        let all = parseLines(agent: agent, data, base: start)
+        page(parseLines(agent: agent, data, base: start).messages, start: start, limit: limit)
+    }
+
+    private static func page(_ all: [Message], start: Int64, limit: Int) -> (messages: [Message], start: Int64) {
         guard all.count > limit else { return (all, start) }
         // Whole lines: the page before ends where the first one starts.
         let first = all[all.count - limit].at
@@ -216,25 +242,36 @@ public enum Conversation {
 
     /// The messages in JSONL `data`, oldest first, the last `maxMessages`.
     public static func parse(agent: String, _ data: Data) -> [Message] {
-        Array(parseLines(agent: agent, data, base: 0).suffix(maxMessages))
+        Array(parseLines(agent: agent, data, base: 0).messages.suffix(maxMessages))
     }
 
     /// Each message and where its line starts (`base`: the data's place in the file).
-    static func parseLines(agent: String, _ data: Data, base: Int64) -> [Message] {
-        var out: [Message] = []
+    static func parseLines(agent: String, _ data: Data, base: Int64) -> (messages: [Message], queue: [Queue]) {
+        var out: [Message] = [], queue: [Queue] = []
         // Claude's questions by tool call, for the answer a later line brings.
         var questions: [String: Int] = [:]
         for line in data.lineSlices() {
             guard let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { continue }
             let ts = timestamp(o["timestamp"])
-            let found: [Message]
+            var found: [Message]
             switch agent {
             case "claude":
+                if let q = Queue(o, ts) {
+                    queue.append(q)
+                    continue
+                }
                 if answer(o, into: &out, questions: questions) { continue }
                 found = claude(o, ts)
             case "codex": found = codex(o, ts)
             case "pi": found = pi(o, ts)
             default: found = []
+            }
+            let (images, isTheirs) = pictures(agent: agent, o)
+            if !images.isEmpty {
+                if isTheirs { found = found.isEmpty ? [Message(role: "user", text: "", ts: ts)] : found } else { found.append(Message(role: "image", text: "Image", ts: ts)) }
+                let i = isTheirs ? 0 : found.count - 1
+                found[i].images = images.map { ImageSize(header: Data(base64Encoded: String($0.prefix(headerBytes))) ?? Data()) }
+                if isTheirs { found[i].text = found[i].text.replacing(#/\[Image #\d+\]/#, with: "").trimmingCharacters(in: .whitespacesAndNewlines) }
             }
             let at = base + Int64(line.startIndex - data.startIndex)
             for var m in found {
@@ -243,7 +280,7 @@ public enum Conversation {
                 out.append(m)
             }
         }
-        return out
+        return (out, queue)
     }
 
     /// `opencode export` JSON.
@@ -263,7 +300,7 @@ public enum Conversation {
                     out.append(Message(role: role, text: t, ts: ts))
                 case "tool":
                     let state = p["state"] as? [String: Any] ?? [:]
-                    out.append(Message(role: "tool", text: tool(p["tool"] as? String ?? "tool", state["input"] as? [String: Any], title: state["title"] as? String), ts: ts))
+                    out.append(tool(p["tool"] as? String ?? "tool", state["input"] as? [String: Any], title: state["title"] as? String, ts))
                 default: continue
                 }
             }
@@ -290,18 +327,30 @@ public enum Conversation {
     // MARK: Agents
 
     private static func claude(_ o: [String: Any], _ ts: Double?) -> [Message] {
-        guard o["isSidechain"] as? Bool != true, o["isMeta"] as? Bool != true,
-              let type = o["type"] as? String, type == "user" || type == "assistant",
-              let message = o["message"] as? [String: Any] else { return [] }
+        guard o["isSidechain"] as? Bool != true, o["isMeta"] as? Bool != true, let type = o["type"] as? String else { return [] }
+        switch type {
+        case "system":
+            return o["subtype"] as? String == "compact_boundary" ? [Message(role: "note", text: "Conversation compacted", ts: ts)] : []
+        case "attachment":
+            // Read while it worked: no turn of its own.
+            guard let a = o["attachment"] as? [String: Any], a["type"] as? String == "queued_command", a["commandMode"] as? String == "prompt",
+                  a["isMeta"] as? Bool != true else { return [] }
+            let text = a["prompt"] as? String ?? blocks(a["prompt"]).compactMap { $0["text"] as? String }.joined(separator: "\n")
+            return typed(text, ts).map { [$0] } ?? []
+        // A compacted conversation begins with its summary, as if the user had said it.
+        case "user" where o["isCompactSummary"] as? Bool != true, "assistant": break
+        default: return []
+        }
+        guard let message = o["message"] as? [String: Any] else { return [] }
         if let s = message["content"] as? String {
-            return type == "user" && !isSystemText(s) ? [Message(role: "user", text: s, ts: ts)] : []
+            return type == "user" ? typed(s, ts).map { [$0] } ?? [] : []
         }
         var out: [Message] = []
-        for block in message["content"] as? [[String: Any]] ?? [] {
+        for block in blocks(message["content"]) {
             switch block["type"] as? String {
             case "text":
-                guard let t = block["text"] as? String, !t.isEmpty, !(type == "user" && isSystemText(t)) else { continue }
-                out.append(Message(role: type, text: t, ts: ts))
+                guard let t = block["text"] as? String, !t.isEmpty else { continue }
+                if type == "assistant" { out.append(Message(role: type, text: t, ts: ts)) } else if let m = typed(t, ts) { out.append(m) }
             case "tool_use" where block["name"] as? String == "AskUserQuestion":
                 let input = block["input"] as? [String: Any]
                 let asked = (input?["questions"] as? [[String: Any]] ?? []).compactMap { q -> Asked? in
@@ -312,11 +361,129 @@ public enum Conversation {
                 m.callId = block["id"] as? String
                 out.append(m)
             case "tool_use":
-                out.append(Message(role: "tool", text: tool(block["name"] as? String ?? "Tool", block["input"] as? [String: Any]), ts: ts))
+                out.append(tool(block["name"] as? String ?? "Tool", block["input"] as? [String: Any], ts))
             default: continue
             }
         }
         return out
+    }
+
+    private static func blocks(_ content: Any?) -> [[String: Any]] { content as? [[String: Any]] ?? [] }
+
+    /// What the user typed, as Claude keeps it; nil for what it added itself.
+    static func typed(_ s: String, _ ts: Double?) -> Message? {
+        func tagged(_ name: String) -> String? {
+            guard let from = s.range(of: "<\(name)>"), let to = s.range(of: "</\(name)>", range: from.upperBound..<s.endIndex) else { return nil }
+            return s[from.upperBound..<to.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.hasPrefix("<command-"), let name = tagged("command-name") {
+            let arguments = tagged("command-args") ?? ""
+            return Message(role: "command", text: arguments.isEmpty ? name : name + " " + arguments, ts: ts)
+        }
+        if t.hasPrefix("<bash-input>"), let command = tagged("bash-input") { return Message(role: "command", text: "! " + command, ts: ts) }
+        if t.hasPrefix("[Request interrupted") { return Message(role: "note", text: "Interrupted", ts: ts) }
+        if isSystemText(t) { return nil }
+        // Around what was pasted.
+        let said = t.replacing(#/</?pasted_content\b[^>]*>/#, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return said.isEmpty ? nil : Message(role: "user", text: said, ts: ts)
+    }
+
+    /// A change of what Claude still has to read, from its transcript.
+    enum Queue: Equatable {
+        case added(Message), taken(String)
+        /// The next one, which one isn't said.
+        case next
+        case emptied
+
+        init?(_ o: [String: Any], _ ts: Double?) {
+            guard o["type"] as? String == "queue-operation" else { return nil }
+            let text = o["content"] as? String ?? ""
+            switch o["operation"] as? String {
+            case "enqueue": self = .added(Message(role: "user", text: text, ts: ts))
+            case "remove": self = .taken(String(text.prefix(maxText)))
+            case "dequeue": self = .next
+            case "popAll": self = .emptied
+            default: return nil
+            }
+        }
+
+        /// What the user typed that is still waiting.
+        static func left(_ all: [Queue]) -> [Message] {
+            var waiting: [Message] = []
+            for change in all {
+                switch change {
+                case .added(let m): waiting.append(m)
+                case .taken(let text): if let i = waiting.firstIndex(where: { $0.text == text }) { waiting.remove(at: i) }
+                case .emptied: waiting = []
+                case .next:
+                    // The user's go before what jobs and other agents report.
+                    if let i = waiting.firstIndex(where: { !isSystemText($0.text) }) ?? waiting.indices.first { waiting.remove(at: i) }
+                }
+            }
+            return waiting.compactMap { typed($0.text, $0.ts) }
+        }
+    }
+
+    // MARK: Images
+
+    /// Enough base64 to find an image's size.
+    private static let headerBytes = 64 << 10
+    /// Longest line read for an image, and what one answer may hold in base64 (a frame takes 4 MB).
+    private static let maxLine = 48 << 20, maxPicture = 3_800_000
+
+    /// The images in a transcript line, in base64; `isTheirs`: the user's, not a tool's.
+    private static func pictures(agent: String, _ o: [String: Any]) -> (images: [String], isTheirs: Bool) {
+        func all(_ list: [[String: Any]]) -> [String] {
+            list.filter { $0["type"] as? String == "image" }.compactMap { $0["data"] as? String ?? ($0["source"] as? [String: Any])?["data"] as? String }
+        }
+        let content = blocks((o["message"] as? [String: Any])?["content"])
+        switch agent {
+        case "claude":
+            guard o["isSidechain"] as? Bool != true, o["isMeta"] as? Bool != true else { return ([], false) }
+            if let a = o["attachment"] as? [String: Any] {
+                return (a["type"] as? String == "queued_command" && a["isMeta"] as? Bool != true ? all(blocks(a["prompt"])) : [], true)
+            }
+            let results = content.filter { $0["type"] as? String == "tool_result" }
+            return results.isEmpty ? (all(content), true) : (results.flatMap { all(blocks($0["content"])) }, false)
+        case "pi": return (all(content), (o["message"] as? [String: Any])?["role"] as? String == "user")
+        default: return ([], false)
+        }
+    }
+
+    /// The `n`th image of the line at `at`, at most `side` on its longer side where images can be made smaller.
+    public static func picture(agent: String, _ place: Place, at: Int64, n: Int, side: Int?) -> Data? {
+        autoreleasepool {
+            guard at >= 0, n >= 0, let line = line(place, at: at), let o = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return nil }
+            let images = pictures(agent: agent, o).images
+            guard images.indices.contains(n), let data = Data(base64Encoded: images[n]), ImageSize(header: data)?.isSafe == true else { return nil }
+            #if canImport(ImageIO)
+            if let side { return ImageScaler.jpeg(data, side: max(16, min(side, 1024))) }
+            if images[n].utf8.count > maxPicture { return ImageScaler.jpeg(data, side: 2048) }
+            #endif
+            return images[n].utf8.count > maxPicture ? nil : data
+        }
+    }
+
+    /// The whole line that starts at `at`.
+    private static func line(_ place: Place, at: Int64) -> Data? {
+        Beneath.open(root: place.root, parts: place.parts) { _, _, fd, st in
+            guard (st.st_mode & S_IFMT) == S_IFREG, st.st_nlink == 1,
+                  at == 0 || Beneath.read(fd, count: 1, at: at - 1) == Data([0x0A]) else { return nil }
+            var line = Data()
+            while line.count < maxLine {
+                guard let part = Beneath.read(fd, count: window, at: at + Int64(line.count)), !part.isEmpty else { return nil }
+                if let end = part.firstIndex(of: 0x0A) { return line + part[..<end] }
+                line += part
+            }
+            return nil
+        }
+    }
+
+    /// What the agent said last; nil when something else came after it.
+    public static func lastAnswer(_ messages: [Message]?) -> String? {
+        guard let m = messages?.last(where: { $0.role != "note" && $0.role != "command" }), m.role == "assistant" else { return nil }
+        return m.text.count < maxText ? m.text : m.text + "…\n\n(Cut here. The rest is in its terminal.)"
     }
 
     /// A Claude line answering an asked question (`toolUseResult.answers`, by question text): the
@@ -359,6 +526,7 @@ public enum Conversation {
     }
 
     private static func pi(_ o: [String: Any], _ ts: Double?) -> [Message] {
+        if o["type"] as? String == "compaction" { return [Message(role: "note", text: "Conversation compacted", ts: ts)] }
         guard o["type"] as? String == "message", let msg = o["message"] as? [String: Any],
               let role = msg["role"] as? String, role == "user" || role == "assistant" else { return [] }
         if let s = msg["content"] as? String { return s.isEmpty ? [] : [Message(role: role, text: s, ts: ts)] }
@@ -368,29 +536,39 @@ public enum Conversation {
             case "text":
                 if let t = block["text"] as? String, !t.isEmpty { out.append(Message(role: role, text: t, ts: ts)) }
             case "toolCall":
-                out.append(Message(role: "tool", text: tool(block["name"] as? String ?? "tool", block["arguments"] as? [String: Any]), ts: ts))
+                out.append(tool(block["name"] as? String ?? "tool", block["arguments"] as? [String: Any], ts))
             default: continue
             }
         }
         return out
     }
 
-    /// One line for a tool call: its name and what it works on.
-    static func tool(_ name: String, _ input: [String: Any]?, title: String? = nil) -> String {
-        let label = name.prefix(1).uppercased() + name.dropFirst()
-        for key in ["command", "file_path", "filePath", "path", "pattern", "url", "query", "description"] {
-            if let v = input?[key] as? String, !v.isEmpty {
-                return label + " " + (v.split(whereSeparator: \.isNewline).first.map(String.init) ?? v).prefix(300)
-            }
+    /// A tool call in one line: its name and what it works on; in short what it is for, or only the file's name.
+    static func tool(_ name: String, _ input: [String: Any]?, title: String? = nil, _ ts: Double?) -> Message {
+        // mcp__server__tool
+        let plain: String = name.hasPrefix("mcp__") ? String(name.dropFirst(5)).replacing("__", with: ": ").replacing("_", with: " ") : name
+        let label = plain.prefix(1).uppercased() + plain.dropFirst()
+        func value(_ key: String) -> String? {
+            (input?[key] as? String)?.split(whereSeparator: \.isNewline).first.map { String($0.prefix(300)) }
         }
-        return title.map { label + " " + $0 } ?? label
+        for key in ["command", "file_path", "filePath", "path", "pattern", "url", "query", "description"] {
+            guard let v = value(key) else { continue }
+            let short: String? = switch key {
+            case "command": value("description")
+            case "file_path", "filePath", "path": v.contains("/") ? label + " " + (v as NSString).lastPathComponent : nil
+            case "description": v
+            default: nil
+            }
+            return Message(role: "tool", text: label + " " + v, title: short, ts: ts)
+        }
+        return Message(role: "tool", text: title.map { label + " " + $0 } ?? label, ts: ts)
     }
 
     /// Text Claude adds to the user's turns (reminders, local commands, interrupts): not what they typed.
     static func isSystemText(_ s: String) -> Bool {
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.hasPrefix("<system-reminder>") || t.hasPrefix("<local-command-") || t.hasPrefix("<command-")
-            || t.hasPrefix("<task-notification>") || t.hasPrefix("[Request interrupted") || t.hasPrefix("Caveat:")
+            || t.hasPrefix("<task-notification>") || t.hasPrefix("<agent-message") || t.hasPrefix("<bash-stdout>") || t.hasPrefix("<bash-stderr>") || t.hasPrefix("[Request interrupted") || t.hasPrefix("Caveat:")
     }
 
     private static let iso: ISO8601DateFormatter = {

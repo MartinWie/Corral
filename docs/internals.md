@@ -1037,7 +1037,14 @@ question counts only sessions that end with the app (`endsWithApp`).
   (`Remote.nickname`). Search places, orders and titles hits as the Mac's panel does (`searchPlace`, `searchLimit`).
   Conversation messages carry their line's offset (`at`), a reply its first message's (`start`); earlier pages are
   kept across refreshes unless a gap opened, `file` changing starts over; AskUserQuestion shows as a `question` message
-  with each answer (`toolUseResult.answers`). `PhoneIdentity`: Face ID or the passcode (the user's choice); a cancel or
+  with each answer (`toolUseResult.answers`). What is typed while Claude works is in its transcript's queue (`queue-operation`, then an
+  `attachment` once read in the middle of a turn): the reply's `queued` names what still waits. A message sent from the phone shows at once,
+  waiting, until the transcript or that queue has it (`Remote.sent`, `SentMessage.missing`); PI and Codex keep no word of theirs, so those
+  typed on the computer show once read. Other roles: `command` (`/model`, `! ls`), `note` (compacted, interrupted) and `image`; compaction
+  summaries and `<pasted_content>` marks are left out. Images users sent and tools returned (Claude, PI) come as sizes (`images`) with
+  their line's `at`; the phone asks for each it shows (`conversation-image`, full connections only, 720 px from a Mac, as it is
+  from Linux). A line longer than the window is read whole, up to 8 MB. The phone folds three or more tool calls in a row (`ChatRow`); what a
+  row shows must be part of its `ChatRow`, or the list doesn't measure it again. `CORRAL_LIVE=testAConversationShowsItAll` shows them all. `PhoneIdentity`: Face ID or the passcode (the user's choice); a cancel or
   unknown error keeps the key; forgetting the last machine makes a new key on the next pairing; the 5 min context is
   invalidated after that and in the background.
 - Media details: walks run on their own queue, a second list of a folder still being walked is refused, answers are

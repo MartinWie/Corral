@@ -409,6 +409,44 @@ struct ModelTests {
         #expect(!gap.hasEarlier)
     }
 
+    /// Runs of steps fold, a pause shows its time, and what the agent hasn't read comes last.
+    @Test func aConversationsRows() {
+        func m(_ at: Int64, _ role: String, _ time: Double = 0) -> ChatMessage {
+            ChatMessage(id: "@\(at)", role: role, text: "\(role) \(at)", date: Date(timeIntervalSince1970: time), at: at, asked: nil)
+        }
+        var page = ConversationPage(messages: [m(1, "user"), m(2, "tool"), m(3, "tool"), m(4, "assistant"), m(5, "tool"), m(6, "tool"), m(7, "tool"), m(8, "image"), m(9, "user", 4000)],
+                                    size: 100, start: 1, file: "a", queued: ["next"])
+        var log = ConversationLog()
+        log.take(page)
+        #expect(ChatRow.rows(log).map(\.id) == ["@1", "@2", "@3", "@4", "steps @5", "@8", "time @9", "@9"])
+        func sending(_ text: String, _ file: String = "a") -> SentMessage { SentMessage(id: UUID(), text: text, file: file, after: 100) }
+        let sent = [sending("also  this\n"), sending("next"), sending("user 9"), sending("user 9", "before a clear")]
+        // "user 9" was said before the third was sent; the last one's place is in another file.
+        let left = SentMessage.missing(sent, in: log)
+        #expect(left == Array(sent[0...2]))
+        // One that is in the agent's queue too shows once.
+        #expect(ChatRow.rows(log, sent: left, activity: "working").suffix(3) == [.waiting("next", 0), .waiting("also  this\n", 1), .waiting("user 9", 2)])
+        #expect(ChatRow.rows(log, activity: "done").last?.id == "@9", "an agent that rests has read all")
+        // Opened by any of its steps: earlier ones may join later.
+        #expect(ChatRow.rows(log, open: ["@6"])[4] == .steps(Array(page.messages![4...6]), isOpen: true))
+        // Read by now, in one turn, behind something long.
+        page.messages = [ChatMessage(id: "@100", role: "user", text: String(repeating: "x ", count: 5000) + "next\nalso this", date: nil, at: 100, asked: nil)]
+        (page.start, page.size, page.queued) = (100, 120, [])
+        log.take(page)
+        #expect(SentMessage.missing(sent, in: log) == [sent[2]] && log.queued.isEmpty)
+        // A look without news keeps what waits.
+        page.queued = ["later"]
+        log.take(page)
+        log.take(ConversationPage(size: 120, file: "a"))
+        #expect(log.queued == ["later"])
+    }
+
+    @Test func imagesTakeTheirRoomBeforeTheyLoad() {
+        #expect(ChatImage.fit(CGSize(width: 2600, height: 1300)) == CGSize(width: 260, height: 130))
+        #expect(ChatImage.fit(CGSize(width: 100, height: 80)) == CGSize(width: 100, height: 80))
+        #expect(ChatImage.fit(.zero) == CGSize(width: 200, height: 150))
+    }
+
     @Test func theListNarrowsToAState() throws {
         func s(_ activity: String, need: String = "") throws -> SessionStatus {
             try #require(SessionStatus(["session": UUID().uuidString, "agent": "claude", "activity": activity, "need": need, "cwd": "/w"]))
@@ -886,11 +924,12 @@ struct LinkTests {
         var loads = 0
         /// The message field below the chat.
         var field: CGFloat = 50
+        var stay = 0
     }
     struct Chat: View {
         let log: Log
         var body: some View {
-            NavigationStack { MessageScroll(messages: log.lines) { ProgressView().task(id: log.lines.first?.id) { log.loads += 1 } } row: { l in
+            NavigationStack { MessageScroll(messages: log.lines, stay: log.stay) { ProgressView().task(id: log.lines.first?.id) { log.loads += 1 } } row: { l in
                 Text("Message \(l.id)").frame(height: l.height)
             } bottom: { if log.working { Color.gray.frame(height: 30) } }
                 .safeAreaInset(edge: .bottom, spacing: 0) { Color.blue.frame(height: log.field) }
@@ -942,6 +981,24 @@ struct LinkTests {
         let look: () -> Void
         init(_ look: @escaping () -> Void) { self.look = look }
         @objc func tick() { look() }
+    }
+
+    /// A row opened by hand at the end: it grows down, its top stays. Closed again, the end is followed as before.
+    @Test func aRowOpenedAtTheEndStays() async throws {
+        defer { window.isHidden = true }
+        let height = log.lines[98].height
+        log.lines[98].height += 400
+        log.stay += 1
+        try await settle()
+        // All of it went below what is on screen.
+        #expect(abs(below - 400) < 2, "\(below)")
+        log.lines[98].height = height
+        log.stay += 1
+        try await settle()
+        #expect(below < 2)
+        log.lines += Self.lines(101...103)
+        try await settle()
+        #expect(below < 2)
     }
 
     @Test func whatIsReadStaysPut() async throws {
