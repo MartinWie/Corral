@@ -155,9 +155,10 @@ import Testing
             _ = store.reply(["file": id, "name": name, "size": data.count, "offset": 0, "data": data.base64EncodedString()])
             return try #require(AttachedFile(root: store.root, id: id, name: name).flatMap(store.find))
         }
-        // Noise: PNG can't make it small.
-        var g = SystemRandomNumberGenerator()
-        let side = 2400, noise = Data((0..<side * side * 4).map { _ in UInt8.random(in: 0...255, using: &g) })
+        // Noise: PNG can't make it small. In one call: byte by byte held the main thread, and other tests, for seconds.
+        let side = 2400
+        var noise = Data(count: side * side * 4)
+        noise.withUnsafeMutableBytes { arc4random_buf($0.baseAddress, $0.count) }
         let image = try #require(CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
                                          bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: CGDataProvider(data: noise as CFData)!,
                                          decode: nil, shouldInterpolate: false, intent: .defaultIntent))
