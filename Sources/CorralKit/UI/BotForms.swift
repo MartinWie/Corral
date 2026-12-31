@@ -86,7 +86,7 @@ class BotForm: NSView {
         label.alignment = .right
         label.widthAnchor.constraint(equalToConstant: Self.labelWidth).isActive = true
         let row = NSStackView(views: [label, control])
-        row.alignment = control is NSControl ? .firstBaseline : .top
+        row.alignment = control is NSControl || (control as? NSStackView)?.orientation == .horizontal ? .firstBaseline : .top
         row.spacing = 8
         control.widthAnchor.constraint(equalToConstant: Self.fieldWidth).isActive = true
         if !title.isEmpty { control.setAccessibilityLabel(title) }
@@ -143,10 +143,10 @@ struct BotBefore {
     @MainActor mutating func problem(_ bots: BotManager) -> String? {
         let now = Self.now(id, bots)
         guard let was = bot else { return nil }
-        guard now.0 != nil else { return "\(was.name) was deleted while this was open." }
+        guard now.0 != nil else { return "\(was.name) was deleted while you were editing." }
         guard now.0 != bot || now.1 != triggers else { return nil }
         (bot, triggers) = now
-        return "\(was.name) was changed while this was open. Save again to replace that with yours."
+        return "\(was.name) was changed while you were editing. Save again to replace that change with yours."
     }
 }
 
@@ -154,7 +154,7 @@ struct BotBefore {
 final class BotFolderField: NSView {
     var path: String? { didSet { refresh() } }
     var onServer = false { didSet { refresh() } }
-    let typed = NSTextField(string: "")
+    let typed = BoxField()
     private let choose = NSButton(title: "Choose…", target: nil, action: nil)
     private let empty: String
     /// Files too.
@@ -218,15 +218,15 @@ final class BotFolderField: NSView {
 final class BotEditor: BotForm, NSTextFieldDelegate {
     let bots: BotManager
     private(set) var bot: Bot
-    let name = NSTextField(string: "")
+    let name = BoxField()
     let model = ModelField()
     let soul: NSTextView, memory: NSTextView
-    let soulRule = NSPopUpButton(), versions = NSPopUpButton(frame: .zero, pullsDown: true)
+    let soulRule = Dropdown(), versions = Dropdown(frame: .zero, pullsDown: true)
     let triggers: BotTriggersForm
     /// The files as last read here: the bot may write them meanwhile.
     private var opened: [String: String] = [:]
     private var earlier: [BotStore.Soul] = []
-    let agent = NSPopUpButton(), access = NSPopUpButton(), place = NSPopUpButton()
+    let agent = Dropdown(), access = Dropdown(), place = Dropdown()
     let accessNote = NSTextField(wrappingLabelWithString: "")
     let folder: BotFolderField
     let picture: BotPicturePicker
@@ -236,14 +236,14 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
     private var before: BotBefore
     private let places: [(host: UUID?, name: String)]
     static let accessNames: [BotAccess: String] = [.full: "Full access", .ask: "Ask first"]
-    static let fullNote = "Runs commands and edits files without asking, and skips the agent's own warning about that."
-    static let askNote = "The agent's permission prompts show in the chat."
+    static let fullNote = "The bot runs commands and edits files without asking you."
+    static let askNote = "The bot asks you in the chat before it runs commands or edits files."
     static let rules: [(SoulRule, String)] = [(.asked, "Only when you ask"), (.own, "Whenever it finds a better way"), (.never, "Never")]
-    static let soulIntro = "Who it is and what its job is. It is part of every conversation."
-    static let soulNote = "The chat says when it changed. “Never” undoes a change of the bot’s."
-    static let memoryIntro = "What the bot noted about you and its work. It writes this itself and reads it at every start."
-    static let moveNote = "Moving it takes its soul and memory along, and with Claude Code or PI its conversations too."
-    static let piNote = "PI has no permission prompts: it always runs without asking."
+    static let soulIntro = "Describe who the bot is and what it does. The bot reads this in every conversation."
+    static let soulNote = "The chat tells you when the bot changes its soul. With “Never”, Corral undoes such changes."
+    static let memoryIntro = "The bot writes down here what it learns about you and its work. It reads these notes at every start."
+    static let moveNote = "If you move the bot, its soul and memory move too. With Claude Code or PI, its conversations also move."
+    static let piNote = "PI never asks for permission. It always runs commands and edits files without asking you."
 
     init(_ bots: BotManager, bot: Bot?) {
         self.bots = bots
@@ -394,11 +394,11 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
 
     private func fillModels() {
         let agent = chosenAgent
-        model.offer([])
+        model.offerModels([])
         // The other agents' lists are what this Mac has; Claude's names are the same everywhere.
         guard chosenHost == nil || agent == .claude else { return }
         bots.manager.loadModels(agent) { [weak self] list in
-            if let self, self.chosenAgent == agent, self.chosenHost == nil || agent == .claude { self.model.offer(list) }
+            if let self, self.chosenAgent == agent, self.chosenHost == nil || agent == .claude { self.model.offerModels(list) }
         }
     }
 
@@ -465,9 +465,9 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
 final class BotChannelEditor: BotForm {
     let bots: BotManager
     private(set) var channel: BotChannel
-    let name = NSTextField(string: "")
+    let name = BoxField()
     private(set) var checks: [NSButton] = []
-    let lead = NSPopUpButton()
+    let lead = Dropdown()
     let folder: BotFolderField
     /// As the boxes list them.
     private let listed: [Bot]
@@ -496,10 +496,10 @@ final class BotChannelEditor: BotForm {
         members.spacing = 4
         row("Bots", members)
         row("Lead", lead)
-        caption(NSTextField(wrappingLabelWithString: "Answers what mentions nobody. In a thread, the bot that spoke last does."))
+        caption(NSTextField(wrappingLabelWithString: "The lead answers messages that mention no bot. In a thread, the bot that wrote last answers."))
         row("Works in", folder)
         if bots.bots.contains(where: { $0.host != nil }) {
-            caption(NSTextField(wrappingLabelWithString: "A folder on this Mac. Bots on servers work in their own."))
+            caption(NSTextField(wrappingLabelWithString: "This is a folder on this Mac. Bots on servers use their own folder."))
         }
         fillLead(self.channel.lead)
         fit()
@@ -528,10 +528,10 @@ final class BotChannelEditor: BotForm {
         guard !clean.isEmpty else { return "Give the channel a name." }
         guard !members.isEmpty else { return "A channel needs at least one bot." }
         if let was = before {
-            guard let now = bots.channel(channel.id) else { return "#\(was.name) was deleted while this was open." }
+            guard let now = bots.channel(channel.id) else { return "#\(was.name) was deleted while you were editing." }
             guard now == was else {
                 before = now
-                return "#\(was.name) was changed while this was open. Save again to replace that with yours."
+                return "#\(was.name) was changed while you were editing. Save again to replace that change with yours."
             }
         }
         channel.name = clean

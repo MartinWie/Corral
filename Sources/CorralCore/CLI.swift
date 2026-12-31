@@ -65,7 +65,7 @@ public enum CorralCLI {
                                            (--target ID: on that session's card instead)
                                            --app: an application from Settings › Applications
                                            --command, and agent arguments that skip permission prompts:
-                                           Settings › Agents › Commands and agent arguments
+                                           Settings › Agents › Requests that skip permission prompts
       corral list [--mine] [--host NAME]   open sessions (--mine: the ones this session started)
       corral hosts                         servers, their state and open sessions
       corral hosts retry NAME | restart NAME   connect now | restart its server (its sessions restart, agents resume)

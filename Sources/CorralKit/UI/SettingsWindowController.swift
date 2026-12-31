@@ -39,17 +39,17 @@ enum SettingsPane: String, CaseIterable {
 
     var subtitle: String {
         switch self {
-        case .general: return "How Corral behaves while your agents work."
-        case .notifications: return "What Corral tells you about while you're elsewhere. Click a notification to go to its session."
-        case .agents: return "Where new sessions start, which folder they join, and the hooks that report their status."
-        case .applications: return "What the Applications button and the Session menu start. Give each a shortcut in Shortcuts."
-        case .bots: return "Agents you chat with, alone or in channels. They sit at the top of the sidebar."
-        case .iphone: return "Phones that watch and control your sessions, over SSH to this Mac and your servers."
-        case .skills: return "The skills your agents load, on this Mac and your servers, turned on per agent, and the sources they come from."
-        case .sessions: return "Sessions that keep running without Corral, how long closed ones stay, and what search keeps."
-        case .servers: return "Macs and Linux machines Corral reaches over SSH, with your ssh config and keys. Their sessions show in the sidebar."
+        case .general: return "Choose how Corral behaves on this Mac."
+        case .notifications: return "Choose when Corral notifies you. Click a notification to open its session."
+        case .agents: return "Choose where new sessions start, which models they use and how agents report their status."
+        case .applications: return "Start these programs from the Applications button or the Session menu. You can give each one a shortcut in Shortcuts."
+        case .bots: return "Bots are agents you chat with, alone or in channels. You find them at the top of the sidebar."
+        case .iphone: return "Use your sessions and bots from an iPhone. It connects to this Mac and your servers over SSH."
+        case .skills: return "Skills teach your agents new tasks. Turn them on for each agent, on this Mac and on your servers."
+        case .sessions: return "Choose what keeps running in the background and how long closed sessions stay."
+        case .servers: return "Run sessions on other Macs and Linux computers. Corral connects with your SSH settings and keys."
         case .shortcuts: return ShortcutSettingsView.introText
-        case .terminal: return "Corral's terminals run on Ghostty and use your Ghostty config."
+        case .terminal: return "Corral's terminals use Ghostty and your Ghostty settings."
         }
     }
 }
@@ -85,8 +85,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     let diagnosticsSwitch = NSSwitch()
     let keepRunningSwitch = NSSwitch()
     let menuBarSwitch = NSSwitch()
-    let undoClosePopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    let sidebarSidePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let undoClosePopup = Dropdown()
+    let sidebarSidePopup = Dropdown()
     static let undoCloseChoices: [(title: String, minutes: Int)] = [("Off", 0), ("1 minute", 1), ("5 minutes", 5),
                                                                    ("10 minutes", 10), ("30 minutes", 30)]
     let restartServerButton = QuietButton(title: "Restart", target: nil, action: nil)
@@ -119,29 +119,29 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private(set) var disableSkillButtons: [AgentSkill.Target: NSButton] = [:]
     /// Standing addition to the prompt of sessions `corral spawn` starts, and the measuring of sessions.
     let spawnNoteSwitch = NSSwitch()
-    let spawnNoteField = NSTextField(wrappingLabelWithString: "")
+    let spawnNoteField = BoxField()
     let measureSwitch = NSSwitch()
     let controlAllSwitch = NSSwitch()
     let remoteIOSwitch = NSSwitch()
     /// Sessions started through `corral`: closed some time after they finish, and quiet unless they fail or wait.
-    let tidyPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    let gatePopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    static let gateChoices: [(SpawnGate, String)] = [(.off, "Off"), (.ask, "Ask each time"), (.allow, "Allow")]
-    static let gateCaption = "corral spawn --command, --env, your own applications and unchecked agent arguments "
-        + "can run code outside an agent's permission prompts, and so can what corral tells a bot that doesn't ask. Ask shows each one to you first."
+    let tidyPopup = Dropdown()
+    let gatePopup = Dropdown()
+    static let gateChoices: [(SpawnGate, String)] = [(.off, "Don't allow"), (.ask, "Ask each time"), (.allow, "Allow")]
+    static let gateCaption = "Some uses of corral can run code without a permission prompt. Examples are \u{2011}\u{2011}command, \u{2011}\u{2011}env, "
+        + "your own applications and messages to bots with full access."
     let quietSwitch = NSSwitch()
     static let tidyChoices: [(title: String, minutes: Int)] = [("Never", 0), ("After 5 minutes", 5), ("After 30 minutes", 30),
                                                                ("After 2 hours", 120)]
     /// Closed sessions kept (Settings › Sessions): for how long and how many; a value set some other way
     /// is listed too.
-    let keepForPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    let keepAtMostPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let keepForPopup = Dropdown()
+    let keepAtMostPopup = Dropdown()
     static let keepDaysChoices: [Int?] = [nil, 7, 30, 90, 365]
     static let keepCountChoices: [Int?] = [nil, 100, 250, 1000]
     private var keepDaysShown: [Int?] = []
     private var keepCountShown: [Int?] = []
     /// Per server, gigabytes of copied conversations (`AppSettings.mirrorLimitGB`).
-    let copyLimitPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let copyLimitPopup = Dropdown()
     static let copyLimitChoices: [Int?] = [nil, 1, 4, 10, 25, 100]
     private var copyLimitShown: [Int?] = []
 
@@ -181,28 +181,29 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private(set) var positioned = false
 
     static let size = NSSize(width: 860, height: 620)
-    static let minSize = NSSize(width: 720, height: 480)
+    static let minSize = NSSize(width: 770, height: 480)
     static let navWidth: CGFloat = 200
     static let cardInset: CGFloat = 10
     static let titleColumn: CGFloat = 110
-    static let popupWidth: CGFloat = 200
     static let notSet = "Not set"
-    static let notInstalled = "Not installed on this Mac."
+    static let notInstalled = "This agent isn't installed on this Mac."
     /// Agents that aren't installed: shown, but greyed out.
     static let unavailableAlpha: CGFloat = 0.45
-    static let looseTitle = "Next to selection"
-    static let modelFieldWidth: CGFloat = 250
+    static let looseTitle = "Next to open session"
     static let agentDefaultModel = ModelField.standard
-    static let controlCaption = "The corral command starts sessions, reads them and answers their permission prompts, "
-        + "for any program running as you."
-    static let controlAllCaption = "Off: a session can approve, type into and close only the sessions it started. "
-        + "Your own scripts can always. This keeps agents out of each other's way; it doesn't stop a program of yours."
-    static let quietCaption = "Sessions started through corral notify you only when one fails, or has waited for an "
-        + "answer for five minutes."
-    static let spawnNoteCaption = "The text below goes at the end of the prompt of every session corral spawn starts."
-    static let measureCaption = "corral stats shows each session's token use and flags wasted effort: failed or repeated "
-        + "tool calls, files read again and again, compactions, a large model on a small job. Claude Code only."
-    static let terminalFootnote = "Fonts, colors, themes and keybinds come from your Ghostty config. Corral's window "
+    /// In `ModelTier.allCases` order.
+    static let modelTitles = ["Model for easy tasks", "Model for medium tasks", "Model for hard tasks"]
+    static let controlCaption = "Any program you run can then use the corral command. It can start sessions, read them and answer "
+        + "their permission prompts."
+    static let controlAllCaption = "When off, a session can control only the sessions it started. Your own scripts can always control "
+        + "every session. This setting prevents mix-ups. It doesn't protect you from harmful programs."
+    static let tidyCaption = "This is for sessions that agents or scripts start. You can reopen them from Closed."
+    static let quietCaption = "This is for sessions that agents or scripts start. Corral notifies you only when one fails or "
+        + "has waited 5 minutes for your answer."
+    static let spawnNoteCaption = "Corral adds the text below to the first prompt of every session that an agent or script starts."
+    static let measureCaption = "The command corral stats then shows how many tokens each Claude Code session used, and where it "
+        + "wasted some. Examples are repeated tool calls and files it read many times."
+    static let terminalFootnote = "Fonts, colors, themes and key bindings come from your Ghostty settings. Corral's window "
         + "takes its colors from the terminal background."
 
     private static let smallFont = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .small))
@@ -390,16 +391,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                                       accessory: keepRunningSwitch)
         keepRunningRow = keepRunning
         button(restartServerButton, #selector(restartServer(_:)))
-        let serverRow = SettingsRow(title: "Server", caption: Self.serverCaption(nil), accessory: restartServerButton)
+        let serverRow = SettingsRow(title: "Background server", caption: Self.serverCaption(nil), accessory: restartServerButton)
         self.serverRow = serverRow
         undoClosePopup.addItems(withTitles: Self.undoCloseChoices.map(\.title))
         undoClosePopup.target = self
         undoClosePopup.action = #selector(undoCloseChanged(_:))
-        undoClosePopup.controlSize = .small
-        undoClosePopup.font = Self.smallFont
-        undoClosePopup.setAccessibilityLabel("Keep closed sessions for Undo Close")
-        undoClosePopup.widthAnchor.constraint(equalToConstant: Self.popupWidth).isActive = true
-        let undoClose = SettingsRow(title: "Keep closed sessions for Undo Close", accessory: undoClosePopup)
+        undoClosePopup.setAccessibilityLabel("Time to undo a close")
+        undoClosePopup.widthAnchor.constraint(equalToConstant: FieldBox.width).isActive = true
+        let undoClose = SettingsRow(title: "Time to undo a close", caption: Self.undoCloseCaption, accessory: undoClosePopup)
         page.addSection("Background sessions", SettingsList([keepRunning, undoClose, serverRow]))
 
         for (popup, label, action) in [(keepForPopup, "Keep closed sessions for", #selector(keepClosedChanged(_:))),
@@ -407,13 +406,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                                        (copyLimitPopup, "Copies of server conversations", #selector(copyLimitChanged(_:)))] {
             popup.target = self
             popup.action = action
-            popup.controlSize = .small
-            popup.font = Self.smallFont
             popup.setAccessibilityLabel(label)
-            popup.widthAnchor.constraint(equalToConstant: Self.popupWidth).isActive = true
+            popup.widthAnchor.constraint(equalToConstant: FieldBox.width).isActive = true
         }
         let keepFor = SettingsRow(title: "Keep closed sessions for", accessory: keepForPopup)
-        let keepAtMost = SettingsRow(title: "At most", caption: Self.keepClosedCaption, accessory: keepAtMostPopup)
+        let keepAtMost = SettingsRow(title: "Keep at most", caption: Self.keepClosedCaption, accessory: keepAtMostPopup)
         page.addSection("Closed sessions", SettingsList([keepFor, keepAtMost]))
         refreshKeepClosed()
 
@@ -447,16 +444,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         menuBarSwitch.action = #selector(menuBarChanged(_:))
         menuBarSwitch.controlSize = .small
         menuBarSwitch.setAccessibilityLabel("Show Corral in the menu bar")
-        page.addSection("Menu bar", SettingsList([SettingsRow(title: "Show Corral in the menu bar", accessory: menuBarSwitch)]))
-
         sidebarSidePopup.addItems(withTitles: ["Left", "Right"])
         sidebarSidePopup.target = self
         sidebarSidePopup.action = #selector(sidebarSideChanged(_:))
-        sidebarSidePopup.controlSize = .small
-        sidebarSidePopup.font = Self.smallFont
         sidebarSidePopup.setAccessibilityLabel("Sidebar position")
-        sidebarSidePopup.widthAnchor.constraint(equalToConstant: Self.popupWidth).isActive = true
-        page.addSection("Sidebar", SettingsList([SettingsRow(title: "Sidebar position", accessory: sidebarSidePopup)]))
+        sidebarSidePopup.widthAnchor.constraint(equalToConstant: FieldBox.width).isActive = true
+        page.addSection("Appearance", SettingsList([SettingsRow(title: "Sidebar position", accessory: sidebarSidePopup),
+                                                    SettingsRow(title: "Show Corral in the menu bar", accessory: menuBarSwitch)]))
 
         if updater != nil {
             autoUpdateSwitch.target = self
@@ -568,18 +562,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             pathGroup.spacing = 6
             pathGroup.setCustomSpacing(10, after: clear)
             NSLayoutConstraint.activate([clear.widthAnchor.constraint(equalToConstant: 16), clear.heightAnchor.constraint(equalToConstant: 16)])
-            let start = SettingsRow(title: "Starts in", accessory: pathGroup, titleWidth: Self.titleColumn)
+            let start = SettingsRow(title: "Start folder", accessory: pathGroup, titleWidth: Self.titleColumn)
 
-            let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+            let popup = Dropdown()
             popup.tag = i
             popup.target = self
             popup.action = #selector(folderChanged(_:))
-            popup.controlSize = .small
-            popup.font = Self.smallFont
-            (popup.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingTail
             popup.toolTip = "Sidebar folder for new \(agent.displayName) sessions"
             popup.setAccessibilityLabel("Sidebar folder for new \(agent.displayName) sessions")
-            popup.widthAnchor.constraint(equalToConstant: Self.popupWidth).isActive = true
+            popup.widthAnchor.constraint(equalToConstant: FieldBox.width).isActive = true
             let folder = SettingsRow(title: "Sidebar folder", accessory: popup, titleWidth: Self.titleColumn)
 
             pathLabels[agent] = path
@@ -602,27 +593,25 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         controlSwitch.setAccessibilityLabel("Let agents and scripts control Corral")
         let control = SettingsRow(title: "Let agents and scripts control Corral", caption: Self.controlCaption,
                                   accessory: controlSwitch)
-        for (toggle, action, label) in [(spawnNoteSwitch, #selector(spawnNoteChanged(_:)), "Add to the prompts of started sessions"),
-                                        (measureSwitch, #selector(measureChanged(_:)), "Measure sessions"),
-                                        (controlAllSwitch, #selector(controlAllChanged(_:)), "Let sessions steer any session"),
+        for (toggle, action, label) in [(spawnNoteSwitch, #selector(spawnNoteChanged(_:)), "Add instructions to started sessions"),
+                                        (measureSwitch, #selector(measureChanged(_:)), "Measure token use"),
+                                        (controlAllSwitch, #selector(controlAllChanged(_:)), "Let sessions control every session"),
                                         (remoteIOSwitch, #selector(remoteIOChanged(_:)), "Allow file copies and port forwarding"),
-                                        (quietSwitch, #selector(quietChanged(_:)), "Quiet started sessions")] {
+                                        (quietSwitch, #selector(quietChanged(_:)), "Fewer notifications from started sessions")] {
             toggle.target = self
             toggle.action = action
             toggle.controlSize = .small
             toggle.setAccessibilityLabel(label)
         }
-        let note = SettingsRow(title: "Add to the prompts of started sessions", caption: Self.spawnNoteCaption,
+        let note = SettingsRow(title: "Add instructions to started sessions", caption: Self.spawnNoteCaption,
                                accessory: spawnNoteSwitch)
-        spawnNoteField.isEditable = true
-        spawnNoteField.isSelectable = true
-        spawnNoteField.isBezeled = true
-        spawnNoteField.drawsBackground = true
-        spawnNoteField.font = Self.smallFont
+        spawnNoteField.cell?.usesSingleLineMode = false
+        spawnNoteField.cell?.isScrollable = false
+        spawnNoteField.cell?.wraps = true
         spawnNoteField.target = self
         spawnNoteField.action = #selector(spawnNoteChanged(_:))
         (spawnNoteField.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = true
-        spawnNoteField.setAccessibilityLabel("Text added to the prompts of started sessions")
+        spawnNoteField.setAccessibilityLabel("Instructions for started sessions")
         spawnNoteField.translatesAutoresizingMaskIntoConstraints = false
         // Its own row: the field's width comes from the row, its height is fixed (four lines).
         let noteText = NSView()
@@ -635,99 +624,80 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             spawnNoteField.trailingAnchor.constraint(equalTo: noteText.trailingAnchor, constant: -SettingsRow.padding),
             spawnNoteField.heightAnchor.constraint(equalToConstant: 64),
         ])
-        let measure = SettingsRow(title: "Measure sessions", caption: Self.measureCaption, accessory: measureSwitch)
-        let all = SettingsRow(title: "Let sessions steer any session", caption: Self.controlAllCaption, accessory: controlAllSwitch)
+        let measure = SettingsRow(title: "Measure token use", caption: Self.measureCaption, accessory: measureSwitch)
+        let all = SettingsRow(title: "Let sessions control every session", caption: Self.controlAllCaption, accessory: controlAllSwitch)
         tidyPopup.addItems(withTitles: Self.tidyChoices.map(\.title))
         tidyPopup.target = self
         tidyPopup.action = #selector(tidyChanged(_:))
-        tidyPopup.controlSize = .small
-        tidyPopup.font = Self.smallFont
-        tidyPopup.setAccessibilityLabel("Close finished started sessions")
-        tidyPopup.toolTip = "They stay in Closed and can be reopened. Folders corral made go once they are empty."
-        tidyPopup.widthAnchor.constraint(equalToConstant: Self.popupWidth).isActive = true
-        let tidy = SettingsRow(title: "Close finished started sessions", accessory: tidyPopup)
+        tidyPopup.setAccessibilityLabel("Close started sessions when done")
+        tidyPopup.toolTip = "Corral also removes the folders it made for them, once they are empty."
+        tidyPopup.widthAnchor.constraint(equalToConstant: FieldBox.width).isActive = true
+        let tidy = SettingsRow(title: "Close started sessions when done", caption: Self.tidyCaption, accessory: tidyPopup)
         gatePopup.addItems(withTitles: Self.gateChoices.map(\.1))
         gatePopup.target = self
         gatePopup.action = #selector(gateChanged(_:))
-        gatePopup.controlSize = .small
-        gatePopup.font = Self.smallFont
-        gatePopup.setAccessibilityLabel("Commands and agent arguments")
-        gatePopup.widthAnchor.constraint(equalToConstant: Self.popupWidth).isActive = true
-        let gate = SettingsRow(title: "Commands and agent arguments", caption: Self.gateCaption, accessory: gatePopup)
-        let quiet = SettingsRow(title: "Quiet started sessions", caption: Self.quietCaption, accessory: quietSwitch)
+        gatePopup.setAccessibilityLabel("Requests that skip permission prompts")
+        gatePopup.widthAnchor.constraint(equalToConstant: FieldBox.width).isActive = true
+        let gate = SettingsRow(title: SessionManager.gateTitle, caption: Self.gateCaption, accessory: gatePopup)
+        let quiet = SettingsRow(title: "Fewer notifications from started sessions", caption: Self.quietCaption, accessory: quietSwitch)
         let remoteIO = SettingsRow(title: "Allow file copies and port forwarding",
-                                   caption: "With command line control on, you and any agent or script running as your user on this Mac can use corral cp and forward with connected servers. Commands from servers cannot use either.",
+                                   caption: "Programs on this Mac can then use corral cp and corral forward with your connected servers. Programs on a server can't use them.",
                                    accessory: remoteIOSwitch)
         page.addSection("Command line", SettingsList([control, remoteIO, all, gate, note, noteText, tidy, quiet, measure]))
         return page
     }
 
-    /// "Models": a field per tier; "New sessions": the tier sessions start on without one named.
+    /// A field per tier, and the tier sessions start on without one named.
     private func modelRows(_ agent: AgentKind, index: Int) -> [NSView] {
         let fields = ModelTier.allCases.enumerated().map { t, tier -> ModelField in
             let field = ModelField()
-            field.controlSize = .small
-            field.font = Self.smallFont
             field.tag = index * ModelTier.allCases.count + t
             field.target = self
             field.action = #selector(modelChanged(_:))
             (field.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = true
             field.toolTip = "\(agent.displayName) model for \(tier.rawValue) work"
             field.setAccessibilityLabel("\(agent.displayName) \(tier.rawValue) model")
-            field.widthAnchor.constraint(equalToConstant: Self.modelFieldWidth).isActive = true
+            field.widthAnchor.constraint(equalToConstant: FieldBox.width).isActive = true
             return field
         }
         modelFields[agent] = fields
-        let group = NSStackView(views: zip(ModelTier.allCases, fields).map { tier, field in
-            let label = NSTextField(labelWithString: tier.title)
-            label.font = Self.smallFont
-            label.textColor = .secondaryLabelColor
-            label.alignment = .right
-            label.widthAnchor.constraint(equalToConstant: 52).isActive = true
-            let line = NSStackView(views: [label, field])
-            line.alignment = .centerY
-            line.spacing = 8
-            return line
-        })
-        group.orientation = .vertical
-        group.alignment = .trailing
-        group.spacing = 6
-        let models = SettingsRow(title: "Models", accessory: group, titleWidth: Self.titleColumn)
+        let rows = zip(Self.modelTitles, fields).map { SettingsRow(title: $0, accessory: $1) }
 
-        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
-        popup.addItems(withTitles: [Self.agentDefaultModel] + ModelTier.allCases.map(\.title))
+        let popup = Dropdown()
+        popup.addItems(withTitles: [Self.agentDefaultModel, "Easy tasks", "Medium tasks", "Hard tasks"])
         popup.tag = index
         popup.target = self
         popup.action = #selector(standardModelChanged(_:))
-        popup.controlSize = .small
-        popup.font = Self.smallFont
-        popup.toolTip = "Model tier for new \(agent.displayName) sessions"
-        popup.setAccessibilityLabel("Model tier for new \(agent.displayName) sessions")
-        popup.widthAnchor.constraint(equalToConstant: Self.popupWidth).isActive = true
+        popup.toolTip = "Model for new \(agent.displayName) sessions"
+        popup.setAccessibilityLabel("Model for new \(agent.displayName) sessions")
+        popup.widthAnchor.constraint(equalToConstant: FieldBox.width).isActive = true
         standardModelPopups[agent] = popup
-        return [models, SettingsRow(title: "New sessions", accessory: popup, titleWidth: Self.titleColumn)]
+        return rows + [SettingsRow(title: "Model for new sessions", accessory: popup)]
     }
 
     static func searchCaption() -> String {
-        "Claude Code, OpenCode, PI and Codex transcripts, searched with "
+        "This lets you search all your conversations with "
             + (KeyHint.string(for: #selector(MainWindowController.searchSessions(_:))) ?? "Search All Sessions")
-            + ". It keeps itself up to date; rebuild if results look stale."
+            + ". It updates itself. Rebuild it if results are missing or old."
     }
 
     func integrationCaption(_ agent: AgentKind) -> String {
         let paths = manager.env.integrationPaths
         switch agent {
         case .shell:
-            return "Your login shell, \(URL(fileURLWithPath: manager.env.loginShell).lastPathComponent). Status comes from the terminal."
+            return "This is your login shell, \(URL(fileURLWithPath: manager.env.loginShell).lastPathComponent)."
         case .claude:
-            return "Hooks in \(RelativeTime.abbreviatePath(paths.claudeSettings.path)) report working, needs input and done "
-                + "(the file is backed up first)."
+            return "Hooks tell Corral when Claude Code works, needs you or is done. Corral adds them to "
+                + "\(RelativeTime.abbreviatePath(paths.claudeSettings.path)) and makes a backup first."
         case .codex:
-            return "Hooks in \(RelativeTime.abbreviatePath(paths.codexHooks.path)) report session status. Review them in Codex with /hooks."
+            return "Hooks tell Corral when Codex works, needs you or is done. Corral adds them to "
+                + "\(RelativeTime.abbreviatePath(paths.codexHooks.path)). Then approve them in Codex with /hooks."
         case .opencode:
-            return "A plugin in \(RelativeTime.abbreviatePath(paths.opencodePluginDir.path)) reports its status."
+            return "A plugin tells Corral when OpenCode works, needs you or is done. Corral adds it to "
+                + "\(RelativeTime.abbreviatePath(paths.opencodePluginDir.path))."
         case .pi:
-            return "An extension in \(RelativeTime.abbreviatePath(paths.piExtensionDir.path)) reports its status."
+            return "An extension tells Corral when PI works, needs you or is done. Corral adds it to "
+                + "\(RelativeTime.abbreviatePath(paths.piExtensionDir.path))."
         }
     }
 
@@ -790,16 +760,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         button(configButton, #selector(openConfig(_:)))
         button(overridesButton, #selector(openOverrides(_:)))
         button(reloadButton, #selector(reloadConfig(_:)))
-        configRow = SettingsRow(title: "Ghostty config", caption: "", accessory: configButton)
-        overridesRow = SettingsRow(title: "Corral overrides", caption: "", accessory: overridesButton)
-        reloadRow = SettingsRow(title: "Reload config", caption: "", accessory: reloadButton)
+        configRow = SettingsRow(title: "Ghostty settings", caption: "", accessory: configButton)
+        overridesRow = SettingsRow(title: "Settings for Corral only", caption: "", accessory: overridesButton)
+        reloadRow = SettingsRow(title: "Reload settings", caption: "", accessory: reloadButton)
         page.addSection("Ghostty", SettingsList([configRow, overridesRow, reloadRow]), footnote: Self.terminalFootnote)
         shellLabel.font = Fonts.pageMono
         shellLabel.isSelectable = true
         let zsh = URL(fileURLWithPath: manager.env.loginShell).lastPathComponent == "zsh"
         let shell = SettingsRow(title: "Login shell",
-                                caption: zsh ? "Agents start directly, with no command typed at a prompt."
-                                    : "Agent commands are typed into the shell's first prompt (direct start needs zsh).",
+                                caption: zsh ? "Corral starts agents directly in this shell."
+                                    : "Corral types the agent's command into this shell. With zsh, it can start agents directly.",
                                 accessory: shellLabel)
         page.addSection("Shell", SettingsList([shell]))
         return page
@@ -975,7 +945,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             installButtons[agent]?.isHidden = on || !present
             installedLabels[agent]?.isHidden = !on
             agentHeaders[agent]?.caption = present || on ? integrationCaption(agent)
-                : installed ? "Not set up on this Mac yet. Start \(agent.displayName) once, then install its hooks here."
+                : installed ? "Start \(agent.displayName) once on this Mac. Then you can install its hooks here."
                 : Self.notInstalled
             if agent == .pi, let button = installButtons[agent] {
                 let older = status.piHook == .older
@@ -983,10 +953,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 button.setAccessibilityLabel(older ? "Update PI status hooks" : "Install PI status hooks")
                 if older {
                     button.isHidden = false
-                    agentHeaders[agent]?.caption = "Update the older Corral extension for delegation callbacks. Restart PI to load it."
+                    agentHeaders[agent]?.caption = "The Corral extension for PI is out of date. Update it, then restart PI."
                 } else if status.piHook == .custom {
                     button.isHidden = true
-                    agentHeaders[agent]?.caption = "Existing corral.ts is not a known Corral extension. Move it aside before installing hooks."
+                    agentHeaders[agent]?.caption = "PI already has a file corral.ts that isn't from Corral. Move that file, then install the hooks here."
                 }
             }
             // Not on this Mac: hidden (with hooks still in its config: dimmed, so they can be removed).
@@ -1036,13 +1006,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    static let keepAwakeCaption = "Only while a session or background job is working, never while it waits for you. "
-        + "Closing the lid still sleeps the Mac."
-    static let keepDisplayCaption = "No display sleep, screen saver or lock while an agent works."
-    static let keepRunningCaption = "They keep running when Corral quits, updates or crashes. Open sessions need a "
-        + "restart."
-    static let diagnosticsCaption = "Logs repairs of blank terminals and the sidebar to Console (search for Corral), "
-        + "and turns on corral debug, which reports how a terminal is drawn."
+    static let keepAwakeCaption = "The Mac stays awake while a session or background job is working. It can sleep while they wait "
+        + "for you, and when you close the lid."
+    static let keepDisplayCaption = "The display doesn't turn off, lock or show a screen saver while an agent works."
+    static let keepRunningCaption = "Your sessions keep running when Corral quits, updates or crashes. Sessions that are open now "
+        + "change over when Corral restarts."
+    static let diagnosticsCaption = "Turn this on to find the cause of display problems. Corral then writes repairs to the Console app "
+        + "(search for “Corral”) and allows the command corral debug."
 
     /// The switch, and while it holds the Mac awake, how many agents are working.
     func refreshKeepAwake() {
@@ -1078,7 +1048,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         // still turn it off).
         let zsh = AgentLaunch.supportsDirect(shell: manager.env.loginShell)
         keepRunningSwitch.isEnabled = manager.env.serverBinary != nil && (zsh || keep == .on)
-        keepRunningRow?.caption = zsh ? Self.keepRunningCaption : "Needs zsh as your login shell."
+        keepRunningRow?.caption = zsh ? Self.keepRunningCaption : "This needs zsh as your login shell."
         if window?.isVisible == true { refreshServer() }
     }
 
@@ -1091,24 +1061,24 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     static func serverCaption(_ state: (sessions: Int, memoryMB: Double)?) -> String {
-        guard let state else { return "Not running. Starts with the first background session, stops a minute after the last." }
+        guard let state else { return "Not running. It starts with your first background session and stops one minute after the last one ends." }
         let n = state.sessions
         let running = "Running: \(n) session\(n == 1 ? "" : "s"), \(max(1, Int(state.memoryMB.rounded()))) MB."
-        return n == 0 ? running : running + " Restart ends \(n == 1 ? "it" : "them"): agents resume, shells start fresh."
+        return n == 0 ? running : running + " If you restart it, \(n == 1 ? "this session starts" : "these sessions start") again. Agents continue their conversation."
     }
 
     /// Config paths can appear or go away while the window is closed: read when the page shows.
     func refreshTerminal() {
         let config = ghosttyConfigPath()
         let exists = !config.isEmpty && FileManager.default.fileExists(atPath: config)
-        configRow?.caption = exists ? RelativeTime.abbreviatePath(config) : "None yet: Ghostty's defaults apply."
+        configRow?.caption = exists ? RelativeTime.abbreviatePath(config) : "You have no Ghostty settings file yet, so Ghostty's defaults apply."
         configButton.title = exists ? "Open" : "Create"
         let overrides = FileManager.default.fileExists(atPath: overridesURL.path)
         overridesRow?.caption = RelativeTime.abbreviatePath(overridesURL.path)
-            + (overrides ? ": loaded last, in Corral only." : " (not created): settings here apply only in Corral.")
+            + (overrides ? "\nIn Corral, this file overrides your Ghostty settings." : " (not created yet)\nIn Corral, this file overrides your Ghostty settings.")
         overridesButton.title = overrides ? "Open" : "Create"
         let hint = KeyHint.string(for: #selector(AppDelegate.reloadGhosttyConfig(_:))).map { " (\($0))" } ?? ""
-        reloadRow?.caption = "Applies config changes to every open terminal\(hint)."
+        reloadRow?.caption = "Apply changes in these files to all open terminals\(hint)."
         shellLabel.stringValue = RelativeTime.abbreviatePath(manager.env.loginShell)
     }
 
@@ -1187,7 +1157,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         manager.setKeepSessionsRunning(on)
         if on {
             guard manager.usesServer, manager.live.keys.contains(where: manager.endsWithApp) else { return }
-            let alert = NSAlert("Restart Corral?", "Open sessions move to the background: agents resume their conversation, shells start fresh.", buttons: ["Restart", "Later"])
+            let alert = NSAlert("Restart Corral?", "Your open sessions then start again in the background. Agents continue their conversation. Shells start new.", buttons: ["Restart", "Later"])
             Presenter.alert(alert, window) { [weak self] response in
                 if response == .alertFirstButtonReturn { self?.restartApp() }
             }
@@ -1198,8 +1168,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         // Off is for sessions started from now on; the ones already in the server are asked about.
         let it = n == 1 ? "it" : "them"
         let alert = NSAlert("\(n) session\(n == 1 ? " runs" : "s run") in the background",
-                            "Keep \(it) running until closed, or end \(it) now and continue in Corral: agents resume their "
-                                + "conversation, shells start fresh.", buttons: ["Keep Running", "End and Continue in Corral"])
+                            "Keep \(it) running until you close \(it), or end \(it) now and continue in Corral. Agents continue their "
+                                + "conversation. Shells start new.", buttons: ["Keep Running", "End and Continue in Corral"])
         Presenter.alert(alert, window) { [weak self] response in
             guard response == .alertSecondButtonReturn else { return }
             self?.manager.endServerSessions()
@@ -1274,8 +1244,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         manager.setUnrestrictedSpawn(Self.gateChoices[sender.indexOfSelectedItem].0)
     }
 
-    static let keepClosedCaption = "Older ones leave the Closed list and their last screen leaves search. "
-        + "Agent conversations stay on disk and in search."
+    static let undoCloseCaption = "An agent session on this Mac keeps running for this long after you close it. Undo Close brings it back."
+    static let keepClosedCaption = "Corral removes the oldest sessions from the Closed list first. "
+        + "Your conversations with agents stay on your Mac, and you can still search them."
 
     static let customTitle = "Custom…"
 
@@ -1296,10 +1267,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private func chosen(_ popup: NSPopUpButton, _ shown: [Int?], unit: String, done: @escaping (Int?) -> Void) -> Int?? {
         if shown.indices.contains(popup.indexOfSelectedItem) { return .some(shown[popup.indexOfSelectedItem]) }
         guard popup.titleOfSelectedItem == Self.customTitle else { return nil }
-        let field = NSTextField(string: "")
+        let field = BoxField()
         field.placeholderString = unit
-        field.frame = NSRect(x: 0, y: 0, width: 200, height: 24)
-        let alert = NSAlert(popup.accessibilityLabel() ?? "Custom", "A whole number of \(unit).", buttons: ["OK", "Cancel"])
+        field.frame = NSRect(x: 0, y: 0, width: 200, height: FieldBox.height)
+        let alert = NSAlert(popup.accessibilityLabel() ?? "Custom", "Enter a whole number of \(unit).", buttons: ["OK", "Cancel"])
         alert.accessoryView = field
         alert.window.initialFirstResponder = field
         Presenter.alert(alert, window) { answer in
@@ -1315,8 +1286,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         fill(keepAtMostPopup, Self.keepCountChoices, current.count, &keepCountShown, Self.countTitle)
     }
 
-    static let copyLimitCaption = "Kept on this Mac so search and Continue Here work offline. Past the limit, newer ones "
-        + "aren't copied; nothing copied is deleted."
+    static let copyLimitCaption = "Corral copies them to this Mac, so that search and Continue Here work offline. At the limit "
+        + "for a server, Corral stops copying. It deletes nothing."
 
     func refreshCopyLimit() {
         fill(copyLimitPopup, Self.copyLimitChoices, manager.workspace.settings.mirrorLimitGB, &copyLimitShown, Self.gigabytesTitle)
@@ -1353,7 +1324,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             return refreshKeepClosed()
         }
         let alert = NSAlert(n == 1 ? "Forget 1 closed session?" : "Forget \(n) closed sessions?",
-                            "They leave the Closed list and their last screen leaves search. Agent conversations stay on disk and in search.",
+                            "Corral removes them from the Closed list. Your conversations with agents stay on your Mac, and you can still search them.",
                             buttons: ["Forget", "Cancel"])
         Presenter.alert(alert, window) { [weak self] answer in
             guard let self else { return }
@@ -1398,7 +1369,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     private func listModels() {
         for (agent, fields) in modelFields where manager.installedAgents.contains(agent) {
-            manager.loadModels(agent) { list in fields.forEach { $0.offer(list) } }
+            manager.loadModels(agent) { list in fields.forEach { $0.offerModels(list) } }
         }
     }
 
@@ -1460,9 +1431,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     static func removeText(_ agent: AgentKind) -> String {
-        "Corral then reads \(agent.displayName)'s status from the terminal only, which is less exact. "
-            + "Running sessions keep the hooks until they restart."
-            + (agent == .claude ? " Your Claude Code settings are backed up first." : "")
+        "Without hooks, Corral guesses \(agent.displayName)'s status from the terminal. That is less exact. "
+            + "Open sessions keep the hooks until they restart."
+            + (agent == .claude ? " Corral makes a backup of your Claude Code settings first." : "")
     }
 
     @objc func openConfig(_ sender: Any?) {

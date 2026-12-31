@@ -4,14 +4,14 @@ import LocalAuthentication
 
 /// Settings › Servers: the machines Corral reaches over SSH, where each connection stands and what moves
 /// it on (log in, install, retry). Adding offers the hosts in the ssh config and on the tailnet.
-final class ServersPane: NSObject, NSComboBoxDelegate {
+final class ServersPane: NSObject {
     let manager: SessionManager
     private(set) var page: SettingsPage!
     private(set) var list: SettingsList!
     private(set) var rows: [UUID: HostRow] = [:]
     private(set) var emptyRow: SettingsRow!
     private(set) var addRow: SettingsRow!
-    let addField = NSComboBox()
+    let addField = ChoiceField()
     let addButton = QuietButton(title: "Add", kind: .prominent)
     private(set) var suggestions: [HostDiscovery.Suggestion] = []
     /// What the field lists: suggestions not saved yet, by title.
@@ -98,8 +98,8 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
         }
     }
 
-    static let emptyCaption = "Add a Mac you reach with ssh. Corral asks before it installs its server there."
-    static let addCaption = "A host from your ssh config, user@host, or a machine on your tailnet."
+    static let emptyCaption = "Add a computer that you can reach with SSH. Corral asks you before it installs anything there."
+    static let addCaption = "Enter a host from your SSH settings, user@host or a computer on your Tailscale network."
 
     init(manager: SessionManager) {
         self.manager = manager
@@ -132,16 +132,12 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
         list = SettingsList([emptyRow])
         page.addSection("Servers", list)
 
-        addField.isEditable = true
-        addField.completes = true
-        addField.numberOfVisibleItems = 12
-        addField.controlSize = .small
-        addField.font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .small))
         addField.placeholderString = "host or user@host"
-        addField.delegate = self
+        // Return adds; picking from its list only fills it in.
+        addField.onReturn = { [weak self] in self?.addClicked(nil) }
         addField.setAccessibilityLabel("Server to add")
         addField.translatesAutoresizingMaskIntoConstraints = false
-        addField.widthAnchor.constraint(equalToConstant: 220).isActive = true
+        addField.widthAnchor.constraint(equalToConstant: FieldBox.width).isActive = true
         small(addButton, #selector(addClicked(_:)))
         let accessory = NSStackView(views: [addField, addButton])
         accessory.orientation = .horizontal
@@ -184,8 +180,8 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
             let behind = manager.hosts.behind(host.id), restart = manager.hosts.awaitsRestart(host.id)
             let usage = manager.mirrors.usage[host.id]
             r.row.caption = host.target + " · " + Self.status(s, installing: busy, sessions: counts[host.id] ?? 0)
-                + (busy ? "" : restart ? " · Updated: restart its server to switch over" : behind ? " · Update available" : "")
-                + (usage?.full == true ? " · Copy limit reached (Settings › Sessions): newer conversations aren't copied here" : "")
+                + (busy ? "" : restart ? " · Update installed. Restart the server to use it" : behind ? " · Update available" : "")
+                + (usage?.full == true ? " · Copy limit reached. Corral copies no new conversations (Settings › Sessions)" : "")
             r.free.isHidden = usage?.full != true || (usage?.old ?? 0) == 0
             r.free.setAccessibilityLabel("Free up space for \(host.name)")
             r.kind = busy ? nil : Self.action(s, host: host, behind: behind, awaitsRestart: restart)
@@ -229,10 +225,10 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
             let n = sessions ?? info.sessions
             return (["Connected", info.osName].compactMap { $0 } + [n == 1 ? "1 session" : "\(n) sessions", logout].compactMap { $0 })
                 .joined(separator: " · ")
-        case .offline(let why): return "Offline: \(sentence(why)) Trying again."
+        case .offline(let why): return "Offline. \(sentence(why)) Corral tries again."
         case .needsLogin(let why): return "SSH needs you to log in: \(sentence(why))"
-        case .needsInstall: return "Corral's server isn't installed there."
-        case .needsUpdate: return "Corral's server there needs an update."
+        case .needsInstall: return "Corral isn't installed on this server yet."
+        case .needsUpdate: return "Corral on this server needs an update."
         case .stopped: return "Not connected."
         }
     }
@@ -307,18 +303,10 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
         let fresh = suggestions.filter { !saved.contains($0.target.lowercased()) && Self.isTarget($0.target) }
         let counts = Dictionary(fresh.map { (Self.title($0), 1) }, uniquingKeysWith: +)
         offered = fresh.map { s in (counts[Self.title(s), default: 0] > 1 ? Self.title(s, name: s.target) : Self.title(s), s) }
-        addField.removeAllItems()
-        addField.addItems(withObjectValues: offered.map(\.title))
+        addField.offer(offered.map(\.title))
     }
 
     // MARK: Actions
-
-    /// Return in the field adds; picking from its list only fills it in.
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard control === addField, selector == #selector(NSResponder.insertNewline(_:)) else { return false }
-        addClicked(control)
-        return true
-    }
 
     @objc func addClicked(_ sender: Any?) {
         let text = addField.stringValue.trimmingCharacters(in: .whitespaces)
@@ -343,7 +331,7 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
         let f = HostForm(host: draft, keys: HostDiscovery.privateKeys(in: sshDir), hasPassword: !new && passwords.has(draft))
         form = f
         let a = NSAlert(new ? "Add a server" : "Edit \(draft.name)",
-                        "Corral signs in with your ssh. Leave the user empty and keep “ssh config and agent” to use your ssh setup.",
+                        "To use your own SSH settings, leave User empty and keep “SSH settings and agent”.",
                         buttons: [new ? "Add" : "Save", "Cancel"])
         a.accessoryView = f.view
         Presenter.alert(a, page.sheetWindow) { [weak self] r in
@@ -406,8 +394,8 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
         if case .connected = state(host.id), let n = sessionCounts()[host.id], n > 0 {
             sessions = n == 1 ? "Its session there ends: " : "Its \(n) sessions there end: "
         }
-        a.informativeText = sessions + (sessions.isEmpty ? "" : "agents resume and shells start again in their directory. ")
-            + "It comes back on the updated build."
+        a.informativeText = sessions + (sessions.isEmpty ? "" : "agents continue their conversation and shells start new in the same folder. ")
+            + "The server then runs the new version."
         a.addButton(withTitle: "Restart")
         a.addButton(withTitle: "Cancel")
         Presenter.alert(a, page.sheetWindow) { [weak self] r in
@@ -425,8 +413,8 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
         guard let host = host(for: sender, { $0.free }), let old = manager.mirrors.usage[host.id]?.old, old > 0 else { return }
         let size = ByteCountFormatter.string(fromByteCount: old, countStyle: .file)
         Presenter.confirm("Delete old copies from \(host.name)?",
-                          "\(size) of PI conversations copied from folders \(host.name) no longer uses. Search here stops finding them; "
-                          + "nothing changes on \(host.name).", button: "Delete", on: page.window) { [weak self] in
+                          "They take up \(size): copies of PI conversations from folders that \(host.name) no longer uses. Search on this Mac "
+                          + "will no longer find them. Nothing changes on \(host.name).", button: "Delete", on: page.window) { [weak self] in
             self?.manager.mirrors.deleteOldCopies(host.id) { [weak self] in
                 self?.manager.mirrors.sync(host.id)
                 self?.refresh()
@@ -436,10 +424,10 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
 
     @objc func removeClicked(_ sender: NSButton) {
         guard let host = host(for: sender, { $0.remove }) else { return }
-        let a = NSAlert("Remove \(host.name)?", "Corral stops connecting to it, and its sessions there end. Uninstall also deletes "
-            + "Corral's server, hooks and sockets there." + (manager.bots.hasTriggers(on: host.id) && !manager.hosts.state(host.id).isConnected
-                ? " It isn't connected, so its bots' triggers go on there. Connect it first to end them." : "")
-            + (manager.push.isOn && !manager.hosts.state(host.id).isConnected ? " It may also go on notifying your iPhones until it is connected once more." : ""),
+        let a = NSAlert("Remove \(host.name)?", "Corral disconnects, and its sessions on that server end. “Uninstall and Remove” also deletes "
+            + "Corral's files there." + (manager.bots.hasTriggers(on: host.id) && !manager.hosts.state(host.id).isConnected
+                ? " The server isn't connected, so triggers of its bots keep running. To stop them, connect it first." : "")
+            + (manager.push.isOn && !manager.hosts.state(host.id).isConnected ? " It can also keep notifying your iPhones until you connect it again." : ""),
             buttons: ["Remove", "Uninstall and Remove", "Cancel"])
         let here = NSButton(checkboxWithTitle: "Remove its sessions from this Mac (Closed, search, copies)", target: nil, action: nil)
         let there = NSButton(checkboxWithTitle: "Delete its Claude and PI conversations on \(host.name)", target: nil, action: nil)
@@ -460,7 +448,7 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
             self.manager.deleteConversations(on: host.id) { [weak self] count in
                 guard count == nil else { return remove() }
                 self?.alert("Couldn't delete the conversations on \(host.name)",
-                            "\(host.name) didn't confirm it, so some may be left. The server stays in the list.")
+                            "\(host.name) didn't confirm that it deleted them all. The server stays in the list.")
             }
         }
     }
@@ -489,9 +477,8 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
     }
 
     private func askKeepRunning(_ host: RemoteHost) {
-        Presenter.confirm("Keep sessions on \(host.name) running after you log out?", "\(host.name) ends a user's processes at logout. "
-            + "Corral runs “loginctl enable-linger” there so your systemd user manager stays, and starts its server under it "
-            + "from then on. Sessions running now still end at logout.", button: "Keep Running", on: page.sheetWindow) { [weak self] in
+        Presenter.confirm("Keep sessions on \(host.name) running after you log out?", "\(host.name) stops your programs when you log out. Corral can change that with the command “loginctl enable-linger”. "
+            + "This works for new sessions. Sessions that run now still end when you log out.", button: "Keep Running", on: page.sheetWindow) { [weak self] in
             Task { @MainActor [weak self] in
                 guard let result = await self?.keepRunning(host), let self else { return }
                 if case .failure(let f) = result { self.alert("Couldn't change \(host.name)", Self.describe(f)) }
@@ -528,7 +515,7 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
             case .failure(let f):
                 self.finish(host, f)
             case .success(let p) where !p.supported:
-                self.finish(host, .failed("Its server runs on Apple silicon Macs and 64-bit Linux (ARM and Intel) for now. \(host.name) is \(p.os) on \(p.arch)."))
+                self.finish(host, .failed("Corral's server needs a Mac with Apple silicon or 64-bit Linux (ARM or Intel). \(host.name) runs \(p.os) on \(p.arch)."))
             case .success(let p):
                 let a = NSAlert(update ? "Update Corral's server on \(host.name)?" : "Install Corral's server on \(host.name)?",
                                 update ? SessionManager.updateNote(host.name)
@@ -586,19 +573,19 @@ final class ServersPane: NSObject, NSComboBoxDelegate {
 /// Add and Edit's fields: name, host, user, port, and how ssh signs in (its config and agent, a key file,
 /// or a password Corral keeps in the Keychain).
 final class HostForm: NSObject {
-    let name = NSTextField()
-    let hostname = NSTextField()
-    let user = NSTextField()
-    let port = NSTextField()
-    let auth = NSPopUpButton(frame: .zero, pullsDown: false)
-    let key = NSPopUpButton(frame: .zero, pullsDown: false)
-    let password = NSSecureTextField()
-    let phones = NSPopUpButton(frame: .zero, pullsDown: false)
+    let name = BoxField()
+    let hostname = BoxField()
+    let user = BoxField()
+    let port = BoxField()
+    let auth = Dropdown()
+    let key = Dropdown()
+    let password = BoxSecureField()
+    let phones = Dropdown()
     private(set) var view: NSView!
     private var grid: NSGridView!
     /// A password is saved for this host: an empty field keeps it.
     private let hasPassword: Bool
-    static let sshKeys = "ssh config and agent"
+    static let sshKeys = "SSH settings and agent"
     static let keyFile = "Key file"
     static let passwordAuth = "Password"
     static let choose = "Choose…"
@@ -612,9 +599,9 @@ final class HostForm: NSObject {
         name.stringValue = host.name
         name.placeholderString = "Name in Corral"
         hostname.stringValue = host.hostname
-        hostname.placeholderString = "example.com, an IP, or a Host from ~/.ssh/config"
+        hostname.placeholderString = "example.com, an IP address or an SSH host name"
         user.stringValue = host.user ?? ""
-        user.placeholderString = "From ssh config"
+        user.placeholderString = "From your SSH settings"
         port.stringValue = host.port.map(String.init) ?? ""
         port.placeholderString = "22"
         auth.addItems(withTitles: [Self.sshKeys, Self.keyFile, Self.passwordAuth])
@@ -629,7 +616,7 @@ final class HostForm: NSObject {
         }
         key.target = self
         key.action = #selector(keyChosen(_:))
-        password.placeholderString = hasPassword ? "Saved in the Keychain" : "Kept in the Keychain"
+        password.placeholderString = hasPassword ? "Saved in your Keychain" : "Corral saves it in your Keychain"
         for reach in PhoneReach.allCases {
             phones.addItem(withTitle: Self.phoneTitles[reach] ?? reach.rawValue)
             phones.lastItem?.representedObject = reach.rawValue
@@ -642,14 +629,14 @@ final class HostForm: NSObject {
         auth.setAccessibilityLabel("Sign in with")
         key.setAccessibilityLabel("Key")
         grid = NSGridView(views: [
-            [NSTextField(labelWithString: "Name:"), name],
-            [NSTextField(labelWithString: "Host:"), hostname],
-            [NSTextField(labelWithString: "User:"), user],
-            [NSTextField(labelWithString: "Port:"), port],
-            [NSTextField(labelWithString: "Sign in with:"), auth],
-            [NSTextField(labelWithString: "Key:"), key],
-            [NSTextField(labelWithString: "Password:"), password],
-            [NSTextField(labelWithString: "iPhones from:"), phones],
+            [NSTextField(labelWithString: "Name"), name],
+            [NSTextField(labelWithString: "Host"), hostname],
+            [NSTextField(labelWithString: "User"), user],
+            [NSTextField(labelWithString: "Port"), port],
+            [NSTextField(labelWithString: "Sign in with"), auth],
+            [NSTextField(labelWithString: "Key"), key],
+            [NSTextField(labelWithString: "Password"), password],
+            [NSTextField(labelWithString: "iPhones from"), phones],
         ])
         grid.column(at: 0).xPlacement = .trailing
         grid.rowAlignment = .firstBaseline
@@ -721,12 +708,12 @@ final class HostForm: NSObject {
         let u = user.stringValue.trimmingCharacters(in: .whitespaces)
         let target = u.isEmpty ? h : u + "@" + h
         guard !h.isEmpty, !h.contains("@"), !u.contains("@"), ServersPane.isTarget(target) else {
-            return .failure(Invalid(why: "“\(h)” isn't a host ssh can reach. Use a name, an IP address, or a Host from your ssh config."))
+            return .failure(Invalid(why: "SSH can't use “\(h)”. Enter a name, an IP address or a host from your SSH settings."))
         }
         let portText = port.stringValue.trimmingCharacters(in: .whitespaces)
         var p: Int?
         if !portText.isEmpty {
-            guard let n = Int(portText), (1...65535).contains(n) else { return .failure(Invalid(why: "The port is a number from 1 to 65535.")) }
+            guard let n = Int(portText), (1...65535).contains(n) else { return .failure(Invalid(why: "Enter a port from 1 to 65535.")) }
             p = n == 22 ? nil : n
         }
         var out = draft
@@ -739,10 +726,10 @@ final class HostForm: NSObject {
         if chosenAuth == .key, out.identityFile == nil { return .failure(Invalid(why: "Choose the key file to sign in with.")) }
         let typed = password.stringValue
         if chosenAuth == .password, typed.isEmpty {
-            guard hasPassword, draft.usesPassword else { return .failure(Invalid(why: "Type the password to sign in with.")) }
+            guard hasPassword, draft.usesPassword else { return .failure(Invalid(why: "Enter the password to sign in with.")) }
             // It's kept for one address only.
             guard out.binding == draft.binding else {
-                return .failure(Invalid(why: "Type the password again: it was saved for \(draft.target)\(draft.port.map { " port \($0)" } ?? "")."))
+                return .failure(Invalid(why: "Enter the password again. The saved one is for \(draft.target)\(draft.port.map { " port \($0)" } ?? "")."))
             }
         }
         let given = name.stringValue.trimmingCharacters(in: .whitespaces)
