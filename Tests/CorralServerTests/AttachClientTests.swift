@@ -157,6 +157,13 @@ struct AttachClientTests {
         let classic = try Pane(binary: binary, socket: path, session: UUID(), cols: 80, rows: 24,
                                more: ["--terminal", "--spawn", "--", command], env: [spawn])
         #expect(classic.until { $0.contains("flicker-none") }, "\(classic.text)")
+
+        let theme = "/bin/sh -c 'echo follows-${CORRAL_CLAUDE_FOLLOWS:-none}; sleep 3'"
+        for (saved, shown) in [("dark", "follows-1"), ("light", "follows-none")] {
+            try Data(#"{"theme": "\#(saved)"}"#.utf8).write(to: settings)
+            let pane = try Pane(binary: binary, socket: path, session: UUID(), cols: 80, rows: 24, more: ["--terminal", "--spawn", "--", theme])
+            #expect(pane.until { $0.contains(shown) }, "\(pane.text)")
+        }
     }
 
     @Test func noServerOrNoSessionEndsThePaneAtOnce() throws {

@@ -120,6 +120,22 @@ public enum Integrations {
         return obj["tui"] as? String == "default"
     }
 
+    /// Claude's theme is its dark one, or none is saved (the same to Claude): unreadable on a light terminal. Claude's first setup
+    /// saved "dark" unless another was picked until 2.1.326, so it says little about what the user wants. `directory`: where Claude
+    /// starts; a theme of the project's own stays.
+    public static func claudeFollowsTerminal(settings: URL, directory: String) -> Bool {
+        func theme(_ file: URL) -> String? {
+            guard let data = try? Data(contentsOf: file), let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+            return o["theme"] as? String
+        }
+        let folder = settings.deletingLastPathComponent(), project = URL(fileURLWithPath: directory).appendingPathComponent(".claude")
+        if project.resolvingSymlinksInPath().path != folder.resolvingSymlinksInPath().path,
+           ["settings.json", "settings.local.json"].contains(where: { theme(project.appendingPathComponent($0)) != nil }) { return false }
+        // Before 2.1.119 it was in `.claude.json`: next to the folder, or in one of the user's choice.
+        let older = (folder.lastPathComponent == ".claude" ? folder.deletingLastPathComponent() : folder).appendingPathComponent(".claude.json")
+        return ["dark", nil].contains(theme(settings) ?? theme(older))
+    }
+
     private static func hooksJSON(_ settings: String, event: String) -> Bool {
         guard let data = settings.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

@@ -65,6 +65,26 @@ public enum AgentLaunch {
     /// Claude's fullscreen renderer, even after Claude turned it off on its own: two starts that never
     /// finished (a session closed or restarted while starting) switch every later one to the classic renderer.
     public static let claudeFullscreen = "CLAUDE_CODE_NO_FLICKER"
+    /// Set by a host's server for `remoteCommand`: Claude's theme there follows the terminal (`followingTerminal`).
+    public static let claudeFollows = "CORRAL_CLAUDE_FOLLOWS"
+    /// A full-access bot's: skips Claude's one-time warning about that mode, which would wait unseen.
+    static let botSettings = #"{"skipDangerousModePermissionPrompt":true}"#
+
+    /// What to replace in a Claude command, so its theme matches the terminal's background. Claude takes only the last
+    /// `--settings`: a bot's gets the theme too, the user's own stays as it is.
+    private static func themeChange(_ input: String) -> (from: String, to: String)? {
+        guard input.hasPrefix("claude --") else { return nil }
+        let bots = shellQuote(botSettings)
+        if input.contains(bots) { return (bots, shellQuote(#"{"skipDangerousModePermissionPrompt":true,"theme":"auto"}"#)) }
+        return input.contains("--settings") ? nil : ("claude ", "claude --settings " + shellQuote(#"{"theme":"auto"}"#) + " ")
+    }
+
+    /// `input` with Claude's theme set to match the terminal, for this start only. `/theme` still changes and saves it.
+    public static func followingTerminal(_ input: String) -> String {
+        guard let change = themeChange(input), let at = input.range(of: change.from) else { return input }
+        return input.replacingCharacters(in: at, with: change.to)
+    }
+
     /// Claude takes `CLAUDE_CODE_SESSION_NAME` as a name the user gave; a background job passes its own on.
     public static let inheritedClaudeVariables = ["CLAUDE_CODE_SESSION_NAME", "CLAUDE_JOB_DIR"]
 
@@ -116,7 +136,11 @@ public enum AgentLaunch {
     /// command through a variable and hand it to sh, never parsing it themselves.
     public static func remoteCommand(input: String) -> String {
         let q = shellQuote(input), v = inputVariable
-        return "\(v)=\(q); export \(v); s=${SHELL:-/bin/sh}; case ${s##*/} in "
+        // The same as `followingTerminal`, where the server says so.
+        let theme = themeChange(input).map {
+            "f=\(shellQuote($0.from)); [ -z \"$\(claudeFollows)\" ] || \(v)=\"${\(v)%%\"$f\"*}\"\(shellQuote($0.to))\"${\(v)#*\"$f\"}\"; unset f \(claudeFollows); "
+        } ?? ""
+        return "\(v)=\(q); \(theme)export \(v); s=${SHELL:-/bin/sh}; case ${s##*/} in "
             + "csh|tcsh) \"$s\" -i -c 'sh -c $\(v):q' ;; "
             + "fish) \"$s\" -lic 'sh -c \"$\(v)\"' ;; "
             + "nu) \"$s\" -l -i -c 'sh -c $env.\(v)' ;; "

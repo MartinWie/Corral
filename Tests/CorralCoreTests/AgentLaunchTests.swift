@@ -411,5 +411,68 @@ struct AgentLaunchTests {
             #expect(remote.hasPrefix(evil) && !remote.contains("PWNED\n"), "on a host with \(shell): \(remote)")
         }
     }
+
+    /// Only the last `--settings` counts for Claude: a bot's gets the theme, the user's own stays.
+    @Test func claudesThemeFollowsTheTerminal() throws {
+        let auto = #"claude --settings '{"theme":"auto"}' "#
+        let start = try #require(AgentKind.claude.startInput(sessionId: "s1", prompt: "it's claude --x"))
+        #expect(AgentLaunch.followingTerminal(start) == auto + start.dropFirst(7))
+        #expect(AgentLaunch.followingTerminal("claude --resume s1") == auto + "--resume s1")
+        let bot = try #require(AgentKind.claude.startInput(prompt: "hi", extra: Bot.launch(.claude, access: .full, home: "/b").extra))
+        let both = AgentLaunch.followingTerminal(bot)
+        #expect(both.contains(#"'{"skipDangerousModePermissionPrompt":true,"theme":"auto"}'"#) && both.components(separatedBy: "--settings").count == 2)
+        for other in ["claude --settings mine.json", "claude attach j1", "codex resume s1", "pi"] { #expect(AgentLaunch.followingTerminal(other) == other) }
+
+        // On a host the server decides: the same command comes out there, in sh.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("corral-theme-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let shell = dir.appendingPathComponent("bash")
+        try Data("#!/bin/sh\n[ \"$1\" = -lic ] && printf '%s|%s' \"$2\" \"$CORRAL_CLAUDE_FOLLOWS\"\nexit 0\n".utf8).write(to: shell)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shell.path)
+        for sh in ["/bin/sh", "/bin/dash", "/bin/bash"] where FileManager.default.isExecutableFile(atPath: sh) {
+            for (input, follows) in [(start, true), (start, false), (bot, true), ("claude --settings mine.json", false)] {
+                let p = Process(), out = Pipe()
+                p.executableURL = URL(fileURLWithPath: sh)
+                p.arguments = ["-c", AgentLaunch.remoteCommand(input: input)]
+                p.environment = ["PATH": "/usr/bin:/bin", "SHELL": shell.path].merging(follows ? [AgentLaunch.claudeFollows: "1"] : [:]) { $1 }
+                p.standardOutput = out
+                try p.run()
+                p.waitUntilExit()
+                let ran = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                #expect(ran == (follows ? AgentLaunch.followingTerminal(input) : input) + "|", "\(sh)")
+            }
+        }
+    }
+
+    @Test func onlyADarkOrUnsavedThemeFollows() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("corral-theme-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let work = home.appendingPathComponent("work"), settings = home.appendingPathComponent(".claude/settings.json")
+        for d in [home.appendingPathComponent(".claude"), work.appendingPathComponent(".claude")] {
+            try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        }
+        func follows(_ dir: URL) -> Bool { Integrations.claudeFollowsTerminal(settings: settings, directory: dir.path) }
+        #expect(follows(work) && follows(home))
+        for (theme, expected) in [("dark", true), ("auto", false), ("light", false), ("dark-daltonized", false), ("custom:x", false)] {
+            try Data(#"{"theme":"\#(theme)"}"#.utf8).write(to: settings)
+            #expect(follows(work) == expected && follows(home) == expected, "\(theme)")
+        }
+        // The home folder by another path is still no project.
+        let link = FileManager.default.temporaryDirectory.appendingPathComponent("corral-theme-link-\(UUID().uuidString)")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: home)
+        defer { try? FileManager.default.removeItem(at: link) }
+        try Data(#"{"theme":"dark"}"#.utf8).write(to: settings)
+        #expect(follows(link))
+        // What older versions saved elsewhere, then a project's own.
+        try Data("{}".utf8).write(to: settings)
+        let older = home.appendingPathComponent(".claude.json")
+        try Data(#"{"theme":"light"}"#.utf8).write(to: older)
+        #expect(!follows(work))
+        try Data(#"{"theme":"dark"}"#.utf8).write(to: older)
+        #expect(follows(work))
+        try Data(#"{"theme":"dark"}"#.utf8).write(to: work.appendingPathComponent(".claude/settings.local.json"))
+        #expect(!follows(work) && follows(home))
+    }
 }
 
