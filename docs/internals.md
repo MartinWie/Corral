@@ -980,6 +980,11 @@ question counts only sessions that end with the app (`endsWithApp`).
   that needs an answer stays under Needs You), asks again when any session's state changes (`AppModel.pulse`) and every 2 s
   while a chat on screen has a bot at work. A chat's `version` answers `unchanged`; an answer to a prompt names the one shown
   (`phoneId`). Without Corral running on the Mac only bots on servers are listed; the sessions of the others show as sessions.
+- **Share › Corral** in other apps (`CorralShare`, an extension): links, text, photos, videos and files to a bot's chat or a channel, sent by the
+  extension itself with the app's key and connection code (files listed in `ios/project.yml`, `SHARE` set). It never makes or replaces the key.
+  Chats and machines come from the app through the shared keychain group (`ShareBoard`), pictures from `PushFaces`. `ShareSender` asks the Mac and
+  the servers at once; a server takes text after 4 s without the Mac, files and channels need the Mac. Tried again, a message keeps its id.
+  HEIC becomes JPEG (`SharedItems`). `CORRAL_SWIPES=1 CORRAL_LIVE=testAPhotoIsShared scripts/ios-demo.sh` shares one from Photos.
 - Unsent messages (`Drafts`, `drafts.json`, the newest 100) belong to the app, not to the session's screen: one that
   couldn't go out comes back to its field even after the user left. They go with their machine; pairing it again keeps them.
   iOS may start the app before the iPhone is unlocked: what can't be read then (`isLocked`) is read later, never written over.

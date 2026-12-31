@@ -1,7 +1,5 @@
 import LocalAuthentication
 import CorralWire
-import CryptoKit
-import CryptoTokenKit
 import Foundation
 import Observation
 
@@ -248,7 +246,7 @@ final class Remote: Identifiable {
             guard gen == generation else { return }
             self.client = nil
             client.close()
-            state = .failed(Self.describe(error))
+            state = .failed(SSHLink.describe(error))
             if Self.retryable(error) { scheduleRetry() }
         }
     }
@@ -290,30 +288,6 @@ final class Remote: Identifiable {
             guard let self, self.generation == gen, case .failed = self.state, PhoneIdentity.isUnlocked else { return }
             await self.connect()
         }
-    }
-
-    /// Plain words for what stopped a connect.
-    static func describe(_ error: Error) -> String {
-        let ns = error as NSError
-        // The Enclave's own refusals read like Face ID's.
-        if ns.domain == TKErrorDomain, [TKError.Code.canceledByUser, .authenticationFailed, .authenticationNeeded].map(\.rawValue).contains(ns.code)
-            || ns.domain == NSOSStatusErrorDomain && [Int(errSecUserCanceled), Int(errSecAuthFailed), Int(errSecInteractionNotAllowed)].contains(ns.code) {
-            return "Locked. Tap Try Again to unlock."
-        }
-        if let la = error as? LAError {
-            switch la.code {
-            case .userCancel, .appCancel, .systemCancel: return "Locked. Tap Try Again to unlock."
-            case .passcodeNotSet: return "Corral needs a passcode on this iPhone to protect its key. Set one in Settings."
-            default: return "Couldn’t confirm it’s you. Tap Try Again."
-            }
-        }
-        if error is SSHLink.LinkError || error is PhoneIdentity.IdentityError || error is WireClient.ServerError
-            || error is WireClient.Closed { return error.localizedDescription }
-        // The key itself (Secure Enclave, keychain), not the network.
-        if error is CryptoKitError || ns.domain == NSOSStatusErrorDomain || ns.domain == TKErrorDomain {
-            return "This iPhone couldn’t use its key. Tap Try Again; if it keeps failing, forget every machine here and pair again for a new key."
-        }
-        return SSHLink.LinkError.unreachable("").localizedDescription
     }
 
     /// The sessions stay (shown dimmed) until the next connection's list replaces them.
@@ -483,29 +457,9 @@ final class Remote: Identifiable {
     /// To a server that knows how.
     var takesFiles: Bool { reach != .watching && features.contains(AttachedFile.feature) }
 
-    /// Puts a file on the machine, going on where an earlier try stopped; `session`: whose message it goes with. Answers
-    /// how the message names it.
     func upload(_ file: OutgoingFile, from url: URL, for session: UUID?, progress: (Double) -> Void) async throws -> String {
-        var fields: [String: Any] = ["file": file.id, "name": file.name, "size": file.size]
-        fields["session"] = session?.uuidString
-        var have: Int64 = -1, stuck = 0
-        while true {
-            if have >= 0 {
-                let part = try await Outbox.read(url, offset: have)
-                guard !part.isEmpty else { throw WireClient.ServerError(message: "“\(file.name)” can’t be read anymore.") }
-                fields["offset"] = have
-                fields["data"] = part.base64EncodedString()
-            }
-            // A part on a slow link takes longer than a ping.
-            let r = try await request(AttachedFile.feature, fields, timeout: .seconds(60))
-            if let mention = r["mention"] as? String { return mention }
-            guard let now = (r["have"] as? NSNumber)?.int64Value else { throw Self.unreadable }
-            stuck = now > have ? 0 : stuck + 1
-            guard stuck < 3 else { throw Self.unreadable }
-            have = now
-            progress(Double(have) / Double(max(1, file.size)))
-            try Task.checkCancellation()
-        }
+        // A part on a slow link takes longer than a ping.
+        try await Outbox.upload(file, from: url, for: session, ask: { try await request(AttachedFile.feature, $0, timeout: .seconds(60)) }, progress: progress)
     }
 
     /// Sent at once, so a quick reopen's attach comes after it.

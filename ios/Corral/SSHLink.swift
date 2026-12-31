@@ -1,5 +1,8 @@
 import CorralWire
+import CryptoKit
+import CryptoTokenKit
 import Foundation
+import LocalAuthentication
 import Network
 import NIOCore
 import NIOSSH
@@ -150,6 +153,32 @@ nonisolated final class SSHLink: @unchecked Sendable {
     }
 
     deinit { channel.close(promise: nil) }
+}
+
+extension SSHLink {
+    /// Plain words for what stopped a connect.
+    static func describe(_ error: Error) -> String {
+        let ns = error as NSError
+        // The Enclave's own refusals read like Face ID's.
+        if ns.domain == TKErrorDomain, [TKError.Code.canceledByUser, .authenticationFailed, .authenticationNeeded].map(\.rawValue).contains(ns.code)
+            || ns.domain == NSOSStatusErrorDomain && [Int(errSecUserCanceled), Int(errSecAuthFailed), Int(errSecInteractionNotAllowed)].contains(ns.code) {
+            return "Locked. Tap Try Again to unlock."
+        }
+        if let la = error as? LAError {
+            switch la.code {
+            case .userCancel, .appCancel, .systemCancel: return "Locked. Tap Try Again to unlock."
+            case .passcodeNotSet: return "Corral needs a passcode on this iPhone to protect its key. Set one in Settings."
+            default: return "Couldn’t confirm it’s you. Tap Try Again."
+            }
+        }
+        if error is SSHLink.LinkError || error is PhoneIdentity.IdentityError || error is WireClient.ServerError
+            || error is WireClient.Closed { return error.localizedDescription }
+        // The key itself (Secure Enclave, keychain), not the network.
+        if error is CryptoKitError || ns.domain == NSOSStatusErrorDomain || ns.domain == TKErrorDomain {
+            return "This iPhone couldn’t use its key. Tap Try Again; if it keeps failing, forget every machine here and pair again for a new key."
+        }
+        return SSHLink.LinkError.unreachable("").localizedDescription
+    }
 }
 
 nonisolated private final class PinnedHostKeys: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {

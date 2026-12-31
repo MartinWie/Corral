@@ -243,6 +243,7 @@ final class AppModel {
         drafts.keep(machines: ids)
         Push.shared.keep(pairings: Set(machines.all.map(\.pairing)))
         PushFaces.keep(pairings: Set(machines.all.map(\.pairing)))
+        bots.share(self)
         let nameCount = nicknames.count
         nicknames = nicknames.filter { ids.contains($0.key) }
         if nicknames.count != nameCount { UserDefaults.standard.set(nicknames, forKey: "machineNames") }

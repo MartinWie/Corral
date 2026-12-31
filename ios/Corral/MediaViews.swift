@@ -333,7 +333,7 @@ private struct MediaPage: View {
             loaded(u)
         } catch is CancellationError {
         } catch {
-            self.error = (error as? LocalizedError)?.errorDescription ?? Remote.describe(error)
+            self.error = (error as? LocalizedError)?.errorDescription ?? SSHLink.describe(error)
         }
     }
 }

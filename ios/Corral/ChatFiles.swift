@@ -48,7 +48,7 @@ final class ChatFiles {
         problems[file.id] = nil
         let task = Task { () -> URL? in
             do { return try await fetch(file, room, mac) } catch {
-                if !(error is CancellationError) { problems[file.id] = (error as? LocalizedError)?.errorDescription ?? Remote.describe(error) }
+                if !(error is CancellationError) { problems[file.id] = (error as? LocalizedError)?.errorDescription ?? SSHLink.describe(error) }
                 return nil
             }
         }

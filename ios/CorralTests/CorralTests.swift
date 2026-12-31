@@ -1414,7 +1414,8 @@ nonisolated final class Lines: SoundSource, Recognizer {
         #expect(PushFaces.png(pairing, bot) == nil)
     }
 
-    @Test func faceIDIsOffAndANewKeyTakesOver() async throws {
+    /// The demo's key is always the same.
+    @Test(.enabled(if: Demo.env["CORRAL_DEMO_KEY"] == nil)) func faceIDIsOffAndANewKeyTakesOver() async throws {
         defer { try? PhoneIdentity.forget() }
         // A key from before the setting asks until another takes over.
         try PhoneIdentity.makeOld()
@@ -1457,5 +1458,193 @@ nonisolated final class Lines: SoundSource, Recognizer {
         #expect(PushKeys.all()[a] == key && PushKeys.all()[b] == nil)
         PushKeys.forget(a)
         #expect(PushKeys.all()[a] == nil)
+    }
+}
+
+/// Share › Corral in other apps.
+@Suite struct ShareTests {
+    /// Machines that answer as told; notes what they were asked.
+    final class Fake {
+        var away: Set<String> = []
+        var asked: [String] = []
+        var ids: Set<String> = []
+        var texts: [String] = []
+        var refuses: Set<String> = []
+        /// Connect only after this.
+        var slow: [String: Duration] = [:]
+        /// Takes the post, but its answer gets lost.
+        var loses = 0
+        var rooms: [String] = []
+        var closed = 0
+        var opened = 0
+
+        func open(_ m: Machine) async throws -> ShareSender.Link {
+            if away.contains(m.info.id) {
+                try await Task.sleep(for: .milliseconds(50))
+                throw SSHLink.LinkError.unreachable("")
+            }
+            // As a connection that comes up while it is being cancelled.
+            if let wait = slow[m.info.id] { await Task.detached { try? await Task.sleep(for: wait) }.value }
+            opened += 1
+            return .init(features: ["bot-chats", AttachedFile.feature], request: { [self] type, fields, _ in
+                if type == AttachedFile.feature {
+                    let have = (fields["offset"] as? Int64 ?? 0) + Int64((fields["data"] as? String).flatMap { Data(base64Encoded: $0) }?.count ?? 0)
+                    return Message(fields: have == fields["size"] as? Int64 ? ["mention": "@/in/\(fields["name"]!)"] : ["have": NSNumber(value: have)])
+                }
+                let r = fields["request"] as! [String: Any], cmd = r["cmd"] as! String
+                asked.append("\(m.info.id) \(cmd)")
+                if cmd == "bots" { return Message(fields: ["rooms": rooms.map { ["id": $0] }]) }
+                if refuses.contains(m.info.id) { throw WireClient.ServerError(message: "Corral isn’t running.") }
+                if ids.insert(r["id"] as! String).inserted { texts.append(r["text"] as! String) }
+                if loses > 0 {
+                    loses -= 1
+                    throw WireClient.Closed()
+                }
+                return Message(fields: [:])
+            }, close: { self.closed += 1 })
+        }
+    }
+
+    let pairing = UUID(), room = UUID()
+    let box = Outbox(root: FileManager.default.temporaryDirectory.appending(path: "share-test-\(UUID().uuidString)"))
+    func machine(_ id: String) -> Machine { Machine(pairing: pairing, info: .init(id: id, name: id, user: "u", port: 22, addresses: ["a"], hostKeys: ["k"])) }
+    var chat: ShareBoard.Chat { .init(pairing: pairing, room: room, name: "Scout", channel: false) }
+    var board: ShareBoard { ShareBoard(machines: [machine(PairingInfo.Machine.thisMac), machine("hub")], chats: [chat]) }
+    func sender(_ f: Fake) -> ShareSender { ShareSender(unlock: {}, open: f.open) }
+
+    @Test func goesToTheMacOrWhileItIsAwayToTheServer() async throws {
+        let f = Fake(), mac = PairingInfo.Machine.thisMac
+        f.rooms = [room.uuidString]
+        var s = sender(f)
+        await s.send("Look https://a.b", [], from: box, to: chat, on: board)
+        #expect(s.phase == .sent && f.asked == ["\(mac) bot-post"] && f.texts == ["Look https://a.b"])
+        // Sent is sent.
+        await s.send("Look https://a.b", [], from: box, to: chat, on: board)
+        #expect(f.asked.count == 1)
+        f.away = [mac]
+        s = sender(f)
+        await s.send("two", [], from: box, to: chat, on: board)
+        #expect(s.phase == .sent && f.asked.suffix(2) == ["hub bots", "hub bot-post"])
+        // There, but Corral isn't running.
+        (f.away, f.refuses) = ([], [mac])
+        s = sender(f)
+        await s.send("three", [], from: box, to: chat, on: board)
+        #expect(s.phase == .sent && f.texts == ["Look https://a.b", "two", "three"])
+        // A bot the server doesn't have.
+        f.rooms = []
+        s = sender(f)
+        await s.send("four", [], from: box, to: chat, on: board)
+        #expect(s.phase == .failed("Corral isn’t running.") && f.texts.count == 3)
+        for _ in 0..<50 where f.closed < f.opened { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(f.closed == f.opened)
+    }
+
+    @Test func aSlowMacIsntWaitedFor() async throws {
+        let f = Fake(), mac = PairingInfo.Machine.thisMac
+        f.rooms = [room.uuidString]
+        f.slow = [mac: .milliseconds(400)]
+        let s = ShareSender(patience: .milliseconds(60), unlock: {}, open: f.open)
+        await s.send("one", [], from: box, to: chat, on: board)
+        #expect(s.phase == .sent && f.asked == ["hub bots", "hub bot-post"] && f.opened == 1)
+        for _ in 0..<60 where f.closed < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(f.opened == 2 && f.closed == 2 && f.texts == ["one"])
+        // No server has it: the Mac after all.
+        f.rooms = []
+        let t = ShareSender(patience: .milliseconds(60), unlock: {}, open: f.open)
+        await t.send("two", [], from: box, to: chat, on: board)
+        #expect(t.phase == .sent && f.asked.last == "\(mac) bot-post" && f.texts == ["one", "two"])
+        // The Mac was forgotten here, its server not.
+        f.rooms = [room.uuidString]
+        let alone = ShareBoard(machines: [machine("hub")], chats: [chat]), u = sender(f)
+        await u.send("three", [], from: box, to: chat, on: alone)
+        #expect(u.phase == .sent && f.texts.last == "three")
+    }
+
+    @Test func cancelledIsntSent() async {
+        let f = Fake(), s = sender(f)
+        f.slow = [PairingInfo.Machine.thisMac: .milliseconds(100)]
+        let work = Task { await s.send("one", [], from: box, to: chat, on: ShareBoard(machines: [machine(PairingInfo.Machine.thisMac)], chats: [chat])) }
+        try? await Task.sleep(for: .milliseconds(30))
+        work.cancel()
+        await work.value
+        #expect(f.texts.isEmpty && s.phase != .sent)
+    }
+
+    @Test func aRetryIsntSaidTwice() async {
+        let f = Fake(), s = sender(f)
+        f.loses = 1
+        await s.send("one", [], from: box, to: chat, on: board)
+        guard case .failed = s.phase else { return #expect(Bool(false), "\(s.phase)") }
+        #expect(!f.asked.contains { $0.hasPrefix("hub") }, "the Mac may have it")
+        await s.send("one", [], from: box, to: chat, on: board)
+        #expect(s.phase == .sent && f.texts == ["one"] && f.ids.count == 1)
+    }
+
+    @Test func filesGoThroughTheMac() async throws {
+        defer { try? FileManager.default.removeItem(at: box.root) }
+        let f = Fake(), mac = PairingInfo.Machine.thisMac, file = FileManager.default.temporaryDirectory.appending(path: "Plan \(UUID().uuidString).txt")
+        try Data("hello".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try FileManager.default.createDirectory(at: box.root, withIntermediateDirectories: true)
+        let items = SharedItems(box: box)
+        await items.load([NSItemProvider(contentsOf: file)!, NSItemProvider(object: URL(string: "https://a.b/c")! as NSURL), NSItemProvider(object: "Read this" as NSString)])
+        #expect(items.files.map(\.size) == [5] && items.links == ["https://a.b/c"] && items.texts == ["Read this"] && items.problem == nil && !items.isLoading)
+        f.rooms = [room.uuidString]
+        f.away = [mac]
+        var s = sender(f)
+        await s.send("x", items.files, from: box, to: chat, on: board)
+        #expect(s.phase == .failed(SSHLink.LinkError.unreachable("").localizedDescription) && f.asked.isEmpty)
+        f.away = []
+        s = sender(f)
+        await s.send("x", items.files, from: box, to: chat, on: board)
+        #expect(s.phase == .sent && f.texts.count == 1 && f.texts[0].contains("@/in/") && f.texts[0].hasSuffix("x"))
+        items.remove(items.files[0])
+        let left = try FileManager.default.contentsOfDirectory(atPath: box.root.path)
+        #expect(items.files.isEmpty && left.isEmpty)
+    }
+
+    @Test func whatOtherAppsHandOver() throws {
+        #expect(SharedItems.kind([.heic, .jpeg]) == .file(.jpeg) && SharedItems.kind([.heic]) == .file(.heic))
+        #expect(SharedItems.kind([.url]) == .link && SharedItems.kind([.url, .plainText]) == .link && SharedItems.kind([.utf8PlainText]) == .text)
+        #expect(SharedItems.kind([.pdf, .fileURL]) == .file(.pdf) && SharedItems.kind([.plainText, .fileURL]) == .file(.plainText))
+        #expect(SharedItems.kind([.fileURL]) == .file(.fileURL) && SharedItems.kind([.quickTimeMovie]) == .file(.quickTimeMovie) && SharedItems.kind([]) == nil)
+        // HEIC becomes JPEG.
+        try FileManager.default.createDirectory(at: box.root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: box.root) }
+        let photo = FileManager.default.temporaryDirectory.appending(path: "IMG_\(UUID().uuidString).HEIC")
+        defer { try? FileManager.default.removeItem(at: photo) }
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 20)).image { $0.fill(CGRect(x: 0, y: 0, width: 40, height: 20)) }
+        try #require(image.heicData()).write(to: photo)
+        let made = try SharedItems.take(photo, .heic, box)
+        #expect(made.name.hasSuffix(".jpg") && UIImage(contentsOfFile: box.url(made).path) != nil)
+        #expect(try Data(contentsOf: box.url(made)).prefix(2) == Data([0xFF, 0xD8]))
+        #expect(throws: Outbox.Problem.self) { try SharedItems.take(box.root, .folder, box) }
+        // The sheet is gone.
+        let gone = Outbox(root: box.root.appending(path: "gone"))
+        #expect(throws: CancellationError.self) { try SharedItems.take(photo, .heic, gone) }
+        #expect(!FileManager.default.fileExists(atPath: gone.root.path))
+    }
+
+    @Test func theBoardListsTheChats() throws {
+        let kept = try ShareBoard.read()
+        defer { (kept ?? ShareBoard()).write() }
+        board.write()
+        #expect(try ShareBoard.read() == board)
+        var more = board
+        more.chats.append(.init(pairing: pairing, room: UUID(), name: "team", channel: true))
+        more.write()
+        #expect(try ShareBoard.read() == more)
+        ShareBoard().write()
+        #expect(try ShareBoard.read() == nil)
+
+        // A server answers first: the Mac's other chats stay until it says otherwise.
+        let machines = board.machines
+        func next(_ known: [ShareBoard.Chat], answered: Bool, watching: Bool = false) -> ShareBoard {
+            ShareBoard.next(after: more, machines: machines, known: [pairing: known], answered: answered ? [pairing] : [], watching: watching ? [pairing] : [])
+        }
+        #expect(next([chat], answered: false) == more && next([], answered: false) == more)
+        #expect(next([chat], answered: true) == board && next([], answered: true) == ShareBoard())
+        #expect(next([chat], answered: false, watching: true) == ShareBoard())
+        #expect(ShareBoard.next(after: more, machines: [], known: [:], answered: [], watching: []) == ShareBoard())
     }
 }

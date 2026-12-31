@@ -132,7 +132,7 @@ final class MediaStore {
             loaded = true
         } catch is CancellationError {
         } catch {
-            self.error = Remote.describe(error)
+            self.error = SSHLink.describe(error)
             loaded = true
         }
     }
