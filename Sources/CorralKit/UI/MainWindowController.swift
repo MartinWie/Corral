@@ -174,13 +174,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     /// on nothing the user can't see.
     private var shownSelection: UUID? { showsSessions ? manager.workspace.selected : nil }
     var showsSessions: Bool { container.coveringPage == nil }
+    /// The selected session's own page, until its folder can be read.
+    private var isWaiting: Bool { if case .waiting? = container.coveringPage { true } else { false } }
 
     /// Native title and subtitle; written only when they change (status events are frequent and each
     /// write can relayout the titlebar).
     private func updateTitle() {
-        guard let window, showsSessions || container.coveringPage == .bots else { return }
+        guard let window, showsSessions || isWaiting || container.coveringPage == .bots else { return }
         let title: String, subtitle: String
-        if !showsSessions {
+        if container.coveringPage == .bots {
             title = container.bots.room.map(container.bots.name) ?? "Bots"
             subtitle = ""
         } else if let sel = manager.workspace.selected, let r = manager.workspace.sessions[sel] {
@@ -654,7 +656,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     @objc func closeSession(_ sender: Any?) {
         if FrontWindow.close(key: keyWindow(), main: window) { return }
         // Never the open session behind a page: a closed one leaves the Closed list, else the page goes.
-        if let page = container.coveringPage {
+        if let page = container.coveringPage, !isWaiting {
             if case .closed = page, sidebar.forgetSelectedClosed() { return }
             if page == .bots {
                 return container.bots.thread.place == nil ? leaveBots() : container.bots.closeThread(nil)

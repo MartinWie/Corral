@@ -75,6 +75,8 @@ final class BotManager {
     private(set) lazy var links = BotLinks(self)
     /// Files that came with messages, here and on their way to servers.
     private(set) lazy var attachments = AttachmentStore(root: store.root.deletingLastPathComponent().appendingPathComponent(AttachedFile.folder, isDirectory: true))
+    /// Those bots send, on their way here.
+    private(set) lazy var inbox = BotInbox(self)
     private lazy var parcels = BotParcels(manager, attachments) { [weak self] host in
         self?.pumpAll(on: host)
         self?.changed()
@@ -101,6 +103,8 @@ final class BotManager {
         servers.changed()
         checkWaiting()
         manager.botsChanged()
+        manager.tellPhonesOfBots()
+        manager.push.changed()
         observers.forEach { $0() }
     }
 
@@ -114,6 +118,19 @@ final class BotManager {
     /// A connected agent does what its own settings let it: nothing here holds it back.
     func access(_ bot: Bot) -> BotAccess { bot.connection == nil && Bot.asks(bot.agent) ? bot.access ?? manager.workspace.settings.botAccess : .full }
     func unread(_ room: UUID) -> Int { store.state.unread[room.uuidString] ?? 0 }
+    /// For someone a chat is shared with: what bots said since they looked.
+    func unread(_ room: UUID, by phone: UUID, since: Date?) -> Int {
+        let seen = max(since ?? .distantPast, store.state.seenBy[phone.uuidString]?[room.uuidString] ?? .distantPast)
+        return store.messages(room).reversed().prefix(200).count { $0.bot != nil && $0.notice != true && $0.date > seen }
+    }
+    func markSeen(_ room: UUID, by phone: UUID) {
+        guard let last = store.messages(room).last?.date, store.state.seenBy[phone.uuidString]?[room.uuidString] != last else { return }
+        let phones = Set(manager.workspace.settings.phones.map(\.id.uuidString)), rooms = Set((bots.map(\.id) + channels.map(\.id)).map(\.uuidString))
+        store.change {
+            $0.seenBy[phone.uuidString, default: [:]][room.uuidString] = last
+            $0.seenBy = $0.seenBy.filter { phones.contains($0.key) }.mapValues { $0.filter { rooms.contains($0.key) } }
+        }
+    }
     /// Agents a bot can run on `host` (nil: this Mac).
     func agents(on host: UUID?) -> [AgentKind] {
         let offered = manager.agents(on: host)
@@ -235,7 +252,7 @@ final class BotManager {
     }
 
     private static func prompt(_ ask: ACPClient.Ask) -> BotPrompt {
-        BotPrompt(text: SessionManager.shown(ask.text, limit: .max), token: ask.token, canAllow: ask.canAllow, answers: ask.answers?.map { SessionManager.shown($0, limit: 200) })
+        BotPrompt(text: SessionManager.shown(ask.text, limit: .max), token: ask.token, canAllow: ask.canAllow, answers: ask.answers?.map { SessionManager.shown($0, limit: 200) }, isForAnyone: ask.isHarmless)
     }
 
     private func prompt(_ id: UUID, _ s: LiveStatus) -> BotPrompt? {
@@ -337,6 +354,7 @@ final class BotManager {
         store.change { s in
             s.bots.removeAll { $0.id == id }
             s.triggers.removeAll { $0.bot == id }
+            s.incoming.removeAll { $0.bot == id || $0.room == id }
             s.unread[id.uuidString] = nil
             for i in s.channels.indices {
                 s.channels[i].members.removeAll { $0 == id }
@@ -454,7 +472,7 @@ final class BotManager {
             let record = seat?.session.flatMap { manager.workspace.sessions[$0] }.flatMap { $0.host == bot.host && $0.agent == bot.agent ? $0 : nil }
             let conversation: String? = if case .copied(let id)? = seat?.carried { id } else { record?.agentSessionId }
             let known = messages(place)
-            return .init(room: room, channel: channel, members: channel.map(members) ?? [], title: title(bot, place),
+            return .init(room: room, channel: channel, members: channel.map(members)?.map { $0.id == bot.id ? $0 : Bot(id: $0.id, name: $0.name) } ?? [], title: title(bot, place),
                          session: record == nil ? nil : seat?.session, conversation: conversation, setup: setup,
                          renewed: seat?.setup.map { $0 != setup } ?? false,
                          history: BotTalk.brief(BotTalk.history(known[...], seen: seat?.seen, bot: bot.id, fresh: conversation == nil)))
@@ -466,7 +484,9 @@ final class BotManager {
 
     /// What waited for the news of a server that is back.
     func pumpAll(on host: UUID) {
-        for seat in store.state.seats where seat.running == nil && !seat.queue.isEmpty && bot(seat.bot)?.host == host { pump(seat.bot, seat.place) }
+        let left = Set(bots.filter { hasLeft($0, host) }.map(\.id))
+        for seat in store.state.seats where seat.running == nil && !seat.queue.isEmpty && (bot(seat.bot)?.host == host || left.contains(seat.bot)) { pump(seat.bot, seat.place) }
+        if !left.isEmpty { servers.changed() }
     }
 
     /// What its server did with the triggers while Corral was away, or didn't take them.
@@ -478,7 +498,9 @@ final class BotManager {
             manager.hosts.request(host, ["t": "close", "session": id.uuidString]) { _ in }
         }
         for run in news.runs {
-            guard let bot = bot(run.bot) else { continue }
+            // A bot that left there: only what it is still at, and the end of that.
+            let isStarted = if case .running = run.phase { true } else { !run.isPending }
+            guard let bot = bot(run.bot), bot.host == host || isStarted && (hasLeft(bot, host) || isAt(run, host)) else { continue }
             let place = BotPlace(room: run.room == bot.id || channel(run.room)?.members.contains(bot.id) == true ? run.room : bot.id)
             let known = store.messages(place).contains { $0.id == run.id }, turn = BotSeat.Turn(message: run.id)
             // Taken before, then done there after all.
@@ -487,19 +509,20 @@ final class BotManager {
             case .offered, .waiting: break
             case .taken:
                 // Switched off or removed meanwhile, or still at the last time: only calls are told each.
-                guard let t = store.state.triggers.first(where: { $0.id == run.trigger.id }), t.on, t.when == .call || !isPending(t) else { break }
-                if !known { say(run.message, to: bot.id, in: place) }
+                guard let t = store.state.triggers.first(where: { $0.id == run.trigger.id && $0.bot == bot.id }), t.on, t.when == .call || !isPending(t) else { break }
+                if !known { say(run.message(t), to: bot.id, in: place) }
             case .running(let session, _, _):
-                if !known { store.append(run.message, to: place.room, saved: !run.trigger.quiet) }
+                if !known { store.append(run.message(), to: place.room, saved: !run.trigger.quiet) }
                 // One that is at something else here ends that first.
-                if let i = index(bot.id, place), store.state.seats[i].running == nil, store.state.seats[i].session == session {
+                if let i = index(bot.id, place), store.state.seats[i].running == nil, store.state.seats[i].session == session || bot.host != host {
                     if store.state.seats[i].tidying != nil { forget(session) }
                     edit(bot.id, place) { $0.phase = .onServer(turn, host: host) }
                 }
-            case .answered(let a) where run.isTold: told(a.text, by: bot, in: place, id: a.id, date: a.date)
+            // Files it sends are looked for where it runs now: an earlier server's word doesn't pick them.
+            case .answered(let a) where run.isTold: told(bot.host == host ? a.text : BotFiles.plain(a.text), by: bot, in: place, id: a.id, date: a.date)
             case .answered(let a): over(run, bot, place, known) { seat in
                 guard !store.messages(place).contains(where: { $0.id == a.id }) else { return }
-                if a.text.isEmpty { if !run.trigger.quiet { notice("Finished without a message.", in: place, bot: bot.id) } } else { say(a.text, seat, turn, id: a.id, date: a.date) }
+                if a.text.isEmpty { if !run.trigger.quiet { notice(Self.finished, in: place, bot: bot.id) } } else { say(bot.host == host ? a.text : BotFiles.plain(a.text), seat, turn, id: a.id, date: a.date) }
             }
             case .failed(let why, let date): over(run, bot, place, known) { _ in
                 notice(why, in: place, bot: bot.id, date: date)
@@ -520,8 +543,15 @@ final class BotManager {
         if !news.runs.isEmpty { changed() }
     }
 
+    /// It moves away from there, and hasn't started elsewhere yet.
+    private func hasLeft(_ bot: Bot, _ host: UUID) -> Bool { if case .moved(let from?, _)? = bot.unsent { from == host } else { false } }
+
+    private func isAt(_ run: BotRun, _ host: UUID) -> Bool {
+        store.state.seats.contains { s in if case .onServer(let t, host) = s.phase { s.bot == run.bot && t.message == run.id } else { false } }
+    }
+
     private func over(_ run: BotRun, _ bot: Bot, _ place: BotPlace, _ known: Bool, _ say: (BotSeat) -> Void) {
-        if !known, !run.trigger.quiet { store.append(run.message, to: place.room) }
+        if !known, !run.trigger.quiet { store.append(run.message(), to: place.room) }
         if known, run.trigger.quiet { store.drop(run.id, from: place.room) }
         let all = store.messages(place), from = seats(place).first { $0.bot == bot.id }?.seen.flatMap { id in all.firstIndex { $0.id == id } }.map { $0 + 1 } ?? 0
         let later = all[from...].contains { $0.id != run.id && $0.date > run.date && $0.bot != bot.id && $0.notice != true && !$0.isQuiet }
@@ -582,6 +612,7 @@ final class BotManager {
         dropSeats { $0.place.room == id }
         store.change { s in
             s.channels.removeAll { $0.id == id }
+            s.incoming.removeAll { $0.room == id }
             s.unread[id.uuidString] = nil
         }
         store.retire(room: id)
@@ -642,15 +673,23 @@ final class BotManager {
     private struct Waiting {
         let message: UUID, place: BotPlace
         let done: ([BotMessage]) -> Void
+        let ended: () -> Void
     }
     private var waiting: [UUID: Waiting] = [:]
 
     /// `done` gets each bot's last word (or why there is none) once nobody is at `message` any more. Returns how to stop that.
-    func waitForAnswer(to message: UUID, in place: BotPlace, _ done: @escaping ([BotMessage]) -> Void) -> () -> Void {
+    /// `ended`: `corral` was switched off meanwhile.
+    func waitForAnswer(to message: UUID, in place: BotPlace, ended: @escaping () -> Void = {}, _ done: @escaping ([BotMessage]) -> Void) -> () -> Void {
         let id = UUID()
-        waiting[id] = Waiting(message: message, place: place, done: done)
+        waiting[id] = Waiting(message: message, place: place, done: done, ended: ended)
         checkWaiting()
         return { [weak self] in self?.waiting[id] = nil }
+    }
+
+    func stopWaiting() {
+        let all = waiting.values
+        waiting = [:]
+        all.forEach { $0.ended() }
     }
 
     private func checkWaiting() {
@@ -680,7 +719,7 @@ final class BotManager {
         let to: [UUID]
         if let channel = channel(place.room) {
             to = BotTalk.answering(text, in: channel, bots: bots, thread: place.thread == nil ? [] : before)
-            if to.isEmpty { notice("Nobody was asked. Mention a bot with @, or give the channel a lead.", in: place) }
+            if to.isEmpty { notice(Self.nobody, in: place) }
         } else {
             to = [place.room]
         }
@@ -693,6 +732,10 @@ final class BotManager {
         let roots = Set(store.state.seats.flatMap { ($0.queue + [$0.current].compactMap { $0 }).map(\.root) })
         handed = handed.filter { roots.contains($0.key) }
     }
+
+    /// Notices that say the same to people a chat is shared with.
+    static let openNotices: Set = ["Stopped.", finished, nobody]
+    private static let finished = "Finished without a message.", nobody = "Nobody was asked. Mention a bot with @, or give the channel a lead."
 
     private func notice(_ text: String, in place: BotPlace, bot: UUID? = nil, date: Date = Date()) {
         // A trigger that fails again and again says so once.
@@ -776,6 +819,8 @@ final class BotManager {
         }
         // The message goes once it is back (`hostsChanged`), and has said what it did meanwhile.
         guard missing(bot) == nil else { return }
+        // Another bot's files, that it is to work with.
+        guard all[at].bot == nil || !AttachedFile.split(all[at].text).files.contains(where: inbox.isComing) else { return }
         if let connection = bot.connection { return talk(bot, connection, seat, turn, all, at) }
         guard bot.host.map(servers.isReady) ?? true else { return }
         if let host = bot.host {
@@ -901,7 +946,7 @@ final class BotManager {
             case .answered(let text):
                 let quiet = self.isQuiet(turn, place), seen = self.seen(turn, now)
                 self.edit(bot.id, place) { $0.phase = .idle; $0.seen = seen; $0.setup = mark }
-                if !text.isEmpty { self.say(text, now, turn) } else if !quiet { self.notice("Finished without a message.", in: place, bot: bot.id) }
+                if !text.isEmpty { self.say(text, now, turn) } else if !quiet { self.notice(Self.finished, in: place, bot: bot.id) }
                 self.changed()
                 DispatchQueue.main.async { self.pumpWaiting(bot.id) }
             }
@@ -932,12 +977,12 @@ final class BotManager {
     private func withdraw(_ notes: [String]) { if manager.env.notifications, !notes.isEmpty { manager.env.notifier.withdraw(notes) } }
 
     /// On the iPhones. `ask`: it waits for the user.
-    private func tellPhones(_ bot: UUID, _ place: BotPlace, _ text: String, ask: (kind: NotificationKind, token: String)? = nil) {
+    private func tellPhones(_ bot: UUID, _ place: BotPlace, _ text: String, ask: (kind: NotificationKind, token: String)? = nil, said: Bool = true) {
         guard let bot = self.bot(bot), !text.isEmpty, ask.map({ manager.push.settings.wants($0.kind) }) ?? manager.push.settings.bots else { return }
         let headline = ask.map { $0.kind == .permission ? "Needs permission" : "Asks you" } ?? channel(place.room).map { "#\($0.name)" }
         let key = Self.note(bot.id, place)
-        manager.push.offer(PushNote(title: bot.name, subtitle: headline ?? "", body: text, room: place.room, thread: place.thread,
-                                    about: PushNote.about(bot: bot.id, room: place.room, thread: place.thread)), bots: true, sound: true) { [weak self] untouched in
+        manager.push.offer(PushNote(title: bot.name, subtitle: headline ?? "", body: BotFiles.plain(text), room: place.room, thread: place.thread,
+                                    about: PushNote.about(bot: bot.id, room: place.room, thread: place.thread)), bots: true, said: said && ask == nil, sound: true) { [weak self] untouched in
             guard let self else { return false }
             return if let ask { self.told[key] == ask.token } else { untouched || self.store.state.unread[place.room.uuidString, default: 0] > 0 }
         }
@@ -949,7 +994,7 @@ final class BotManager {
         let kind: NotificationKind, body: String
         switch end {
         case nil: (kind, body) = (ask?.answers == nil ? .permission : .question, ask?.text ?? "")
-        case .answered(let text): (kind, body) = (.finished, text)
+        case .answered(let text): (kind, body) = (.finished, BotFiles.plain(text))
         case .failed(let why): (kind, body) = (.failed, why)
         case .stopped, .gone: return
         }
@@ -986,6 +1031,8 @@ final class BotManager {
         }
         // A turn still at work where it ran before may note something: it moves after that (`settle`).
         if case .moved? = bot.unsent, store.state.seats.contains(where: { $0.bot == bot.id && ($0.running != nil || $0.tidying != nil) }) { return nil }
+        // Nor before it is known whether there is one.
+        if case .moved(let from?, _)? = bot.unsent, !servers.isReady(from) { return nil }
         let ask = UUID()
         files[bot.id] = .asking(ask)
         fetch(bot, ask) { [weak self] result in
@@ -1020,7 +1067,7 @@ final class BotManager {
         return nil
     }
 
-    private func isSaved(_ host: UUID) -> Bool { manager.workspace.settings.hosts.contains { $0.id == host } }
+    func isSaved(_ host: UUID) -> Bool { manager.workspace.settings.hosts.contains { $0.id == host } }
 
     /// A server its next start needs that isn't connected: the one it runs on, or the one its files are on.
     private func missing(_ bot: Bot) -> UUID? {
@@ -1297,6 +1344,7 @@ final class BotManager {
     private func hostsChanged() {
         servers.hostsChanged()
         links.hostsChanged()
+        inbox.start()
         getReady()
         for seat in store.state.seats {
             guard case .onServer(_, let host) = seat.phase, !isSaved(host) else { continue }
@@ -1378,7 +1426,7 @@ final class BotManager {
 
     /// Files that came with the message at `at` and with those told along with it.
     private func files(_ all: [BotMessage], at: Int, seat: BotSeat, bot: Bot, fresh: Bool) -> [AttachedFile] {
-        (BotTalk.history(all[..<at], seen: seat.seen, bot: bot.id, fresh: fresh).suffix(BotTalk.maxHistory) + [all[at]]).flatMap { AttachedFile.split($0.text).files }
+        (BotTalk.history(all[..<at], seen: seat.seen, bot: bot.id, fresh: fresh).suffix(BotTalk.maxHistory) + [all[at]]).filter { $0.bot != bot.id }.flatMap { AttachedFile.split($0.text).files }
     }
 
     /// It finds files where Corral puts them. A connected agent does only on this Mac, outside a container.
@@ -1534,7 +1582,7 @@ final class BotManager {
         let quiet = isQuiet(turn, seat.place), seen = seen(turn, seat)
         edit(seat.bot, seat.place) { $0.phase = next; $0.seen = seen }
         if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if !quiet { notice("Finished without a message.", in: seat.place, bot: seat.bot) }
+            if !quiet { notice(Self.finished, in: seat.place, bot: seat.bot) }
         } else {
             say(raw, seat, turn)
         }
@@ -1544,12 +1592,13 @@ final class BotManager {
     private func say(_ raw: String, _ seat: BotSeat, _ turn: BotSeat.Turn, id: UUID = UUID(), date: Date = Date()) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines), place = seat.place
         guard !text.isEmpty, text != BotTalk.silent else { return }
-        let reply = BotMessage(id: id, bot: seat.bot, name: bot(seat.bot)?.name, text: text, date: date, thread: place.thread)
+        let posted = bot(seat.bot).map { inbox.take(text, from: $0, in: place) } ?? text
+        let reply = BotMessage(id: id, bot: seat.bot, name: bot(seat.bot)?.name, text: posted, date: date, thread: place.thread)
         store.append(reply, to: place.room)
         if !isShown(place) { store.change { $0.unread[place.room.uuidString, default: 0] += 1 } }
         if Self.isFresh(date) { tellPhones(seat.bot, place, text) }
         guard let channel = channel(place.room) else { return changed() }
-        let next = BotTalk.handoffs(text, from: seat.bot, in: channel, bots: bots, left: BotTalk.maxHandoffs - handed[turn.root, default: 0])
+        let next = BotTalk.handoffs(BotFiles.split(text).text, from: seat.bot, in: channel, bots: bots, left: BotTalk.maxHandoffs - handed[turn.root, default: 0])
         // A bot that asks first can't have one with full access do it unasked.
         let asks = bot(seat.bot).map { access($0) == .ask } ?? true
         let held = next.to.compactMap { bot($0) }.filter { asks && access($0) == .full }
@@ -1576,11 +1625,35 @@ final class BotManager {
 
     private func told(_ text: String, by bot: Bot, in place: BotPlace, id: UUID = UUID(), date: Date = Date()) {
         guard !store.messages(place).contains(where: { $0.id == id }) else { return }
-        store.append(BotMessage(id: id, bot: bot.id, name: bot.name, text: text, date: date, thread: place.thread), to: place.room)
+        store.append(BotMessage(id: id, bot: bot.id, name: bot.name, text: inbox.take(text, from: bot, in: place), date: date, thread: place.thread), to: place.room)
         if !isShown(place) { store.change { $0.unread[place.room.uuidString, default: 0] += 1 } }
         notify(bot, place, .answered(text))
         if Self.isFresh(date) { tellPhones(bot.id, place, text) }
         changed()
+    }
+
+    /// What a bot's relative paths start from, and all one that asks first may send files from.
+    func sendingFolders(_ bot: Bot, _ place: BotPlace) -> [String] {
+        if let c = bot.connection { return [c.folder] }
+        if bot.host == nil {
+            let own = store.home(bot).path
+            return [workFolder(bot, place) ?? own, own]
+        }
+        // Its server adds its own folder there (`BotFiles.reply`).
+        return seats(place).first { $0.bot == bot.id }?.session.flatMap { manager.workspace.sessions[$0]?.cwd }.map { [$0] } ?? []
+    }
+
+    /// A file is here now: the chat shows it, and a bot may have waited for it.
+    func arrived() {
+        changed()
+        for seat in store.state.seats where seat.running == nil && !seat.queue.isEmpty { pump(seat.bot, seat.place) }
+    }
+
+    func didNotArrive(_ f: BotIncoming, _ why: String) {
+        if bot(f.room) != nil || channel(f.room) != nil {
+            notice("“\(f.name)” couldn't be sent: \(why).", in: BotPlace(room: f.room, thread: f.thread), bot: f.bot)
+        }
+        arrived()
     }
 
     /// An older one its server has told already.
@@ -1598,7 +1671,7 @@ final class BotManager {
         }
         notice(why, in: place, bot: bot)
         if !isShown(place) { store.change { $0.unread[place.room.uuidString, default: 0] += 1 } }
-        if why != "Stopped." { tellPhones(bot, place, why) }
+        if why != "Stopped." { tellPhones(bot, place, why, said: false) }
         if let id = seat.session { settle(id, seat) } else { DispatchQueue.main.async { [weak self] in self?.pump(bot, place) } }
         changed()
     }
@@ -1636,7 +1709,8 @@ final class BotManager {
 
     /// Its memory is brought up to date, its conversation compacted, its session closed.
     private func tidy(_ id: UUID, _ seat: BotSeat, _ ls: LiveSession) {
-        guard ls.launch == nil, takesMessage(ls.status), ls.status.activity != .error, ls.status.hooksSeen, !manager.control.quit.contains(id),
+        // It has moved: what it would note there now is lost.
+        guard manager.workspace.sessions[id]?.host == bot(seat.bot)?.host, ls.launch == nil, takesMessage(ls.status), ls.status.activity != .error, ls.status.hooksSeen, !manager.control.quit.contains(id),
               let last = lastSaid(seat.place), last != seat.tidied else { return manager.close(id) }
         edit(seat.bot, seat.place) { $0.phase = .tidying(.memory(turns: ls.status.turn)) }
         limitTidy(id, tidyLimit)
@@ -1746,6 +1820,7 @@ final class BotManager {
             notice("Interrupted when Corral quit. Send it again to go on.", in: seat.place, bot: seat.bot)
         }
         triggers.start()
+        inbox.start()
         // Once they are attached: a turn may have ended as Corral quit, and open ones close when nobody writes.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }

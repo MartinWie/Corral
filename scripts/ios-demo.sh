@@ -4,7 +4,8 @@
 # (CorralUITests) in light and dark mode. Output: dist/ios-demo/{light,dark}-*.png and tour.mp4.
 # Usage: scripts/ios-demo.sh [simulator name]
 # CORRAL_LIVE=<test>: no tour, only that one of GestureTests, in a chat that grows meanwhile (testALiveChatHoldsStill,
-# testAPhotoGoesAlong, testTheConnectionPage).
+# testAPhotoGoesAlong, testTheConnectionPage, testSharedChats: with a key that reaches only chats, and only the Mac),
+# or TourTests/<test>.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SIM=${1:-iPhone 17}
@@ -33,9 +34,13 @@ command -v ffmpeg > /dev/null && ffmpeg -loglevel error -loop 1 -t 2 -i "$T/medi
 ssh-keygen -q -t ecdsa -b 256 -m PKCS8 -N '' -f "$T/phone" -C demo-phone
 
 pairing=""
-for spec in "mac:2232:MacBook Pro" "server:2233:Build Server"; do
+specs=("mac:2232:MacBook Pro" "server:2233:Build Server") reach=""
+if [[ ${CORRAL_LIVE:-} == testSharedChats ]]; then
+    specs=("mac:2232:Alex’s MacBook") reach=":chats --phone 11111111-2222-3333-4444-555555555555"
+fi
+for spec in "${specs[@]}"; do
     IFS=: read -r name port title <<< "$spec"
-    sandbox_start "$T/$name" "$port" "$T/phone.pub"
+    sandbox_start "$T/$name" "$port" "$T/phone.pub$reach"
     sandbox_server "$T/$name"
     code=$(python3 -I - "$name" "$title" "$(id -un)" "$port" "$(sandbox_fingerprint "$T/$name")" <<'PY'
 import base64, json, sys, uuid
@@ -62,11 +67,12 @@ status=0
 only=CorralUITests looks="light dark" grow=""
 if [[ -n ${CORRAL_LIVE:-} ]]; then
     only=CorralUITests/GestureTests/$CORRAL_LIVE looks=light
+    [[ $CORRAL_LIVE != */* ]] || only=CorralUITests/$CORRAL_LIVE
     export TEST_RUNNER_CORRAL_LIVE=1
 fi
 for look in $looks; do
     xcrun simctl ui "$SIM" appearance "$look"
-    for name in mac server; do python3 -I scripts/ios-demo-sessions.py "$T/$name/s.sock" "$name" "$T/media" > /dev/null; done
+    for name in mac server; do [[ -d $T/$name ]] || continue; python3 -I scripts/ios-demo-sessions.py "$T/$name/s.sock" "$name" "$T/media" > /dev/null; done
     export TEST_RUNNER_CORRAL_SHOT_PREFIX="$look-"
     if [[ -n ${CORRAL_LIVE:-} ]]; then
         chat=$(ls "$T"/mac/home/.claude/projects/-work-ios-app/*.jsonl)

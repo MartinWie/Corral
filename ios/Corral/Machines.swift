@@ -63,14 +63,23 @@ final class Machines {
 
     init(directory: URL = URL.applicationSupportDirectory) {
         url = directory.appending(path: "machines.json")
-        if let data = try? Data(contentsOf: url), let saved = try? JSONDecoder().decode([Machine].self, from: data) {
-            all = saved
-        }
+        load()
+    }
+
+    /// There, but not to be read: iOS may start the app while the iPhone is locked. Nothing is saved over it.
+    private(set) var isLocked = false
+
+    func load() {
+        let data = try? Data(contentsOf: url)
+        isLocked = data == nil && FileManager.default.fileExists(atPath: url.path)
+        if let data, let saved = try? JSONDecoder().decode([Machine].self, from: data) { all = saved }
     }
 
     /// A new code from the same Mac replaces what its last one listed, and the same machines from an
     /// older pairing (paired again: one entry each, not two connections).
-    func add(_ code: PairingInfo) {
+    /// Returns the ids of those it replaced, with their new ones.
+    @discardableResult
+    func add(_ code: PairingInfo) -> [String: String] {
         // Same keys, or same name (reinstalled: the user saw the key change and added it).
         func same(_ m: PairingInfo.Machine, _ old: Machine) -> Bool {
             m.id == old.info.id && m.user == old.info.user && (!Set(m.hostKeys).isDisjoint(with: old.info.hostKeys) || m.name == old.info.name)
@@ -79,6 +88,7 @@ final class Machines {
         all.removeAll { old in old.pairing == code.phone || code.machines.contains { same($0, old) } }
         all.append(contentsOf: code.machines.map { m in Machine(pairing: code.phone, info: m, own: before.first { same(m, $0) }?.own ?? []) })
         save()
+        return Dictionary(code.machines.flatMap { m in before.filter { same(m, $0) }.map { ($0.id, code.phone.uuidString + "/" + m.id) } }) { a, _ in a }.filter { $0.key != $0.value }
     }
 
     /// The Mac's current code for `info.phone`: machines it no longer knows go, new ones join, changed
@@ -113,7 +123,8 @@ final class Machines {
     }
 
     private func save() {
+        guard !isLocked else { return }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? JSONEncoder().encode(all).write(to: url, options: [.atomic, .completeFileProtection])
+        try? JSONEncoder().encode(all).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 }

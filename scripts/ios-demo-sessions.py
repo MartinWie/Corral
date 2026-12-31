@@ -196,11 +196,16 @@ def bots_app():
     faces = [{"id": scout, "name": "Scout", "picture": "art:octopus", **hermes}, {"id": helper, "name": "Harbor", "picture": "art:crab", **claw}]
     def say(i, text, ago, **more): return dict({"id": i, "text": text, "ts": now - ago}, **more)
     def new(): return str(uuid.uuid4()).upper()
+    shots = {"a1b2c3d4e5f6": "octopus", "b1b2c3d4e5f6": "crab"}
+    def shot(i):
+        with open(os.path.join(art, shots[i] + ".png"), "rb") as f: return f.read()
+    sent = [{"file": i, "name": name + ".png", "size": len(shot(i))} for i, name in (("a1b2c3d4e5f6", "login-before"), ("b1b2c3d4e5f6", "login-after"))]
+    sent.append({"file": "c1b2c3d4e5f6", "name": "report.pdf", "coming": True})
     rooms = {
         scout: [say(new(), "What came in overnight?", 900),
                 say(new(), "Two things:\n\n- The nightly build is **green** again\n- One new issue about the login redirect", 860, bot=scout, name="Scout"),
                 say(new(), "Every morning, 9:00", 600, trigger="Morning check"),
-                say(new(), "Nothing new since then.", 580, bot=scout, name="Scout")],
+                say(new(), "Fixed the login page. Before and after:", 580, bot=scout, name="Scout", files=sent)],
         helper: [say(new(), "Clean up the old branches", 300)],
         team: [say(root, "Who can look at the search?", 500, replies=2),
                say(new(), "It got slow for me too.", 490, author="Kim"),
@@ -210,7 +215,7 @@ def bots_app():
                       say(new(), "On it.", 440, bot=helper, name="Harbor")]}
     unread, work, n = {scout: 1}, {helper: [{"bot": helper, "state": "waiting", "prompt": "p1", "canAllow": True,
                                              "text": "Bash\ncommand: git branch -d old-login old-search"}]}, 0
-    def answer(q):
+    def answer(q, guest):
         nonlocal n
         cmd, room, thread = q.get("cmd"), q.get("room"), q.get("thread")
         lines = threads.setdefault(thread, []) if thread else rooms.get(room, [])
@@ -221,17 +226,25 @@ def bots_app():
                 return dict({"id": i, "kind": kind, "name": name, "about": about, "unread": unread.get(i, 0),
                              "activity": "idle" if not busy else "needsInput" if busy[0]["state"] == "waiting" else "working",
                              "last": {"text": last["text"], "ts": last["ts"], "name": last.get("name", "You")}}, **more)
-            return {"ok": True, "sessions": [], "rooms": [
+            listed = [
                 row(scout, "bot", "Scout", "Hermes", picture="art:octopus", **hermes),
-                row(helper, "bot", "Harbor", "OpenClaw", picture="art:crab", **claw), row(team, "channel", "team", "Scout, Harbor")]}
+                row(helper, "bot", "Harbor", "OpenClaw", picture="art:crab", **claw), row(team, "channel", "team", "Scout, Harbor")]
+            # Shared with someone: the two bots only.
+            return {"ok": True, "sessions": [], "rooms": [dict(r, about="", activity="working" if r["activity"] == "needsInput" else r["activity"]) for r in listed[:2]] if guest else listed}
         if cmd == "bot-picture":
             with open(os.path.join(art, q["picture"][4:] + ".png"), "rb") as f: return {"ok": True, "png": base64.b64encode(f.read()).decode()}
+        if cmd == "bot-file":
+            data = shot(q["file"])
+            if "pixels" in q: return {"ok": True, "png": base64.b64encode(data).decode()}
+            return {"ok": True, "size": len(data), "data": base64.b64encode(data[q["offset"]:q["offset"] + (256 << 10)]).decode()}
         if cmd == "bot-chat":
             unread.pop(room, None)
+            now_work = work.get(room, [])
+            if guest: now_work = [{"bot": w["bot"], "state": "owner", "text": "Alex"} if w["state"] == "waiting" else w for w in now_work]
             version = f"{n}-{len(lines)}-{room}-{thread}"
             if q.get("since") == version: return {"ok": True, "unchanged": True, "version": version}
             return {"ok": True, "version": version, "messages": lines, "more": False, "sessions": [],
-                    "bots": faces if room == team else [f for f in faces if f["id"] == room], "work": [] if thread else work.get(room, [])}
+                    "bots": faces if room == team else [f for f in faces if f["id"] == room], "work": [] if thread else now_work}
         n += 1
         if cmd == "bot-post":
             lines.append(say(new(), q["text"], now - time.time()))
@@ -262,7 +275,7 @@ def bots_app():
             app.buf = app.buf[4 + size:]
             m = json.loads(body) if kind == 1 else {}
             if m.get("t") == "phone":
-                p = json.dumps({"t": "phoneReply", "phone": m["phone"], "reply": answer(m["request"])}).encode()
+                p = json.dumps({"t": "phoneReply", "phone": m["phone"], "reply": answer(m["request"], m.get("reach") == "chats")}).encode()
                 app.s.sendall(struct.pack(">I", len(p) + 1) + b"\x01" + p)
         try: chunk = app.s.recv(65536)
         except socket.timeout: continue

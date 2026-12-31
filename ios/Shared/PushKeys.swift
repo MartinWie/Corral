@@ -56,7 +56,9 @@ nonisolated enum PushContent {
     /// Opens the sealed note into what is shown; one that no key opens keeps the relay's plain words.
     static func fill(_ content: UNMutableNotificationContent, keys: [UUID: Data]) {
         guard let sealed = content.userInfo["sealed"] as? String,
-              let (pairing, note) = keys.lazy.compactMap({ id, key in PushNote.open(sealed, key: key).map { (id, $0) } }).first else { return }
+              let (pairing, note) = keys.lazy.compactMap({ id, key in PushNote.open(sealed, key: key).map { (id, $0) } }).first,
+              // Apple keeps none longer: an older one was sent again by someone who can't read it.
+              -note.date.timeIntervalSinceNow < 25 * 3600 else { return }
         content.title = note.title
         content.subtitle = note.subtitle
         content.body = note.body

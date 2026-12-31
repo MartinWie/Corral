@@ -41,13 +41,38 @@ struct PhonePairingTests {
 
     @Test func qrCarriesKeyAndCleanName() throws {
         let text = PhoneQR.encode(point: Self.point(3), name: "Kim’s iPhone: 15")
-        let (key, name) = try #require(PhoneQR.decode(text))
+        let (key, name, person) = try #require(PhoneQR.decode(text))
+        #expect(person.isEmpty && PhoneQR.decode(PhoneQR.encode(point: Self.point(3), name: "P", person: "Kim: A"))?.person == "Kim: A")
         #expect(key == PhoneKey(point: Self.point(3)))
         #expect(name == "Kim’s iPhone: 15")
         #expect(PhoneQR.decode("corral-phone:1:AAAA:x") == nil)
         #expect(PhoneQR.decode("other:" + text) == nil)
         let sneaky = PhoneQR.prefix + text.dropFirst(PhoneQR.prefix.count).split(separator: ":")[0] + ":a%0Ab%1Bc%E2%80%AEd"
         #expect(PhoneQR.decode(sneaky)?.name == "abcd")
+    }
+
+    /// Shared chats have a command of their own, and a changed line is told from one that only moved.
+    @Test func sharedChatsHaveTheirOwnLine() throws {
+        var phone = PairedPhone(name: "P", key: try #require(PhoneKey(point: Self.point(5))), renewed: Date(timeIntervalSince1970: 1_800_000_000))
+        let bin = "/opt/corral/bin/corral-server"
+        let watching = try #require(AuthorizedKeys.line(for: phone.grant, server: bin))
+        let room = UUID()
+        phone.access = .chats
+        phone.shared = [.init(room: room, since: Date(timeIntervalSince1970: 5))]
+        let line = try #require(AuthorizedKeys.line(for: phone.grant, server: bin))
+        #expect(line.contains(#"corral-server chats --phone \#(phone.id.uuidString.lowercased())""#) && !line.contains("stdio"))
+        #expect(phone.rooms == [room: Date(timeIntervalSince1970: 5)])
+        func rule(_ l: String) -> AuthorizedKeys.Rule? { AuthorizedKeys.rule(of: phone.id, in: "ssh-ed25519 AAAA me\n" + l + "\n") }
+        let now = try #require(rule(line)), before = try #require(rule(watching))
+        #expect(now != before && now.onlyChats && !now.onlyWatches && before.onlyWatches && !before.onlyChats && AuthorizedKeys.rule(of: UUID(), in: line) == nil)
+        // To the minute, as the line has it.
+        #expect(try abs(#require(now.expires).timeIntervalSince(#require(phone.expires))) < 61 && !AuthorizedKeys.Rule(text: "", expires: nil).isOver)
+        let moved = try #require(AuthorizedKeys.line(for: phone.grant, server: "/Apps/corral-server"))
+        #expect(rule(moved) == now)
+        let back = try JSONDecoder().decode(PairedPhone.self, from: JSONEncoder().encode(phone))
+        #expect(back.shared == phone.shared && back.access == .chats)
+        phone.access = .full
+        #expect(phone.rooms == nil)
     }
 
     @Test func linesAreRestrictedAndReplaceOnlyTheirOwn() throws {

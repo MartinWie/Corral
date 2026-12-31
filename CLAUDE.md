@@ -22,8 +22,10 @@ the repo.
 - `patches/ghostty-corral.patch` (regenerate: `git -C vendor/ghostty diff > patches/ghostty-corral.patch`): runtime
   Metal shader compile; plain static lib install; no forced `wait-after-command` for surfaces with a command (else a
   direct-launched session stays open as "Process exited"); 1 ms exit checks after SIGHUP on close (upstream's 10 ms
-  sleep blocked the main thread); a per-surface `generation` on surface messages (upstream let a child-exited message
-  for a freed surface close the new one allocated at the same address). Never free a pane whose child exited and
+  sleep blocked the main thread); no draw for a hidden layer (`displayCallback`, else a resized hidden terminal keeps
+  three frames); hidden terminals keep little (no copy of the screen, spare row buffers given back), all share
+  one Metal command queue and threads have no crash-handler stack (6.4 → about 2 MB per hidden terminal); a per-surface
+  `generation` on surface messages (upstream let a child-exited message for a freed surface close the new one allocated at the same address). Never free a pane whose child exited and
   create its replacement in the same pass without that last part.
 - Package.swift drops the app target when `libghostty.a` is missing, so core tests always build. SwiftPM caches
   manifest evaluation: building the app needs `--manifest-cache none` (bundle.sh does it).
@@ -45,7 +47,8 @@ the repo.
   (`LiveHostTests`, CORRAL_LIVE_HOST/KEY) use a sandboxed HOME and never send `quit` or connect to a host's default
   socket (one did and ended the user's server). Bench-socket tests disconnect before stopping their server (a
   connection restarts it).
-- PI hook: `node --test scripts/pi-hook.test.mjs` (Node 22.13+). iPhone: `scripts/ios-e2e.sh "<simulator>"`.
+- PI hook: `node --test scripts/pi-hook.test.mjs` (Node 22.13+). iPhone: `scripts/ios-e2e.sh "<simulator>"`,
+  after dictation changes `scripts/ios-speech.sh`.
 
 ## Signing and releases
 
@@ -249,10 +252,12 @@ Xcode; `scripts/ios-project.sh` generates the xcodegen project, builds pass
 - The phone knows no agent: the server describes each prompt with generic fields (`terminalPrompt`,
   `promptGeneration`, `prompt`, `request`, `choices`, `canAllow`). Agent knowledge (PI's `PiConfirmation`) stays in
   the server, which updates faster than the app. PI answers go as a private CSI with a one-use ID, never bare Return.
+- Someone else's phone gets shared chats only (`PairedPhone.Access.chats`, `corral-server chats`): new bot requests go through
+  `PhoneViewer`, and nothing about sessions, folders or this Mac goes into their answers.
 - Approve-only connections (`restrict`) watch and `answer`; also `choose`, `machines`, `conversation` and `app`
   search; never `media`.
-- `ios-e2e.sh` never touches the real ~/.ssh, Remote Login or server. UI tests never tap Dictation (the simulator would
-  use the Mac's microphone). Demo code is simulator-only (`#if targetEnvironment(simulator)`).
+- `ios-e2e.sh` never touches the real ~/.ssh, Remote Login or server. Dictation is scripted in the simulator (`ScriptedSpeech`):
+  never let it use the Mac's microphone. Demo code is simulator-only (`#if targetEnvironment(simulator)`).
 
 ## Files
 

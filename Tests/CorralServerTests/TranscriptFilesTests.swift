@@ -22,6 +22,20 @@ struct TranscriptFilesTests {
         return (dir, files)
     }
 
+    /// A PI file whose header was seen is listed without opening it again: here it no longer could be.
+    @Test func knownPiFilesArentOpenedAgain() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let folder = dir.appendingPathComponent("pi/--r--")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("2026_p.jsonl")
+        try Data((#"{"type":"session","id":"p","cwd":"/r","timestamp":"2026-01-01T00:00:00Z"}"# + "\n").utf8).write(to: file)
+        let files = TranscriptFiles(claude: dir.appendingPathComponent("claude").path, pi: dir.appendingPathComponent("pi").path)
+        #expect(files.list().entries.count == 1)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        #expect(files.list().entries.count == 1)
+    }
+
     @Test func customPiRoots() throws {
         let (dir, defaults) = try home()
         defer { try? FileManager.default.removeItem(at: dir) }

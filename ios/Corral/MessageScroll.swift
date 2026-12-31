@@ -72,6 +72,14 @@ private struct MessageList<Message: Identifiable & Equatable, Top: View, Row: Vi
             case .bottom: made(bottom())
             }
         }
+        if messages != c.messages {
+            let old = Dictionary(c.messages.map { ($0.id, $0) }) { $1 }
+            v.show(messages.map(\.id), changed: Set(messages.filter { m in old[m.id].map { $0 != m } ?? false }.map(\.id)))
+            c.messages = messages
+        } else {
+            v.refresh()
+        }
+        // After the rows: laid out with those of before, `content` would look up messages that are gone.
         let insets = UIEdgeInsets(top: covered.top, left: covered.leading, bottom: covered.bottom, right: covered.trailing)
         if v.covered != insets {
             // Along with the keyboard.
@@ -81,13 +89,6 @@ private struct MessageList<Message: Identifiable & Equatable, Top: View, Row: Vi
                     v.layoutIfNeeded()
                 }
             }
-        }
-        if messages != c.messages {
-            let old = Dictionary(c.messages.map { ($0.id, $0) }) { $1 }
-            v.show(messages.map(\.id), changed: Set(messages.filter { m in old[m.id].map { $0 != m } ?? false }.map(\.id)))
-            c.messages = messages
-        } else {
-            v.refresh()
         }
         if toEnd != c.toEnd {
             c.toEnd = toEnd
@@ -205,6 +206,8 @@ final class MessageListView<ID: Hashable>: UIScrollView, UIScrollViewDelegate {
     /// The rows there are, with what they show now; one that takes another height says so itself.
     func refresh() {
         for (key, row) in rows { if let i = order[key] { row.host.rootView = made(items[i]) } }
+        // What it shows isn't among the messages, and a size it takes during a layout pass goes unheard (`grew`).
+        measured.remove(.bottom)
         setNeedsLayout()
     }
 
@@ -319,7 +322,14 @@ final class MessageListView<ID: Hashable>: UIScrollView, UIScrollViewDelegate {
     /// Where the view belongs with the heights known now.
     private func wanted(_ y: CGFloat) -> CGFloat {
         if follows, !isMoving { return end }
-        return held.lazy.compactMap { h in self.order[h.key].map { self.starts[$0] - h.y } }.first ?? y
+        let kept = held.lazy.compactMap { h in self.order[h.key].map { self.starts[$0] - h.y } }.first
+        guard !isMoving else { return kept ?? y }
+        // Nothing of what was read is left: another conversation, or one that started over.
+        if kept == nil, !held.isEmpty {
+            follows = true
+            return end
+        }
+        return min(max(kept ?? y, -contentInset.top), end)
     }
 
     private func hold(_ y: CGFloat) {

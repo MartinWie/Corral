@@ -39,6 +39,8 @@ final class BotDesk: TriggerOwner {
     private var own: [UUID: DispatchWorkItem?] = [:]
     /// Sessions whose folder question is being answered.
     private var confirming: Set<UUID> = []
+    private var saving: DispatchWorkItem?
+    static let saveDelay: TimeInterval = 5
     /// Nothing put off runs after `stop`: the server may be gone by then.
     private var started = false
 
@@ -55,7 +57,7 @@ final class BotDesk: TriggerOwner {
     /// Calls of one trigger that may wait for their bot.
     static let maxCalls = 20
     /// Ended runs kept for a Mac that stays away: the oldest go.
-    static let maxEnded = 500
+    static let maxEnded = 500, maxKept = 2 << 20
     /// Of them at a time: well within a frame, whatever JSON makes of it.
     static let maxNews = 1 << 20
     static let maxAnswer = 100_000
@@ -106,12 +108,23 @@ final class BotDesk: TriggerOwner {
 
     func stop() {
         started = false
+        if saving != nil { save() }
         runner.stop()
         own.values.forEach { $0?.cancel() }
         own = [:]
     }
 
+    /// A command looked at every minute changes only when that was.
+    private func saveSoon() {
+        guard saving == nil else { return }
+        let work = DispatchWorkItem { [weak self] in self?.save() }
+        saving = work
+        server.queue.asyncAfter(deadline: .now() + Self.saveDelay, execute: work)
+    }
+
     private func save() {
+        saving?.cancel()
+        saving = nil
         guard let file else { return }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -162,7 +175,7 @@ final class BotDesk: TriggerOwner {
             for (i, order) in o.orders.enumerated() {
                 guard let t = order.triggers.firstIndex(where: { $0.id == id }) else { continue }
                 body(&state.owners[owner]!.orders[i].triggers[t])
-                return save()
+                return saveSoon()
             }
         }
     }
@@ -348,13 +361,21 @@ final class BotDesk: TriggerOwner {
 
     /// True: its Mac doesn't know yet where the server went on. Triggers and access change all the same; those places stay as they are here.
     private func set(_ orders: [BotOrder], _ owner: String, _ m: [String: Any]) -> Bool {
-        var behind = state.owners[owner]?.runs.contains { $0.phase != .offered } ?? false
+        // One it knows to be running says itself when it is over: asking till then would never end.
+        func isNews(_ r: BotRun) -> Bool {
+            switch r.phase {
+            case .offered: false
+            case .running: r.told != true
+            default: true
+            }
+        }
+        var behind = state.owners[owner]?.runs.contains(where: isNews) ?? false
         var orders = orders
         for was in state.owners[owner]?.orders ?? [] {
             let runs = state.owners[owner]!.runs.filter { $0.bot == was.bot.id && $0.phase != .offered }
             let ours = was.places.filter { p in p.touched != nil || runs.contains { $0.room == p.room } }
             guard !ours.isEmpty else { continue }
-            behind = true
+            if ours.contains(where: { $0.touched != nil }) { behind = true }
             if let i = orders.firstIndex(where: { $0.bot.id == was.bot.id }) {
                 orders[i].places = orders[i].places.filter { p in !ours.contains { $0.room == p.room } } + ours
             } else {
@@ -386,9 +407,14 @@ final class BotDesk: TriggerOwner {
     }
 
     private func trim(_ owner: String) {
-        let ended = state.owners[owner]!.runs.filter { !$0.isPending }
-        guard ended.count > Self.maxEnded else { return }
-        let old = Set(ended.prefix(ended.count - Self.maxEnded).map(\.id))
+        // The newest that fit: all of it is written anew with each change.
+        var size = 0, old: Set<UUID> = []
+        for (n, r) in state.owners[owner]!.runs.reversed().filter({ !$0.isPending }).enumerated() {
+            if case .answered(let a) = r.phase { size += a.text.utf8.count }
+            size += (r.trigger.data?.utf8.count ?? 0) + r.prompt.utf8.count
+            if n > 0, n >= Self.maxEnded || size > Self.maxKept { old.insert(r.id) }
+        }
+        guard !old.isEmpty else { return }
         state.owners[owner]!.runs.removeAll { old.contains($0.id) }
     }
 
@@ -428,7 +454,7 @@ final class BotDesk: TriggerOwner {
     }
 
     private func type(_ owner: String, _ run: BotRun, _ place: BotOrder.Place, _ s: Session) {
-        let id = s.id, text = TypedMessage.clean(BotTalk.turn(run.message, history: place.history, channel: place.channel, from: nil))
+        let id = s.id, text = TypedMessage.clean(BotTalk.turn(run.message(), history: place.history, channel: place.channel, from: nil, user: order(owner, run.bot)?.user))
         begin(owner, run, id, turns: server.board.statuses[id]?.turn ?? 0)
         s.input(Data(TypedMessage.payload(text, bracketedPaste: true).utf8))
         after(TypedMessage.submitDelay) { [weak s] `self` in
@@ -483,7 +509,7 @@ final class BotDesk: TriggerOwner {
         }
         let start = BotStart(bot, access: order.access, home: path, soul: soul, memory: files["MEMORY.md"] ?? "", channel: place.channel,
                              members: place.members, corral: order.control, tells: order.tells == true, user: order.user)
-        let text = BotTalk.turn(run.message, history: place.history, channel: place.channel, from: nil, user: order.user)
+        let text = BotTalk.turn(run.message(), history: place.history, channel: place.channel, from: nil, user: order.user)
         let fresh = bot.agent == .claude ? UUID().uuidString.lowercased() : nil
         let input = conversation.flatMap { bot.agent.resumeCommand(sessionId: $0, model: order.model, extra: start.extra, prompt: (place.renewed ? start.changed : "") + text) }
             ?? bot.agent.startInput(sessionId: fresh, model: order.model, prompt: start.preamble + text, extra: start.extra)
@@ -598,7 +624,8 @@ final class BotDesk: TriggerOwner {
             if let order = order(owner, run.bot) {
                 let text = switch phase { case .answered(let a): a.text; case .failed(let why, _): why; default: "" }
                 let channel = order.places.first { $0.room == run.room }?.channel?.name
-                if !text.isEmpty { server.pushDesk.wrote(order.bot, text, room: run.room, channel: channel, owner: owner) }
+                let said = if case .answered = phase { true } else { false }
+                if !text.isEmpty { server.pushDesk.wrote(order.bot, text, room: run.room, channel: channel, owner: owner, said: said) }
             }
         }
         state.count += 1

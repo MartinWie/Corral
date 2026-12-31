@@ -56,13 +56,16 @@ final class BotEditing {
         let connected = form as? ConnectedBotEditor
         alert.window.initialFirstResponder = (form as? BotEditor)?.name ?? connected?.name ?? (form as? BotChannelEditor)?.name
         Presenter.alert(alert, window()) { [weak self] answer in
-            connected?.close()
+            // Not before it is saved: what is chosen for its settings goes with the look.
+            var stays = false
+            defer { if !stays { connected?.close() } }
             guard let self, let id = (form as? BotEditor)?.bot.id ?? connected?.bot.id ?? (form as? BotChannelEditor)?.channel.id else { return }
             switch answer {
             case .alertFirstButtonReturn:
                 let problem = (form as? BotEditor)?.save() ?? connected?.save() ?? (form as? BotChannelEditor)?.save()
                 if let problem {
                     // Again with what was typed, once this sheet is gone.
+                    stays = true
                     form.removeFromSuperview()
                     return DispatchQueue.main.async { self.edit(form, title: title, note: problem, exists: exists) }
                 }

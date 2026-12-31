@@ -13,6 +13,8 @@ final class PushDelivery {
         var note: PushNote
         var bots: Bool
         var sound: Bool
+        /// For those the chat is shared with too, who haven't got it yet.
+        var said: Bool
         let since = Date()
         /// `untouched`: nobody was at the Mac since, so nobody read it there.
         var isNews: (_ untouched: Bool) -> Bool
@@ -57,28 +59,59 @@ final class PushDelivery {
     }
 
     private func targets(bots: Bool) -> [UUID: PushTarget] {
-        Dictionary(phones.compactMap { p in p.push.flatMap { bots && p.access != .full ? nil : (p.id, $0) } }) { $1 }
+        Dictionary(phones.compactMap { p in p.push.flatMap { p.access == .chats || bots && p.access != .full ? nil : (p.id, $0) } }) { $1 }
+    }
+
+    /// The people who see what a note is about: its chat is shared with them, and a thread began since then.
+    private func guests(of note: PushNote) -> [UUID: PushTarget] {
+        guard let room = note.room else { return [:] }
+        let began = note.thread.map { t in manager.bots.store.messages(room).first { $0.id == t }?.date ?? .distantPast }
+        return Dictionary(phones.compactMap { p in
+            guard let since = p.rooms?[room], began.map({ $0 >= since }) ?? true else { return nil }
+            return p.push.map { (p.id, $0) }
+        }) { $1 }
     }
 
     var isOn: Bool { settings.on && settings.url != nil && !phones.isEmpty }
 
-    /// `isNews`: still worth telling.
-    func offer(_ note: PushNote, bots: Bool = false, sound: Bool, isNews: @escaping (_ untouched: Bool) -> Bool) {
+    /// `isNews`: still worth telling. `said`: a bot's message, for the people its chat is shared with too; whether the user
+    /// sits at this Mac is nothing to them.
+    func offer(_ note: PushNote, bots: Bool = false, said: Bool = false, sound: Bool, isNews: @escaping (_ untouched: Bool) -> Bool) {
         waiting[note.collapse] = nil
+        elsewhere = elsewhere.filter { -$0.value.date.timeIntervalSinceNow < Self.remembered }
+        if elsewhere[note.collapse]?.mark == note.mark {
+            // Only this once: the next with the same words is another.
+            elsewhere[note.collapse] = nil
+            return
+        }
         guard isOn else { return }
-        let w = Waiting(note: note, bots: bots, sound: sound, isNews: isNews)
+        let w = Waiting(note: note, bots: bots, sound: sound, said: said, isNews: isNews)
         waiting[note.collapse] = w
         look(note.collapse, w.id)
     }
 
     /// A server told the phones already.
-    func toldElsewhere(_ collapse: String) { waiting[collapse] = nil }
+    func toldElsewhere(_ collapse: String, _ mark: String?) {
+        // What waited was this one: nothing else comes of it.
+        if let w = waiting.removeValue(forKey: collapse), w.note.mark == mark { return }
+        elsewhere[collapse] = (Date(), mark ?? "")
+    }
+
+    /// What servers told lately (`PushNote.mark`): it may reach this Mac only afterwards.
+    private var elsewhere: [String: (date: Date, mark: String)] = [:]
+    static let remembered: TimeInterval = 10 * 60
+    /// Asked once per note.
+    func wasTold(_ collapse: String) -> Bool { elsewhere.removeValue(forKey: collapse).map { -$0.date.timeIntervalSinceNow < Self.remembered } ?? false }
 
     private func lookAll() { for (key, w) in waiting { look(key, w.id) } }
 
     private func look(_ key: String, _ id: UUID) {
         guard let w = waiting[key], w.id == id, !manager.terminating else { return }
         guard case .awake = power else { return }
+        if w.said {
+            waiting[key]!.said = false
+            send(w.note, to: guests(of: w.note), sound: w.sound)
+        }
         let idle = manager.env.userIdle(), age = -w.since.timeIntervalSinceNow
         if settings.always || idle >= Presence.limit {
             waiting[key] = nil
@@ -99,7 +132,12 @@ final class PushDelivery {
 
     func willSleep() {
         // Closed the lid on it: told now, or nobody would be.
-        for (key, w) in waiting where w.isNews(manager.env.userIdle() >= -w.since.timeIntervalSinceNow) {
+        for (key, w) in waiting {
+            if w.said {
+                waiting[key]!.said = false
+                send(w.note, to: guests(of: w.note), sound: w.sound)
+            }
+            guard w.isNews(manager.env.userIdle() >= -w.since.timeIntervalSinceNow) else { continue }
             waiting[key] = nil
             send(w.note, bots: w.bots, sound: w.sound)
         }
@@ -117,11 +155,13 @@ final class PushDelivery {
         }
     }
 
-    private func send(_ note: PushNote, bots: Bool, sound: Bool) {
-        guard isOn, let relay = settings.url else { return }
+    private func send(_ note: PushNote, bots: Bool, sound: Bool) { send(note, to: targets(bots: bots), sound: sound) }
+
+    private func send(_ note: PushNote, to targets: [UUID: PushTarget], sound: Bool) {
+        guard isOn, let relay = settings.url, !targets.isEmpty else { return }
         var note = note
         if !settings.details { note.body = note.room == nil ? "" : "New message" }
-        queue.send(note, to: targets(bots: bots), relay: relay, sound: sound, on: .main) { [weak self] in self?.over($0, $1, $2) }
+        queue.send(note, to: targets, relay: relay, sound: sound, on: .main) { [weak self] in self?.over($0, $1, $2) }
     }
 
     private func over(_ phone: UUID, _ target: PushTarget, _ outcome: PushSender.Outcome) {
@@ -164,8 +204,19 @@ final class PushDelivery {
 
     private func order(_ host: UUID?) -> PushOrder? {
         guard isOn, let relay = settings.url else { return nil }
+        func listed(_ which: (PairedPhone) -> Bool) -> [PushOrder.Phone] {
+            phones.filter(which).compactMap { p in p.push.map { .init(id: p.id, target: $0, full: p.access == .full, expires: p.expires, rooms: p.rooms.map { Set($0.keys) }) } }
+        }
+        // Only people a bot there writes to, and no more of their chats than those.
+        let here = manager.bots.bots.filter { $0.host == host }.map(\.id)
+        let rooms = Set(here + manager.bots.channels.filter { !$0.members.filter(here.contains).isEmpty }.map(\.id))
+        let guests = listed { $0.access == .chats }.compactMap { p -> PushOrder.Phone? in
+            var p = p
+            p.rooms = p.rooms?.intersection(rooms)
+            return p.rooms?.isEmpty == false ? p : nil
+        }
         return PushOrder(relay: relay, settings: settings, machine: host?.uuidString ?? PairingInfo.Machine.thisMac,
-                         phones: phones.compactMap { p in p.push.map { .init(id: p.id, target: $0, full: p.access == .full, expires: p.expires) } })
+                         phones: listed { $0.access != .chats }, guests: guests.isEmpty ? nil : guests)
     }
 
     private func tellServers() {
@@ -226,7 +277,7 @@ extension SessionManager {
     }
 
     /// What the phones hear of a session's change; bots' answers come from their chats (`BotManager`).
-    func pushNote(_ kind: NotificationKind, session id: UUID, record: SessionRecord, status: LiveStatus) {
+    func pushNote(_ kind: NotificationKind, session id: UUID, record: SessionRecord, status: LiveStatus, unlessTold: Bool = false) {
         let seat = bots.seat(session: id)
         guard push.settings.wants(kind), seat == nil || kind == .permission || kind == .question else { return }
         let base = Self.note(kind, session: id, record: record, status: status, sound: true)
@@ -238,6 +289,7 @@ extension SessionManager {
             (note.machine, note.session) = (record.host?.uuidString ?? PairingInfo.Machine.thisMac, id)
         }
         note.collapse = seat.map { PushNote.about(bot: $0.bot, room: $0.place.room, thread: $0.place.thread) } ?? id.uuidString
+        if unlessTold, push.wasTold(note.collapse) { return }
         let since = status.since, activity = status.activity
         push.offer(note, bots: seat != nil, sound: kind == .permission || kind == .question || kind == .failed) { [weak self] untouched in
             guard let now = self?.live[id]?.status else { return false }

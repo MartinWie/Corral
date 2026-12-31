@@ -95,17 +95,19 @@ public enum PhoneQR {
     public static let prefix = "corral-phone:1:"
     static let maxName = 32
 
-    public static func encode(point: Data, name: String) -> String {
-        let n = String(name.prefix(maxName)).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-        return prefix + Base64URL.encode(point) + ":" + n
+    /// `person`: what its user calls themselves, for the Mac's user to confirm.
+    public static func encode(point: Data, name: String, person: String = "") -> String {
+        func part(_ s: String) -> String { String(s.prefix(maxName)).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "" }
+        return prefix + Base64URL.encode(point) + ":" + part(name) + (person.isEmpty ? "" : ":" + part(person))
     }
 
-    public static func decode(_ text: String) -> (key: PhoneKey, name: String)? {
+    public static func decode(_ text: String) -> (key: PhoneKey, name: String, person: String)? {
         guard text.hasPrefix(prefix) else { return nil }
-        let parts = text.dropFirst(prefix.count).split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-        guard parts.count == 2 else { return nil }
+        let parts = text.dropFirst(prefix.count).split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+        guard parts.count >= 2 else { return nil }
         guard let point = Base64URL.decode(parts[0]), let key = PhoneKey(point: point) else { return nil }
-        return (key, cleanName(String(parts[1]).removingPercentEncoding ?? ""))
+        func clean(_ s: Substring) -> String { cleanName(String(s).removingPercentEncoding ?? "") }
+        return (key, clean(parts[1]), parts.count > 2 ? clean(parts[2]) : "")
     }
 
     /// The phone picks its name and the Mac shows it in the word check: no control or format characters

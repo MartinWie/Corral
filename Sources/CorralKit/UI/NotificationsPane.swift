@@ -61,8 +61,7 @@ final class NotificationsPane: NSObject, NSTextFieldDelegate {
         testButton.controlSize = .small
         testButton.font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .small))
         testButton.toolTip = "Post a sample notification"
-        page = SettingsPage(title: SettingsPane.notifications.title, subtitle: SettingsPane.notifications.subtitle,
-                            accessory: testButton)
+        page = SettingsPage(title: SettingsPane.notifications.title, subtitle: SettingsPane.notifications.subtitle)
 
         noticeIcon.symbolConfiguration = .init(pointSize: 15, weight: .semibold)
         noticeIcon.image = NSImage(systemSymbolName: "bell.slash.fill", accessibilityDescription: nil)
@@ -123,7 +122,10 @@ final class NotificationsPane: NSObject, NSTextFieldDelegate {
                                  caption: "The command, file or question, also on the lock screen if macOS shows previews "
                                      + "there. Off: just the session and what it needs.",
                                  accessory: detailsSwitch)
-        page.addSection("Delivery", SettingsList([whileActiveRow, detailsRow]))
+        page.addSection("Delivery", SettingsList([
+            whileActiveRow, detailsRow,
+            SettingsRow(title: "Test notification", caption: "Shows one on this Mac now.", accessory: testButton),
+        ]))
         buildPhones()
         applyTheme()
     }
@@ -136,10 +138,7 @@ final class NotificationsPane: NSObject, NSTextFieldDelegate {
         pushTestButton.action = #selector(sendPushTest(_:))
         for c in [pushSwitch, pushTestButton] as [NSControl] { c.controlSize = .small }
         pushTestButton.font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .small))
-        let main = NSStackView(views: [pushTestButton, pushSwitch])
-        main.spacing = 10
-        main.setHuggingPriority(.required, for: .horizontal)
-        pushRow = SettingsRow(title: "Notify on iPhones", caption: " ", accessory: main)
+        pushRow = SettingsRow(title: "Notify on iPhones", caption: " ", accessory: pushSwitch)
         relayField.placeholderString = PushRelay.standard == nil ? "https://push.example.com" : "Corral’s relay"
         relayField.delegate = self
         relayField.setAccessibilityLabel("Relay")
@@ -156,6 +155,7 @@ final class NotificationsPane: NSObject, NSTextFieldDelegate {
             pushSwitches.append(toggle)
             rows.append(SettingsRow(title: entry.title, caption: entry.caption, accessory: toggle))
         }
+        rows.append(SettingsRow(title: "Test notification", caption: "Sends one to every iPhone that wants them, also while you are here.", accessory: pushTestButton))
         page.addSection("iPhone", SettingsList(rows))
     }
 

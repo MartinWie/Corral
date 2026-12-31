@@ -31,7 +31,7 @@ import Testing
         #expect(await r.sender.send(note, to: target, relay: relay, sound: true) == .sent)
         let m = try #require(r.bodies.first)
         #expect(m["url"] as? String == "https://push.example.com/x/v1/push" && m["token"] as? String == target.token && m["sandbox"] as? Bool == true)
-        #expect(m["collapse"] as? String == session.uuidString && m["sound"] as? Bool == true)
+        #expect(m["collapse"] as? String == PushSeal.mark(session.uuidString, key: target.key) && m["sound"] as? Bool == true)
         let sealed = try #require(m["sealed"] as? String), open = try #require(PushNote.open(sealed, key: target.key))
         #expect(sealed.count <= 3400 && open.title == "Ada" && open.session == session && open.body.hasSuffix("…") && open.date == note.date)
         #expect(PushNote.open(sealed, key: PushSeal.newKey()) == nil)

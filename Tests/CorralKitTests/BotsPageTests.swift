@@ -106,6 +106,66 @@ import Testing
         #expect(bots.store.pictureFile("file:../x") == nil && BotPictures.square(f.dir.appendingPathComponent("none.png")) == nil)
     }
 
+    /// Someone a chat is shared with: that chat from then on, and nothing else of the Mac.
+    @Test func sharedChatsShowOnlyThemselves() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let m = f.manager!, bots = m.bots
+        try bots.save(Bot(name: "Scout"), soul: "x")
+        try bots.save(Bot(name: "Secret"), soul: "x")
+        let (scout, secret) = (bots.bots[0], bots.bots[1]), place = BotPlace(room: scout.id)
+        #expect(bots.tell("Before", from: scout.id, in: place))
+        try await Task.sleep(nanoseconds: 20_000_000)
+        let kim = m.addPhone(key: PhoneTests.key(3), name: "Kim's", access: .chats, shared: [.init(room: scout.id)], person: "Kim")
+        func ask(_ cmd: String, _ fields: [String: Any] = [:], phone: UUID? = nil, chats: Bool = true) -> [String: Any] {
+            var out: [String: Any] = [:]
+            m.phoneRequest(fields.merging(["cmd": cmd]) { $1 }, from: nil, phone: phone ?? kim.id, restricted: true, chats: chats) { out = $0 }
+            return out
+        }
+        #expect(bots.tell("After", from: scout.id, in: place))
+        let home = ask("bots"), rooms = home["rooms"] as? [[String: Any]] ?? []
+        #expect(rooms.map { $0["name"] as? String } == ["Scout"] && rooms[0]["about"] as? String == "" && rooms[0]["unread"] as? Int == 1)
+        #expect((home["sessions"] as? [String])?.isEmpty == true)
+        let chat = ask("bot-chat", ["room": scout.id.uuidString, "seen": true])
+        #expect((chat["messages"] as? [[String: Any]])?.map { $0["text"] as? String } == ["After"] && (chat["sessions"] as? [[String: Any]])?.isEmpty == true)
+        // Read by them; the user still has theirs to read.
+        #expect((ask("bots")["rooms"] as? [[String: Any]])?.first?["unread"] as? Int == 0 && bots.unread(scout.id) == 2)
+        #expect(ask("bot-post", ["room": scout.id.uuidString, "text": "Hi"])["ok"] as? Bool == true)
+        #expect(bots.store.messages(place).last { $0.notice != true }?.author == BotAuthor(id: kim.id, name: "Kim"))
+        #expect(ask("bot-picture", ["picture": BotPictures.picture(scout)])["ok"] as? Bool == true)
+        for (cmd, fields) in [("bot-chat", ["room": secret.id.uuidString]), ("bot-post", ["room": secret.id.uuidString, "text": "x"]), ("bot-stop", ["room": secret.id.uuidString]),
+                              ("bot-picture", ["picture": BotPictures.picture(secret)]), ("search", ["query": "a"]), ("places", [:]), ("new", ["agent": "shell"]), ("open", [:]), ("close", [:])] {
+            #expect(ask(cmd, fields)["ok"] as? Bool == false, "\(cmd)")
+        }
+        // An unknown phone, or one that isn't held to chats by the Mac's list, gets nothing over such a connection.
+        #expect(ask("bots", phone: UUID())["ok"] as? Bool == false)
+        let mine = m.addPhone(key: PhoneTests.key(4), name: "Mine", access: .full)
+        #expect(ask("bots", phone: mine.id)["ok"] as? Bool == false)
+        // The list holds it to chats however its connection was let in.
+        #expect(ask("search", ["query": "a"], chats: false)["ok"] as? Bool == false)
+        // Servers hear nothing of it but to drop its line.
+        let wire = SessionManager.phonesMessage([kim, mine], reach: .tailnet, remove: [])
+        #expect((wire["set"] as? [[String: Any]])?.count == 1 && wire["remove"] as? [String] == [kim.id.uuidString])
+        // A thread from before is theirs neither to read nor to hear of; notices may name folders.
+        bots.store.append(BotMessage(bot: scout.id, name: "Scout", text: "No folder /Users/x/secret there.", notice: true), to: scout.id)
+        let lines = (ask("bot-chat", ["room": scout.id.uuidString])["messages"] as? [[String: Any]])?.compactMap { $0["text"] as? String } ?? []
+        #expect(lines.last == "Something here needs the owner." && !lines.contains { $0.contains("/Users") })
+        // Over, or paired again: what is still open counts for nothing.
+        var over = kim
+        (over.expiryDays, over.renewed) = (1, Date(timeIntervalSinceNow: -2 * 86_400))
+        m.updatePhone(over)
+        #expect(ask("bots")["ok"] as? Bool == false)
+        m.updatePhone(kim)
+        #expect(ask("bots")["ok"] as? Bool == true)
+        let again = m.addPhone(key: PhoneTests.key(4), name: "Mine", access: .chats, shared: [.init(room: scout.id)])
+        #expect(ask("bots", phone: mine.id, chats: false)["ok"] as? Bool == false && ask("bots", phone: again.id)["ok"] as? Bool == true)
+        // No longer shared.
+        var none = kim
+        none.shared = []
+        m.updatePhone(none)
+        #expect((ask("bots")["rooms"] as? [[String: Any]])?.isEmpty == true && ask("bot-chat", ["room": scout.id.uuidString])["ok"] as? Bool == false)
+    }
+
     /// The name comes from the Mac's list, by the iPhone the server saw: nothing in the request changes it.
     @Test func botsLearnWhoWrites() throws {
         let f = Fixture()
@@ -133,6 +193,64 @@ import Testing
         #expect(seen(kims.id).prefix(4) == ["Alex", "Alex", nil, "Alex"])
         let row = BotMessageRow(try #require(bots.store.messages(BotPlace(room: bot.id)).first { $0.author?.name == "Kim" }), bot: nil, picture: nil, replies: 0, threads: false)
         #expect(row.name.stringValue == "Kim")
+    }
+
+    /// A bot's file is in the chat at once, then here; the phone gets it through the chat it is in, and only that.
+    @Test func botsSendFiles() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let m = f.manager!, bots = m.bots
+        try bots.save(Bot(name: "Scout", access: .ask), soul: "x")
+        try bots.save(Bot(name: "Other"), soul: "x")
+        let scout = bots.bots[0], place = BotPlace(room: scout.id), own = bots.store.home(scout)
+        let picture = NSImage(size: NSSize(width: 60, height: 40), flipped: false) { NSColor.red.setFill(); $0.fill(); return true }
+        let png = try #require(picture.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))?.representation(using: .png, properties: [:]))
+        try png.write(to: own.appendingPathComponent("a chart.png"))
+        let outside = f.dir.appendingPathComponent("secret.txt")
+        try Data("s".utf8).write(to: outside)
+        #expect(bots.tell("Look:\n![](a chart.png)\nMEDIA:\(outside.path)", from: scout.id, in: place))
+        let said = try #require(bots.messages(place).last), files = AttachedFile.split(said.text)
+        #expect(files.text == "Look:" && files.files.map(\.name) == ["a-chart.png", "secret.txt"] && bots.inbox.isWaiting)
+        let view = BotChatView(bots)
+        view.show(place)
+        #expect(view.rows.last?.fileStates == [.coming, .coming])
+        await waitUntil(timeout: 10) { !bots.inbox.isWaiting }
+        #expect(bots.attachments.find(files.files[0]) != nil && bots.attachments.find(files.files[1]) == nil)
+        #expect(bots.messages(place).last?.text.contains("asks first") == true && bots.messages(place).last?.notice == true)
+        view.refresh()
+        let row = try #require(view.rows.first { !$0.tiles.isEmpty })
+        #expect(row.fileStates == [.here(files.files[0].path), .gone])
+        await confirmation { shown in
+            let show = BotFileLook.show
+            defer { BotFileLook.show = show }
+            BotFileLook.show = { shown() }
+            #expect(row.tiles[0].open() && !row.tiles[1].open())
+        }
+        #expect(view.look.paths == [files.files[0].path])
+
+        func ask(_ fields: [String: Any], restricted: Bool = false, from host: UUID? = nil) async -> [String: Any] {
+            await withCheckedContinuation { c in
+                m.phoneRequest(["cmd": "bot-file", "room": scout.id.uuidString, "file": files.files[0].id].merging(fields) { $1 }, from: host, restricted: restricted) { r in
+                    nonisolated(unsafe) let r = r
+                    c.resume(returning: r)
+                }
+            }
+        }
+        let part = await ask(["offset": 0])
+        #expect(part["data"] as? String == png.base64EncodedString() && part["size"] as? Int64 == Int64(png.count))
+        #expect(await ask(["pixels": 40])["png"] as? String != nil)
+        for no in [["room": bots.bots[1].id.uuidString, "offset": 0], ["file": files.files[1].id, "offset": 0], ["file": "../../../etc", "offset": 0], ["offset": -1]] as [[String: Any]] {
+            #expect(await ask(no)["ok"] as? Bool == false, "\(no)")
+        }
+        #expect(await ask(["offset": 0], restricted: true)["ok"] as? Bool == false)
+        #expect(await ask(["offset": 0], from: UUID())["ok"] as? Bool == false)
+        let chat = m.phoneBots(["cmd": "bot-chat", "room": scout.id.uuidString], from: nil)?["messages"] as? [[String: Any]]
+        let listed = try #require(chat?.first?["files"] as? [[String: Any]])
+        #expect(listed.map { $0["size"] != nil } == [true, false] && listed[1]["coming"] == nil)
+        // With the bot, what was still to come goes.
+        #expect(bots.tell("MEDIA:/nowhere/x.png", from: scout.id, in: place))
+        bots.delete(bot: scout.id)
+        #expect(!bots.inbox.isWaiting)
     }
 
     private static func page(_ i: Int, _ f: Fixture, kind: Int = 3) -> BotEditor {
@@ -429,6 +547,152 @@ import Testing
         #expect(page.chat.composer.string.isEmpty)
         page.refresh()
         #expect(page.chat.rows.map(\.message.text) == ["half a thought"])
+    }
+
+    /// Its buttons act on the chat on screen, a long prompt leaves room for the rest, and what was sent isn't undone back.
+    @Test func eachChatHasItsOwn() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let bots = f.manager.bots
+        for n in ["Ada", "Ben"] { try bots.save(Bot(name: n), soul: "x") }
+        let (a, b) = (BotPlace(room: bots.bots[0].id), BotPlace(room: bots.bots[1].id)), w = Self.window(f), page = w.container.bots
+        for p in [a, b] { bots.post("go", in: p) }
+        w.showBots(a, focus: true)
+        let before = page.chat.activity.arrangedSubviews.first
+        #expect(before != nil)
+        w.showBots(b, focus: true)
+        #expect(page.chat.activity.arrangedSubviews.first !== before)
+        let stop = try #require((page.chat.activity.arrangedSubviews.last as? NSStackView)?.arrangedSubviews.compactMap { $0 as? BotActionButton }.first { $0.title == "Stop" })
+        stop.press()
+        #expect(bots.messages(b).last?.text == "Stopped." && bots.messages(a).last?.text == "go")
+
+        let field = page.chat.composer
+        field.insertText("secret", replacementRange: field.selectedRange())
+        #expect(page.chat.undoManager(for: field)?.canUndo == true)
+        page.chat.sendMessage()
+        #expect(page.chat.undoManager(for: field)?.canUndo == false)
+    }
+
+    @Test func aLongPromptScrolls() throws {
+        let f = Fixture.withHooks { $0.notifications = false }
+        defer { f.cleanup() }
+        let c = try Self.populate(f), w = Self.window(f), page = w.container.bots
+        w.window?.setContentSize(NSSize(width: 900, height: 480))
+        w.showBots(BotPlace(room: c.id), focus: true)
+        let seat = try #require(f.manager.bots.seats(BotPlace(room: c.id)).first { f.manager.bots.work($0).map { if case .waiting = $0 { true } else { false } } ?? false }), id = try #require(seat.session)
+        f.manager.apply(.hook(HookEvent(agent: .claude, event: "PermissionRequest", message: "Bash: " + String(repeating: "a long command that goes on\n", count: 200), tool: "Bash")), to: id)
+        page.refresh()
+        w.window?.layoutIfNeeded()
+        let box = try #require(page.chat.activity.arrangedSubviews.compactMap { $0 as? NSScrollView }.first)
+        #expect(box.frame.height <= page.chat.frame.height * 0.35 + 1 && box.frame.height > 10, "\(box.frame) \(page.chat.frame)")
+        #expect(page.chat.composer.enclosingScrollView!.frame.minY >= 0 && page.chat.scroll.frame.height > 40, "\(page.chat.scroll.frame)")
+    }
+
+    /// At the end it stays there, whatever changes around it; further up what is read stays.
+    @Test func itFollowsTheEnd() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let bots = f.manager.bots
+        try bots.save(Bot(name: "Ada"), soul: "x")
+        let place = BotPlace(room: bots.bots[0].id), view = BotChatView(bots)
+        func add(_ r: ClosedRange<Int>) { for i in r { bots.store.append(BotMessage(bot: place.room, name: "Ada", text: "Message \(i)\nand more"), to: place.room) } }
+        view.translatesAutoresizingMaskIntoConstraints = true
+        view.frame = NSRect(x: 0, y: 0, width: 600, height: 500)
+        add(1...BotChatView.shown)
+        view.show(place)
+        func below() -> CGFloat { view.scroll.documentView!.frame.height - view.scroll.contentView.bounds.maxY }
+        view.layoutSubtreeIfNeeded()
+        #expect(abs(below()) < 1)
+        for size in [NSSize(width: 300, height: 500), NSSize(width: 300, height: 250), NSSize(width: 700, height: 600)] {
+            view.setFrameSize(size)
+            view.layoutSubtreeIfNeeded()
+            #expect(abs(below()) < 1, "\(size): \(below())")
+        }
+        // The newest first; nothing older while the end is read.
+        view.fill()
+        #expect(view.rows.count == BotChatView.step && view.follows)
+        // As the user's hand does.
+        func scroll(to y: CGFloat) {
+            view.scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+            NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: view.scroll)
+        }
+        func read() -> (String, CGFloat)? {
+            let top = view.scroll.contentView.bounds.minY
+            return view.rows.first { $0.frame.minY > top }.map { ($0.message.text, $0.frame.minY - top) }
+        }
+        // On the way up older ones join above, and what is read stays where it is.
+        while view.rows.count < BotChatView.shown {
+            let count = view.rows.count
+            scroll(to: 100)
+            #expect(!view.follows)
+            let was = try #require(read())
+            view.fill()
+            view.layoutSubtreeIfNeeded()
+            let now = try #require(read())
+            try #require(view.rows.count > count)
+            #expect(now.0 == was.0 && abs(now.1 - was.1) < 1, "\(was) \(now)")
+        }
+        #expect(view.rows.first?.message.text.hasPrefix("Message 1\n") == true)
+        scroll(to: 3000)
+        let was = try #require(read())
+        // The oldest leave for them.
+        add(1001...1012)
+        view.refresh()
+        view.layoutSubtreeIfNeeded()
+        let now = try #require(read())
+        #expect(now.0 == was.0 && abs(now.1 - was.1) < 1, "\(was) \(now)")
+    }
+
+    /// Older messages come by themselves: near the top, and where the newest don't fill the view.
+    @Test func olderMessagesLoadByThemselves() async throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let bots = f.manager.bots
+        try bots.save(Bot(name: "Ada"), soul: "x")
+        let place = BotPlace(room: bots.bots[0].id)
+        for i in 1...BotChatView.shown { bots.store.append(BotMessage(bot: place.room, name: "Ada", text: "Message \(i)"), to: place.room) }
+        func open(height: CGFloat) -> BotChatView {
+            let view = BotChatView(bots)
+            view.translatesAutoresizingMaskIntoConstraints = true
+            view.frame = NSRect(x: 0, y: 0, width: 600, height: height)
+            view.show(place)
+            view.layoutSubtreeIfNeeded()
+            return view
+        }
+        let view = open(height: 400)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(view.rows.count == BotChatView.step)
+        view.scroll.contentView.scroll(to: NSPoint(x: 0, y: 50))
+        await waitUntil(timeout: 5) { view.rows.count > BotChatView.step }
+        #expect(view.rows.count > BotChatView.step && !view.follows)
+        // Taller than what it opens with.
+        let tall = open(height: 3000)
+        await waitUntil(timeout: 5) { tall.scroll.documentView!.frame.height > 3000 }
+        #expect(tall.scroll.documentView!.frame.height > 3000 && tall.follows)
+    }
+
+    /// `corral`, a bot or another window changed it while the form was open.
+    @Test func aFormDoesntUndoWhatChangedMeanwhile() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let bots = f.manager.bots
+        try bots.save(Bot(name: "Ada", access: .ask), soul: "x")
+        let id = bots.bots[0].id, form = BotEditor(bots, bot: bots.bots[0]), gone = BotEditor(bots, bot: bots.bots[0])
+        bots.save(triggers: [BotTrigger(bot: id, name: "New", prompt: "p", when: .call)], of: id)
+        #expect(form.save()?.contains("was changed while this was open") == true && bots.triggers(of: id).count == 1)
+        #expect(form.save() == nil && bots.triggers(of: id).isEmpty)
+        try bots.save(Bot(name: "Ben"), soul: "x")
+        let channel = BotChannelEditor(bots, channel: nil)
+        channel.name.stringValue = "dev"
+        try bots.save(Bot(name: "Cleo"), soul: "x")
+        bots.delete(bot: id)
+        #expect(channel.save() == nil && bots.channels[0].members == [bots.bots.first { $0.name == "Ben" }!.id])
+        #expect(gone.save()?.contains("was deleted") == true && bots.bots.count == 2)
+        // The model typed stays with another place, and goes with another agent only.
+        let next = BotEditor(bots, bot: bots.bots[0])
+        next.model.model = "mine"
+        next.placeChanged()
+        #expect(next.model.model == "mine")
     }
 
     @Test(.ownsGlobals) func formsCreateValidateAndDelete() async throws {

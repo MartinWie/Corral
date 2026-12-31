@@ -3,7 +3,8 @@
 # stdio (temp HOME, support folder and socket under $T). Nothing in ~/.ssh or the real server is touched.
 # Needs T (a mktemp -d folder, removed by sandbox_cleanup) and SERVER (a corral-server binary).
 
-# sandbox_start DIR PORT PUBKEY[:ARGS]...: ARGS are added to `stdio` for that key (e.g. " --approve-only").
+# sandbox_start DIR PORT PUBKEY[:ARGS]...: ARGS are added to `stdio` for that key (e.g. " --approve-only"), or, as
+# "chats --phone ID", stand in its place.
 sandbox_start() {
     local d=$1 port=$2 spec pub extra
     shift 2
@@ -14,10 +15,11 @@ sandbox_start() {
         extra=""
         [[ $spec == *:* ]] && extra=${spec#*:}
         # A --phone line carries Corral's comment, as paired ones do (the server checks it).
-        local comment=""
+        local comment="" run=stdio
+        [[ $extra == chats* ]] && run=chats && extra=${extra#chats}
         [[ $extra =~ --phone\ ([0-9a-f-]+) ]] && comment=" corral-iphone-${BASH_REMATCH[1]}"
-        printf 'restrict,command="env -i HOME=%s CORRAL_SUPPORT_DIR=%s %s stdio --socket %s%s" %s%s\n' \
-            "$d/home" "$d/support" "$SERVER" "$d/s.sock" "$extra" "$(cut -d' ' -f1-2 "$pub")" "$comment"
+        printf 'restrict,command="env -i HOME=%s CORRAL_SUPPORT_DIR=%s %s %s --socket %s%s" %s%s\n' \
+            "$d/home" "$d/support" "$SERVER" "$run" "$d/s.sock" "$extra" "$(cut -d' ' -f1-2 "$pub")" "$comment"
     done > "$d/authorized_keys"
     # The sandbox server's own view of its phones (its HOME).
     mkdir -p "$d/home/.ssh"

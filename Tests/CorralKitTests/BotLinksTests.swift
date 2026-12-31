@@ -360,6 +360,23 @@ import Testing
         let b = try #require(bots.bots.first)
         #expect(b.name == "Hermes" && b.connection?.options == ["effort": "high"] && BotMark.symbol(b) == "builtin:hermes")
 
+        // Through its sheet: what is chosen there is saved with it.
+        Presenter.alert = { alert, _, done in
+            guard let form = alert.accessoryView as? ConnectedBotEditor else { return done(.alertSecondButtonReturn) }
+            Task { @MainActor in
+                form.show(page: ConnectedBotEditor.settingsPage)
+                form.tabChanged()
+                await waitUntil { form.popups["effort"] != nil }
+                form.popups["effort"]?.selectItem(at: 1)
+                done(.alertFirstButtonReturn)
+            }
+        }
+        let sheets = BotEditing(bots, window: { nil })
+        sheets.edit(room: b.id)
+        await waitUntil { bots.bot(b.id)?.connection?.options == ["effort": "low"] }
+        #expect(bots.bot(b.id)?.connection?.options == ["effort": "low"] && sheets.bots === bots)
+        try bots.save(b)
+
         // One it no longer offers goes with the next save.
         var old = b
         old.connection?.options = ["effort": "max", "gone": "x"]

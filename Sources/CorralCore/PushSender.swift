@@ -81,7 +81,7 @@ public struct PushSender: Sendable {
     public func send(_ note: PushNote, to target: PushTarget, relay: URL, sound: Bool) async -> Outcome {
         guard let sealed = note.sealed(target.key),
               let body = try? JSONSerialization.data(withJSONObject: ["token": target.token, "sandbox": target.sandbox, "sealed": sealed,
-                                                                      "collapse": note.collapse, "sound": sound] as [String: Any]) else { return .failed("The note couldn’t be sealed.") }
+                                                                      "collapse": PushSeal.mark(note.collapse, key: target.key), "sound": sound] as [String: Any]) else { return .failed("The note couldn’t be sealed.") }
         let url = relay.appendingPathComponent("v1/push")
         var why = ""
         for pause in [0] + pauses {
@@ -167,8 +167,11 @@ public struct PushOrder: Codable, Equatable, Sendable {
         public var full: Bool
         /// Its access ends then, and its notes too.
         public var expires: Date?
+        /// Only what bots say in these chats.
+        public var rooms: Set<UUID>?
 
-        public init(id: UUID, target: PushTarget, full: Bool, expires: Date? = nil) {
+        public init(id: UUID, target: PushTarget, full: Bool, expires: Date? = nil, rooms: Set<UUID>? = nil) {
+            self.rooms = rooms
             self.expires = expires
             self.id = id
             self.target = target
@@ -181,12 +184,21 @@ public struct PushOrder: Codable, Equatable, Sendable {
     /// The machine as the phones know it.
     public var machine: String
     public var phones: [Phone]
+    /// People with shared chats. On their own: a server that doesn't know them would tell them of sessions.
+    public var guests: [Phone]?
 
-    public init(relay: URL, settings: PushSettings, machine: String, phones: [Phone]) {
+    public init(relay: URL, settings: PushSettings, machine: String, phones: [Phone], guests: [Phone]? = nil) {
+        self.guests = guests
         self.relay = relay
         self.settings = settings
         self.machine = machine
         self.phones = phones
+    }
+
+    /// The people a chat is shared with, for what a bot said there. Not in threads: only the Mac knows whether they see one.
+    public func guests(of note: PushNote) -> [UUID: PushTarget] {
+        guard note.thread == nil, let room = note.room else { return [:] }
+        return Dictionary((guests ?? []).filter { $0.rooms?.contains(room) == true && $0.expires.map { $0 > Date() } ?? true }.map { ($0.id, $0.target) }) { $1 }
     }
 
     public func targets(bots: Bool) -> [UUID: PushTarget] {

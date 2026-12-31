@@ -68,6 +68,12 @@ public struct BotConnection: Codable, Equatable, Sendable {
     }
 
     #if canImport(Darwin)
+    /// What `argv` prints; nil unless it ended well.
+    public static func output(_ argv: [String], environment: [String: String], askpass: UUID?, timeout: TimeInterval) async -> (status: Int32, data: Data?) {
+        let r = await Subprocess.run(argv, environment: environment, timeout: timeout, askpass: askpass, limit: BotFiles.maxFromContainer + 1)
+        return (r.status, r.status == 0 && !r.timedOut && !r.out.isEmpty && r.out.count <= BotFiles.maxFromContainer ? r.out : nil)
+    }
+
     /// Runs `find`; nil: the machine couldn't be asked. Answers on the main queue.
     public static func search(_ argv: [String], environment: [String: String], askpass: UUID?, _ done: @escaping ([BotConnection]?) -> Void) {
         Task { @MainActor in

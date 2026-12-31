@@ -45,8 +45,14 @@ if args.first == "stdio" {
        FileManager.default.fileExists(atPath: install.appendingPathComponent("hooks").path) {
         try? Integrations.updateHost(remove: false)
     }
-    exit(StdioBridge.run(socketPath: path, binary: executable?.path, approveOnly: args.contains("--approve-only"),
+    exit(StdioBridge.run(socketPath: path, binary: executable?.path, reach: args.contains("--approve-only") ? .watching : .everything,
                          phone: option("--phone").flatMap(UUID.init(uuidString:))))
+}
+// corral-server chats --phone ID: an iPhone's connection that reaches only the chats shared with it, through Corral on
+// this Mac (its authorized_keys line).
+if args.first == "chats" {
+    guard let phone = option("--phone").flatMap(UUID.init(uuidString:)) else { exit(64) }
+    exit(StdioBridge.run(socketPath: path, binary: executable?.path, reach: .chats, phone: phone))
 }
 if args.first == "attach" {
     guard let session = option("--session").flatMap(UUID.init(uuidString:)) else {

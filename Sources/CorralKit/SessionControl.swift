@@ -391,6 +391,7 @@ extension SessionManager {
         control.subscribers = []
         control.announced = [:]
         listening.forEach { $0.push(["ok": false, "error": Self.controlOff]) }
+        bots.stopWaiting()
     }
 
     private func finish(_ waiter: ControlState.Waiter, _ answer: [String: Any]) {
@@ -670,6 +671,8 @@ extension SessionManager {
             // At a shell prompt the text would run as a command, with no permission prompt in between.
             guard ls.status.agent != .shell else { return fail("No agent is running in that session.") }
             guard mayAct(caller, on: target) else { return fail(Self.notYours) }
+            // `bot say` has its own rules on who may, and says who wrote.
+            guard bots.seat(session: target) == nil else { return fail("That is a bot's session. Use corral bot say.") }
             let raw = request["raw"] as? Bool == true
             if !raw, controlState(target) == "needs_permission" {
                 return fail("That session waits on a permission prompt: approve or deny it first.")
@@ -766,7 +769,7 @@ extension SessionManager {
     func hostControl(_ host: UUID, _ message: [String: Any]) {
         if message["t"] as? String == "phone", let n = message["phone"] as? Int {
             let restricted = message["restricted"] as? Bool != false
-            return phoneRequest(message["request"] as? [String: Any] ?? [:], from: host, restricted: restricted) { [weak self] reply in
+            return phoneRequest(message["request"] as? [String: Any] ?? [:], from: host, restricted: restricted, chats: message["reach"] as? String == "chats") { [weak self] reply in
                 self?.hosts.post(host, ["t": "phoneReply", "phone": n, "reply": reply])
             }
         }
@@ -774,7 +777,7 @@ extension SessionManager {
             if push.takes { hosts.post(host, ["t": "push-taken", "push": n]) }
             return
         }
-        if message["t"] as? String == "push-sent", let what = message["collapse"] as? String { return push.toldElsewhere(what) }
+        if message["t"] as? String == "push-sent", let what = message["collapse"] as? String { return push.toldElsewhere(what, message["said"] as? String) }
         if message["t"] as? String == BotWire.feature { return bots.servers.pushed(host) }
         if message["t"] as? String == "gone", let pid = (message["pid"] as? Int).flatMap(pid_t.init(exactly:)) {
             return hostGone(pid, on: host)

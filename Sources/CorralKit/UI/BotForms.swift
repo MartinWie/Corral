@@ -116,6 +116,40 @@ class BotForm: NSView {
     }
 }
 
+/// A bot as a form was opened with it: `corral` or a bot may change it meanwhile, which isn't overwritten unseen.
+struct BotBefore {
+    private let id: UUID
+    private var bot: Bot?, triggers: [BotTrigger]
+
+    @MainActor init(_ id: UUID, _ bots: BotManager) {
+        self.id = id
+        (bot, triggers) = Self.now(id, bots)
+    }
+
+    /// Without what the form doesn't show.
+    @MainActor private static func now(_ id: UUID, _ bots: BotManager) -> (Bot?, [BotTrigger]) {
+        var bot = bots.bot(id)
+        bot?.unsent = nil
+        bot?.memoryEdited = nil
+        bot?.madeBy = nil
+        return (bot, bots.triggers(of: id).map { t in
+            var t = t
+            (t.last, t.seen) = (.distantPast, nil)
+            return t
+        })
+    }
+
+    /// What to tell the user before it is saved: a change once, that it is gone each time.
+    @MainActor mutating func problem(_ bots: BotManager) -> String? {
+        let now = Self.now(id, bots)
+        guard let was = bot else { return nil }
+        guard now.0 != nil else { return "\(was.name) was deleted while this was open." }
+        guard now.0 != bot || now.1 != triggers else { return nil }
+        (bot, triggers) = now
+        return "\(was.name) was changed while this was open. Save again to replace that with yours."
+    }
+}
+
 /// A folder to work in: its path, Choose…, and clearing it. On a server the path is typed.
 final class BotFolderField: NSView {
     var path: String? { didSet { refresh() } }
@@ -197,6 +231,9 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
     let folder: BotFolderField
     let picture: BotPicturePicker
     private var agents: [AgentKind] = []
+    /// The one the model field is about.
+    private var modelAgent: AgentKind
+    private var before: BotBefore
     private let places: [(host: UUID?, name: String)]
     static let accessNames: [BotAccess: String] = [.full: "Full access", .ask: "Ask first"]
     static let fullNote = "Runs commands and edits files without asking, and skips the agent's own warning about that."
@@ -219,6 +256,8 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         picture = BotPicturePicker(bots.store, picture: bot == nil ? BotPictures.free(bots.bots) ?? BotPictures.picture(self.bot)
                                        : BotPictures.picture(self.bot))
         let id = self.bot.id, soulBox: NSScrollView, memoryBox: NSScrollView
+        modelAgent = self.bot.agent
+        before = BotBefore(id, bots)
         (soulBox, soul) = Self.textBox(height: 280)
         (memoryBox, memory) = Self.textBox(height: 320)
         triggers = BotTriggersForm(bot: id, bots.triggers(of: id), channels: bots.channels.filter { $0.members.contains(id) },
@@ -347,7 +386,8 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
 
     /// Another agent has other models: its default, or the bot's own again when it comes back.
     @objc func agentChanged() {
-        model.model = chosenAgent == bot.agent ? bot.model : ""
+        if chosenAgent != modelAgent { model.model = chosenAgent == bot.agent ? bot.model : "" }
+        modelAgent = chosenAgent
         fillModels()
         refreshAccess()
     }
@@ -393,15 +433,19 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
             show(page: 3)
             return why
         }
+        if let why = before.problem(bots) { return why }
+        let (agent, host) = (chosenAgent, chosenHost)
+        // With what else became of it meanwhile.
+        if let now = bots.bot(bot.id) { bot = now }
         bot.name = clean
-        bot.agent = chosenAgent
+        bot.agent = agent
         bot.model = model.model
         // The user's yes, not the one its session got when it made it.
         let free = bots.access(bot) == .full
         bot.access = chosenAccess
         if !free, bots.access(bot) == .full { bot.madeBy = nil }
         bot.directory = folder.chosen
-        bot.host = chosenHost
+        bot.host = host
         let rule = Self.rules[max(0, soulRule.indexOfSelectedItem)].0
         bot.soulRule = rule == .asked ? nil : rule
         let text = soul.string.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -413,6 +457,7 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         } catch {
             return "Couldn't save: \(error.localizedDescription)"
         }
+        before = BotBefore(bot.id, bots)
         return nil
     }
 }
@@ -424,11 +469,16 @@ final class BotChannelEditor: BotForm {
     private(set) var checks: [NSButton] = []
     let lead = NSPopUpButton()
     let folder: BotFolderField
+    /// As the boxes list them.
+    private let listed: [Bot]
+    private var before: BotChannel?
 
     init(_ bots: BotManager, channel: BotChannel?) {
         self.bots = bots
         self.channel = channel ?? BotChannel(name: "", members: bots.bots.map(\.id), lead: bots.bots.first?.id)
         folder = BotFolderField(self.channel.directory, empty: "Each bot's own folder")
+        listed = bots.bots
+        before = channel
         super.init()
         name.stringValue = self.channel.name
         name.placeholderString = "releases"
@@ -457,7 +507,7 @@ final class BotChannelEditor: BotForm {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private var members: [Bot] { zip(bots.bots, checks).filter { $0.1.state == .on }.map(\.0) }
+    private var members: [Bot] { zip(listed, checks).filter { $0.1.state == .on && bots.bot($0.0.id) != nil }.map(\.0) }
     private var leads: [Bot] = []
 
     private func fillLead(_ selected: UUID?) {
@@ -477,11 +527,19 @@ final class BotChannelEditor: BotForm {
         let clean = BotChannel.cleanName(name.stringValue)
         guard !clean.isEmpty else { return "Give the channel a name." }
         guard !members.isEmpty else { return "A channel needs at least one bot." }
+        if let was = before {
+            guard let now = bots.channel(channel.id) else { return "#\(was.name) was deleted while this was open." }
+            guard now == was else {
+                before = now
+                return "#\(was.name) was changed while this was open. Save again to replace that with yours."
+            }
+        }
         channel.name = clean
         channel.members = members.map(\.id)
         channel.lead = chosenLead
         channel.directory = folder.path
         bots.save(channel)
+        before = channel
         return nil
     }
 }

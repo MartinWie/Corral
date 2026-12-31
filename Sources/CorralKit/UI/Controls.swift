@@ -2,7 +2,7 @@ import AppKit
 
 /// Borderless icon button: tertiary symbol, primary + hover fill on hover, pressed fill when down.
 final class GhostButton: NSButton {
-    var surface: Surface = .chrome { didSet { needsDisplay = true } }
+    var surface: Surface = .chrome { didSet { refreshImage() } }
     var symbol: String { didSet { refreshImage() } }
     var symbolSize: CGFloat { didSet { refreshImage() } }
     var symbolWeight: NSFont.Weight = .medium { didSet { refreshImage() } }

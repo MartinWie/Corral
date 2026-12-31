@@ -119,7 +119,15 @@ final class PhonesPane: NSObject {
     }
 
     func caption(_ p: PairedPhone, now: Date = Date()) -> String {
-        var parts = [p.access == .approve ? "Approve only" : "Full access"]
+        var parts: [String]
+        switch p.access {
+        case .approve: parts = ["Approve only"]
+        case .full: parts = ["Full access"]
+        case .chats:
+            let names = p.shared.compactMap { s in manager.bots.bot(s.room)?.name ?? manager.bots.channel(s.room).map { "#\($0.name)" } }
+            parts = [names.isEmpty ? "No chats" : "Only " + names.joined(separator: ", ")]
+        }
+        if let who = p.person { parts.append("Used by \(who)") }
         if let e = p.expires {
             let day = e.formatted(date: .abbreviated, time: .omitted)
             parts.append(e < now ? "Key expired \(day)" : "Key works until \(day)")
@@ -134,7 +142,7 @@ final class PhonesPane: NSObject {
             f.unitsStyle = .full
             parts.append("Last connected " + f.localizedString(for: min(seen, now), relativeTo: now))
         }
-        let places = [PairingInfo.Machine.thisMac] + manager.workspace.settings.hosts.map(\.id.uuidString)
+        let places = [PairingInfo.Machine.thisMac] + (p.access == .chats ? [] : manager.workspace.settings.hosts.map(\.id.uuidString))
         let missing = places.filter { !p.installed.contains($0) }.map(placeName)
         if !missing.isEmpty { parts.append("Not set up yet on " + missing.joined(separator: ", ")) }
         return parts.joined(separator: " · ")
@@ -257,8 +265,8 @@ final class PhonesPane: NSObject {
             guard let self else { return }
             scanner.stop()
             self.scanning = nil
-            if r == Self.scanned, let code, let (key, name) = PhoneQR.decode(code) {
-                self.confirm(key, name: name)
+            if r == Self.scanned, let code, let (key, name, person) = PhoneQR.decode(code) {
+                self.confirm(key, name: name, person: person)
             } else if r == .alertSecondButtonReturn {
                 self.paste()
             }
@@ -284,20 +292,20 @@ final class PhonesPane: NSObject {
         Presenter.alert(a, page.sheetWindow) { [weak self] r in
             guard let self, r == .alertFirstButtonReturn else { return }
             let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let (key, name) = PhoneQR.decode(text) { return self.confirm(key, name: name) }
+            if let (key, name, person) = PhoneQR.decode(text) { return self.confirm(key, name: name, person: person) }
             if let key = PhoneKey(openSSH: text) { return self.confirm(key, name: "iPhone") }
             self.alert("That isn't a phone key", "Copy it again from Corral on the phone.")
         }
     }
 
     /// The words must match what the phone shows; then Touch ID or the password, then the phone's code.
-    func confirm(_ key: PhoneKey, name: String) {
+    func confirm(_ key: PhoneKey, name: String, person suggested: String = "") {
         guard (try? P256.Signing.PublicKey(x963Representation: key.point)) != nil else {
             return alert("That isn't a phone key", "Its numbers don't form a P-256 key.")
         }
         let grid = Self.wordGrid(key.words)
         // What Edit offers, asked now. Without Tailscale here, Tailscale only would leave it nothing to reach.
-        let choices = Self.choiceGrid(access: .full, expiryDays: 90, person: nil,
+        let choices = Self.choiceGrid(access: .full, expiryDays: 90, person: nil, suggested: suggested, me: manager.bots.store.state.myName,
                                       lan: manager.env.localAddresses().tailnet.isEmpty, width: grid.frame.width)
         let words = NSView(frame: NSRect(x: 0, y: 0, width: grid.frame.width, height: grid.frame.height + 20 + choices.grid.frame.height))
         grid.frame.origin.y = words.frame.height - grid.frame.height
@@ -305,25 +313,67 @@ final class PhonesPane: NSObject {
         words.addSubview(choices.grid)
         let a = NSAlert("Do these words match the phone?",
                         "Corral on \(name.isEmpty ? "the phone" : name) shows six words. Pair only if they are the same, in the same order. "
-                            + "Approve only lets it watch sessions and answer their prompts; full access also types, starts and closes them.",
+                            + "Approve only lets it watch sessions and answer their prompts; full access also types, starts and closes them. For someone else, share only some chats.",
                         buttons: ["Don't Match", "They Match"])
         a.accessoryView = words
         Presenter.alert(a, page.sheetWindow) { [weak self] r in
             guard let self, r == .alertSecondButtonReturn else { return }
-            let access: PairedPhone.Access = choices.access.indexOfSelectedItem == 1 ? .full : .approve
-            let days = PairedPhone.expiryChoices[max(0, choices.expiry.indexOfSelectedItem)]
-            let reason = access == .full ? "add a phone with full access to your sessions" : "add a phone that can reach your sessions"
-            self.authenticate(reason) { [weak self] ok in
-                guard let self, ok else { return }
-                // The code waits for the servers' answers: it lists only machines that have the key.
-                self.manager.addPhone(key: key, name: name, lan: choices.network.indexOfSelectedItem == 1, access: access,
-                                      expiryDays: .some(days), person: Self.person(choices.person)) { [weak self] phone in
-                    guard let self else { return }
-                    self.refresh()
-                    self.showCode(phone)
-                }
+            let access = Self.accesses[max(0, choices.access.indexOfSelectedItem)]
+            let days = PairedPhone.expiryChoices[max(0, choices.expiry.indexOfSelectedItem)], who = choices.who(name)
+            // Their own phone: what they are called, unless Settings › Bots says so already.
+            let called = Bot.cleanName(choices.person.stringValue), mine = who == nil && !called.isEmpty && self.manager.bots.store.state.myName == nil ? called : nil
+            guard access == .chats else { return self.pair(key, name, access, [], days, lan: choices.network.indexOfSelectedItem == 1, who, mine: mine) }
+            self.chooseChats(who ?? name, shared: []) { [weak self] in self?.pair(key, name, access, $0, days, lan: choices.network.indexOfSelectedItem == 1, who) }
+        }
+    }
+
+    private func pair(_ key: PhoneKey, _ name: String, _ access: PairedPhone.Access, _ shared: [PairedPhone.Shared], _ days: Int?, lan: Bool, _ who: String?, mine: String? = nil) {
+        let reason = switch access {
+        case .full: "add a phone with full access to your sessions"
+        case .approve: "add a phone that can reach your sessions"
+        case .chats: "share these chats with \(who ?? name)"
+        }
+        self.authenticate(reason) { [weak self] ok in
+            guard let self, ok else { return }
+            if let mine { self.manager.bots.setMyName(mine) }
+            // The code waits for the servers' answers: it lists only machines that have the key.
+            self.manager.addPhone(key: key, name: name, lan: lan, access: access,
+                                  expiryDays: .some(days), shared: shared, person: who) { [weak self] phone in
+                guard let self else { return }
                 self.refresh()
+                self.showCode(phone)
             }
+            self.refresh()
+        }
+    }
+
+    /// Which chats, of a bot or a channel. Nothing but these, and only what is said from now on.
+    func chooseChats(_ who: String, shared: [PairedPhone.Shared], then: @escaping ([PairedPhone.Shared]) -> Void) {
+        let bots = manager.bots, rooms = bots.bots.map { ($0.id, $0.name) } + bots.channels.map { ($0.id, "#\($0.name)") }
+        guard !rooms.isEmpty else { return alert("No chats to share yet", "Make a bot or a channel first, then choose it here.") }
+        let boxes = rooms.map { id, name in
+            let b = NSButton(checkboxWithTitle: name, target: nil, action: nil)
+            b.state = shared.contains { $0.room == id } ? .on : .off
+            return b
+        }
+        let list = NSStackView(views: boxes)
+        list.orientation = .vertical
+        list.alignment = .leading
+        list.frame.size = NSSize(width: 300, height: list.fittingSize.height)
+        // Those that work without asking do for them what they would do for the user.
+        let loose = bots.bots.filter { bots.access($0) == .full }, free = loose.map(\.name)
+        // A connected agent's access is its own.
+        let advice = loose.contains { $0.connection == nil } ? " Set “Ask first” in a bot's settings before you share it." : ""
+        let a = NSAlert("Which chats may \(who) use?",
+                        "They see what is written there from now on, by you too, and can write and send files. A bot knows what you told it before and could mention it. They reach no sessions and no terminal, and permission questions stay yours."
+                            + (free.isEmpty ? "" : "\n\n\(free.joined(separator: ", ")) \(free.count == 1 ? "works" : "work") without asking: anyone who writes there can have \(free.count == 1 ? "it" : "them") run commands and read files where \(free.count == 1 ? "it runs" : "they run").\(advice)"),
+                        buttons: ["Share", "Cancel"])
+        a.accessoryView = list
+        Presenter.alert(a, page.sheetWindow) { [weak self] r in
+            guard let self, r == .alertFirstButtonReturn else { return }
+            let picked = zip(rooms, boxes).filter { $1.state == .on }.map(\.0.0)
+            guard !picked.isEmpty else { return self.alert("Nothing shared", "Choose at least one chat.") }
+            then(picked.map { id in shared.first { $0.room == id } ?? .init(room: id) })
         }
     }
 
@@ -426,7 +476,7 @@ final class PhonesPane: NSObject {
         }
     }
 
-    static let accessTitles = ["Approve only", "Full access"]
+    static let accessTitles = ["Approve only", "Full access", "Only some chats…"], accesses: [PairedPhone.Access] = [.approve, .full, .chats]
     static let networkTitles = ["Tailscale only", "Tailscale and local network"]
     static func expiryTitle(_ days: Int?) -> String {
         switch days {
@@ -441,82 +491,101 @@ final class PhonesPane: NSObject {
         edit(p)
     }
 
-    /// Access, key time and networks, as pairing and Edit ask them.
-    static func choiceGrid(access: PairedPhone.Access, expiryDays: Int?, person: String?, lan: Bool, width: CGFloat = 360)
-        -> (grid: NSGridView, access: NSPopUpButton, expiry: NSPopUpButton, network: NSPopUpButton, person: NSTextField) {
+    /// Access, key time, networks and whose it is, as pairing and Edit ask them.
+    struct Choices {
+        let grid: NSGridView
+        let access: NSPopUpButton, expiry: NSPopUpButton, network: NSPopUpButton, owner: NSPopUpButton
+        let person: NSTextField
+
+        /// nil: the user themselves. Someone else without a name goes by their phone's.
+        func who(_ phone: String) -> String? {
+            let name = Bot.cleanName(person.stringValue)
+            if owner.indexOfSelectedItem == 0, accesses[max(0, access.indexOfSelectedItem)] != .chats { return nil }
+            return name.isEmpty ? Bot.cleanName(phone.isEmpty ? "iPhone" : phone) : name
+        }
+    }
+
+    /// `suggested`: what the phone's user calls themselves.
+    static func choiceGrid(access: PairedPhone.Access, expiryDays: Int?, person: String?, suggested: String = "", me: String? = nil, lan: Bool, width: CGFloat = 360) -> Choices {
         func popup(_ titles: [String], _ selected: Int) -> NSPopUpButton {
             let b = NSPopUpButton(frame: .zero, pullsDown: false)
             b.addItems(withTitles: titles)
             b.selectItem(at: selected)
             return b
         }
-        let a = popup(accessTitles, access == .approve ? 0 : 1)
+        let a = popup(accessTitles, accesses.firstIndex(of: access) ?? 0)
         let e = popup(PairedPhone.expiryChoices.map(expiryTitle), PairedPhone.expiryChoices.firstIndex { $0 == expiryDays } ?? 1)
         let n = popup(networkTitles, lan ? 1 : 0)
-        let who = NSTextField(string: person ?? "")
-        who.placeholderString = "You"
-        who.setAccessibilityLabel("Used by")
+        // Another name than the user's: probably someone else's phone.
+        let other = person != nil || !suggested.isEmpty && me.map { $0.caseInsensitiveCompare(suggested) != .orderedSame } == true
+        let o = popup(["Me", "Someone else"], other ? 1 : 0)
+        let who = NSTextField(string: person ?? suggested)
+        who.placeholderString = "Name"
+        who.setAccessibilityLabel("Name")
         who.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
         let grid = NSGridView(views: [[NSTextField(labelWithString: "Access"), a],
                                       [NSTextField(labelWithString: "Key works for"), e],
                                       [NSTextField(labelWithString: "This Mac from"), n],
-                                      [NSTextField(labelWithString: "Used by"), who]])
+                                      [NSTextField(labelWithString: "Used by"), o],
+                                      [NSTextField(labelWithString: "Name"), who]])
         grid.rowSpacing = 8
-        grid.frame = NSRect(x: 0, y: 0, width: width, height: 120)
-        return (grid, a, e, n, who)
-    }
-
-    /// nil: the user themselves.
-    private static func person(_ field: NSTextField) -> String? {
-        let name = Bot.cleanName(field.stringValue)
-        return name.isEmpty ? nil : name
+        grid.frame = NSRect(x: 0, y: 0, width: width, height: 150)
+        return Choices(grid: grid, access: a, expiry: e, network: n, owner: o, person: who)
     }
 
     func edit(_ p: PairedPhone) {
         let choices = Self.choiceGrid(access: p.access, expiryDays: p.expiryDays, person: p.person, lan: p.lan)
-        let grid = choices.grid, access = choices.access, expiry = choices.expiry, network = choices.network
-        let a = NSAlert("Edit \(p.name)", "Bots are told who uses it when they get a message from it. Approve only lets it watch sessions and answer their prompts. A new key time counts from today.",
+        let grid = choices.grid, access = choices.access
+        let a = NSAlert("Edit \(p.name)", "Bots are told who uses it when they get a message from it. Approve only lets it watch sessions and answer their prompts; “Only some chats” is for someone else. A new key time counts from today.",
                         buttons: ["Save", "Cancel"])
         a.accessoryView = grid
         Presenter.alert(a, page.sheetWindow) { [weak self] r in
             guard let self, r == .alertFirstButtonReturn else { return }
-            let full = access.indexOfSelectedItem == 1, lan = network.indexOfSelectedItem == 1, person = Self.person(choices.person)
-            let days = PairedPhone.expiryChoices[max(0, expiry.indexOfSelectedItem)]
-            // Applied to the phone as it is then (a server may have answered meanwhile).
-            let apply = { [weak self] in
-                guard let self, var next = self.phones.first(where: { $0.id == p.id }) else { return }
-                next.access = full ? .full : .approve
-                if days != next.expiryDays {
-                    next.expiryDays = days
-                    next.renewed = Date()
-                }
-                next.lan = lan
-                next.person = person
-                self.manager.updatePhone(next)
-                self.refresh()
+            let wanted = Self.accesses[max(0, access.indexOfSelectedItem)], full = wanted == .full
+            guard wanted == .chats else { return self.apply(p, wanted, [], full: full, choices) }
+            self.chooseChats(choices.who(p.name) ?? p.name, shared: p.shared) { [weak self] in self?.apply(p, wanted, $0, full: false, choices) }
+        }
+    }
+
+    private func apply(_ p: PairedPhone, _ wanted: PairedPhone.Access, _ shared: [PairedPhone.Shared], full: Bool, _ choices: Choices) {
+        let expiry = choices.expiry, lan = choices.network.indexOfSelectedItem == 1, person = choices.who(p.name)
+        let days = PairedPhone.expiryChoices[max(0, expiry.indexOfSelectedItem)]
+        // Applied to the phone as it is then (a server may have answered meanwhile).
+        let apply = { [weak self] in
+            guard let self, var next = self.phones.first(where: { $0.id == p.id }) else { return }
+            next.access = wanted
+            next.shared = shared
+            if days != next.expiryDays {
+                next.expiryDays = days
+                next.renewed = Date()
             }
-            // More reach than before asks for Touch ID, as pairing did.
-            // A new key time counts from today: any end later than the current one widens.
-            let newEnd = days == p.expiryDays ? p.expires : days.map { Date().addingTimeInterval(TimeInterval($0) * 86400) }
-            let later = switch (newEnd, p.expires) {
-            case (nil, nil): false
-            case (nil, _): true
-            case (_, nil): false
-            case let (n?, o?): n > o
-            }
-            // So does speaking as someone else, or as the user.
-            let widens = (full && p.access != .full) || later || (lan && !p.lan) || (p.person != nil && person != p.person)
-            guard widens else { return apply() }
-            let confirm: () -> Void = { [weak self] in
-                self?.authenticate("let \(p.name) do more with your sessions") { ok in if ok { apply() } }
-            }
-            guard full, p.access != .full else { return confirm() }
-            let warn = NSAlert("Give \(p.name) full access?",
-                               "It can then type into sessions and start new ones: the same as running any command as you on this Mac and your servers.",
-                               buttons: ["Cancel", "Give Full Access"])
-            Presenter.alert(warn, self.page.sheetWindow) { r in
-                if r == .alertSecondButtonReturn { confirm() }
-            }
+            next.lan = lan
+            next.person = person
+            self.manager.updatePhone(next)
+            self.refresh()
+        }
+        // More reach than before asks for Touch ID, as pairing did.
+        // A new key time counts from today: any end later than the current one widens.
+        let newEnd = days == p.expiryDays ? p.expires : days.map { Date().addingTimeInterval(TimeInterval($0) * 86400) }
+        let later = switch (newEnd, p.expires) {
+        case (nil, nil): false
+        case (nil, _): true
+        case (_, nil): false
+        case let (n?, o?): n > o
+        }
+        // So does speaking as someone else, or as the user.
+        let widens = (full && p.access != .full) || (wanted == .approve && p.access == .chats)
+            || !Set(shared.map(\.room)).isSubset(of: p.shared.map(\.room)) || later || (lan && !p.lan) || (p.person != nil && person != p.person)
+        guard widens else { return apply() }
+        let confirm: () -> Void = { [weak self] in
+            self?.authenticate("let \(p.name) do more with your sessions") { ok in if ok { apply() } }
+        }
+        guard full, p.access != .full else { return confirm() }
+        let warn = NSAlert("Give \(p.name) full access?",
+                           "It can then type into sessions and start new ones: the same as running any command as you on this Mac and your servers.",
+                           buttons: ["Cancel", "Give Full Access"])
+        Presenter.alert(warn, self.page.sheetWindow) { r in
+            if r == .alertSecondButtonReturn { confirm() }
         }
     }
 

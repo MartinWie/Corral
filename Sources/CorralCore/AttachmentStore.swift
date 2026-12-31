@@ -32,8 +32,9 @@ public struct AttachmentStore: Sendable {
         let have = min(Self.size(partial) ?? 0, size - 1)
         guard let data = (m["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { return there(have) }
         let offset = (m["offset"] as? NSNumber)?.int64Value ?? 0
-        guard !data.isEmpty, data.count <= AttachedFile.maxPart, offset + Int64(data.count) <= size else { return fail("bad part") }
+        // First: any number may come in, and adding to it could overflow.
         guard offset == have else { return there(have) }
+        guard !data.isEmpty, data.count <= AttachedFile.maxPart, Int64(data.count) <= size - have else { return fail("bad part") }
         do {
             if offset == 0 {
                 dropAbandoned()
@@ -47,6 +48,40 @@ public struct AttachmentStore: Sendable {
             return fail("“\(name)” couldn't be saved there: \(error.localizedDescription)")
         }
     }
+
+    /// Takes a copy of a file on this machine.
+    public func adopt(_ from: BotFiles.Place, as file: AttachedFile) throws {
+        try put(file) { partial in
+            try from.open { fd, size, _ in
+                var at: Int64 = 0
+                while at < size {
+                    guard let data = Beneath.read(fd, count: 4 << 20, at: at), !data.isEmpty else { throw BotFiles.Refusal("it changed while it was sent") }
+                    try Self.append(data.prefix(Int(min(size - at, Int64(data.count)))), to: partial, at: at)
+                    at += Int64(data.count)
+                }
+            }
+        }
+    }
+
+    /// The same, from bytes that came another way.
+    public func adopt(_ data: Data, as file: AttachedFile) throws { try put(file) { try Self.append(data, to: $0, at: 0) } }
+
+    private func put(_ file: AttachedFile, _ write: (_ partial: String) throws -> Void) throws {
+        guard let mine = AttachedFile(root: root, id: file.id, name: file.name), Self.size(mine.path) == nil else { return }
+        let partial = partial(file)
+        try FileManager.default.createDirectory(atPath: (partial as NSString).deletingLastPathComponent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        unlink(partial)
+        do { try write(partial) } catch {
+            unlink(partial)
+            throw error
+        }
+        guard rename(partial, mine.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    }
+
+    private func partial(_ file: AttachedFile) -> String { root.appendingPathComponent(file.id, isDirectory: true).path + "/" + Self.part }
+
+    /// Forgets what an earlier try brought: it may be of another version.
+    public func startOver(_ file: AttachedFile) { unlink(partial(file)) }
 
     /// The file here, if it is all here. Its place comes from its id, never from a path in a message.
     public func find(_ file: AttachedFile) -> AttachedFile? {

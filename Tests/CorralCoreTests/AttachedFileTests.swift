@@ -7,6 +7,19 @@ struct AttachedFileTests {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("att \(UUID().uuidString.prefix(8))/attachments")
     var store: AttachmentStore { AttachmentStore(root: root) }
 
+    /// A phone sends any number: it must not end the server.
+    @Test func oddNumbersAreRefused() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("odd-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AttachmentStore(root: root), id = AttachedFile.newId()
+        for offset in [Int64.max, .min, -1, 1] {
+            let r = store.reply(["file": id, "name": "a.txt", "size": 4, "offset": offset, "data": Data("abcd".utf8).base64EncodedString()])
+            #expect(r["path"] == nil && (r["have"] as? NSNumber)?.int64Value == 0, "\(offset) \(r)")
+        }
+        #expect(store.reply(["file": id, "name": "a.txt", "size": 4, "offset": 0, "data": Data("abcde".utf8).base64EncodedString()])["path"] == nil)
+        #expect(store.reply(["file": id, "name": "a.txt", "size": 4, "offset": 0, "data": Data("abcd".utf8).base64EncodedString()])["path"] != nil)
+    }
+
     @Test func messagesNameTheirFiles() throws {
         let a = try #require(AttachedFile(root: root, id: "0123456789ab", name: "IMG-1.jpg")), b = try #require(AttachedFile(root: root, id: "ba9876543210", name: "plan.pdf"))
         let text = AttachedFile.message([a.mention(agent: "claude"), b.mention(agent: "codex")], "what is this?\n\"a\"")

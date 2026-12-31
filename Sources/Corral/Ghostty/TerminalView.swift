@@ -58,7 +58,17 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
         surface = Self.withCConfig(view: self, launch: launch, env: env) { cfg in
             ghostty_surface_new(app, &cfg)
         }
-        if let surface { Self.registry[surface] = WeakView(self) }
+        if let surface {
+            Self.registry[surface] = WeakView(self)
+            // Ghostty takes a new surface for focused and polls its tty five times a second until told. Not when it
+            // gets the focus right away: off and on in one go stops its cursor's blinking.
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, !self.focused, let surface = self.surface else { return }
+                    ghostty_surface_set_focus(surface, false)
+                }
+            }
+        }
         registerForDraggedTypes([.fileURL, .string])
         NotificationCenter.default.addObserver(self, selector: #selector(windowDidChangeScreen(_:)),
                                                name: NSWindow.didChangeScreenNotification, object: nil)
@@ -183,8 +193,8 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
             draws = 0
             skipped = nil
             healed = false
-            // A dropped frame is replaced before this pass is shown, never an empty pane in between.
-            if layer?.contents == nil { drawIfShown() }
+            // A dropped frame, or one from before a resize, is replaced before this pass is shown.
+            if layer?.contents == nil || wrongFrameSize != nil { drawIfShown() }
             scheduleShowDraws()
         } else {
             scheduleFrameDrop()
@@ -281,6 +291,13 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
 
     // MARK: Render check
 
+    /// The layer's frame doesn't fit it (made before a resize).
+    private var wrongFrameSize: String? {
+        guard let layer, let frame = layer.contents.flatMap({ $0 as? IOSurface }) else { return nil }
+        let w = Int((layer.bounds.width * layer.contentsScale).rounded()), h = Int((layer.bounds.height * layer.contentsScale).rounded())
+        return abs(frame.width - w) > 1 || abs(frame.height - h) > 1 ? "frame \(frame.width)x\(frame.height) for \(w)x\(h)" : nil
+    }
+
     /// What keeps a shown terminal from showing its frame, empty when nothing does.
     func renderProblems() -> [String] {
         guard shown, window != nil else { return [] }
@@ -293,8 +310,7 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
         if layer.isHidden { problems.append("layer hidden") }
         if layer.opacity < 0.99 || (layer.presentation()?.opacity ?? 1) < 0.99 { problems.append("faded") }
         if let frame = layer.contents.flatMap({ $0 as? IOSurface }) {
-            let w = Int((layer.bounds.width * layer.contentsScale).rounded()), h = Int((layer.bounds.height * layer.contentsScale).rounded())
-            if abs(frame.width - w) > 1 || abs(frame.height - h) > 1 { problems.append("frame \(frame.width)x\(frame.height) for \(w)x\(h)") }
+            if let wrongFrameSize { problems.append(wrongFrameSize) }
             if Self.isUniform(frame), viewportText().contains(where: { !$0.isWhitespace }) { problems.append("blank frame") }
         } else {
             problems.append(layer.contents == nil ? "no frame" : "frame not an IOSurface")

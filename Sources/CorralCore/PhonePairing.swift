@@ -10,6 +10,15 @@ public struct PairedPhone: Codable, Equatable, Sendable {
         case approve
         /// A client like any other: type, start and close sessions.
         case full
+        /// Only the chats in `shared`, for someone else (`corral-server chats`): this Mac only, never a server.
+        case chats
+    }
+
+    /// A bot's chat or a channel its person sees, from then on.
+    public struct Shared: Codable, Equatable, Sendable {
+        public var room: UUID
+        public var since: Date
+        public init(room: UUID, since: Date = Date()) { (self.room, self.since) = (room, since) }
     }
 
     public var id: UUID
@@ -18,6 +27,8 @@ public struct PairedPhone: Codable, Equatable, Sendable {
     public var person: String?
     public var key: PhoneKey
     public var access: Access = .approve
+    /// With `.chats`.
+    public var shared: [Shared] = []
     /// Days its key works after `renewed`; nil: no end.
     public var expiryDays: Int? = 90
     public var renewed: Date
@@ -43,7 +54,7 @@ public struct PairedPhone: Codable, Equatable, Sendable {
 
     public var expires: Date? { expiryDays.map { renewed.addingTimeInterval(TimeInterval($0) * 86400) } }
 
-    enum CodingKeys: String, CodingKey { case id, name, person, key, access, expiryDays, renewed, lan, installed, lastSeen, push, pushStale }
+    enum CodingKeys: String, CodingKey { case id, name, person, key, access, shared, expiryDays, renewed, lan, installed, lastSeen, push, pushStale }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -52,6 +63,7 @@ public struct PairedPhone: Codable, Equatable, Sendable {
         person = (try? c.decodeIfPresent(String.self, forKey: .person)) ?? nil
         key = try c.decode(PhoneKey.self, forKey: .key)
         access = (try? c.decodeIfPresent(Access.self, forKey: .access)) ?? .approve
+        shared = (try? c.decodeIfPresent([Shared].self, forKey: .shared)) ?? []
         expiryDays = (try? c.decodeIfPresent(Int.self, forKey: .expiryDays)) ?? nil
         renewed = try c.decode(Date.self, forKey: .renewed)
         lan = (try? c.decodeIfPresent(Bool.self, forKey: .lan)) ?? false
@@ -62,6 +74,9 @@ public struct PairedPhone: Codable, Equatable, Sendable {
     }
 
     public var grant: PhoneGrant { PhoneGrant(id: id, key: key, access: access, lan: lan, expires: expires) }
+
+    /// What its person may see from when; nil: everything.
+    public var rooms: [UUID: Date]? { access == .chats ? Dictionary(shared.map { ($0.room, $0.since) }) { min($0, $1) } : nil }
 
     /// Its grant on a server: where the phone may log in from is the server's setting (Settings ›
     /// Servers), not the phone's, which is for this Mac.
@@ -136,18 +151,41 @@ public enum AuthorizedKeys {
     /// the system's zone, and the UTC "Z" needs OpenSSH 9.1 (older ones skip the whole line).
     public static func line(for phone: PhoneGrant, server: String, timeZone: TimeZone = .current) -> String? {
         guard usable(server: server) else { return nil }
-        var command = server + " stdio --phone " + phone.id.uuidString.lowercased()
+        // A command of its own: a server that doesn't know it lets nobody in, instead of everywhere.
+        var command = server + (phone.access == .chats ? " chats --phone " : " stdio --phone ") + phone.id.uuidString.lowercased()
         if phone.access == .approve { command += " --approve-only" }
         var options = ["restrict", "command=\"\(command)\""]
         if !phone.anywhere { options.append("from=\"\((tailnet + (phone.lan ? privateNetworks : [])).joined(separator: ","))\"") }
         if let expires = phone.expires {
-            let f = DateFormatter()
-            f.locale = Locale(identifier: "en_US_POSIX")
-            f.timeZone = timeZone
-            f.dateFormat = "yyyyMMddHHmm"
-            options.append("expiry-time=\"\(f.string(from: expires))\"")
+            options.append("expiry-time=\"\(expiry(timeZone).string(from: expires))\"")
         }
         return options.joined(separator: ",") + " " + phone.key.openSSH + " " + comment(phone.id)
+    }
+
+    /// What a phone's line says, however it names the server binary (that moves with the app).
+    public struct Rule: Equatable, Sendable {
+        let text: String
+        public let expires: Date?
+        public var isOver: Bool { expires.map { $0 <= Date() } ?? false }
+        public var onlyChats: Bool { text.contains(" chats ") }
+        public var onlyWatches: Bool { text.contains(" --approve-only") }
+    }
+
+    /// `phone`'s in `text`; nil: it has no line there.
+    public static func rule(of phone: UUID, in text: String) -> Rule? {
+        guard let line = text.split(separator: "\n").last(where: { $0.hasSuffix(" " + comment(phone)) }) else { return nil }
+        var rest = line
+        if let command = line.range(of: "command=\""), let end = line[command.upperBound...].firstIndex(where: { $0 == " " || $0 == "\"" }) { rest = line[end...] }
+        let expires = line.range(of: "expiry-time=\"").flatMap { expiry(nil).date(from: String(line[$0.upperBound...].prefix(12))) }
+        return Rule(text: String(rest), expires: expires)
+    }
+
+    private static func expiry(_ zone: TimeZone?) -> DateFormatter {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = zone ?? .current
+        f.dateFormat = "yyyyMMddHHmm"
+        return f
     }
 
     /// `text` with the lines of `set` (by phone) in place of their old ones, `remove`d phones' lines gone,

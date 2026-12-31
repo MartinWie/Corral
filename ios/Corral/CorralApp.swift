@@ -77,6 +77,7 @@ final class AppModel {
     func remote(_ id: String) -> Remote? { remotes.first { $0.id == id } }
 
     func connectAll() {
+        if machines.isLocked || drafts.isLocked { unlocked() }
         for r in remotes { Task { await r.connect() } }
     }
 
@@ -129,7 +130,15 @@ final class AppModel {
 
     /// Connecting waits for the pairing sheet to close (Face ID over a closing sheet).
     func paired(_ info: PairingInfo) {
-        machines.add(info)
+        let ids = machines.add(info)
+        drafts.rename(ids)
+        for (old, new) in ids { if let name = nicknames.removeValue(forKey: old) { nicknames[new] = name } }
+        folded = Set(folded.map { key in
+            let parts = key.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+            return ([ids[String(parts[0])] ?? String(parts[0])] + parts.dropFirst().map(String.init)).joined(separator: "|")
+        })
+        UserDefaults.standard.set(nicknames, forKey: "machineNames")
+        UserDefaults.standard.set(Array(folded), forKey: "folded")
         rebuild()
     }
 
@@ -204,6 +213,13 @@ final class AppModel {
         connectAll()
     }
 
+    /// Started while the iPhone was locked: what is saved can be read now.
+    private func unlocked() {
+        machines.load()
+        drafts.load()
+        rebuild()
+    }
+
     private func rebuild() {
         let old = Dictionary(uniqueKeysWithValues: remotes.map { ($0.id, $0) })
         remotes = machines.all.map { m in
@@ -214,9 +230,14 @@ final class AppModel {
             let r = Remote(machine: m)
             r.nickname = nicknames[m.id]
             r.onReady = { [weak r] in if let r { Task { await Push.shared.tell(r) } } }
+            r.onChats = { [weak self] in self?.bots.changes += 1 }
             r.onMachines = { [weak self] info, known in self?.synced(info, known: known) }
             return r
         }
+        let kept = Set(remotes.map(ObjectIdentifier.init))
+        for r in old.values where !kept.contains(ObjectIdentifier(r)) { r.disconnect() }
+        // None known isn't none there.
+        guard !machines.isLocked else { return }
         // Names, folds and drafts of forgotten machines go with them.
         let ids = Set(remotes.map(\.id))
         drafts.keep(machines: ids)
@@ -229,8 +250,6 @@ final class AppModel {
             folded = keptFolds
             UserDefaults.standard.set(Array(folded), forKey: "folded")
         }
-        let kept = Set(remotes.map(ObjectIdentifier.init))
-        for r in old.values where !kept.contains(ObjectIdentifier(r)) { r.disconnect() }
     }
 }
 
@@ -279,9 +298,11 @@ struct RootView: View {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Settings", systemImage: "gearshape") { settings = true }
                     }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("New Session", systemImage: "plus") { creating = true }
-                            .accessibilityIdentifier("newSession")
+                    if !model.onlyChats {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("New Session", systemImage: "plus") { creating = true }
+                                .accessibilityIdentifier("newSession")
+                        }
                     }
                 }
             }
@@ -292,6 +313,8 @@ struct RootView: View {
                 pairAfterSettings = false
             }) { PhoneSettingsView { pairAfterSettings = true } }
         }
+        // Not the list's: a tapped note opens above it.
+        .task { model.connectAll() }
         .overlay(alignment: .bottom) {
             if let notice = model.notice {
                 Label(notice.text, systemImage: notice.failed ? "exclamationmark.circle.fill" : "checkmark.circle.fill")

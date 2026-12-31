@@ -170,7 +170,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         case legacyAgent = "agent", extendedAgent
         case id, customName, agentName, promptTitle, autoTitle, cwd, agentSessionId, agentCwd, bgJobId, model, extra, env
         case parent, spawned, unreported, lastActivity, lastUnread, serverHosted, host, hostInstance, agentRunning
-        case createdAt, lastActiveAt, closedAt, lastFolder, app, resume, bot
+        case createdAt, lastActiveAt, closedAt, lastFolder, app, resume, bot, fromBot
     }
     public var agentSessionId: String?
     /// Directory the agent session started in. Claude finds conversations by project

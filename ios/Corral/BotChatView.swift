@@ -8,6 +8,8 @@ struct BotChatView: View {
     let link: BotLink
     @State private var chat: BotChat?
     @State private var count = Self.page
+    /// Counts what was sent from here.
+    @State private var told = 0
     @State private var failure: String?
     /// The Mac said no (the chat is gone): asked again only when something changes.
     @State private var refused = false
@@ -34,10 +36,10 @@ struct BotChatView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .opacity(ready || chat == nil ? 1 : 0.45)
+        .opacity(chat == nil || ready && !refused ? 1 : 0.45)
         .overlay(alignment: .top) {
-            if !ready {
-                Label("Not connected to your Mac", systemImage: "wifi.exclamationmark")
+            if !ready || refused && chat != nil {
+                Label(ready ? failure ?? "Can’t load the chat" : "Not connected to your Mac", systemImage: ready ? "exclamationmark.bubble" : "wifi.exclamationmark")
                     .font(.footnote.weight(.medium))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
@@ -68,11 +70,11 @@ struct BotChatView: View {
                 }
             }
         }
-        .task(id: Refresh(pulse: model.pulse, count: count)) {
+        .task(id: Refresh(pulse: model.pulse, count: count, told: told)) {
             var after = ConversationView.settling[...]
             repeat {
                 await load()
-                guard let wait = chat?.work.contains(where: \.runs) == true ? 2 : chat == nil && !refused ? 5 : after.popFirst(),
+                guard let wait = chat?.work.contains(where: \.runs) == true ? 2 : chat == nil && !refused ? 5 : after.popFirst() ?? (chat != nil && refused ? 20 : nil),
                       (try? await Task.sleep(for: .seconds(wait))) != nil else { return }
             } while !Task.isCancelled
         }
@@ -83,6 +85,7 @@ struct BotChatView: View {
     private struct Refresh: Equatable {
         let pulse: Int
         let count: Int
+        let told: Int
     }
 
     private func messages(_ chat: BotChat) -> some View {
@@ -92,7 +95,7 @@ struct BotChatView: View {
                     .task(id: chat.lines.first?.id) { count = max(count, chat.lines.count) + Self.page }
             }
         } row: { line in
-            BotLineRow(line: line, face: chat.bots.first { $0.id == line.bot }, pairing: link.pairing,
+            BotLineRow(line: line, face: chat.bots.first { $0.id == line.bot }, link: link,
                        thread: room?.channel == true && link.thread == nil && !line.notice ? BotLink(pairing: link.pairing, room: link.room, thread: line.id) : nil)
         } bottom: {
             ForEach(chat.work) { w in
@@ -120,6 +123,8 @@ struct BotChatView: View {
 
     private func load() async {
         guard let mac, ready else { return }
+        // Opened from a notification: the list hasn't asked for the rooms yet.
+        if room == nil { await model.bots.refresh(model) }
         do {
             var ask = place
             ask["cmd"] = "bot-chat"
@@ -142,6 +147,8 @@ struct BotChatView: View {
         guard let mac else { throw WireClient.Closed() }
         _ = try await mac.app(place.merging(fields) { _, new in new }.merging(["cmd": cmd]) { _, new in new })
         await load()
+        // Its answer is asked for, however long the chat was quiet.
+        told += 1
     }
 }
 
@@ -149,7 +156,7 @@ struct BotChatView: View {
 private struct BotLineRow: View {
     let line: BotLine
     let face: BotFace?
-    let pairing: UUID
+    let link: BotLink
     let thread: BotLink?
     @Environment(AppModel.self) private var model
 
@@ -173,7 +180,7 @@ private struct BotLineRow: View {
                         Text(author).font(.subheadline.weight(.semibold))
                         time
                     }
-                    UserBubble(text: line.text)
+                    sent
                     threadLink
                 }
             }
@@ -183,24 +190,31 @@ private struct BotLineRow: View {
                 if let t = line.trigger {
                     Label(t, systemImage: "bolt.fill").font(.caption).foregroundStyle(.secondary)
                 }
-                UserBubble(text: line.text)
+                sent
                 threadLink
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         } else {
             HStack(alignment: .top, spacing: 10) {
-                BotAvatar(pairing: pairing, picture: face?.picture, size: 32)
+                BotAvatar(pairing: link.pairing, picture: face?.picture, size: 32)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(line.name).font(.subheadline.weight(.semibold))
                         BotMark.Icon(mark: face?.mark)
                         time
                     }
-                    AgentText(text: line.text)
+                    if !line.text.isEmpty { AgentText(text: line.text) }
+                    if !line.files.isEmpty { ChatFilesView(files: line.files, link: link).padding(.top, 2) }
                     threadLink
                 }
             }
         }
+    }
+
+    /// A person's: their files on top, as they were picked.
+    @ViewBuilder private var sent: some View {
+        if !line.files.isEmpty { ChatFilesView(files: line.files, link: link).frame(maxWidth: 260) }
+        if !line.text.isEmpty { UserBubble(text: line.text) }
     }
 
     private var time: some View {
@@ -248,6 +262,11 @@ private struct BotWorkRow: View {
                 }
                 .frame(minHeight: 32)
                 .accessibilityElement(children: .combine)
+            case .owner(let name):
+                Label("Waits for \(name) to answer", systemImage: "hourglass")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(minHeight: 32)
             case .asking(let what):
                 card("Needs an answer") {
                     if !what.isEmpty { Text(what).font(.subheadline) }
@@ -335,6 +354,7 @@ private struct BotComposer: View {
     let send: (String) async throws -> Void
     let stop: () async throws -> Void
     @State private var dictation = Dictation()
+    @State private var caret = MessageField.Caret()
     @State private var typing = false
     @State private var taps = 0
     @State private var failed = 0
@@ -367,18 +387,19 @@ private struct BotComposer: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 24)
             }
+            if dictation.phase != .idle { DictationBar(dictation: dictation).transition(.opacity) }
             AttachedStrip(remote: mac, session: nil, draft: $draft)
             HStack(spacing: 8) {
                 if mac.takesFiles { AttachButton(draft: $draft) }
-                MessageField(text: $draft.text, placeholder: placeholder, onSubmit: submit,
-                             onEdit: { dictation.cancel(); draft.notice = nil }, onFocus: { typing = $0 })
+                MessageField(text: $draft.text, placeholder: dictation.phase == .listening ? "Listening…" : placeholder,
+                             caret: caret, onSubmit: submit, onEdit: { draft.notice = nil },
+                             onCaret: { dictation.edited($0, caret: $1, busy: $2) }, onFocus: { typing = $0 })
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .glassEffect(.regular, in: .rect(cornerRadius: 20))
-                if dictation.phase != .idle || draft.isBlank {
-                    MicButton(phase: dictation.phase, start: dictate, stop: { dictation.stop() })
-                } else {
-                    Button(action: submit) { ActionIcon(name: "arrow.up") }
+                MicButton(dictation: dictation, start: dictate)
+                if dictation.phase == .idle, !draft.isBlank {
+                    Button(action: submit) { ActionIcon(name: "arrow.up").padding(5) }
                         .buttonStyle(.glassProminent)
                         .buttonBorderShape(.circle)
                         .tint(Theme.accentFill)
@@ -394,23 +415,27 @@ private struct BotComposer: View {
         .animation(.snappy, value: typing)
         .sensoryFeedback(.impact(weight: .light), trigger: taps)
         .sensoryFeedback(.error, trigger: failed)
-        .onDisappear { dictation.cancel() }
+        .sensoryFeedback(.start, trigger: dictation.phase == .listening) { _, now in now }
+        .animation(.snappy, value: dictation.phase == .idle)
+        // The last words still land in the draft.
+        .onDisappear { dictation.stop() }
         .onChange(of: scenePhase) { _, now in if now == .background { dictation.stop() } }
-        .alert("Can’t Dictate", isPresented: Binding(get: { dictation.problem != nil }, set: { if !$0 { dictation.problem = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(dictation.problem?.message ?? "")
-        }
+        .dictationProblem(dictation)
     }
 
     private func dictate() {
         draft.notice = nil
-        Task { await dictation.start { [$draft] spoken in $draft.wrappedValue.text = spoken } }
+        dictation.start(in: draft.text, caret: caret.at) { [$draft, caret] text, at in
+            caret.wanted = at
+            $draft.wrappedValue.text = text
+        }
     }
 
     private func mention(_ name: String) {
         let gap = draft.text.isEmpty || draft.text.last?.isWhitespace == true ? "" : " "
         draft.text += gap + "@" + name + " "
+        caret.wanted = draft.text.utf16.count
+        dictation.edited(draft.text, caret: draft.text.utf16.count)
     }
 
     /// Cleared at once; back in the field when it didn't get there.
@@ -428,6 +453,7 @@ private struct BotComposer: View {
             do {
                 try await send(sent.message)
             } catch {
+                dictation.cancel()
                 $draft.wrappedValue.bring(back: sent)
                 // An answer that never came may mean it arrived.
                 $draft.wrappedValue.notice = error is WireClient.ServerError ? error.localizedDescription

@@ -4,12 +4,21 @@ import UIKit
 /// The message field: a text view without smart quotes, dashes, autocorrect or capitals (they break
 /// commands), growing to `maxLines`; Return sends, pasted line breaks stay.
 struct MessageField: UIViewRepresentable {
+    /// Where the caret is, and where it goes with the next text that is set (dictated words). No view follows it.
+    final class Caret {
+        var at: Int?
+        var wanted: Int?
+    }
+
     @Binding var text: String
     var placeholder: String
     var maxLines = 5
+    var caret = Caret()
     var onSubmit: () -> Void
     /// The user changed the text (not a binding update).
     var onEdit: () -> Void = {}
+    /// The user typed or moved the caret: the text, the caret, and whether something is selected or being composed.
+    var onCaret: (String, Int, Bool) -> Void = { _, _, _ in }
     /// The keyboard came up (true) or went away (false).
     var onFocus: (Bool) -> Void = { _ in }
 
@@ -48,9 +57,10 @@ struct MessageField: UIViewRepresentable {
     func updateUIView(_ v: UITextView, context: Context) {
         context.coordinator.parent = self
         if v.text != text {
-            v.text = text
+            context.coordinator.set(text, caret: caret.wanted, in: v)
             Coordinator.fit(v, maxLines: maxLines)
         }
+        caret.wanted = nil
         context.coordinator.placeholder?.isHidden = !text.isEmpty
         context.coordinator.placeholder?.text = placeholder
         v.accessibilityLabel = placeholder
@@ -90,6 +100,47 @@ struct MessageField: UIViewRepresentable {
             return false
         }
 
+        /// Set from outside: the selection moving with it isn't the user's doing.
+        private var setting = false
+
+        /// Only what changed is replaced: the rest neither flickers nor is laid out again.
+        func set(_ text: String, caret: Int?, in v: UITextView) {
+            setting = true
+            defer { setting = false }
+            let old = v.text as NSString, new = text as NSString
+            let selected = NSMaxRange(v.selectedRange)
+            // Composing (CJK), or empty (its text would come without the font): all of it.
+            if old.length == 0 || new.length == 0 || v.markedTextRange != nil {
+                v.text = text
+            } else {
+                // Whole characters on both sides.
+                let start = v.text.commonPrefix(with: text, options: .literal).utf16.count
+                var end = 0
+                for (a, b) in zip(v.text.reversed(), text.reversed()) {
+                    let n = a.utf16.count
+                    guard a == b, n == b.utf16.count, start + end + n <= min(old.length, new.length) else { break }
+                    end += n
+                }
+                v.textStorage.replaceCharacters(in: NSRange(location: start, length: old.length - start - end),
+                                                with: new.substring(with: NSRange(location: start, length: new.length - start - end)))
+                // Its steps know the old places.
+                v.undoManager?.removeAllActions()
+            }
+            v.selectedRange = NSRange(location: min(caret ?? (selected >= old.length ? new.length : selected), new.length), length: 0)
+            parent.caret.at = v.selectedRange.location
+        }
+
+        func textViewDidChangeSelection(_ v: UITextView) {
+            guard !setting else { return }
+            parent.caret.at = NSMaxRange(v.selectedRange)
+            // While typing, `textViewDidChange` follows with the new text.
+            if v.text == parent.text { report(v) }
+        }
+
+        private func report(_ v: UITextView) {
+            parent.onCaret(v.text, NSMaxRange(v.selectedRange), v.selectedRange.length > 0 || v.markedTextRange != nil)
+        }
+
         func textViewDidBeginEditing(_ v: UITextView) { parent.onFocus(true) }
         func textViewDidEndEditing(_ v: UITextView) { parent.onFocus(false) }
 
@@ -97,6 +148,7 @@ struct MessageField: UIViewRepresentable {
             parent.text = v.text
             placeholder?.isHidden = !v.text.isEmpty
             parent.onEdit()
+            report(v)
             Self.fit(v, maxLines: parent.maxLines)
         }
 

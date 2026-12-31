@@ -172,6 +172,153 @@ index 8f4e239..e5fa7af 100644
          });
      }
  
+diff --git a/src/main_ghostty.zig b/src/main_ghostty.zig
+index edc7d28..2205828 100644
+--- a/src/main_ghostty.zig
++++ b/src/main_ghostty.zig
+@@ -212,6 +212,10 @@ pub const std_options: std.Options = .{
+ 
+     .logFn = logFn,
+ 
++    // Only the segfault handler runs on it, which release builds don't have:
++    // 256 KB for every thread of every surface.
++    .signal_stack_size = if (std.debug.runtime_safety) 1 << 18 else null,
++
+     // If are building for a non-MacOS Darwin target (e.g., iOS), we need to
+     // disable stack tracing for the time being. This is due to the fact that
+     // Zig switched to using _dyld_get_image_header_containing_address and some
+diff --git a/src/renderer/Metal.zig b/src/renderer/Metal.zig
+index 581b0ce..0fdfeb6 100644
+--- a/src/renderer/Metal.zig
++++ b/src/renderer/Metal.zig
+@@ -65,11 +65,6 @@ pub fn init(
+ 
+     _ = alloc;
+ 
+-    // Create a MTLCommandQueue for our app-scoped MTLDevice.
+-    const mtl_device = device.device;
+-    const queue = mtl_device.msgSend(objc.Object, objc.sel("newCommandQueue"), .{});
+-    errdefer queue.release();
+-
+     const ViewInfo = struct {
+         view: objc.Object,
+         scaleFactor: f64,
+@@ -131,7 +126,11 @@ pub fn init(
+     return .{
+         .layer = layer,
+         .device = device,
+-        .queue = queue,
++        // A custom shader that makes the GPU fail must not take the others along.
++        .queue = if (opts.config.custom_shaders.value.items.len > 0)
++            device.device.msgSend(objc.Object, objc.sel("newCommandQueue"), .{})
++        else
++            device.queue.retain(),
+         .blending = opts.config.blending,
+     };
+ }
+@@ -154,6 +153,11 @@ pub fn loopEnter(self: *Metal) void {
+ }
+ 
+ fn displayCallback(renderer: *Renderer) align(8) void {
++    // Hidden: a resized layer would rebuild the frames hiding released and
++    // keep them. Showing draws anew. The surface's own flag, set on this
++    // (the main) thread: the renderer's follows later.
++    if (!renderer.surface_mailbox.surface.visible) return;
++
+     renderer.drawFrame(true) catch |err| {
+         log.warn("Error drawing frame in display callback, err={}", .{err});
+     };
+diff --git a/src/renderer/cell.zig b/src/renderer/cell.zig
+index 8753d1a..02c6932 100644
+--- a/src/renderer/cell.zig
++++ b/src/renderer/cell.zig
+@@ -132,6 +132,15 @@ pub const Contents = struct {
+         for (self.fg_rows) |*row| row.clearRetainingCapacity();
+     }
+ 
++    /// Give back what the rows don't use; they grow again as cells are added.
++    /// The cursor's two lists keep their capacity, which setCursor assumes.
++    pub fn shrink(self: *Contents, alloc: Allocator) void {
++        if (self.fg_rows.len < 2) return;
++        for (self.fg_rows[1 .. self.fg_rows.len - 1]) |*row| {
++            row.shrinkAndFree(alloc, row.items.len);
++        }
++    }
++
+     /// Set the cursor value. If the value is null then the cursor is hidden.
+     pub fn setCursor(
+         self: *Contents,
+diff --git a/src/renderer/generic.zig b/src/renderer/generic.zig
+index df70aa3..0737f0c 100644
+--- a/src/renderer/generic.zig
++++ b/src/renderer/generic.zig
+@@ -1226,6 +1226,16 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+                 self.draw_mutex.lockUncancelable(global.io());
+                 defer self.draw_mutex.unlock(global.io());
+                 self.releaseGpuResources();
++
++                // Nor the copy of the screen: showing rebuilds it.
++                self.terminal_state.deinit(self.alloc);
++                self.terminal_state = .empty;
++                self.terminal_state_frame_count = 0;
++                // Its count of image moves starts over: never taken for the one last drawn.
++                self.images.kitty_placements_generation = std.math.maxInt(@TypeOf(self.images.kitty_placements_generation));
++
++                // The cells stay, for the first draw when shown again.
++                self.cells.shrink(self.alloc);
+             }
+         }
+ 
+diff --git a/src/renderer/metal/Device.zig b/src/renderer/metal/Device.zig
+index dbd9b94..c432017 100644
+--- a/src/renderer/metal/Device.zig
++++ b/src/renderer/metal/Device.zig
+@@ -1,8 +1,8 @@
+ //! The Metal device context.
+ //!
+ //! This holds the MTLDevice and metadata derived from it.
+-//! The device is shared by all surface renderers; each renderer
+-//! creates its own MTLCommandQueue.
++//! The device and its MTLCommandQueue are shared by all surface renderers:
++//! each queue keeps megabytes of buffers of its own.
+ const Device = @This();
+ 
+ const std = @import("std");
+@@ -21,6 +21,9 @@ pub const Options = struct {};
+ /// MTLDevice
+ device: objc.Object,
+ 
++/// MTLCommandQueue (thread-safe).
++queue: objc.Object,
++
+ /// The default storage mode to use for resources created with our device.
+ ///
+ /// This is based on whether the device is a discrete GPU or not, since
+@@ -39,6 +42,8 @@ pub fn init(alloc: std.mem.Allocator, options: Options) !*Device {
+     // Choose our MTLDevice.
+     const device = try chooseDevice();
+     errdefer device.release();
++    const queue = device.msgSend(objc.Object, objc.sel("newCommandQueue"), .{});
++    errdefer queue.release();
+ 
+     // Grab metadata about the device.
+     const default_storage_mode: mtl.MTLResourceOptions.StorageMode = switch (comptime builtin.target.os.tag) {
+@@ -54,6 +59,7 @@ pub fn init(alloc: std.mem.Allocator, options: Options) !*Device {
+ 
+     self.* = .{
+         .device = device,
++        .queue = queue,
+         .default_storage_mode = default_storage_mode,
+         .max_texture_size = max_texture_size,
+     };
+@@ -61,6 +67,7 @@ pub fn init(alloc: std.mem.Allocator, options: Options) !*Device {
+ }
+ 
+ pub fn deinit(self: *Device, alloc: std.mem.Allocator) void {
++    self.queue.release();
+     self.device.release();
+     alloc.destroy(self);
+ }
 diff --git a/src/renderer/metal/shaders.zig b/src/renderer/metal/shaders.zig
 index b14068f..8354d90 100644
 --- a/src/renderer/metal/shaders.zig

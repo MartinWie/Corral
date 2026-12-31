@@ -24,7 +24,7 @@ import Foundation
 ///   agents' conversation files (paths relative to their folder), newest first
 ///   read {agent, path, offset, length} → read {data (base64), size, inode}: part of one of them
 ///   forget {files: [{agent, path}]} → forgot {count}: deletes them
-///   subscribe → subscribed, then the hooks held so far (hook {line, held}) and every new one (hook {line})
+///   subscribe {stays?} → subscribed, then the hooks held so far (hook {line, held}) and every new one (hook {line})
 ///   unsubscribe → unsubscribed: hooks are held again (the app quitting); every hook sent before comes first
 ///   quit → quitting: ends every session and the server (Settings › Restart)
 ///   skills → skills {present: [agent], skills: [{agent, name, description, enabled, source?, version?, corral, scripts}]}
@@ -58,8 +58,10 @@ import Foundation
 ///   conversation {agent, messages: [{role, text, ts?}] | unchanged, size?, note?}: the transcript's end (`Conversation`)
 ///   bots {op: pull | done | set, owner, …} → bots (`BotWire`): the bots that run here for one Mac, pushed as bots when
 ///   something happened to them (`BotDesk`)
-///   restrict: from now on only hello, list, observe, attach, detach, text, answer, ping, machines, app, conversation and restrict (`stdio --approve-only`
-///   sends it first); input frames are dropped
+///   restrict {to: watching | chats} → restricted {to}: from now on only `watchingRequests` (`stdio --approve-only` sends it
+///   first) or `chatRequests` (`chats`); input frames are dropped
+///   phones-check: ends the connections of iPhones whose authorized_keys line is gone, over or says something else now ·
+///   bots-changed: from the app, pushed to the iPhones, which then ask again
 /// Pushed: exited {session, code} to every client. Input frames carry keyboard bytes for a session.
 /// Hooks: its sessions' CORRAL_SOCKET is `hookPath` (the app's line protocol, `EventServer`); lines
 /// wait here while no app is subscribed, so a status change while Corral is closed isn't lost.
@@ -146,7 +148,9 @@ public final class SessionServer {
     /// Between keys `choose` types: Claude's menu reads a burst as one input.
     static let keyGap: TimeInterval = 0.12
     /// What a restricted client (`restrict`) may ask.
-    static let restrictedRequests: Set<String> = ["hello", "ping", "list", "observe", "attach", "detach", "text", "answer", "choose", "restrict", "machines", "app", "conversation"]
+    static let watchingRequests: Set<String> = ["hello", "ping", "list", "observe", "attach", "detach", "text", "answer", "choose", "restrict", "machines", "app", "conversation"]
+    /// What one that only chats may ask: Corral on the Mac answers `app`, and knows which chats are its.
+    static let chatRequests: Set<String> = ["hello", "ping", "restrict", "machines", "app", AttachedFile.feature]
     /// Backlog of a client that shows only the screen (`viewport` attaches): past it a fresh, small snapshot
     /// beats replaying stale output.
     public var viewportBacklog = 1 << 20
@@ -163,6 +167,10 @@ public final class SessionServer {
     public var skills = SkillFolders.standard()
     /// Folders of the bots that run here.
     public var botHomes = BotHomes()
+    private var phoneExpiry: DispatchWorkItem?
+    /// What each phone that only chats has uploaded in the last day.
+    private var guestUploads: [UUID: (since: Date, bytes: Int)] = [:]
+    static let maxGuestUploads = 1 << 30
     /// Where the bots' triggers are kept; nil: only while it runs.
     public var botOrders: URL?
     private(set) lazy var desk = BotDesk(self, file: botOrders)
@@ -323,7 +331,7 @@ public final class SessionServer {
     private func handle(_ frame: ServerWire.Frame, from client: Client) {
         switch frame.kind {
         case .input:
-            guard !client.restricted, let (id, bytes) = ServerWire.parseInput(frame.payload), let s = sessions[id] else { return }
+            guard client.reach == .everything, let (id, bytes) = ServerWire.parseInput(frame.payload), let s = sessions[id] else { return }
             s.input(bytes)
             typed(bytes, into: id)
         case .json:
@@ -356,8 +364,13 @@ public final class SessionServer {
             let frame = ServerWire.json(o)
             serverQueue.async { [weak client] in bulk ? client?.sendBulk(frame) : client?.send(frame) }
         }
-        if client.restricted, !Self.restrictedRequests.contains(m["t"] as? String ?? "") {
+        switch client.reach {
+        case .everything: break
+        case .watching where !Self.watchingRequests.contains(m["t"] as? String ?? ""):
             return fail("This connection may only watch sessions and answer their prompts.")
+        case .chats where !Self.chatRequests.contains(m["t"] as? String ?? ""):
+            return fail("This connection may only use the chats shared with it.")
+        default: break
         }
         let first = !client.spoke
         client.spoke = true
@@ -365,8 +378,10 @@ public final class SessionServer {
         case "ping":
             reply(["t": "pong"])
         case "restrict":
-            client.restricted = true
-            reply(["t": "restricted"])
+            let to = (m["to"] as? String).flatMap(ClientReach.init(rawValue:)) ?? .watching
+            // Once, and never to more.
+            if client.reach == .everything, to != .everything { client.reach = to }
+            reply(["t": "restricted", "to": client.reach.rawValue])
         case "phones":
             // Not a phone's own connection either (full access): its key would outlast its removal.
             guard client.subscribed, !client.isPhone else { return fail("Only the app's connection may change iPhone keys") }
@@ -383,18 +398,29 @@ public final class SessionServer {
             do {
                 try AuthorizedKeys.apply(home: home, set: set, remove: remove)
                 phoneSeen.forget(remove)
-                let text = (try? String(contentsOfFile: home + "/.ssh/authorized_keys", encoding: .utf8)) ?? ""
-                reply(["t": "phones", "installed": AuthorizedKeys.phones(in: text).map(\.uuidString)])
+                checkPhones()
+                reply(["t": "phones", "installed": AuthorizedKeys.phones(in: phoneLines).map(\.uuidString)])
             } catch {
                 fail("can't write ~/.ssh/authorized_keys: \(error.localizedDescription)")
             }
+        case "phones-check":
+            checkPhones()
+            reply(["t": "phones-check"])
+        case "bots-changed":
+            guard client.subscribed, client.isApp, !client.isPhone else { return }
+            let news = ServerWire.json(["t": "bots-changed"])
+            for c in clients.values where c.isPhone && c.reach != .watching { c.send(news) }
         case "seen":
             // The stdio bridge of an iPhone's line sends it first; only phones with a line here. No reply.
-            guard first, let phone = (m["phone"] as? String).flatMap(UUID.init(uuidString:)),
-                  let text = try? String(contentsOfFile: home + "/.ssh/authorized_keys", encoding: .utf8),
-                  AuthorizedKeys.phones(in: text).contains(phone) else { return }
+            guard first, let phone = (m["phone"] as? String).flatMap(UUID.init(uuidString:)) else { return }
+            // An ssh connection kept open runs its line again, also once that is gone or over.
+            guard let rule = AuthorizedKeys.rule(of: phone, in: phoneLines), !rule.isOver else { return client.close() }
+            // Let in by a line that was changed a moment ago.
+            if let reach = m["reach"] as? String, reach != (rule.onlyChats ? ClientReach.chats : rule.onlyWatches ? .watching : .everything).rawValue { return client.close() }
             client.isPhone = true
             client.phone = phone
+            client.rule = rule
+            awaitExpiry()
             phoneSeen.record(phone)
             return
         case "machines-set":
@@ -469,6 +495,11 @@ public final class SessionServer {
             }
             reply(["t": "chosen"])
         case "hello":
+            if client.reach == .chats {
+                // Nothing about the machine and its sessions.
+                return reply(["t": "hello", "version": ServerWire.version, "server": "corral-server", "instance": instance, "features": Self.features,
+                              "restricted": true, "reach": client.reach.rawValue])
+            }
             if m["client"] as? String == "app" { client.isApp = true }
             reply(["t": "hello", "version": ServerWire.version, "server": "corral-server", "pid": Int(getpid()),
                    "instance": instance, "sessions": sessions.count, "memory": Self.footprintMB(), "os": Self.os,
@@ -477,9 +508,10 @@ public final class SessionServer {
                    "build": manifest?.build ?? NSNull(), "app": manifest?.version ?? NSNull(),
                    "logoutEnds": Logind.logoutEndsServer(user: NSUserName()) ?? NSNull(),
                    "hostKeys": SSHHostKeys.local(), "tailnet": NetworkAddresses.local().tailnet,
-                   "restricted": client.restricted])
+                   "restricted": client.reach != .everything, "reach": client.reach.rawValue])
         case "subscribe":
             client.subscribed = true
+            client.stays = m["stays"] as? Bool == true
             reply(["t": "subscribed"])
             for line in held[heldHead...] { client.send(Self.hookFrame(line, held: true), hook: line) }
             held.removeAll()
@@ -509,12 +541,13 @@ public final class SessionServer {
             guard let request = m["request"] as? [String: Any] else { return fail("Nothing asked.") }
             // Corral's own connection, never a phone's.
             guard let app = clients.values.first(where: { $0.subscribed && $0.isApp && !$0.isPhone }) else {
-                return fail("Corral on your Mac isn't connected here right now.")
+                guard client.reach == .everything, let answer = standIn(request) else { return fail("Corral on your Mac isn't connected here right now.") }
+                return reply(answer)
             }
             guard phoneAsks.count < Self.maxControls else { return fail("Too many requests at once.") }
             nextControl += 1
             phoneAsks[nextControl] = (ObjectIdentifier(client), id, ObjectIdentifier(app))
-            app.send(ServerWire.json(["t": "phone", "phone": nextControl, "request": request, "restricted": client.restricted,
+            app.send(ServerWire.json(["t": "phone", "phone": nextControl, "request": request, "restricted": client.reach != .everything, "reach": client.reach.rawValue,
                                        "by": client.phone?.uuidString ?? ""]))
         case "phoneReply":
             guard let n = m["phone"] as? Int, let ask = phoneAsks[n], ask.app == ObjectIdentifier(client) else { return }
@@ -688,6 +721,8 @@ public final class SessionServer {
                 var o = Self.mediaReply(m, root: root, home: home, since: since, of: of)
                 o["id"] = id
                 self?.queue.async {
+                    // Closed meanwhile: what was read for it goes too.
+                    if self?.sessions[session] == nil { MediaMentions.forget(session) }
                     if let walk, let self {
                         self.mediaWalks[walk, default: 1] -= 1
                         if self.mediaWalks[walk] == 0 { self.mediaWalks[walk] = nil }
@@ -696,7 +731,19 @@ public final class SessionServer {
                     client?.sendBulk(ServerWire.json(o))
                 }
             }
+        case BotFiles.feature:
+            // For the Mac whose bot it is; phones get it from there.
+            guard !client.isPhone else { return fail("Ask the Mac for it.") }
+            let home = home, homes = botHomes
+            attachmentQueue.async { later(BotFiles.reply(m, home: home, homes: homes), bulk: true) }
         case AttachedFile.feature:
+            if client.reach == .chats {
+                guard let phone = client.phone else { return fail("This connection may only use the chats shared with it.") }
+                var used: (since: Date, bytes: Int) = guestUploads[phone].flatMap { $0.since.timeIntervalSinceNow > -86_400 ? $0 : nil } ?? (Date(), 0)
+                used.bytes += (m["data"] as? String)?.utf8.count ?? 0
+                guard used.bytes <= Self.maxGuestUploads else { return fail("That is enough for today. Try again tomorrow.") }
+                guestUploads[phone] = used
+            }
             let agent = (m["session"] as? String).flatMap(UUID.init(uuidString:)).map { conversation($0).agent }
             attachmentQueue.async { [attachments] in
                 var o = attachments.reply(m)
@@ -799,7 +846,7 @@ public final class SessionServer {
             self.pushDesk.gone(s.id)
             self.desk.gone(s.id)
             let note = ServerWire.json(["t": "exited", "session": s.id.uuidString, "code": Int(code)])
-            for c in self.clients.values { c.forget(s.id); c.send(note, after: s.id) }
+            for c in self.clients.values where c.reach != .chats { c.forget(s.id); c.send(note, after: s.id) }
             self.scheduleIdleCheck()
         }
         sessions[id] = s
@@ -929,6 +976,62 @@ public final class SessionServer {
         return (l, dir)
     }
 
+    private var phoneLines: String { (try? String(contentsOfFile: home + "/.ssh/authorized_keys", encoding: .utf8)) ?? "" }
+
+    /// sshd reads a line only as a connection begins: one whose line is gone, over or changed since ends here.
+    private func checkPhones() {
+        let text = phoneLines
+        for c in clients.values {
+            guard let phone = c.phone, let rule = c.rule else { continue }
+            if rule.isOver || AuthorizedKeys.rule(of: phone, in: text) != rule { c.close() }
+        }
+        awaitExpiry()
+    }
+
+    /// Looks again when the next open one's key ends.
+    private func awaitExpiry() {
+        phoneExpiry?.cancel()
+        phoneExpiry = nil
+        guard let next = clients.values.compactMap({ $0.rule?.expires }).min() else { return }
+        let work = DispatchWorkItem { [weak self] in self?.checkPhones() }
+        phoneExpiry = work
+        queue.asyncAfter(wallDeadline: .now() + max(1, next.timeIntervalSinceNow + 1), execute: work)
+    }
+
+    /// How many connections `phone` has.
+    func phoneClients(_ phone: UUID) -> Int { clients.values.count { $0.phone == phone } }
+
+    /// A phone's request while no Corral is connected here: a new session starts all the same, and the Mac lists it once
+    /// it is back. Not on the Mac itself, whose Corral ends what it doesn't know.
+    private func standIn(_ request: [String: Any]) -> [String: Any]? {
+        guard let machine = request["machine"] as? String, machine != PairingInfo.Machine.thisMac else { return nil }
+        let agents = AgentKind.allCases.filter { $0.launchCommand.map(AgentCommands.present(home: home, path: searchPath).contains) ?? true }
+        switch request["cmd"] as? String {
+        case "places":
+            var dirs: [String] = []
+            for s in sessions.values.sorted(by: { $0.started > $1.started }) where board.metas[s.id]?["bot"] == nil && !dirs.contains(s.cwd) { dirs.append(s.cwd) }
+            return ["t": "app", "ok": true, "agents": agents.filter { $0 != .shell }.map(\.rawValue) + ["shell"], "dirs": Array(dirs.prefix(20))]
+        case "new":
+            guard let agent = (request["agent"] as? String).flatMap(AgentKind.init(rawValue:)), agents.contains(agent) else {
+                return ["t": "error", "error": "That agent isn't available there."]
+            }
+            let asked = (request["cwd"] as? String ?? "").trimmingCharacters(in: .whitespaces), cwd = TerminalEnvironment.resolve(asked.isEmpty ? "~" : asked, home: home)
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir), isDir.boolValue else { return ["t": "error", "error": "There is no folder \(asked) there."] }
+            let conversation = agent == .claude ? UUID().uuidString.lowercased() : nil
+            let env = agent == .claude ? [AgentLaunch.claudeFullscreen: "1"] : [:]
+            let id = UUID()
+            let input = agent.startInput(sessionId: conversation)
+            let (launch, dir) = terminalLaunch(["command": input.map(AgentLaunch.remoteCommand(input:)) ?? "", "env": env], terminal: [:], session: id, cwd: cwd)
+            do { _ = try open(id, launch, cwd: dir, cols: 100, rows: 40) } catch { return ["t": "error", "error": "It couldn't start: \(error)"] }
+            var meta = ["title": agent.displayName, "agent": agent.rawValue]
+            meta["conversation"] = conversation
+            _ = board.setMeta(meta, for: id)
+            return ["t": "app", "ok": true, "session": id.uuidString]
+        default: return nil
+        }
+    }
+
     /// Gone at once, so the same id can start again (undo close) while its process still ends.
     func end(_ s: Session) {
         sessions[s.id] = nil
@@ -946,7 +1049,7 @@ public final class SessionServer {
             self.scheduleIdleCheck()
         }
         let note = ServerWire.json(["t": "exited", "session": s.id.uuidString, "code": 128 + Int(SIGHUP)])
-        for c in clients.values { c.forget(s.id); c.send(note, after: s.id) }
+        for c in clients.values where c.reach != .chats { c.forget(s.id); c.send(note, after: s.id) }
         s.terminate()
     }
 
@@ -1084,8 +1187,8 @@ public final class SessionServer {
         let subscribers = clients.values.filter(\.subscribed)
         for (line, surface, event) in hooks where sessions[surface] != nil {
             if let event {
-                desk.note(event, in: surface)
                 if let s = board.statuses[surface], board.nested.covers(event, in: surface, running: s) { continue }
+                desk.note(event, in: surface)
                 if !holdEnd(event, of: surface) {
                     board.apply(.hook(event), to: surface)
                     // A hook that changes nothing (a compaction, a nested run's) leaves the end held.
@@ -1244,9 +1347,12 @@ public final class SessionServer {
 
     // MARK: Idle exit
 
-    /// Nothing to keep: no session, no bot's trigger, and no client but an app listening for hooks (it reconnects to
-    /// the next server it starts).
-    private var idle: Bool { !desk.isNeeded && sessions.isEmpty && closing.isEmpty && clients.values.allSatisfy(\.subscribed) }
+    /// Nothing to keep: no session, no bot's trigger, and no client but the app on this machine listening for hooks (it
+    /// starts the next server when it needs one). A Mac connected from elsewhere `stays`: it would log in and start one
+    /// again right away, every minute.
+    private var idle: Bool {
+        !desk.isNeeded && sessions.isEmpty && closing.isEmpty && clients.values.allSatisfy { $0.subscribed && !$0.stays }
+    }
 
     private func scheduleIdleCheck() {
         idleWork?.cancel()
@@ -1596,12 +1702,16 @@ final class Client {
     var attached: Set<UUID> = []
     /// An app listening for hooks.
     var subscribed = false
+    /// Subscribed over a connection the app keeps open (`idle`).
+    var stays = false
     /// Gets `status` pushes (`observe`).
     var observing = false
-    /// Only watches and answers prompts (`restrict`); never undone.
-    var restricted = false
+    /// Narrowed by `restrict`; never undone.
+    var reach = ClientReach.everything
     /// Sent a request already (`seen` counts only as the first).
     var spoke = false
+    /// The line that let it in, as it was then.
+    var rule: AuthorizedKeys.Rule?
     /// An iPhone's line opened it (`seen`).
     var isPhone = false
     /// Which phone (`seen`), fixed by its authorized_keys line.

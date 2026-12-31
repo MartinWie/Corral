@@ -1,7 +1,9 @@
+import AVFoundation
 import CorralWire
 import CryptoKit
 import Foundation
 import NIOSSH
+import Synchronization
 import Testing
 import SwiftUI
 import UserNotifications
@@ -700,6 +702,24 @@ struct LinkTests {
         await #expect(throws: WireClient.ServerError.self) { try await watcher.request("media", ["session": id]) }
     }
 
+    /// A photo from the camera, held sideways: its pixels are upright in the file, and no metadata says to turn it.
+    @Test func takenPhotosAreUpright() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let flat = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 20), format: format).image { c in
+            UIColor.red.setFill()
+            c.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+        }
+        let held = UIImage(cgImage: try #require(flat.cgImage), scale: 1, orientation: .right)
+        let outbox = Outbox(root: dir)
+        let file = try await Task.detached { try outbox.add(photo: held, taken: Date(timeIntervalSince1970: 0)) }.value
+        #expect(file.name.hasPrefix("Photo-19") && file.name.hasSuffix(".jpg") && !file.name.contains(":"))
+        let saved = try #require(UIImage(contentsOfFile: outbox.url(file).path))
+        #expect(saved.imageOrientation == .up && saved.cgImage?.width == 20 && saved.cgImage?.height == 40)
+    }
+
     /// A document goes to the session's machine as the app sends it, and goes on where a try before stopped.
     @Test(.enabled(if: configured)) func aFileGoesAlong() async throws {
         let remote = Remote(machine: Machine(pairing: UUID(), info: try Self.machine()))
@@ -788,6 +808,60 @@ struct LinkTests {
 
 /// The chat as it scrolls, in a window of its own.
 @MainActor
+@Suite struct ReviewedTests {
+    func folder() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appending(path: "reviewed-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    @Test func linksOnlyLeadToTheWeb() {
+        func links(_ text: String) -> [URL] { AgentText.markdown(text).runs.compactMap(\.link) }
+        #expect(links("[a](shortcuts://run) [b](tel:123) [c](https://a.example/x)") == [URL(string: "https://a.example/x")!])
+        #expect(String(AgentText.markdown("[bank.example](https://evil.example)").characters) == "bank.example (evil.example)")
+    }
+
+    /// iOS may start the app before the iPhone is unlocked: what can't be read isn't none.
+    @Test func whatCantBeReadStays() throws {
+        let dir = try folder(), file = dir.appending(path: "machines.json"), drafts = dir.appending(path: "drafts.json"), fm = FileManager.default
+        defer { try? fm.removeItem(at: dir) }
+        let machine = Machine(pairing: UUID(), info: .init(id: "mac", name: "Mac", user: "u", port: 22, addresses: ["a.example"], hostKeys: ["k"]))
+        try JSONEncoder().encode([machine]).write(to: file)
+        let session = UUID(), first = Drafts(directory: dir)
+        first[machine.id, session].text = "unsent"
+        first.save()
+        for f in [file, drafts] { try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: f.path) }
+        let machines = Machines(directory: dir), later = Drafts(directory: dir)
+        #expect(machines.isLocked && machines.all.isEmpty)
+        machines.remove("x")
+        later[machine.id, UUID()].text = "new"
+        later.save()
+        for f in [file, drafts] { try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: f.path) }
+        machines.load()
+        later.load()
+        #expect(!machines.isLocked && machines.all == [machine] && later[machine.id, session].text == "unsent")
+        // Paired again: the same Mac under a new id.
+        let code = PairingInfo(phone: UUID(), machines: [machine.info]), ids = machines.add(code)
+        #expect(ids == [machine.id: machines.all[0].id])
+        later.rename(ids)
+        later.keep(machines: [machines.all[0].id])
+        #expect(later[machines.all[0].id, session].text == "unsent")
+    }
+
+    @Test func oldFilesMakeRoom() async throws {
+        let dir = try folder(), fm = FileManager.default
+        defer { try? fm.removeItem(at: dir) }
+        for (i, name) in ["old", "newer", "now"].enumerated() {
+            let f = dir.appending(path: name, directoryHint: .isDirectory)
+            try fm.createDirectory(at: f, withIntermediateDirectories: true)
+            try Data(count: 100).write(to: f.appending(path: "a"))
+            try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: Double(i) * 10 - 100)], ofItemAtPath: f.appending(path: "a").path)
+        }
+        await ChatFiles.trim(dir.appending(path: "old"), to: 250)
+        #expect(try fm.contentsOfDirectory(atPath: dir.path).sorted() == ["now", "old"])
+    }
+}
+
 @Suite struct MessageScrollTests {
     struct Line: Identifiable, Equatable { let id: Int; var height: CGFloat = 0 }
     @Observable final class Log {
@@ -895,6 +969,40 @@ struct LinkTests {
         #expect(below < 2, "\(below)")
     }
 
+    /// A message and the line that shows work come together: both have their room.
+    @Test func theLineBelowGrowsWithAMessage() async throws {
+        defer { window.isHidden = true }
+        log.lines = Self.lines(1...3)
+        try await settle()
+        let before = scroll.contentSize.height
+        log.lines += Self.lines(4...4)
+        log.working = true
+        try await settle()
+        #expect(abs(scroll.contentSize.height - before - Self.height(4) - 30 - 28) < 1 && below < 2, "\(scroll.contentSize.height - before)")
+        log.working = false
+        try await settle()
+        #expect(abs(scroll.contentSize.height - before - Self.height(4) - 14) < 1)
+    }
+
+    /// Read further up, and then nothing of it is left, or less is below: never an empty screen.
+    @Test func whatIsReadCanGo() async throws {
+        defer { window.isHidden = true }
+        log.working = true
+        try await up(4000)
+        #expect(below > 3000)
+        log.lines = Self.lines(1000...1010)
+        try await settle()
+        #expect(below < 2 && scroll.contentOffset.y >= -scroll.adjustedContentInset.top, "\(below)")
+        log.lines = Self.lines(1000...1040)
+        try await settle()
+        log.lines[log.lines.count - 1].height += 600
+        try await settle()
+        try await up(500)
+        log.lines[log.lines.count - 1].height -= 600
+        try await settle()
+        #expect(below > -1, "\(below)")
+    }
+
     /// Only near the top: a long chat otherwise loads all of itself, page after page.
     @Test func earlierMessagesLoadOnlyNearTheTop() async throws {
         defer { window.isHidden = true }
@@ -959,27 +1067,305 @@ struct LinkTests {
     }
 }
 
-@Suite struct TranscriptTests {
-    func heard(_ parts: [(String, Bool)]) -> String {
-        var t = Transcript()
-        for (text, ended) in parts { t.take(text, ended: ended) }
-        return t.text
+@Suite struct DictatedTextTests {
+    @Test func aSentenceIsReplacedUntilItIsDone() {
+        var t = DictatedText()
+        for (words, done) in [("Fix", false), ("Fix the bug in", false), ("Fix the login.", true), (" Then", false), (" Then run the tests.", true)] { t.hear(words, done: done) }
+        #expect(t.text == "Fix the login. Then run the tests." && t.caret == t.text.utf16.count)
+        // An empty last result takes nothing away.
+        t.hear("", done: true)
+        #expect(t.text == "Fix the login. Then run the tests.")
     }
 
-    @Test func aPauseKeepsWhatWasSaid() {
-        #expect(heard([("Fix", false), ("Fix the login", false), ("Fix the login.", true), ("Then", false), ("Then run the tests", false)]) == "Fix the login. Then run the tests")
-        // Speech doesn't always say that a pause came.
-        #expect(heard([("Fix the login page", false), ("Then", false), ("Then test", false), ("Then test it", true), ("And push", false)]) == "Fix the login page Then test it And push")
-        #expect(heard([("Yes", true), ("no", false)]) == "Yes no")
-        // The last result: empty, the last words, or all of it once more.
-        #expect(heard([("One two", true), ("", true)]) == "One two")
-        #expect(heard([("One two", true), ("", true), ("three", false), ("three.", true)]) == "One two three.")
-        #expect(heard([("One two", true), ("three four", false), ("One two, three four.", true)]) == "One two, three four.")
-        // Corrections stay corrections.
-        #expect(heard([("Ice cream is", false), ("I scream is loud", false), ("I scream, it's loud", true)]) == "I scream, it's loud")
-        #expect(heard([("Recognise speech", true), ("Recognise speech.", true)]) == "Recognise speech.")
+    @Test func wordsGoInAtTheCaret() {
+        var t = DictatedText("Fix the bug, please", caret: 7)
+        t.hear("login", done: false)
+        #expect(t.text == "Fix the login bug, please")
+        t.hear("login page", done: true)
+        #expect(t.text == "Fix the login page bug, please" && t.caret == 18)
+        // No gap before punctuation, none doubled.
+        t = DictatedText("Fix , please", caret: 4)
+        t.hear("this", done: true)
+        #expect(t.text == "Fix this, please")
+        // Never inside a character.
+        t = DictatedText("👍🏽", caret: 1)
+        t.hear("yes", done: true)
+        #expect(t.text == "yes 👍🏽")
     }
 
+    @Test func typingMeanwhileStaysAndIsNotSaidTwice() {
+        var t = DictatedText()
+        t.hear("Look at the bog", done: false)
+        t.edited("Look at the bug", caret: 15)
+        // The rest of the sentence only.
+        t.hear("Look at the bog in the", done: false)
+        t.hear("Look at the bog in the server.", done: true)
+        #expect(t.text == "Look at the bug in the server.")
+        t.hear("Then stop.", done: true)
+        #expect(t.text == "Look at the bug in the server. Then stop.")
+        // Cleared: only what comes after.
+        t.hear("One two", done: false)
+        t.edited("", caret: 0)
+        t.hear("One two three", done: true)
+        #expect(t.text == "three")
+        // It ends before what was on screen: the rest isn't said again with the next one.
+        t = DictatedText()
+        t.hear("one two three four", done: false)
+        t.edited("one two three four!", caret: 19)
+        t.hear("one two", done: true)
+        t.hear("three four five", done: true)
+        #expect(t.text == "one two three four! five")
+        // The caret put elsewhere.
+        t = DictatedText("a c")
+        t.edited("a c", caret: 2)
+        t.hear("b", done: true)
+        #expect(t.text == "a b c")
+    }
+
+    @Test func whatIsNewInASentence() {
+        func new(_ kept: String, _ words: String) -> String { DictatedText.after(kept, in: words).new.trimmingCharacters(in: .whitespaces) }
+        #expect(new("log in", "login page") == "page")
+        #expect(new("the login", "the log in page") == "page")
+        #expect(new("Look at the bog", "Look at the bug, then stop") == "then stop")
+        #expect(new("Look at", "Look at the bug") == "the bug")
+        #expect(new("Look", "Look") == "" && new("Look at", "Look") == "" && new("", "Look") == "Look")
+        #expect(new("ログイン", "ログインページを見て") == "ページを見て")
+        var t = DictatedText()
+        t.hear("看这个", done: false)
+        t.edited("看这个。", caret: 4)
+        t.hear("看这个页面", done: true)
+        #expect(t.text == "看这个。页面")
+    }
+
+    @Test func theLanguagesOffered() {
+        #expect(DictationLanguage.offered(["en-DE", "de-DE", "en-US", "de-AT", "emoji", "fr-FR"]) == ["en-DE", "de-DE", "fr-FR"])
+        #expect(DictationLanguage.shown(chosen: nil, own: ["en-DE", "de-DE"]) == ("en-DE", ["en-DE", "de-DE"]))
+        #expect(DictationLanguage.shown(chosen: "de-AT", own: ["en-DE", "de-DE"]) == ("de-AT", ["en-DE", "de-AT"]))
+        #expect(DictationLanguage.shown(chosen: "it-IT", own: ["en-DE", "de-DE", "fr-FR"]) == ("it-IT", ["en-DE", "de-DE", "it-IT"]))
+        #expect(DictationLanguage.shown(chosen: nil, own: []) == ("en-US", ["en-US"]))
+        #expect(DictationLanguage.shown(chosen: nil, own: ["de-DE"]) == ("de-DE", ["de-DE", "en-US"]))
+    }
+}
+
+/// Gives a line each time the test says so, one per piece of sound: nothing without the microphone.
+nonisolated final class Lines: SoundSource, Recognizer {
+    struct Run { let id: UUID, out: AsyncStream<Sound>.Continuation }
+    let runs = Mutex<[Run]>([]), stopped = Mutex<[UUID]>([])
+    private let lines = Mutex<[(String, Bool)]>([])
+    let loading: @Sendable () throws -> Void
+    /// The microphone takes this long to start.
+    let delay: Duration
+
+    init(delay: Duration = .zero, loading: @escaping @Sendable () throws -> Void = {}) { (self.delay, self.loading) = (delay, loading) }
+
+    func say(_ words: String, done: Bool = false) {
+        lines.withLock { $0.append((words, done)) }
+        runs.withLock { _ = $0.last?.out.yield(Sound(buffer: AVAudioPCMBuffer())) }
+    }
+    func start(_ run: UUID, level: @escaping @MainActor @Sendable (Double) -> Void) async throws -> AsyncStream<Sound> {
+        try? await Task { [delay] in try await Task.sleep(for: delay) }.value
+        await level(0.5)
+        let (stream, out) = AsyncStream<Sound>.makeStream()
+        runs.withLock { $0.append(Run(id: run, out: out)) }
+        return stream
+    }
+    func stop(_ run: UUID) async {
+        stopped.withLock { $0.append(run) }
+        runs.withLock { r in r.filter { $0.id == run }.forEach { $0.out.finish() } }
+    }
+    /// A call.
+    func interrupt() { runs.withLock { $0.last?.out.finish() } }
+    /// Every microphone that was started is off again.
+    var isOff: Bool { runs.withLock { r in stopped.withLock { s in r.allSatisfy { s.contains($0.id) } } } }
+
+    func loaded(_ progress: @escaping @MainActor @Sendable (Double) -> Void) async throws -> any Recognizer {
+        try loading()
+        return self
+    }
+    func hear(_ sound: AsyncStream<Sound>, _ take: @escaping @MainActor @Sendable (_ words: String, _ done: Bool) -> Void) async throws {
+        for await _ in sound {
+            guard let (words, done) = lines.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) else { continue }
+            if words == "fail" { throw URLError(.unknown) }
+            await take(words, done)
+        }
+        // The last words come after the sound ends.
+        if !Task.isCancelled { await take("the end", true) }
+    }
+}
+
+/// Real speech is checked on the Mac (scripts/ios-speech.sh): the simulator has no recognizer.
+@Suite @MainActor struct DictationTests {
+    let name = "dictation-\(UUID().uuidString)"
+    var defaults: UserDefaults { UserDefaults(suiteName: name)! }
+
+    func dictation(_ lines: Lines, allowed: Bool = true, knows: Bool = true) -> Dictation {
+        Dictation(source: lines, defaults: defaults, find: { _ in knows ? lines : nil }, allowed: { allowed })
+    }
+
+    @Test func pausesAndTypingDontEndIt() async throws {
+        defer { defaults.removePersistentDomain(forName: name) }
+        let lines = Lines(), d = dictation(lines)
+        var text = "Hello."
+        d.start(in: text, caret: nil) { new, caret in
+            #expect(caret == new.utf16.count)
+            text = new
+        }
+        #expect(d.phase == .asking && !d.language.isEmpty && d.languages.contains(d.language))
+        #expect(await eventually { d.phase == .listening })
+        #expect(d.level == 0.5 && UIApplication.shared.isIdleTimerDisabled)
+        lines.say("Fix the")
+        lines.say("Fix the bog.", done: true)
+        #expect(await eventually { text == "Hello. Fix the bog." })
+        text = "Hello. Fix the bug."
+        d.edited(text, caret: text.utf16.count)
+        #expect(d.phase == .listening)
+        lines.say("Then stop.", done: true)
+        #expect(await eventually { text == "Hello. Fix the bug. Then stop." })
+        d.stop()
+        #expect(d.phase == .finishing && !UIApplication.shared.isIdleTimerDisabled)
+        #expect(await eventually { d.phase == .idle && lines.isOff })
+        #expect(text == "Hello. Fix the bug. Then stop. the end" && d.level == 0 && d.problem == nil)
+        // Once more, in the same field.
+        d.start(in: text, caret: nil) { new, _ in text = new }
+        #expect(await eventually { d.phase == .listening })
+        lines.say("Again.", done: true)
+        #expect(await eventually { text.hasSuffix("the end Again.") })
+        d.cancel()
+        #expect(await eventually { lines.isOff })
+    }
+
+    @Test func aCallEndsItWithWhatWasHeard() async throws {
+        defer { defaults.removePersistentDomain(forName: name) }
+        let lines = Lines(), d = dictation(lines)
+        var text = ""
+        d.start(in: "", caret: nil) { new, _ in text = new }
+        #expect(await eventually { d.phase == .listening })
+        lines.say("Fix it.", done: true)
+        #expect(await eventually { text == "Fix it." })
+        lines.interrupt()
+        #expect(await eventually { d.phase == .idle && lines.isOff })
+        #expect(text == "Fix it. the end" && d.problem == nil)
+    }
+
+    @Test func aFailureTurnsTheMicrophoneOffAndSaysSo() async throws {
+        defer { defaults.removePersistentDomain(forName: name) }
+        let lines = Lines(), d = dictation(lines)
+        d.start(in: "", caret: nil) { _, _ in }
+        #expect(await eventually { d.phase == .listening })
+        lines.say("fail")
+        #expect(await eventually { d.phase == .idle && lines.isOff })
+        #expect(d.problem != nil)
+    }
+
+    /// The first run's microphone is still starting: ending it leaves the second alone.
+    @Test func startingAgainAtOnceKeepsTheNewOne() async throws {
+        defer { defaults.removePersistentDomain(forName: name) }
+        let lines = Lines(delay: .milliseconds(150)), d = dictation(lines)
+        var text = ""
+        d.start(in: "", caret: nil) { _, _ in }
+        try await Task.sleep(for: .milliseconds(50))
+        d.cancel()
+        d.start(in: "", caret: nil) { new, _ in text = new }
+        #expect(await eventually { d.phase == .listening })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(d.phase == .listening)
+        lines.say("Still here.", done: true)
+        #expect(await eventually { text == "Still here." })
+        d.cancel()
+        #expect(await eventually { lines.isOff })
+        // Left while it starts.
+        d.start(in: "", caret: nil) { _, _ in Issue.record("no words") }
+        d.cancel()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(d.phase == .idle && lines.isOff && d.problem == nil)
+    }
+
+    @Test func aSelectionIsLeftAlone() async throws {
+        defer { defaults.removePersistentDomain(forName: name) }
+        let lines = Lines(), d = dictation(lines)
+        var text = ""
+        d.start(in: "", caret: nil) { new, _ in text = new }
+        #expect(await eventually { d.phase == .listening })
+        lines.say("Fix the bog")
+        #expect(await eventually { text == "Fix the bog" })
+        d.edited(text, caret: 11, busy: true)
+        lines.say("Fix the bog now")
+        lines.say("Fix the bog now.", done: true)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(text == "Fix the bog")
+        // Typed over it.
+        text = "Fix the bug"
+        d.edited(text, caret: 11)
+        #expect(text == "Fix the bug now.")
+        d.cancel()
+    }
+
+    @Test func whatStopsItIsSaid() async throws {
+        defer { defaults.removePersistentDomain(forName: name) }
+        func problem(_ d: Dictation) async -> Dictation.Problem? {
+            d.start(in: "", caret: nil) { _, _ in Issue.record("no words") }
+            #expect(await eventually { d.phase == .idle })
+            return d.problem
+        }
+        #expect(await problem(dictation(Lines(), allowed: false))?.inSettings == true)
+        #expect(await problem(dictation(Lines(), knows: false))?.message.contains("can’t be dictated") == true)
+        // Offline: the language isn't remembered, and another can be picked.
+        let good = Lines(), bad = Lines(loading: { throw URLError(.notConnectedToInternet) })
+        let d = Dictation(source: good, defaults: defaults, find: { $0 == "it-IT" ? bad : good }, allowed: { true })
+        d.start(in: "", caret: nil) { _, _ in }
+        #expect(await eventually { d.phase == .listening })
+        let first = d.language
+        d.speak("it-IT")
+        #expect(await eventually { d.phase == .idle })
+        #expect(d.problem?.message.contains("downloaded once") == true && d.problem?.isLanguage == true)
+        #expect(defaults.string(forKey: "dictationLanguage") == first)
+        d.speak(first)
+        #expect(await eventually { d.phase == .listening })
+        d.cancel()
+    }
+
+    @Test func anotherLanguageGoesOnInTheSameText() async throws {
+        defer { defaults.removePersistentDomain(forName: name) }
+        let first = Lines(), second = Lines()
+        let d = Dictation(source: first, defaults: defaults, find: { $0 == "it-IT" ? second : first }, allowed: { true })
+        var text = ""
+        d.start(in: "", caret: nil) { new, _ in text = new }
+        #expect(await eventually { d.phase == .listening })
+        first.say("One two")
+        #expect(await eventually { text == "One two" })
+        d.speak("it-IT")
+        #expect(d.language == "it-IT" && d.languages.contains("it-IT"))
+        #expect(await eventually { d.phase == .listening })
+        #expect(defaults.string(forKey: "dictationLanguage") == "it-IT")
+        first.say("One two three", done: true)
+        second.say("tre", done: true)
+        first.say("")
+        #expect(await eventually { text == "One two tre" })
+        // Leaving: nothing comes any more.
+        d.cancel()
+        second.say("quattro", done: true)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(d.phase == .idle && d.problem == nil && text == "One two tre")
+    }
+
+    @Test func theFieldKeepsTheCaretBehindTheWords() {
+        let caret = MessageField.Caret(), field = UITextView()
+        var moved: [Int] = []
+        let c = MessageField.Coordinator(parent: MessageField(text: .constant("Fix the bug"), placeholder: "", caret: caret, onSubmit: {}, onCaret: { _, at, _ in moved.append(at) }))
+        field.delegate = c
+        c.set("Fix the bug", caret: nil, in: field)
+        #expect(field.text == "Fix the bug" && caret.at == 11)
+        c.set("Fix the login bug", caret: 13, in: field)
+        #expect(field.text == "Fix the login bug" && field.selectedRange == NSRange(location: 13, length: 0) && caret.at == 13)
+        c.set("Fix 👍🏽 login bug", caret: nil, in: field)
+        c.set("Fix 👍🏿 login bug", caret: nil, in: field)
+        #expect(field.text == "Fix 👍🏿 login bug")
+        c.set("", caret: nil, in: field)
+        #expect(field.text.isEmpty && caret.at == 0 && moved.isEmpty)
+    }
+}
+
+@Suite struct PushTests {
     @Test func aSealedNoteOpensOnThisPhoneOnly() throws {
         let pairing = UUID(), session = UUID(), key = PushSeal.newKey()
         let sealed = try #require(PushNote(title: "Fix login", subtitle: "Claude Code needs permission", body: "Bash: ls", machine: "mac", session: session).sealed(key))

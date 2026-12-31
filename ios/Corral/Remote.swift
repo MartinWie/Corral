@@ -141,8 +141,14 @@ final class Remote: Identifiable {
     private(set) var tries: [String: AddressTry] = [:]
     /// Bumped by every connection that becomes ready: open terminals attach again then.
     private(set) var connection = 0
-    /// Full access: this phone's line on that machine isn't approve-only, so it may type.
-    private(set) var canType = false
+    /// What this phone's line on the machine lets it do, as the server says at every connect.
+    enum Reach: String { case watching, everything, chats }
+    private(set) var reach = Reach.watching
+    /// Full access: it may type.
+    var canType: Bool { reach == .everything }
+    /// Only the chats shared with this phone's user; remembered, so the home screen starts as it will be.
+    private(set) var onlyChats: Bool
+    @ObservationIgnored var onChats: () -> Void = {}
 
     @ObservationIgnored private var client: WireClient?
     @ObservationIgnored private var generation = 0
@@ -168,7 +174,22 @@ final class Remote: Identifiable {
     /// What this app can't work without. Add one when the wire changes in a way older servers get wrong.
     static let requiredFeatures: Set = ["observe", "pi-confirm"]
 
-    init(machine: Machine) { self.machine = machine }
+    init(machine: Machine) {
+        self.machine = machine
+        onlyChats = UserDefaults.standard.bool(forKey: Self.chatsKey(machine))
+    }
+
+    private static func chatsKey(_ m: Machine) -> String { "onlyChats." + m.id }
+
+    private func take(reach new: Reach) {
+        reach = new
+        guard onlyChats != (new == .chats) else { return }
+        onlyChats = new == .chats
+        if onlyChats {
+            sessions = []
+            UserDefaults.standard.set(true, forKey: Self.chatsKey(machine))
+        } else { UserDefaults.standard.removeObject(forKey: Self.chatsKey(machine)) }
+    }
 
     var shown: [SessionStatus] { sessions.filter { !$0.hidden } }
 
@@ -203,16 +224,18 @@ final class Remote: Identifiable {
                 return true
             }
             guard gen == generation else { return client.close() }
-            canType = hello["restricted"] as? Bool == false
+            take(reach: (hello["reach"] as? String).flatMap(Reach.init) ?? (hello["restricted"] as? Bool == false ? .everything : .watching))
             features = Set(hello["features"] as? [String] ?? [])
             // An older server keeps running across app updates: ask for its update instead of half working.
             guard Self.requiredFeatures.isSubset(of: features) else {
                 throw WireClient.ServerError(message: machine.info.isMac ? OutdatedServer.mac : OutdatedServer.server(machine.info.name))
             }
             self.client = client
-            _ = try await client.request("observe") { [weak self] reply in
-                // Inline: pushes read after this reply are newer.
-                self?.takeSessions(reply)
+            if reach != .chats {
+                _ = try await client.request("observe") { [weak self] reply in
+                    // Inline: pushes read after this reply are newer.
+                    self?.takeSessions(reply)
+                }
             }
             guard gen == generation else { return }
             state = .ready
@@ -308,6 +331,7 @@ final class Remote: Identifiable {
     /// Pull to refresh: reconnect, or ask a working connection for the list again.
     func refresh() async {
         guard state == .ready, let client else { return await connect() }
+        guard reach != .chats else { return onChats() }
         _ = try? await client.request("observe") { [weak self] reply in self?.takeSessions(reply) }
     }
 
@@ -456,8 +480,8 @@ final class Remote: Identifiable {
         return (data, size, modified)
     }
 
-    /// Full access, to a server that knows how.
-    var takesFiles: Bool { canType && features.contains(AttachedFile.feature) }
+    /// To a server that knows how.
+    var takesFiles: Bool { reach != .watching && features.contains(AttachedFile.feature) }
 
     /// Puts a file on the machine, going on where an earlier try stopped; `session`: whose message it goes with. Answers
     /// how the message names it.
@@ -516,6 +540,8 @@ final class Remote: Identifiable {
             guard let id = (m["session"] as? String).flatMap(UUID.init(uuidString:)),
                   let c = m["cols"] as? Int, let r = m["rows"] as? Int else { return }
             screens[id]?.resize(cols: UInt16(clamping: c), rows: UInt16(clamping: r))
+        case "bots-changed":
+            onChats()
         default:
             break
         }

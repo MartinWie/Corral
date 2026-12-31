@@ -3,6 +3,34 @@ import XCTest
 /// The phone's hands-on checks. Images: swipes through a session's images every way a thumb does: each stop shows one whole image. All need the demo
 /// machines and CORRAL_SWIPES (skipped without).
 final class GestureTests: XCTestCase {
+    /// One arriving while the app is open, then one tapped: tapping ended the app once.
+    @MainActor func testNotificationTap() throws {
+        guard ProcessInfo.processInfo.environment["CORRAL_NOTES"] != nil else { throw XCTSkip("CORRAL_NOTES=1 runs it") }
+        let app = XCUIApplication(), home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        app.launchEnvironment["CORRAL_NOTES"] = "1"
+        // With a machine (CORRAL_LIVE=testNotificationTap scripts/ios-demo.sh) the tap also opens the session's page.
+        for key in ["CORRAL_DEMO_KEY", "CORRAL_DEMO_PAIRING"] { app.launchEnvironment[key] = ProcessInfo.processInfo.environment[key] }
+        app.launch()
+        let allow = home.buttons["Allow"]
+        if allow.waitForExistence(timeout: 8) { allow.tap() }
+        XCTAssertTrue(home.staticTexts["Note while open"].waitForExistence(timeout: 15))
+        XCTAssertEqual(app.state, .runningForeground)
+        XCUIDevice.shared.press(.home)
+        let note = home.staticTexts["Note to tap"]
+        XCTAssertTrue(note.waitForExistence(timeout: 25))
+        note.tap()
+        sleep(4)
+        XCTAssertEqual(app.state, .runningForeground)
+        // Not running at all: the tap starts it.
+        app.terminate()
+        let start = home.staticTexts["Note to start it"]
+        XCTAssertTrue(start.waitForExistence(timeout: 45))
+        start.tap()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20))
+        sleep(4)
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     /// A session's row, scrolled to (Needs You and Bots come first).
     private func row(_ name: String, in app: XCUIApplication) -> XCUIElement {
         let row = app.staticTexts[name].firstMatch
@@ -184,8 +212,50 @@ final class GestureTests: XCTestCase {
         app.textViews["Message"].typeText("which colors are these")
         shot("attached-typed")
         send.tap()
-        XCTAssertTrue(app.buttons["Dictate"].waitForExistence(timeout: 10) || !send.exists)
+        XCTAssertTrue(send.waitForNonExistence(timeout: 10))
         XCTAssertEqual(remove.count, 0)
+    }
+
+    /// Scripted speech (the app never listens in the simulator): text in the field stays, typing doesn't end it.
+    @MainActor func testDictation() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
+            throw XCTSkip("no demo environment")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        app.launch()
+        func shot(_ name: String) {
+            guard let dir = env["CORRAL_SHOTS"] else { return }
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+        }
+        row("Dark mode for settings", in: app).tap()
+        let field = app.textViews.firstMatch, mic = app.buttons["dictate"], stop = app.buttons["stopDictation"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("Hi.")
+        mic.tap()
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        let heard = { (s: String) in self.expectation(for: NSPredicate(format: "value CONTAINS %@", s), evaluatedWith: field) }
+        wait(for: [heard("Please check")], timeout: 10)
+        shot("dictating")
+        wait(for: [heard("Hi. Please check the login page. Then run the tests again.")], timeout: 10)
+        field.typeText(" Thanks")
+        XCTAssertTrue(stop.exists)
+        XCTAssertFalse(app.buttons["sendMessage"].exists)
+        stop.tap()
+        XCTAssertTrue(app.buttons["sendMessage"].waitForExistence(timeout: 5))
+        XCTAssertTrue(mic.exists)
+        XCTAssertEqual(field.value as? String, "Hi. Please check the login page. Then run the tests again. Thanks")
+        sleep(2)
+        shot("dictated")
+        // Once more in the same field.
+        mic.tap()
+        wait(for: [heard("Thanks Please check the login page.")], timeout: 10)
+        XCTAssertTrue(stop.exists)
+        stop.tap()
+        XCTAssertTrue(app.buttons["sendMessage"].waitForExistence(timeout: 5))
     }
 
     /// The addresses of a machine: one of the user's own that doesn't answer, then the Mac's.
@@ -317,6 +387,40 @@ final class GestureTests: XCTestCase {
         XCTAssertTrue(closed(), "a swipe to the right on the first")
     }
 
+    /// Someone else's phone: the chats shared with it and nothing of sessions; permissions wait for their owner.
+    func testSharedChats() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else { throw XCTSkip("no demo environment") }
+        let app = XCUIApplication()
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        app.launch()
+        func shot(_ name: String) {
+            Thread.sleep(forTimeInterval: 0.8)
+            guard let dir = env["CORRAL_SHOTS"] else { return }
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+        }
+        func row(_ name: String) -> XCUIElement { app.descendants(matching: .any)["bot-" + name].firstMatch }
+        XCTAssertTrue(row("Scout").waitForExistence(timeout: 20) && row("Harbor").exists)
+        XCTAssertFalse(row("team").exists || app.buttons["newSession"].exists || app.searchFields.firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["Your turn"].exists)
+        shot("shared-list")
+        row("Harbor").tap()
+        XCTAssertTrue(app.staticTexts["Waits for Alex to answer"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Allow"].exists || app.buttons["botSession"].exists)
+        shot("shared-waits")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(row("Scout").waitForExistence(timeout: 5))
+        row("Scout").tap()
+        let field = app.textViews["Message"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("Hello")
+        app.buttons["botSend"].tap()
+        XCTAssertTrue(app.staticTexts["On it."].firstMatch.waitForExistence(timeout: 12))
+        shot("shared-chat")
+    }
+
     /// The Mac's bots: their chats, an answer, a permission, a channel's thread.
     func testChatsWithBots() throws {
         let env = ProcessInfo.processInfo.environment
@@ -338,13 +442,28 @@ final class GestureTests: XCTestCase {
         app.swipeUp(velocity: .slow)
         shot("bots-list")
         row("Scout").tap()
-        XCTAssertTrue(says("Nothing new since then."))
+        XCTAssertTrue(says("Fixed the login page. Before and after:"))
+        let file = app.buttons["chatFile-login-after.png"]
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
         shot("bots-chat")
+        file.tap()
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertFalse(file.isHittable)
+        shot("bots-file")
+        // Quick Look hides its buttons after a moment; a tap brings them back.
+        let close = app.buttons["QLOverlayDoneButtonAccessibilityIdentifier"]
+        for _ in 0..<6 where !file.isHittable {
+            if close.exists, close.isHittable { close.tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+            Thread.sleep(forTimeInterval: 1)
+        }
+        XCTAssertTrue(file.isHittable)
         let field = app.textViews["Message"]
         field.tap()
         field.typeText("Thanks")
         app.buttons["botSend"].tap()
         XCTAssertTrue(says("Thanks") && app.buttons["botStop"].waitForExistence(timeout: 5))
+        // All of the last row is above what floats over the end.
+        XCTAssertLessThanOrEqual(app.staticTexts["Working…"].firstMatch.frame.maxY, app.buttons["botStop"].frame.minY)
         shot("bots-working")
         XCTAssertTrue(says("On it.") && app.buttons["botStop"].waitForNonExistence(timeout: 5))
         app.navigationBars.buttons.firstMatch.tap()

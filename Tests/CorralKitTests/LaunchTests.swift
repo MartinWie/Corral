@@ -271,7 +271,7 @@ struct LaunchTests {
         m.probeLaunches(now: start + 0.2)
         m.probeLaunches(now: start + 0.3)
         #expect(m.launchKind(resumed) == .resuming)  // one unchanged probe isn't settled yet
-        m.probeLaunches(now: start + 0.4)
+        for _ in 1..<f.env.launchSettleTicks { m.probeLaunches(now: start + 0.4) }
         #expect(m.launchKind(resumed) == nil)
 
         // Fresh start: first output (or a hook) is enough.
@@ -356,6 +356,7 @@ struct LaunchTests {
         // Looked at while macOS still asks: not started either.
         m.select(first)
         #expect(m.live[first] == nil && w.container.placeholder.page == .waiting(first))
+        #expect(w.window?.subtitle.hasSuffix("locked") == true)
         blocked.withLock { $0 = [] }
         await waitUntil { m.live[first] != nil && m.live[second] != nil }
         #expect(m.live[first] != nil && m.live[second] != nil && m.pendingRestore.isEmpty)

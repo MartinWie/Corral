@@ -130,6 +130,8 @@ loads after it. ⌘/ (or the keyboard icon next to the sidebar counts) shows eve
   errors, long shell commands) and whether they also come while Corral is in front. Never for the
   session on screen; one per session (a newer one replaces it), withdrawn once a question is answered.
   macOS asks for permission the first time there is something to show (or via Allow… / Send Test).
+  The iPhone app answers `UNUserNotificationCenterDelegate` through completion handlers on the main thread: the `async`
+  variants answer elsewhere, and UIKit ended the app when a note was tapped (`testNotificationTap`, `TEST_RUNNER_CORRAL_NOTES=1`).
 - *Agents*: per kind, the start directory, the sidebar folder, and one-click status hooks.
 - *Shortcuts*: every menu command. Click a shortcut and type the new keys; ⌫ removes it, esc
   cancels, ↺ restores one, Restore Defaults all. A shortcut another command has moves (that one is
@@ -402,7 +404,8 @@ release zip right then and adds a "last now" column: the Mac's state moves every
 and terminal free vs rest. A warm-up `Corral help` runs first (macOS checks a freshly signed binary once, ~600 ms).
 Idle is measured after `settle`: idle CPU, `idle_watch_events` (must be 0: catches self-triggering watchers like
 0.2.8's OpenCode -shm loop, which the bench's WAL database reproduces), `idle_state_writes` (0), `hidden_frames_held`, `memory_settled`,
-`iosurface_settled`. Key-path checks: `tab_completion_key`, `tab_menu_lists_matches`, `find_counts_matches` and
+`iosurface_settled`, `idle_wakeups`; then eight sessions started and never clicked, as after a restart, while the window
+is resized: `iosurface_background`, `background_wakeups`. Key-path checks: `tab_completion_key`, `tab_menu_lists_matches`, `find_counts_matches` and
 `server_find_counts_matches` (⌘F through the window must count text scrolled out of view, in the app and in a server
 session), `agent_launch_orphans` (must stay 0). A server-mode pass
 (`measureServerMode`, its own socket, its server killed after): `server_session_ready`, `server_command_round_trip`,
@@ -422,7 +425,7 @@ full reload < 32 ms [1.0], sidebar diff plan < 1.5 ms [0.3], close incl. 10k-lin
 Real terminals (`scripts/perf.sh --app`, 20 zsh sessions with p10k/zinit, release): launch
 0.5–0.8 s, new session 12 ms p50 / 19 ms p95 on the main thread then shell prompt after
 ~300 ms (zsh startup; varies with machine load), command round trip 26–44 ms p50, switch
-0.1–0.3 ms p50 / 2 ms p95, close 14 ms, ~13 MB per live terminal, idle CPU 0.06% with 20
+0.1–0.3 ms p50 / 2 ms p95, close 14 ms, about 2 MB per hidden terminal (2026-12-29: 1.2–2.3 from run to run; 6.4 before), idle CPU 0.06% with 20
 terminals open once switching has settled (2026-11-30: 10 s window after 6.5 s), no file-watch
 events while idle, no frames held by hidden terminals, 53 MB of IOSurfaces (the shown terminal's). Direct agent launch with a stub agent: first agent output after
 ~255 ms, cover gone ~310 ms (probe granularity), nothing on screen before the agent (the typed
@@ -462,18 +465,22 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   display wake redraws the shown terminals (hide + show). The hidden-to-visible step makes Ghostty draw a frame at
   once; without it a surface emptied while the screen slept stayed blank until its program printed. That frame can
   still be lost (it waits for a vsync tick, or `IOSurfaceLayer` drops a frame whose size no longer matches), so
-  `TerminalView.setVisible(true)` also draws synchronously (`ghostty_surface_draw`, plus `setNeedsDisplay` on
-  Ghostty's IOSurfaceLayer) after layout and again 0.25, 1 and 3 s later, and whenever Corral becomes active.
+  `TerminalView.setVisible(true)` also draws synchronously (`ghostty_surface_draw`) after layout and again 0.25, 1 and 3 s later, and whenever Corral becomes active.
 - 3.5 s after a show or activation `healIfBlank` checks what the layer holds (`renderProblems`: no frame, wrong
   size, faded or hidden layer, a single-color frame while the screen has text) and once restarts the surface
   (occlusion off/on, draws). With Settings › General › Diagnostics (`AppSettings.diagnostics`) it logs "Corral
   render" (and "Corral sidebar") to Console; `corral debug [ID]` prints the same report (`renderReport`). Every
   show, hide and activation bumps `showGen`; pending draws and checks of an older one bail.
 - A terminal the container hid drops its layer's last frame (a full-size IOSurface, ~17 MB on Retina) after
-  `frameDropDelay` (5 s); one shown with no frame draws inside `setVisible(true)`, before the pass commits. A
+  `frameDropDelay` (5 s); one shown with no frame, or one of another size, draws inside `setVisible(true)`, before the pass commits. A
   covered window keeps the shown terminal's frame. Never `setNeedsDisplay` on a terminal's layer: Ghostty's
   IOSurfaceLayer draws in `display` whatever the surface's visibility, so a display after a fast hide rebuilt the
-  released frames for good (280 MB under load in the bench). A shown view squeezed to zero size is logged with its
+  released frames for good (280 MB under load in the bench). Core Animation does it by itself when a hidden terminal's
+  layer is resized (a restart, the window's size), so the Ghostty patch skips `displayCallback` while hidden (each
+  session never clicked kept three frames). Hiding also frees Ghostty's copy of the screen and the row buffers' spare
+  room (0.8 MB each; the shared Metal queue saves 5 MB each), but not the drawn cells: the main thread draws those as soon as the terminal shows, before the render thread
+  has rebuilt anything. A new surface is told at once that it has no focus: Ghostty takes it for
+  focused and polls its tty every 200 ms. A shown view squeezed to zero size is logged with its
   call stack (diagnostics on) and the blank check gives it its container's size back.
 - Display id: the display link is bound to a display, and a hidden surface draws again only through it.
   `TerminalView` re-sends the id on window screen changes and whenever it becomes visible.
@@ -490,13 +497,13 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   again after an update), and reads there fail at once with EPERM, so an agent quits as it starts. `lookAtFolders`
   checks the folders of agents about to resume before the first one; those in a blocked one stay queued
   (`awaitsFolder`, a page with Start Anyway) until `recheckFolders` can read it. One look per folder at a time, as one
-  on a dead volume may hang. A resumed agent that ends with an error within 10 s, before any hook, keeps
-  `agentRunning` (`LiveSession.resumeFailed`), so the next start resumes it again (zsh logins: others report no exit).
+  on a dead volume may hang. A resumed agent that ends with an error within 10 s, before any hook, still counts as
+  running (`LiveSession.resumeFailed`), so the next start resumes it again (zsh logins: others report no exit).
 - Background commands: a Claude turn end (Stop, or the idle notice) while the agent still has children started from
   Claude's shell snapshot (`ProcessInspector.claudeBackgroundShells`) is held: the session reads working
   ("Background command"), nothing is announced, exits are watched with kqueue (`ExitWatch`). Any other hook ends
   the hold (`BackgroundHold`); when the commands are gone and Claude stays quiet for `backgroundGrace` the held end applies.
-  The server holds the end the same way for the phones (`holdEnd`), whose status it keeps itself. A session
+  A session
   attached to a Claude background job (`bgJobId`) runs its scripts in Claude's daemon: after a turn's end its job
   file's `inFlight` gives "Background command" (`applyBackground`), and the job's later state ends it. On a server the
   same goes through its `foreground` (`background`), `watch` and `gone`, asked again after a reconnect.
@@ -640,7 +647,8 @@ this Mac or on a server, and need Corral running to pass messages on.
   waits for the step under way and skips the rest; so does opening its terminal. Each step has a time limit (`tidyLimit`; `compactStart` for an agent that
   never begins, `compactUnseen` for Codex, which doesn't report it); then it closes as before, and a waiting message resumes it. A prompt shows in the chat.
 - Triggers (`BotTrigger`, `TriggerRunner`; the form's last page) say a prompt to one bot, in its chat or a channel: every N
-  minutes, at a time on chosen weekdays, when a file or folder changes (`FSWatcher`: FSEvents, inotify on Linux), when `corral trigger BOT
+  minutes, at a time on chosen weekdays, when a file or folder changes (`FSWatcher`: FSEvents, inotify on Linux, where
+  a queue of its own walks the folders, 4096 at most), when `corral trigger BOT
   NAME [INPUT]` calls it (`.call` only, so an agent can't set off the others; the input is quoted as data; every call counts,
   up to `maxCalls` waiting; never from a bot's own session, which could wake itself for ever), or when a command's
   output changes (zsh, on Linux sh, in the home folder, 60 s, compared by digest; the first look only learns it). One wall-clock timer for the
@@ -653,7 +661,8 @@ this Mac or on a server, and need Corral running to pass messages on.
   tells each server what it needs (`BotOrder`: the bot, its triggers that are on, its places with their session,
   conversation and last messages), over the request `bots`. What goes off is a `BotRun`, offered to its Mac if that is
   connected; not taken within `offerTime`, or with the Mac away, the server does it: types it into the bot's open
-  session or starts one (`BotStart`, the same as the app's), and keeps the answer. The Mac pulls first, brings runs
+  session or starts one (`BotStart`, the same as the app's), and keeps the answer. A server's word counts only for bots that run on it: a taken trigger is said with the Mac's own prompt, and for a bot
+  that moved away only the end of a turn it was at is taken, without files. The Mac pulls first, brings runs
   and new sessions into the chats, says so (`done`), and only then sends new orders. Until then the server takes over
   triggers and settings, but keeps where it went on itself (`behind`: the Mac pulls again). Messages written here wait
   for the first pull of a connection (`isReady`), so none lands in a turn there. Removing the server ends it all
@@ -687,6 +696,13 @@ this Mac or on a server, and need Corral running to pass messages on.
   made with `scripts/make-avatars.swift`, which drops the generator's metadata), `file:<name>` in `bots/pictures` (the user's
   image as a 256 px square), else a creature by the bot's id. The user's (`BotStore.State.me`, set in Settings › Bots or by clicking it in a
   chat) is a gray figure until chosen.
+- Files from bots (`BotFiles`, `BotInbox`): a line of its own in what a bot says, `![](path)` or `MEDIA:path` (Hermes' and
+  OpenClaw's own way), not in code, 10 per message. The message shows at once, its files as on their way; they are copied into
+  `attachments/` from this Mac, in parts from the bot's server (`bot-file`, never for phones) or out of the container (64 MB at
+  most, one at a time). What still comes is in `BotStore.State.incoming`, so it goes on after a restart; a failure is a notice in the chat. A
+  bot that asks first sends only from its own folder and the one it works in (`Reach`; `Place` opens every folder on the way
+  without following links, so nothing can be exchanged after the check; a server adds the bot's own folder there itself). The chats show previews
+  (Quick Look); a file is never opened with an app from there. Another bot's turn waits for files it is to see.
 - Live check: `CORRAL_LIVE_BOTS=1 CORRAL_LIVE_HOOK=$PWD/.build/debug/corral-hook scripts/test.sh --filter LiveBotTests`
   (real Claude, the user's login, smallest model).
 - Connected agents (`Bot.connection`, `BotConnection`): a Hermes or OpenClaw that runs on its own, on this Mac or a saved
@@ -703,7 +719,8 @@ this Mac or on a server, and need Corral running to pass messages on.
   ends that turn. Soul, memory, tools and access are the agent's own, so it counts as full access here; its permission
   questions, and questions with answers to pick (`BotPrompt.answers`), show in the chat, and Allow is offered only for "just this once" and when the whole input is shown. Settings:
   `ConnectedBotEditor`, with a page of the options the agent reports (`configOptions`); chosen ones are set for each
-  conversation it opens, and one it refuses or no longer offers fails the message. Triggers go off on this Mac, while Corral is open; a server can't add ones that watch files or run commands. The icon
+  conversation it opens, and one it refuses or no longer offers fails the message. An answer over 50,000 characters is
+  cut and says so; past `maxAsks` open questions the next are cancelled. Triggers go off on this Mac, while Corral is open; a server can't add ones that watch files or run commands. The icon
   behind a bot's name is `BotMark`: Hermes' and OpenClaw's own logos (`AppIcons`), a symbol for the rest. The phone gets
   its name and has the same logos in its assets.
 
@@ -738,7 +755,8 @@ question counts only sessions that end with the app (`endsWithApp`).
   closed arrives at the next launch, marked held (no notifications). A hook that has to ask the server first
   (`holdForBackground`) queues the session's later hooks behind it (`WaitingHooks`). Quitting unsubscribes first (a
   handshake), and hooks an app never read go back to the held ones. Attached sessions keep working and needsInput
-  across a restart when hooks drive them (`keptAttached`). An app's subscription alone doesn't keep an empty server.
+  across a restart when hooks drive them (`keptAttached`). The subscription of the app on the same machine doesn't keep an empty server; a Mac's
+  over ssh does (`subscribe {stays}`): without it that server quit every 60 s, and the Mac logged in and started the next.
 - Turning the setting off with server sessions asks: keep them or `endServerSessions`. Settings › Sessions ›
   Background sessions › Server shows its state and restarts it (`quit`: sockets first, then sessions). Agent
   detection asks the server for the foreground pid. `SessionRecord.serverHosted` marks sessions run there. The app starts the server detached (`ServerLauncher`, setsid),
@@ -838,6 +856,21 @@ question counts only sessions that end with the app (`endsWithApp`).
   scans `PairingInfo` (addresses, for this Mac on the local network its `.local` name before its IPs, which change; the
   phone takes that name over IPv4 only, as `from=` refuses public IPv6 addresses; user, port, host-key fingerprints from hello's `hostKeys`/`tailnet`, pinned only
   where this Mac's known_hosts, user and global, agrees and ssh checks them; others are left out and the Mac says so).
+- The app asks for the user's name first (skippable); it comes with the QR as a suggestion (`PhoneQR`). The Mac's user says
+  whether the phone is theirs or someone else's; only that counts.
+- **Shared chats** (`PairedPhone.Access.chats`, `shared`: rooms and since when): for someone else's phone. Its line runs
+  `corral-server chats --phone <id>`, a command of its own, so an older binary lets it in nowhere instead of everywhere, and
+  is written on this Mac only; servers are told to drop it. The bridge asks for `restrict {to: chats}` and passes nothing on
+  until exactly that is confirmed. `ClientReach.chats` allows `chatRequests` only; hello says nothing of the machine. Corral
+  holds such a phone to its rooms twice, by its own list and by how the connection was let in (`PhoneViewer`): messages,
+  threads, files and pictures from the sharing on, no sessions, folders or bot descriptions. Permission questions stay the
+  owner's ("Waits for …"); only a connected agent's plain question may be answered (`Ask.isHarmless`). Notices, which may name
+  folders and servers, show as "Something here needs …" (`openNotices` aside). Its unread counts are its own
+  (`BotStore.State.seenBy`). They upload 1 GB a day at most (`maxGuestUploads`). `bots-changed` tells phones to ask again. Sharing more takes Touch ID.
+- sshd reads a line only when a connection begins. The server keeps the line that let a phone in (`AuthorizedKeys.rule`, without
+  the binary's path) and ends the connection once it is gone, over (a timer for the next expiry) or says something else
+  (`phones-check`, after every change and when Corral connects; `phones` on servers). A connection that names a phone without
+  a valid line (one ssh kept open) is closed at once (`seen`). The app refuses phones it doesn't list too.
 - Addresses on the phone (`ConnectionView`, a machine's menu › Connection): the user's own (`Machine.own`, tried first,
   kept through the Mac's updates and a new pairing), then the Mac's. Each connect notes how every address did
   (`Remote.tries`). Another host key or a refusal ends the attempts, except at an address of the user's own or a `.local`
@@ -873,11 +906,14 @@ question counts only sessions that end with the app (`endsWithApp`).
   server relays acts on that server only; on this Mac `new`, `open` and reopening need what the phone can see; nothing
   takes the Mac's selection. `machines-set` (debounced `schedulePhoneMachines`) hands the server each phone's current
   code; the phone asks `machines` after connecting and `Machines.sync` updates its list.
+- Without Corral connected a server answers `places` and `new` itself (`SessionServer.standIn`, full access only), so sessions
+  start while the Mac sleeps; the Mac lists them once it is back. It knows no per-agent settings (model, arguments). The
+  Mac's own server doesn't: Corral there ends what it doesn't know.
 - `conversation`: the server reads the transcript tail (`Conversation`: Claude and Codex by `transcript_path` or id, PI
   by its file, only beneath each agent's folder, links not followed; OpenCode through `opencode export`, one at a time
   per session, reused for 3 s, 10 s while it works, never past a state change; its newest 1 MB of text); `since` answers
   `unchanged` or the last 80 messages, which the phone merges; else pages of 250, `before` pages back (5000 at most), stepping over up to 16 windows without messages (a tool result can be longer than one).
-- Attachments (full connections only): photos, videos and documents picked for a message go to the machine at once, in parts
+- Attachments (not with approve-only): photos, videos and documents picked for a message go to the machine at once, in parts
   (`attach-file`, `AttachmentStore`, up to 200 MB each, 10 per message), into `attachments/<id>/<name>` in Corral's own folder, never into
   the project. An upload cut short goes on where it stopped; one nobody went on with goes after a week, nothing else is deleted. The
   message then begins with the paths (`AttachedFile`), worded by the server for the session's agent: Claude reads what `@"…"` names
@@ -921,13 +957,21 @@ question counts only sessions that end with the app (`endsWithApp`).
   well after going back. The Bots chip behind them shows or hides the bots (`showsBots`, kept); one without a session that
   asks something shows all the same.
 - Bots (`BotsModel`, `BotChatView`): the Mac app answers `bots` and `bot-…` requests (`SessionManager+PhoneBots`) through its
-  own connection with full access only, never a server's relay. The phone lists rooms instead of the bots' sessions (one
+  own connection only (full access, or shared chats), never a server's relay. The phone lists rooms instead of the bots' sessions (one
   that needs an answer stays under Needs You), asks again when any session's state changes (`AppModel.pulse`) and every 2 s
   while a chat on screen has a bot at work. A chat's `version` answers `unchanged`; an answer to a prompt names the one shown
   (`phoneId`). Without Corral running on the Mac there is no Bots section and their sessions are listed.
 - Unsent messages (`Drafts`, `drafts.json`, the newest 100) belong to the app, not to the session's screen: one that
-  couldn't go out comes back to its field even after the user left. They go with their machine.
-- Dictation fills the message field, never sends; Speech begins its text anew after a pause, `Transcript` keeps what came before. Settings › Mobile notes when sshd still takes passwords
+  couldn't go out comes back to its field even after the user left. They go with their machine; pairing it again keeps them.
+  iOS may start the app before the iPhone is unlocked: what can't be read then (`isLocked`) is read later, never written over.
+- Files from bots are kept on the phone up to 500 MB, the oldest go first (`ChatFiles.trim`).
+- Dictation fills the message field, never sends. It runs on the iPhone (`SpeechModel`: `SpeechTranscriber`, on iPhones or
+  for languages without it `DictationTranscriber`; a language's model is downloaded once), in the language picked above the
+  field (first the iPhone's own, then remembered). Words go in at the caret (`DictatedText`): only the sentence being spoken
+  is replaced as more is heard, and typing meanwhile keeps what is there. It ends on a tap, after 60 s without words, or when
+  a call or Siri takes the microphone; another headset is fine. Nothing is written over a selection. The simulator gets `ScriptedSpeech`, never the Mac's microphone; real speech is
+  checked with `scripts/ios-speech.sh` (recorded German and English through the same code, on the Mac).
+- Settings › Mobile notes when sshd still takes passwords
   (`SSHLoginMethods`). Add Device asks the background server for `machines` first and offers a restart when it's
   older; Scan Updated Code (`PairView(updating:)`) without Remote Login.
 - Scripts: `scripts/ios-e2e.sh` (throwaway sshd on 127.0.0.1:2222 with a full and an approve-only key, sandboxed
@@ -961,7 +1005,7 @@ Off by default, on the Mac (Settings › Notifications › iPhone, `PushSettings
   The phone makes a key per pairing (`PushKeys`, shared keychain group) and gives it with Apple's token to its Mac
   (`app` request `push`), only through that Mac's own server: a saved server could name any phone. `PushNote.sealed` cuts
   a note to Apple's size and seals it (`PushSeal`, ChaCha20-Poly1305; `ChaCha` on Linux). Relay and Apple see the token,
-  size and time. `PushRelay.standard` is the relay used when none is entered.
+  size, time and which notes replace each other: a keyed hash (`PushSeal.mark`), not the session's or bot's id. `PushRelay.standard` is the relay used when none is entered.
 - **When, on the Mac.** `PushDelivery.offer`: at once when nobody is there (`Presence`: locked, displays asleep or no
   input for 2 minutes) or "While you use this Mac" is on. Else the note waits: looked at again when the 2 minutes could
   be over, on lock and when the displays sleep, for 30 minutes at most (`Presence.patience`), and sent only while it is
@@ -970,7 +1014,8 @@ Off by default, on the Mac (Settings › Notifications › iPhone, `PushSettings
   Kinds: `NotificationKind(before:after:)`, the same on servers.
 - **Servers** get a `PushOrder` (request `push`, kept in `.push.json`, 0600, next to the bots' folders) and tell the
   phones themselves (`PushDesk`): a connected Mac is offered each note (`push-offer`) and takes it at once
-  (`push-taken`); one that doesn't within 10 s sleeps, the server sends, and the Mac hears so (`push-sent`). A Mac that
+  (`push-taken`); one that doesn't within 10 s sleeps, the server sends, and the Mac hears so (`push-sent`, with a hash of what it `said`, so another
+  message about the same thing still goes out; kept for a Mac that is away and told when it is back). A Mac that
   just disconnected has 30 s to come back (`grace`). This Mac's own server, with Corral closed, waits for the user to
   leave like the app. `meta` says whose session it is (`owner`), which bot's chat (`bot`, `botId`, `room`, `thread`) and
   what to keep quiet about (`mute`, `quiet`). Sending needs `curl` there.
@@ -978,7 +1023,9 @@ Off by default, on the Mac (Settings › Notifications › iPhone, `PushSettings
   Settings is told to forget the phones; as it knew their keys, each phone is asked for a new one when it next connects
   (`pushStale`, answer `renew`). Forgetting a Mac in the app tells that Mac first (`Push.leave`).
 - **Bots' answers** come from their chats (`BotManager.tellPhones`), not from their sessions; an answer a server gave
-  while the Mac was away was told by that server. Approve-only phones hear nothing of bots.
+  while the Mac was away was told by that server. Approve-only phones hear nothing of bots. People with shared chats
+  (`PushOrder.guests`) hear what bots say there, whether or not the user is at the Mac, and nothing else: no notices, no failures, no
+  threads from before the sharing (a server, which can't tell, leaves threads out).
 - **Bots write first**: `corral bot tell`, from a bot's own session, 20 an hour (`BotTells`), while Settings › Bots
   allows it (`botsTell`: follows the iPhone switch until set) and the `corral` command is on. A bot
   that a server runs is always heard there first (`BotDesk.tell`, an answered run its Mac picks up): asking a sleeping
@@ -986,7 +1033,7 @@ Off by default, on the Mac (Settings › Notifications › iPhone, `PushSettings
 - `410` from the relay takes the phone's address out, if it is still the one sent to. A newer note about the same thing (`PushNote.collapse`: the
   session, or a bot in one chat) replaces the older one, on the phone and on its way (`PushQueue`).
 - **Relay limits**: per iPhone and per caller (an IPv6 /64 is one). Only iPhones Apple knows count per day, and callers
-  sending to unknown ones are cut off. A connection to Apple that doesn't answer is dropped and the note tried once more.
+  sending to unknown ones are cut off, except to iPhones Apple took a note for within 7 days. A connection to Apple that doesn't answer is dropped and the note tried once more.
 
 ## Releases
 

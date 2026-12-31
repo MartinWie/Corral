@@ -9,6 +9,8 @@ if let status = corralAskpass() { exit(status) }
 if let status = CorralCLI.main(Array(CommandLine.arguments.dropFirst())) { exit(status) }
 // Started from an agent's shell: its session variables must not reach the terminals.
 CorralCLI.leaveAgentSession()
+let bench = ProcessInfo.processInfo.environment["CORRAL_BENCH"] != nil
+if bench { AppDelegate.isolateBench() }
 
 // Ghostty finds shell integration, themes and terminfo through its resources dir. The app bundle
 // carries the copy matching its libghostty, used even when started from a Ghostty terminal (which
@@ -27,7 +29,6 @@ if ghostty_init(UInt(CommandLine.argc), CommandLine.unsafeArgv) != GHOSTTY_SUCCE
 }
 
 let app = NSApplication.shared
-let bench = ProcessInfo.processInfo.environment["CORRAL_BENCH"] != nil
 let delegate = AppDelegate(makeTerminals: {
     let runtime = GhosttyRuntime()
     return runtime.app == nil ? nil : runtime

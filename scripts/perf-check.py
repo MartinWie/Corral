@@ -13,7 +13,8 @@ any failure.
 import json, os, sys
 
 # Regression against the last release: value <= baseline * growth + slack. CPU has only its absolute
-# budget (a 0.06% vs 0.5% idle reading is run-to-run noise); memory is steady, timings are not.
+# budget (a 0.06% vs 0.5% idle reading is run-to-run noise); memory is steady, timings are not. A budget can
+# have its own slack.
 REGRESSION = {"ms": (1.5, 2.0), "MB": (1.15, 5.0)}
 
 def main():
@@ -63,7 +64,7 @@ def main():
             ok, limit = bool(real) and value <= b["max"], f"<= {b['max']:g}"
             if ok and base is not None and base >= 0 and unit in REGRESSION:
                 growth, slack = REGRESSION[unit]
-                allowed = base * growth + slack
+                allowed = base * growth + b.get("slack", slack)
                 if value > allowed:
                     ok = False
                     limit += f", <= {allowed:.4g} (last release {base:.4g})"

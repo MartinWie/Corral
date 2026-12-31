@@ -10,12 +10,25 @@ extension SessionManager {
     static let searchLimit = 80
 
     /// `host`: the server that relayed it (nil: this Mac's own). Answers once, on the main queue.
-    func phoneRequest(_ request: [String: Any], from host: UUID?, phone: UUID? = nil, restricted: Bool, answer: @escaping ([String: Any]) -> Void) {
+    func phoneRequest(_ request: [String: Any], from host: UUID?, phone: UUID? = nil, restricted: Bool, chats: Bool = false, answer: @escaping ([String: Any]) -> Void) {
         func fail(_ message: String) { answer(["ok": false, "error": message]) }
         let cmd = request["cmd"] as? String ?? ""
+        // Whoever only chats: by this Mac's list, and by how their connection was let in. Either is enough to hold them to it.
+        let record = host == nil ? workspace.settings.phones.first { $0.id == phone } : nil
+        // Removed, paired again or over: what it still has open counts for nothing.
+        if host == nil, phone != nil, record.map({ $0.expires.map { $0 <= Date() } ?? false }) ?? true {
+            return fail("This iPhone’s access has ended.")
+        }
+        let viewer = PhoneViewer(author: author(phone), rooms: record?.rooms)
+        if chats || viewer.rooms != nil {
+            guard viewer.rooms != nil, cmd == PushOrder.feature || cmd == "bots" || cmd.hasPrefix("bot-") else {
+                return fail("This iPhone may only use the chats shared with it.")
+            }
+        }
         if cmd == PushOrder.feature { return answer(phonePush(request, phone: phone, from: host)) }
-        guard !restricted || cmd == "search" else { return fail("This phone may only watch sessions and answer their prompts.") }
-        if let reply = phoneBots(request, from: host, phone: phone) { return answer(reply) }
+        guard !restricted || cmd == "search" || viewer.rooms != nil else { return fail("This phone may only watch sessions and answer their prompts.") }
+        if cmd == "bot-file" { return phoneFile(request, from: host, viewer, answer: answer) }
+        if let reply = phoneBots(request, from: host, viewer) { return answer(reply) }
         // The machine it names, else the one it asked through.
         let machine: UUID?
         switch request["machine"] as? String {
