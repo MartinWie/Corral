@@ -37,8 +37,8 @@ final class BotServers {
     /// Something of the bots, their chats or sessions changed.
     func changed() {
         guard !manager.workspace.settings.hosts.isEmpty else { return }
-        settle.run(after: Self.delay) { [weak self] in
-            guard let self else { return }
+        settle.run(after: Self.delay) { [weak self, weak manager = manager] in
+            guard let self, manager != nil else { return }
             self.hostsChanged()
             for host in self.links.keys { self.tell(host) }
         }
@@ -132,11 +132,11 @@ final class BotServers {
         }
     }
 
-    /// The bots there with a trigger that is on, once their files are there.
+    /// The bots there with a trigger that is on, or that may write first, once their files are there.
     private func orders(_ host: UUID) -> [BotOrder] {
         bots.bots.filter { $0.host == host && $0.connection == nil }.compactMap { bot in
             let triggers = bots.triggers(of: bot.id).filter { $0.on && $0.problem == nil }
-            guard !triggers.isEmpty else { return nil }
+            guard !triggers.isEmpty || manager.workspace.settings.botsTell && manager.workspace.settings.control else { return nil }
             if bot.unsent != nil { bots.sendFiles(bot) }
             if case .moved? = bot.unsent { return nil }
             return bots.order(bot, triggers)

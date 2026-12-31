@@ -147,6 +147,7 @@ public enum AgentSkill {
     $c bot delete BOT
     $c bot say BOT "question" --wait       # prints its answer; exit status 0 answered, 3 failed, 124 timeout (--timeout S)
     $c bot read BOT --last 20
+    $c bot tell "TEXT"                     # if you are a bot: write to the user now, before your turn ends
     $c bot trigger list BOT
     $c bot trigger add BOT "Morning report" "PROMPT" --at 09:00 --days weekdays
     $c bot trigger edit BOT NAME ["PROMPT"] [WHEN] [--name NEW] [--on|--off] [--quiet|--loud]
@@ -162,7 +163,8 @@ public enum AgentSkill {
     - You may change and delete bots you made. For the others, and always if you are a bot yourself, Corral asks the user: say in your answer that a dialog waits on their Mac. Make or change bots only when the user wants it.
     - A bot whose agent is `hermes` or `openclaw` runs on its own: only its name, picture, triggers and chat are changed here. The user connects one in Corral (New Bot); its triggers go off while Corral is open.
     - Bots can't write to each other this way; in a channel they mention each other with `@Name`.
-    - On a server you see that server's bots only, and `bot` needs the user's Mac connected; `trigger` doesn't.
+    - `tell` works only in a bot's own session, if the user lets bots write first (Settings › Bots). It posts in that chat and notifies them, on their iPhone too. At most 20 an hour, and only what they would want to know at once.
+    - On a server you see that server's bots only, and `bot` (except `tell`) needs the user's Mac connected; `trigger` doesn't.
     """
 }
 

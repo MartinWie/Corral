@@ -315,8 +315,11 @@ extension SessionManager {
         if subscription != nil { phonesServerConnected() }
         // A phone's request through this Mac's server; answered on the same connection.
         subscription?.onPush = { [weak self, weak sub = subscription] m in
-            guard let self, let n = m["phone"] as? Int else { return }
-            self.phoneRequest(m["request"] as? [String: Any] ?? [:], from: nil, restricted: m["restricted"] as? Bool != false) { reply in
+            guard let self else { return }
+            if m["t"] as? String == "push-offer", let n = m["push"] as? Int, self.push.takes { sub?.send(["t": "push-taken", "push": n]) }
+            if m["t"] as? String == "push-sent", let what = m["collapse"] as? String { self.push.toldElsewhere(what) }
+            guard let n = m["phone"] as? Int else { return }
+            self.phoneRequest(m["request"] as? [String: Any] ?? [:], from: nil, phone: (m["by"] as? String).flatMap(UUID.init(uuidString:)), restricted: m["restricted"] as? Bool != false) { reply in
                 sub?.send(["t": "phoneReply", "phone": n, "reply": reply])
             }
         }
@@ -450,6 +453,10 @@ extension SessionManager {
     func setUndoCloseMinutes(_ minutes: Int) { update(\.undoCloseMinutes, minutes) { if minutes == 0 { endHeldCloses(Array(heldCloses.keys)) } } }
 
     func setBotAccess(_ access: BotAccess) { update(\.botAccess, access) }
+    func setBotsWrite(_ on: Bool) {
+        update(\.botsWrite, on)
+        bots.servers.changed()
+    }
     func setBotHost(_ host: UUID?) { update(\.botHost, host) }
 
     func setAskOnQuit(_ on: Bool) { update(\.askOnQuit, on) }

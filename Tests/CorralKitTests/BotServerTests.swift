@@ -125,6 +125,29 @@ import Testing
         #expect(b.f.terminal(session)?.bindings.contains("text:\\x5bgone\\x2etxt\\x5d and this\\x3f") == true)
     }
 
+    /// The server gets what it needs to notify the phones itself, and forgets it once that is off.
+    @Test func theServerLearnsWhereNotesGo() async throws {
+        let b = try box()
+        defer { b.stop() }
+        let m = b.f.manager!, target = PushTarget(token: String(repeating: "ab", count: 32), sandbox: false, key: PushSeal.newKey())
+        let phone = m.addPhone(key: PhoneTests.key(3), name: "P", access: .full)
+        var n = m.workspace.settings.notifications
+        (n.push.on, n.push.relay) = (true, "push.example.com")
+        m.setNotifications(n)
+        m.setPush(target, phone: phone.id)
+        await connect(b)
+        let file = b.home.appendingPathComponent("support/bot-homes/.push.json")
+        func orders() -> [String: PushOrder] { (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String: PushOrder].self, from: $0) } ?? [:] }
+        await waitUntil(timeout: 10) { !orders().isEmpty }
+        let order = try #require(orders()[b.bots.store.owner.uuidString], "\((try? FileManager.default.subpathsOfDirectory(atPath: b.home.path))?.prefix(60) ?? [])")
+        #expect(order.machine == b.host.id.uuidString && order.phones == [.init(id: phone.id, target: target, full: true, expires: phone.expires)] && order.relay.host == "push.example.com")
+        #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600 && m.push.unable.isEmpty)
+        n.push.on = false
+        m.setNotifications(n)
+        await waitUntil(timeout: 10) { !FileManager.default.fileExists(atPath: file.path) }
+        #expect(orders().isEmpty)
+    }
+
     /// A file here, as the phone left it.
     func attach(_ bots: BotManager, _ name: String, _ data: Data) throws -> AttachedFile {
         let file = try #require(AttachedFile(root: bots.attachments.root, id: AttachedFile.newId(), name: name))
@@ -546,5 +569,44 @@ import Testing
         bots.delete(bot: ada.id)
         await waitUntil(timeout: 10) { !there().contains("Look at it.") }
         #expect(!there().contains("Look at it."))
+    }
+
+    /// An agent of its own there: its connection goes when the server's does, or may have.
+    @Test func aConnectedAgentFollowsItsServer() async throws {
+        let b = try box()
+        defer { b.stop() }
+        let m = b.f.manager!, bots = b.bots, program = b.home.appendingPathComponent("hermes")
+        // `via` runs with this Mac's HOME, and the agent writes into its home.
+        try BotLinksTests.agent.write(to: b.home.appendingPathComponent("agent.py"), atomically: true, encoding: .utf8)
+        try "#!/bin/sh\nHOME=\(shellQuote(b.home.path)) exec /usr/bin/python3 \(shellQuote(b.home.path + "/agent.py")) \"$@\"\n".write(to: program, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        func starts() -> Int { ((try? String(contentsOf: b.home.appendingPathComponent("log"), encoding: .utf8)) ?? "").components(separatedBy: "\n").count { $0 == "start acp" } }
+        var cora = Bot(name: "Cora", host: b.host.id)
+        cora.connection = BotConnection(kind: .hermes, program: program.path, folder: b.home.path)
+        try bots.save(cora)
+        let place = BotPlace(room: cora.id)
+        // Only looked at: never a question for a password.
+        bots.opened(place)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(starts() == 0)
+        // On screen, it gets ready as its server connects.
+        b.f.effects.active = true
+        bots.onScreen = { .chat(place) }
+        await connect(b)
+        await waitUntil(timeout: 10) { starts() == 1 }
+        bots.post("one", in: place)
+        await waitUntil(timeout: 10) { bots.messages(place).last?.text == "re: one" }
+        // The Mac slept: a new one, before the next message.
+        bots.networkChanged()
+        await waitUntil(timeout: 10) { starts() == 2 }
+        // Set to another address: nothing goes to the old one.
+        bots.onScreen = { nil }
+        var moved = b.host
+        moved.via = moved.via.map { $0.replacingOccurrences(of: "SHELL=/bin/sh", with: "SHELL=/bin/sh MOVED=1") }
+        m.setHosts([moved])
+        await waitUntil(timeout: 20) { m.hosts.state(b.host.id).isConnected }
+        bots.post("two", in: place)
+        await waitUntil(timeout: 10) { bots.messages(place).last?.text == "re: two" }
+        #expect(starts() == 3, "\(bots.messages(place).map(\.text))")
     }
 }

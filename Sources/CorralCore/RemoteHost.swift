@@ -112,7 +112,7 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
     /// same build number (builds between commits share it).
     public static let serverFeatures = ["codex", "terminal", "watch", "ls", "transcripts", "control", "skills", "observe", "phones",
                                         "viewport", "ping", "media", "machines", "app", "conversation", "pi-confirm", "phone-anywhere", "bot-home", BotWire.feature,
-                                        RemoteIO.feature, AttachedFile.feature]
+                                        RemoteIO.feature, AttachedFile.feature, PushOrder.feature, BotAuthor.feature]
     public static let remoteServer = installDir + "/bin/corral-server"
 
     /// The connection's process.
@@ -233,6 +233,6 @@ public struct HostInfo: Equatable, Sendable {
         features = Set(m["features"] as? [String] ?? [])
         agents = m["agents"] as? [String]
         hostKeys = (m["hostKeys"] as? [String] ?? []).filter { SSHHostKeys.fingerprint($0) != nil }
-        tailnet = (m["tailnet"] as? [String] ?? []).filter(NetworkAddresses.isTailnet)
+        tailnet = (m["tailnet"] as? [String] ?? []).filter { AddressKind($0) == .tailscale }
     }
 }

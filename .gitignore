@@ -7,3 +7,6 @@ vendor/
 .build-linux-*/
 ios/Local.xcconfig
 ios/Corral/Info.plist
+ios/Corral/Corral.entitlements
+ios/CorralPush/Info.plist
+ios/CorralPush/CorralPush.entitlements

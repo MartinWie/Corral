@@ -146,7 +146,7 @@ struct BotControl {
     }
 
     private func wire(_ m: BotMessage) -> [String: Any] {
-        var out: [String: Any] = ["from": m.trigger?.name ?? m.from ?? (m.bot == nil ? m.notice == true ? "Corral" : "You" : bots.bot(m.bot)?.name ?? m.name ?? "Bot"),
+        var out: [String: Any] = ["from": m.trigger?.name ?? m.from ?? m.author?.name ?? (m.bot == nil ? m.notice == true ? "Corral" : "You" : bots.bot(m.bot)?.name ?? m.name ?? "Bot"),
                                   "text": m.text, "date": ISO8601DateFormatter().string(from: m.date)]
         if m.notice == true { out["notice"] = true }
         if m.trigger != nil { out["trigger"] = true }
@@ -175,6 +175,7 @@ struct BotControl {
         case "say":
             let b = try bot(string("name"))
             return try say(in: BotPlace(room: b.id), to: "the bot “\(shown(b.name))”", free: isFree(b) && !made(b.madeBy))
+        case "tell": return try tell()
         case "create", "edit": return try change()
         case "delete":
             let b = try bot(string("name"))
@@ -454,6 +455,17 @@ struct BotControl {
     }
 
     // MARK: Talking
+
+    /// A bot writes to the user by itself.
+    private func tell() throws -> (() -> Void)? {
+        guard let seat = caller.flatMap(bots.seat(session:)) else { throw refuse("Only a bot can use it, from its own session.") }
+        guard settings.botsTell else { throw refuse("Bots may not write first here (Settings › Bots). Put it in your final message.") }
+        let text = (string("text") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw refuse("Nothing to tell.") }
+        guard text.count <= BotTalk.maxMessage else { throw refuse("That is too long: at most \(BotTalk.maxMessage) characters.") }
+        guard bots.tell(text, from: seat.bot, in: seat.place) else { throw refuse(BotTells.tooMany) }
+        return answer(["note": "Told."])
+    }
 
     private func say(in place: BotPlace, to whom: String, free: Bool) throws -> (() -> Void)? {
         guard !isBot else { throw refuse(stranger ? "The session this runs in isn't open in Corral." : "Bots can't write to each other this way. In a channel, mention the other bot with @.") }

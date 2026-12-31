@@ -123,6 +123,11 @@ final class Effects {
     var permission: Notifier.Permission = .allowed
     var permissionAnswer: Notifier.Permission = .allowed
     var permissionRequests = 0
+    var away = false
+    var idle: TimeInterval = 0
+    /// What went to the relay, and its answer.
+    var pushes: [[String: Any]] = []
+    var pushStatus = 200
 }
 
 /// A manager on temp dirs with fake terminals. Keep `fixture` alive for the test's duration.
@@ -191,6 +196,11 @@ final class Fixture {
         env.setBadge = { fx.badges.append($0) }
         env.terminate = { fx.terminated += 1 }
         env.appIsActive = { fx.active }
+        env.userIdle = { fx.away ? .infinity : fx.idle }
+        env.pushSender = PushSender { url, body in
+            await MainActor.run { fx.pushes.append((try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]) }
+            return .success(await fx.pushStatus)
+        }
         // Deterministic launch path regardless of the machine's shell (zsh = direct agent launch).
         env.loginShell = "/bin/zsh"
         // Restore everything at start unless a test is about the queue.

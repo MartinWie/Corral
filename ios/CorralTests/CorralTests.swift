@@ -4,6 +4,7 @@ import Foundation
 import NIOSSH
 import Testing
 import SwiftUI
+import UserNotifications
 @testable import Corral
 
 /// Waits on the main actor until `check` holds (screens draw on a frame tick).
@@ -330,6 +331,37 @@ struct ModelTests {
         #expect(machines.all.first { $0.info.id == "b" }?.info.hostKeys == ["SHA256:evil"])
     }
 
+    /// Addresses of the user's own: kept through the Mac's updates, a new pairing and a restart.
+    @Test func ownAddressesStay() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var mac = PairingInfo.Machine(id: "mac", name: "Mac", user: "u", port: 22, addresses: ["100.64.0.1", "Mac.local"], hostKeys: ["SHA256:x"])
+        let a = UUID(), machines = Machines(directory: dir)
+        machines.add(PairingInfo(phone: a, machines: [mac]))
+        let id = try #require(machines.all.first?.id)
+        machines.setOwn(["mac.example.com", "mac.local"], of: id)
+        #expect(machines.all[0].given == ["100.64.0.1"])
+        mac.addresses = ["100.64.0.9"]
+        _ = machines.sync(PairingInfo(phone: a, machines: [mac]), known: ["mac"])
+        #expect(machines.all[0].own == ["mac.example.com", "mac.local"] && machines.all[0].given == ["100.64.0.9"])
+        machines.add(PairingInfo(phone: UUID(), machines: [mac]))
+        #expect(Machines(directory: dir).all.map(\.own) == [["mac.example.com", "mac.local"]])
+        // Saved by an earlier version.
+        let old = try JSONEncoder().encode(["pairing": a.uuidString])
+        var o = try #require(try JSONSerialization.jsonObject(with: old) as? [String: Any])
+        o["info"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(mac))
+        #expect(try JSONDecoder().decode(Machine.self, from: JSONSerialization.data(withJSONObject: o)).own.isEmpty)
+    }
+
+    @Test func whatCountsAsAnAddress() {
+        for (typed, address) in [(" Mac.Example.com ", "mac.example.com"), ("mac", "mac"), ("192.168.1.20", "192.168.1.20"), ("fd7a:115c:a1e0::1", "fd7a:115c:a1e0::1")] {
+            #expect(Machine.address(typed) == address)
+        }
+        for bad in ["", "me@mac", "mac:22", "https://mac", "a b", "-x", "a..b", "192.168.1", "192.168.1.300", "fe80::1%en0", "ma\u{0308}c", String(repeating: "a", count: 64)] {
+            #expect(Machine.address(bad) == nil, "\(bad)")
+        }
+    }
+
     @Test func conversationPagesMerge() {
         func page(_ range: Range<Int64>, size: Int64, file: String = "a") -> ConversationPage {
             ConversationPage(messages: range.map { ChatMessage(id: "@\($0)", role: "user", text: "\($0)", date: nil, at: $0, asked: nil) },
@@ -414,7 +446,11 @@ struct ModelTests {
         #expect(chat.work.first?.state == .waiting(text: "Bash", prompt: "p", canAllow: true) && chat.work.first?.session?.session == seat)
         #expect(BotWork(["bot": bot.uuidString, "state": "waiting", "text": "Which?", "prompt": "p", "canAllow": false, "answers": ["A", "B"]])?.state
             == .question(text: "Which?", prompt: "p", answers: ["A", "B"]))
-        #expect(BotMark(["mark": "bird.fill", "kindName": "Hermes"])?.name == "Hermes" && BotMark(["kindName": "Hermes"]) == nil)
+        #expect(BotMark(["mark": "sparkle", "kindName": "Claude"])?.logo == nil && BotMark(["kindName": "Hermes"]) == nil)
+        for name in ["hermes", "openclaw"] {
+            let logo = BotMark(["mark": "builtin:" + name, "kindName": name])?.logo
+            #expect(logo == name && UIImage(named: name) != nil)
+        }
         #expect(BotChat(["unchanged": true, "version": "a"]) == nil)
     }
 
@@ -483,6 +519,60 @@ struct LinkTests {
     static func key(_ name: String = "CORRAL_E2E_KEY") throws -> NIOSSHPrivateKeyBox {
         let pem = String(decoding: try #require(Data(base64Encoded: env[name] ?? "")), as: UTF8.self)
         return NIOSSHPrivateKeyBox(key: NIOSSHPrivateKey(p256Key: try P256.Signing.PrivateKey(pemRepresentation: pem)))
+    }
+
+    /// The Mac's name on the local network comes first; elsewhere nothing answers to it.
+    @Test(.enabled(if: configured)) func aNameNobodyHasIsSkipped() async throws {
+        #expect(SSHLink.isLocalName("Mac.local") && !SSHLink.isLocalName("mac.local.example.com"))
+        var machine = Self.machine()
+        machine.id = PairingInfo.Machine.thisMac
+        machine.addresses.insert("corral-nobody-has-this.local", at: 0)
+        let client = WireClient()
+        // The user's own go first, once each.
+        var tried: [String] = [], result: [String: AddressTry] = [:]
+        try await client.connect(to: machine, own: ["corral-nor-this.local", "127.0.0.1"], key: try Self.key()) {
+            if $1 == .trying { tried.append($0) }
+            result[$0] = $1
+            return true
+        }
+        client.close()
+        #expect(tried == ["corral-nor-this.local", "127.0.0.1"])
+        #expect(result == ["corral-nor-this.local": .failed("No answer"), "127.0.0.1": .connected])
+        tried = []
+        let second = WireClient()
+        try await second.connect(to: machine, key: try Self.key()) {
+            if $1 == .trying { tried.append($0) }
+            return true
+        }
+        second.close()
+        #expect(tried == ["corral-nobody-has-this.local", "127.0.0.1"])
+    }
+
+    /// A key the Mac took out is said so, not hidden by the addresses after it; a newer connect ends an older one.
+    @Test(.enabled(if: configured)) func aRefusalAtTheMacIsFinal() async throws {
+        var machine = Self.machine()
+        machine.id = PairingInfo.Machine.thisMac
+        machine.addresses.append("corral-nobody-has-this.local")
+        var tried: [String] = []
+        let stranger = NIOSSHPrivateKey(p256Key: P256.Signing.PrivateKey())
+        do {
+            _ = try await SSHLink.open(to: machine, own: ["127.0.0.1"], key: stranger) {
+                if $1 == .trying { tried.append($0) }
+                return true
+            }
+            Issue.record("A strange key got in")
+        } catch {
+            guard case SSHLink.LinkError.refused = error else { throw error }
+        }
+        #expect(tried == ["127.0.0.1"])
+        tried = []
+        await #expect(throws: CancellationError.self) {
+            _ = try await SSHLink.open(to: machine, own: ["corral-nor-this.local"], key: stranger) {
+                if $1 == .trying { tried.append($0) }
+                return tried.count < 2
+            }
+        }
+        #expect(tried == ["corral-nor-this.local", "127.0.0.1"])
     }
 
     @Test(.enabled(if: configured)) func watchesASessionThroughSSH() async throws {
@@ -888,5 +978,39 @@ struct LinkTests {
         // Corrections stay corrections.
         #expect(heard([("Ice cream is", false), ("I scream is loud", false), ("I scream, it's loud", true)]) == "I scream, it's loud")
         #expect(heard([("Recognise speech", true), ("Recognise speech.", true)]) == "Recognise speech.")
+    }
+
+    @Test func aSealedNoteOpensOnThisPhoneOnly() throws {
+        let pairing = UUID(), session = UUID(), key = PushSeal.newKey()
+        let sealed = try #require(PushNote(title: "Fix login", subtitle: "Claude Code needs permission", body: "Bash: ls", machine: "mac", session: session).sealed(key))
+        func content() -> UNMutableNotificationContent {
+            let c = UNMutableNotificationContent()
+            (c.title, c.body, c.userInfo) = ("Corral", "Something needs a look.", ["sealed": sealed])
+            return c
+        }
+        let open = content(), closed = content()
+        PushContent.fill(open, keys: [UUID(): PushSeal.newKey(), pairing: key])
+        #expect(open.title == "Fix login" && open.body == "Bash: ls" && open.threadIdentifier == session.uuidString)
+        #expect(open.userInfo as? [String: String] == ["pairing": pairing.uuidString, "machine": "mac", "session": session.uuidString])
+        PushContent.fill(closed, keys: [pairing: PushSeal.newKey()])
+        #expect(closed.title == "Corral")
+    }
+
+    @Test func pushIsOffAtFirstAndKeysGoWithTheirMac() throws {
+        let name = "push-\(UUID().uuidString)", defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let push = Push(defaults: defaults), a = UUID(), b = UUID()
+        #expect(!push.wanted && push.state == .off)
+        push.registered(Data([1, 2]))
+        #expect(push.state == .off, "an address that comes after it was turned off")
+        push.wanted = true
+        push.registered(Data([1, 255]))
+        #expect(push.state == .on(token: "01ff"))
+        let key = try #require(PushKeys.key(for: a))
+        #expect(PushKeys.key(for: a) == key && PushKeys.key(for: b) != key)
+        push.keep(pairings: [a])
+        #expect(PushKeys.all()[a] == key && PushKeys.all()[b] == nil)
+        PushKeys.forget(a)
+        #expect(PushKeys.all()[a] == nil)
     }
 }

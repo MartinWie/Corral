@@ -13,6 +13,10 @@ public struct BotOrder: Codable, Equatable, Sendable {
     public var triggers: [BotTrigger]
     /// Where they speak: the bot's chat, channels.
     public var places: [Place]
+    /// It may write to the user first (`corral bot tell`).
+    public var tells: Bool?
+    /// What bots call the user.
+    public var user: String?
     /// All its open sessions there: what it writes in any of them is its own doing.
     public var sessions: [UUID]
 
@@ -46,7 +50,9 @@ public struct BotOrder: Codable, Equatable, Sendable {
         }
     }
 
-    public init(bot: Bot, access: BotAccess, model: String?, control: Bool, triggers: [BotTrigger], places: [Place], sessions: [UUID] = []) {
+    public init(bot: Bot, access: BotAccess, model: String?, control: Bool, triggers: [BotTrigger], places: [Place], sessions: [UUID] = [], tells: Bool? = nil, user: String? = nil) {
+        self.user = user
+        self.tells = tells
         self.sessions = sessions
         self.bot = bot
         self.access = access
@@ -110,6 +116,12 @@ public struct BotRun: Codable, Identifiable, Equatable, Sendable {
         self.date = date
         self.phase = phase
     }
+
+    /// The bot wrote by itself (`corral bot tell`); no trigger set it off.
+    public static func told(_ text: String, by bot: UUID, room: UUID) -> BotRun {
+        BotRun(bot: bot, room: room, trigger: .init(id: UUID(), name: "", quiet: true, data: nil), prompt: "", phase: .answered(.init(text: text)))
+    }
+    public var isTold: Bool { trigger.name.isEmpty && prompt.isEmpty }
 
     /// Not over yet: another time of the same trigger would only repeat it.
     public var isPending: Bool {
@@ -183,14 +195,31 @@ public struct BotStart: Equatable, Sendable {
     /// Before the next message of a conversation that began with other instructions.
     public var changed: String
 
-    public init(_ bot: Bot, access: BotAccess, home: String, soul: String, memory: String, channel: BotChannel?, members: [Bot], corral: Bool) {
+    public init(_ bot: Bot, access: BotAccess, home: String, soul: String, memory: String, channel: BotChannel?, members: [Bot], corral: Bool, tells: Bool = false,
+                user: String? = nil) {
         (extra, env) = Bot.launch(bot.agent, access: access, home: home, soul: bot.soulRule ?? .asked)
-        let rules = BotTalk.instructions(bot, home: home, soul: soul, memory: memory, channel: channel, members: members, corral: corral)
+        let rules = BotTalk.instructions(bot, home: home, soul: soul, memory: memory, channel: channel, members: members, corral: corral, tells: tells, user: user)
         preamble = ""
         // Last: the option before it may take several values.
         if bot.agent == .claude || bot.agent == .pi { extra += ["--append-system-prompt", rules] } else { preamble = rules + "\n\n---\n\n" }
         // A resumed conversation keeps the instructions it began with, Claude's recorded system prompt too.
         changed = "Your instructions changed. These replace the earlier ones:\n\n" + rules + "\n\n---\n\n"
+    }
+}
+
+/// How often bots may write first: one that loops doesn't flood a phone.
+public struct BotTells: Sendable {
+    public static let most = 20, span: TimeInterval = 3600
+    public static let tooMany = "You wrote \(most) times in the last hour. Put the rest in your final message."
+    private var times: [UUID: [Date]] = [:]
+
+    public init() {}
+
+    public mutating func take(_ bot: UUID, now: Date = Date()) -> Bool {
+        times = times.mapValues { $0.filter { now.timeIntervalSince($0) < Self.span } }.filter { !$0.value.isEmpty }
+        guard times[bot, default: []].count < Self.most else { return false }
+        times[bot, default: []].append(now)
+        return true
     }
 }
 

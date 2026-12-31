@@ -11,6 +11,7 @@ extension CorralCLI {
       corral bot delete BOT                its files are put aside
       corral bot say BOT TEXT|- [--wait [--timeout S]]   write in its chat (--wait: print the answer)
       corral bot read BOT [--last N]       its chat's last messages
+      corral bot tell TEXT|-               for a bot: write to the user now, before its turn ends
       corral bot trigger list BOT
       corral bot trigger add BOT NAME PROMPT WHEN [--quiet] [--off] [--channel NAME]
       corral bot trigger edit BOT NAME [PROMPT] [WHEN] [--name NEW] [--quiet | --loud] [--on | --off] [--channel NAME|none]
@@ -48,7 +49,7 @@ extension CorralCLI {
     /// What `corral bot` and `corral channel` ask the app for.
     static func botRequest(_ command: String, _ positional: [String], values: [String: String], flags: Set<String>, cwd: String,
                            stdin: () -> String, readFile: (String) -> String?, into request: inout [String: Any], call: inout Invocation) throws {
-        guard var action = positional.first else { throw UsageError("corral \(command) list | show | create | edit | delete | say | read (see corral help)") }
+        guard var action = positional.first else { throw UsageError("corral \(command) list | show | create | edit | delete | say | read\(command == "bot" ? " | tell" : "") (see corral help)") }
         var rest = Array(positional.dropFirst())
         if command == "bot", action == "trigger" {
             guard let what = rest.first, ["list", "add", "edit", "remove"].contains(what) else { throw UsageError("corral bot trigger list | add | edit | remove BOT") }
@@ -73,7 +74,7 @@ extension CorralCLI {
             return text
         }
 
-        if action != "list" { try take("name", command) }
+        if action != "list", action != "tell" { try take("name", command) }
         for key in ["agent", "model", "access", "host", "picture", "lead", "channel"] { request[key] = values[key] }
         request["soulRule"] = values["soul-rule"]
         request["newName"] = values["name"]
@@ -100,6 +101,11 @@ extension CorralCLI {
                 guard let seconds = Double(t), seconds > 0, seconds < 1e6 else { throw UsageError("--timeout takes seconds") }
                 request["timeout"] = seconds
             }
+        case "tell" where command == "bot":
+            let said = text(rest)
+            guard !said.isEmpty else { throw UsageError("Nothing to tell") }
+            request["text"] = said
+            rest = []
         case "read":
             if let n = values["last"] {
                 guard let count = Int(n), count > 0 else { throw UsageError("--last takes a number") }

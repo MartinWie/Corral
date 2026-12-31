@@ -29,6 +29,7 @@ final class BotDesk: TriggerOwner {
     private lazy var runner = TriggerRunner(self, queue: server.queue)
     /// Closing messages, from the hook that ended the turn.
     private var replies: [UUID: String] = [:]
+    private var tells = BotTells()
     /// Runs whose start is being prepared, or whose answer is being read.
     private var busy: Set<UUID> = []
     private struct Seat: Hashable { let bot: UUID, room: UUID }
@@ -246,6 +247,29 @@ final class BotDesk: TriggerOwner {
         return nil
     }
 
+    /// Whether `tell` is for this machine: its Mac has it from here, as it may sleep with its connection still up.
+    func knows(_ session: UUID) -> Bool { bot(at: session) != nil || running(session) != nil }
+
+    /// `corral bot tell`: kept for its chat, and on the phones. Why not, or nil.
+    func tell(_ text: String, caller: UUID?) -> String? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let caller, let bot = bot(at: caller) ?? running(caller)?.run.bot, let owner = owner(of: bot), let order = order(owner, bot) else {
+            return "Only a bot can use it, from its own session."
+        }
+        guard order.tells == true, order.control else { return "Bots may not write first here (Settings › Bots). Put it in your final message." }
+        guard !text.isEmpty else { return "Nothing to tell." }
+        guard text.count <= BotTalk.maxMessage else { return "That is too long: at most \(BotTalk.maxMessage) characters." }
+        guard tells.take(bot) else { return BotTells.tooMany }
+        let place = order.places.first { $0.session == caller } ?? order.places.first { $0.room == running(caller)?.run.room }, room = place?.room ?? bot
+        state.owners[owner]!.runs.append(.told(text, by: bot, room: room))
+        trim(owner)
+        state.count += 1
+        save()
+        tell(owner)
+        server.pushDesk.wrote(order.bot, text, room: room, channel: place?.channel?.name, owner: owner)
+        return nil
+    }
+
     // MARK: The Mac
 
     private func tell(_ owner: String) { server.botClient(owner)?.send(ServerWire.json(["t": BotWire.feature])) }
@@ -281,6 +305,7 @@ final class BotDesk: TriggerOwner {
             guard let orders = BotWire.value([BotOrder].self, m["orders"]) else { return ["t": "error", "error": "not bots"] }
             return set(orders, owner, m) ? ["t": BotWire.feature, "behind": true] : ["t": BotWire.feature]
         case "forget":
+            server.pushDesk.set(nil, owner: owner)
             // Its Mac removed this server: nothing goes off here any more, and what it started ends.
             guard let gone = state.owners.removeValue(forKey: owner) else { return ["t": BotWire.feature] }
             let rooms = Set(gone.orders.flatMap { $0.places.compactMap(\.session) } + gone.runs.compactMap { if case .running(let s, _, _) = $0.phase { s } else { nil } })
@@ -457,8 +482,8 @@ final class BotDesk: TriggerOwner {
             return fail("The folder it works in isn't on its server: \(bot.directory ?? "")")
         }
         let start = BotStart(bot, access: order.access, home: path, soul: soul, memory: files["MEMORY.md"] ?? "", channel: place.channel,
-                             members: place.members, corral: order.control)
-        let text = BotTalk.turn(run.message, history: place.history, channel: place.channel, from: nil)
+                             members: place.members, corral: order.control, tells: order.tells == true, user: order.user)
+        let text = BotTalk.turn(run.message, history: place.history, channel: place.channel, from: nil, user: order.user)
         let fresh = bot.agent == .claude ? UUID().uuidString.lowercased() : nil
         let input = conversation.flatMap { bot.agent.resumeCommand(sessionId: $0, model: order.model, extra: start.extra, prompt: (place.renewed ? start.changed : "") + text) }
             ?? bot.agent.startInput(sessionId: fresh, model: order.model, prompt: start.preamble + text, extra: start.extra)
@@ -466,7 +491,9 @@ final class BotDesk: TriggerOwner {
         do {
             let id = try server.open(command: AgentLaunch.remoteCommand(input: input), env: start.env, cwd: directory)
             let known = conversation ?? fresh
-            server.board.setMeta(["name": place.title, "agent": bot.agent.rawValue, "folder": "Bots", "conversation": known ?? ""], for: id)
+            server.board.setMeta(["name": place.title, "agent": bot.agent.rawValue, "folder": "Bots", "conversation": known ?? "",
+                                  "bot": bot.name, "botId": bot.id.uuidString, "room": place.room.uuidString], for: id)
+            server.pushDesk.told(id, by: owner)
             own.updateValue(nil, forKey: id)
             edit(owner, bot.id, place.room, touch: true) { ($0.session, $0.conversation, $0.renewed) = (id, known, false) }
             begin(owner, run, id, turns: 0)
@@ -487,6 +514,8 @@ final class BotDesk: TriggerOwner {
             if self.own[session] != nil { self.close(session) }
         }
     }
+
+    func isRunning(_ session: UUID) -> Bool { running(session) != nil }
 
     func note(_ e: HookEvent, in session: UUID) {
         if e.event == "Stop", let text = e.lastMessage, running(session) != nil { replies[session] = text }
@@ -566,6 +595,11 @@ final class BotDesk: TriggerOwner {
         } else {
             edit(owner, run: id) { $0.phase = phase }
             trim(owner)
+            if let order = order(owner, run.bot) {
+                let text = switch phase { case .answered(let a): a.text; case .failed(let why, _): why; default: "" }
+                let channel = order.places.first { $0.room == run.room }?.channel?.name
+                if !text.isEmpty { server.pushDesk.wrote(order.bot, text, room: run.room, channel: channel, owner: owner) }
+            }
         }
         state.count += 1
         save()

@@ -4,15 +4,24 @@ import SwiftUI
 
 @main
 struct CorralApp: App {
+    @UIApplicationDelegateAdaptor private var push: PushDelegate
     @State private var model = AppModel()
     @Environment(\.scenePhase) private var phase
     @State private var wasAway = false
 
+    private func startPush() { Push.shared.start { [weak model] in model?.remotes.filter { $0.state == .ready } ?? [] } }
+
     var body: some Scene {
         WindowGroup {
             RootView()
+                .task { startPush() }
                 .environment(model)
                 .overlay { PrivacyCover(phase: phase) }
+                .onChange(of: Push.shared.tapped, initial: true) { _, note in
+                    guard let note else { return }
+                    Push.shared.tapped = nil
+                    model.open(note: note)
+                }
                 .onChange(of: phase) { _, now in
                     if now != .inactive { PhoneIdentity.Prompt.shared.settled() }
                     // Connections don't survive the background; they come back when the app does.
@@ -25,6 +34,7 @@ struct CorralApp: App {
                     // cancelled check would ask again at once.
                     if now == .active, wasAway {
                         wasAway = false
+                        startPush()
                         model.connectAll()
                     }
                 }
@@ -81,7 +91,31 @@ final class AppModel {
         for r in remotes { r.disconnect() }
     }
 
-    func forget(_ machine: Machine) {
+    /// Its Mac is told first that this iPhone wants no more notes.
+    func leave(_ remote: Remote) async {
+        if await !Push.shared.leave(remote) {
+            notice = Notice(text: "\(remote.name) couldn’t be told. Remove this iPhone there too, in Settings › Mobile, or it keeps notifying you.", failed: true)
+        }
+        forget(remote.machine)
+    }
+
+    /// Used from the next connect on; at once where there is none.
+    func setAddresses(_ own: [String], of remote: Remote) {
+        guard own != remote.machine.own else { return }
+        machines.setOwn(own, of: remote.id)
+        rebuild()
+        // Not with Face ID after each edit: past the unlock window the user reconnects.
+        if remote.state != .ready, PhoneIdentity.isUnlocked { reconnect(remote) }
+    }
+
+    func reconnect(_ remote: Remote) {
+        // Its page can outlive it: the Mac took the server out.
+        guard remotes.contains(where: { $0 === remote }) else { return }
+        remote.disconnect()
+        Task { await remote.connect() }
+    }
+
+    private func forget(_ machine: Machine) {
         machines.remove(machine.id)
         rebuild()
         // No machine left: the next pairing starts with a new key (a way out for one that stopped working).
@@ -179,12 +213,14 @@ final class AppModel {
             }
             let r = Remote(machine: m)
             r.nickname = nicknames[m.id]
+            r.onReady = { [weak r] in if let r { Task { await Push.shared.tell(r) } } }
             r.onMachines = { [weak self] info, known in self?.synced(info, known: known) }
             return r
         }
         // Names, folds and drafts of forgotten machines go with them.
         let ids = Set(remotes.map(\.id))
         drafts.keep(machines: ids)
+        Push.shared.keep(pairings: Set(machines.all.map(\.pairing)))
         let nameCount = nicknames.count
         nicknames = nicknames.filter { ids.contains($0.key) }
         if nicknames.count != nameCount { UserDefaults.standard.set(nicknames, forKey: "machineNames") }

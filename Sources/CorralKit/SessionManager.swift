@@ -250,6 +250,9 @@ public struct ManagerEnvironment {
         a.runModal()
     }
     public var appIsActive: () -> Bool = { NSApp?.isActive ?? false }
+    /// Seconds nobody touched the Mac: iPhones get the notes once the user is away.
+    public var userIdle: () -> TimeInterval = { Presence.idle() }
+    public var pushSender = PushSender()
     public var setBadge: (String?) -> Void = { NSApp?.dockTile.badgeLabel = $0 }
     public var terminate: () -> Void = { NSApp?.terminate(nil) }
     /// The user's login shell; zsh gets the direct agent launch (`AgentLaunch`).
@@ -386,7 +389,10 @@ final class SessionManager: TerminalActionHandler {
         let bundled = env.serverBinary.flatMap { InstallManifest.near(binary: URL(fileURLWithPath: $0)) }
         h.bundledBuild = bundled?.build
         h.bundledVersion = bundled?.version
-        h.onNetwork = { [weak self] in self?.schedulePhoneMachines() }
+        h.onNetwork = { [weak self] in
+            self?.schedulePhoneMachines()
+            self?.bots.networkChanged()
+        }
         h.onState = { [weak self] host, state in
             guard let self else { return }
             self.emit(.hosts)
@@ -426,6 +432,7 @@ final class SessionManager: TerminalActionHandler {
     /// Bots and their chats.
     private(set) lazy var bots = BotManager(manager: self, store: BotStore(
         root: env.store.url.deletingLastPathComponent().appendingPathComponent("bots", isDirectory: true)))
+    private(set) lazy var push = PushDelivery(self)
     /// What the `corral` command needs beyond the status (see SessionControl.swift).
     let control = ControlState()
     private var watchers: [String: FSWatcher] = [:]
@@ -545,7 +552,12 @@ final class SessionManager: TerminalActionHandler {
         if let change { emit(change) }
     }
 
-    func setNotifications(_ n: NotificationSettings) { update(\.notifications, n) }
+    func setNotifications(_ n: NotificationSettings) {
+        update(\.notifications, n)
+        push.changed()
+        // They may write first while iPhones hear of it.
+        bots.servers.changed()
+    }
 
     /// Hooks the user removed aren't offered by the sidebar again; installing them clears it.
     func setHooksRemoved(_ agent: AgentKind, _ removed: Bool) {
@@ -661,6 +673,8 @@ final class SessionManager: TerminalActionHandler {
         let reach = { (list: [PairedPhone]) in list.map { p -> PairedPhone in
             var p = p
             p.lastSeen = nil
+            p.push = nil
+            p.pushStale = nil
             return p
         } }
         let reachChanged = reach(workspace.settings.phones) != reach(phones)
@@ -668,6 +682,7 @@ final class SessionManager: TerminalActionHandler {
         workspace.settings.phoneRemovals = removals
         scheduleSave()
         emit(.settings)
+        push.changed()
         if reachChanged { schedulePhoneMachines() }
     }
 
@@ -1895,43 +1910,15 @@ final class SessionManager: TerminalActionHandler {
     // MARK: Notifications & badge
 
     /// What a status change is worth telling the user about, if anything (pure, for tests).
-    static func notificationKind(before: LiveStatus, after: LiveStatus) -> NotificationKind? {
-        switch after.activity {
-        case .needsInput where before.activity != .needsInput:
-            return after.need == .permission ? .permission : .question
-        case .needsInput where after.prompt?.id != nil && after.prompt?.id != before.prompt?.id:
-            // Another permission prompt before Corral saw the last one answered.
-            return .permission
-        case .done where after.agent == .shell && before.activity != .done,
-             .error where after.agent == .shell && before.activity != .error:
-            // A plain shell reaches done / error only through a command that ran for a while.
-            return .command
-        case .done where before.activity == .working && !before.isCompacting:
-            // A `/compact` ending isn't a finished turn.
-            return .finished
-        case .error where before.activity != .error:
-            return .failed
-        default:
-            return nil
-        }
-    }
+    static func notificationKind(before: LiveStatus, after: LiveStatus) -> NotificationKind? { .init(before: before, after: after) }
 
     /// The notification for `kind`: the session's name as title, what happened below it, the
     /// prompt's text (or the directory) as body.
     static func note(_ kind: NotificationKind, session id: UUID, record: SessionRecord, status: LiveStatus,
                      sound: Bool, details: Bool = true) -> CorralNote {
-        let agent = status.agent.displayName
-        let subtitle: String
-        switch kind {
-        case .permission: subtitle = "\(agent) needs permission"
-        case .question: subtitle = "\(agent) needs your input"
-        case .finished: subtitle = "\(agent) finished"
-        case .failed: subtitle = "\(agent) failed"
-        case .command: subtitle = status.activity == .error ? "Command failed" : "Command finished"
-        }
         let place = RelativeTime.abbreviatePath(status.cwd ?? record.cwd)
         let body = details ? status.detail ?? place : place
-        return CorralNote(id: id.uuidString, title: record.displayTitle, subtitle: subtitle, body: body,
+        return CorralNote(id: id.uuidString, title: record.displayTitle, subtitle: kind.headline(status), body: body,
                           sound: sound, session: id, prompt: kind == .permission && details ? promptToken(status) : nil)
     }
 
@@ -1967,31 +1954,33 @@ final class SessionManager: TerminalActionHandler {
     }
 
     private func notifyIfNeeded(_ id: UUID, before: LiveStatus, after: LiveStatus) {
-        guard env.notifications, !replayingHooks else { return }
-        let prefs = workspace.settings.notifications
+        guard !replayingHooks else { return }
         control.quiet.removeValue(forKey: id)?.cancel()
+        let prefs = workspace.settings.notifications
         // Not for what an orchestrator is waiting to handle itself (`corral wait`).
-        if let kind = Self.notificationKind(before: before, after: after), prefs[kind].on, !isFocused(id), !controlWatched(id), !bots.mutes(kind, session: id),
-           prefs.whileActive || !env.appIsActive(), let record = workspace.sessions[id] {
-            let post = { [env] (status: LiveStatus) in
-                env.notifier.post(Self.note(kind, session: id, record: record, status: status, sound: prefs[kind].sound,
-                                            details: prefs.showDetails))
-            }
-            // Sessions started through `corral` stay quiet when the user asked for that: a failure is
-            // news at once, a prompt only once it has waited (an orchestrator usually answers it).
-            guard workspace.settings.quietSpawned, record.spawned == true, kind != .failed else { return post(after) }
-            guard kind == .permission || kind == .question else { return }
-            let work = DispatchWorkItem { [weak self] in
-                guard let self, let now = self.live[id]?.status, now.activity == .needsInput, now.since == after.since else { return }
-                self.control.quiet[id] = nil
-                post(now)
-            }
-            control.quiet[id] = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.quietWait, execute: work)
-        } else if before.activity == .needsInput, after.activity != .needsInput {
+        guard let kind = Self.notificationKind(before: before, after: after), !controlWatched(id), let record = workspace.sessions[id] else {
             // Answered or gone: its question leaves Notification Center too.
-            removeNotification(id)
+            if before.activity == .needsInput, after.activity != .needsInput { removeNotification(id) }
+            return
         }
+        let here = env.notifications && prefs[kind].on && !isFocused(id) && !bots.mutes(kind, session: id) && (prefs.whileActive || !env.appIsActive())
+        if !here, before.activity == .needsInput, after.activity != .needsInput { removeNotification(id) }
+        let post = { [weak self] (status: LiveStatus) in
+            guard let self else { return }
+            if here { self.env.notifier.post(Self.note(kind, session: id, record: record, status: status, sound: prefs[kind].sound, details: prefs.showDetails)) }
+            self.pushNote(kind, session: id, record: record, status: status)
+        }
+        // Sessions started through `corral` stay quiet when the user asked for that: a failure is
+        // news at once, a prompt only once it has waited (an orchestrator usually answers it).
+        guard workspace.settings.quietSpawned, record.spawned == true, kind != .failed else { return post(after) }
+        guard kind == .permission || kind == .question else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let now = self.live[id]?.status, now.activity == .needsInput, now.since == after.since else { return }
+            self.control.quiet[id] = nil
+            post(now)
+        }
+        control.quiet[id] = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.quietWait, execute: work)
     }
 
     func removeNotification(_ id: UUID) {

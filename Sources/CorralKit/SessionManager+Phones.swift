@@ -11,7 +11,7 @@ extension SessionManager {
     /// `synced`: after every connected server answered (or `syncWait`), so its pairing code lists them.
     @discardableResult
     func addPhone(key: PhoneKey, name: String, lan: Bool = false, access: PairedPhone.Access = .approve, expiryDays: Int?? = nil,
-                  synced: ((PairedPhone) -> Void)? = nil) -> PairedPhone {
+                  person: String? = nil, synced: ((PairedPhone) -> Void)? = nil) -> PairedPhone {
         var removals = workspace.settings.phoneRemovals
         for old in workspace.settings.phones where old.key == key {
             for place in [PairingInfo.Machine.thisMac] + workspace.settings.hosts.map(\.id.uuidString) { removals[place, default: []].append(old.id) }
@@ -19,6 +19,7 @@ extension SessionManager {
         var phones = workspace.settings.phones.filter { $0.key != key }
         var phone = PairedPhone(name: name.isEmpty ? "iPhone" : name, key: key)
         phone.lan = lan
+        phone.person = person
         phone.access = access
         if let expiryDays { phone.expiryDays = expiryDays }
         phones.append(phone)
@@ -138,6 +139,7 @@ extension SessionManager {
     func phonesHostsRemoved(_ removed: Set<UUID>) {
         guard !removed.isEmpty else { return }
         let keys = Set(removed.map(\.uuidString))
+        push.removing(removed)
         let ids = workspace.settings.phones.map(\.id)
         for host in removed {
             let pending = workspace.settings.phoneRemovals[host.uuidString] ?? []
@@ -145,7 +147,10 @@ extension SessionManager {
             hosts.request(host, ["t": "phones", "remove": (ids + pending).map(\.uuidString)]) { _ in }
         }
         var phones = workspace.settings.phones
-        for i in phones.indices { phones[i].installed.removeAll(where: keys.contains) }
+        for i in phones.indices {
+            phones[i].installed.removeAll(where: keys.contains)
+            phones[i].pushStale = phones[i].push?.key
+        }
         setPhones(phones, removals: workspace.settings.phoneRemovals.filter { !keys.contains($0.key) })
     }
 
@@ -176,6 +181,7 @@ extension SessionManager {
     /// A server came back: its keys and what its sessions are.
     func phonesHostConnected(_ host: UUID) {
         syncPhoneKeys(host: host)
+        push.connected(host)
         schedulePhoneMachines()
         metaSent = metaSent.filter { workspace.sessions[$0.key]?.host != host }
         metaRetries = metaRetries.filter { workspace.sessions[$0.key]?.host != host }
@@ -185,6 +191,7 @@ extension SessionManager {
     /// A new connection to this Mac's server (it may be a new run, which knows nothing).
     func phonesServerConnected() {
         machinesSent = nil
+        push.connected(nil)
         schedulePhoneMachines()
         metaSent = metaSent.filter { workspace.sessions[$0.key]?.host != nil }
         // A new server run: sessions that ran out of retries get them again.
@@ -223,6 +230,12 @@ extension SessionManager {
         if let p = workspace.parent(of: id), let parent = p { m["folder"] = folderPath(parent) }
         if let conversation = r.agentSessionId { m["conversation"] = conversation }
         if isHeld(id) { m["hidden"] = "1" }
+        // For notifications while this Mac is away.
+        if let seat = bots.seat(session: id) {
+            (m["bot"], m["botId"], m["room"], m["thread"]) = (bots.bot(seat.bot)?.name, seat.bot.uuidString, seat.place.room.uuidString, seat.place.thread?.uuidString)
+            if seat.tidying != nil { m["mute"] = "1" }
+        }
+        if r.spawned == true, workspace.settings.quietSpawned { m["quiet"] = "1" }
         if r.bgJobId != nil, live[id]?.status.activity == .working { m["atWork"] = "1" }
         return m
     }
@@ -290,10 +303,10 @@ extension SessionManager {
             }
         }
         if !local.isEmpty {
-            askServer(["t": "meta", "sessions": local]) { answered(local, $0) }
+            askServer(["t": "meta", "owner": bots.store.owner.uuidString, "sessions": local]) { answered(local, $0) }
         }
         for (host, entries) in remote {
-            hosts.request(host, ["t": "meta", "sessions": entries]) { answered(entries, $0) }
+            hosts.request(host, ["t": "meta", "owner": bots.store.owner.uuidString, "sessions": entries]) { answered(entries, $0) }
         }
     }
 }

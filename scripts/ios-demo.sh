@@ -4,7 +4,7 @@
 # (CorralUITests) in light and dark mode. Output: dist/ios-demo/{light,dark}-*.png and tour.mp4.
 # Usage: scripts/ios-demo.sh [simulator name]
 # CORRAL_LIVE=<test>: no tour, only that one of GestureTests, in a chat that grows meanwhile (testALiveChatHoldsStill,
-# testAPhotoGoesAlong).
+# testAPhotoGoesAlong, testTheConnectionPage).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SIM=${1:-iPhone 17}

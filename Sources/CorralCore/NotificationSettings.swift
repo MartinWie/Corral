@@ -34,6 +34,8 @@ public struct NotificationSettings: Codable, Equatable, Sendable {
     /// The command, file or question in the body; off: the session's directory only (banners and the
     /// lock screen show the body).
     public var showDetails = true
+    /// On iPhones, through a relay.
+    public var push = PushSettings()
 
     public init() {}
 
@@ -50,7 +52,7 @@ public struct NotificationSettings: Codable, Equatable, Sendable {
         set { rules[kind.rawValue] = newValue == Self.defaultRule(kind) ? nil : newValue }
     }
 
-    enum CodingKeys: String, CodingKey { case rules, whileActive, showDetails }
+    enum CodingKeys: String, CodingKey { case rules, whileActive, showDetails, push }
 
     struct Key: CodingKey {
         var stringValue: String
@@ -74,5 +76,42 @@ public struct NotificationSettings: Codable, Equatable, Sendable {
         }
         whileActive = (try? c.decodeIfPresent(Bool.self, forKey: .whileActive)) ?? true
         showDetails = (try? c.decodeIfPresent(Bool.self, forKey: .showDetails)) ?? true
+        push = (try? c.decodeIfPresent(PushSettings.self, forKey: .push)) ?? PushSettings()
+    }
+}
+
+extension NotificationKind {
+    /// What a change of a session's status is worth telling; nil: nothing.
+    public init?(before: LiveStatus, after: LiveStatus) {
+        switch after.activity {
+        case .needsInput where before.activity != .needsInput:
+            self = after.need == .permission ? .permission : .question
+        case .needsInput where after.prompt?.id != nil && after.prompt?.id != before.prompt?.id:
+            // Another permission prompt before Corral saw the last one answered.
+            self = .permission
+        case .done where after.agent == .shell && before.activity != .done,
+             .error where after.agent == .shell && before.activity != .error:
+            // A plain shell reaches done / error only through a command that ran for a while.
+            self = .command
+        case .done where before.activity == .working && !before.isCompacting:
+            // A `/compact` ending isn't a finished turn.
+            self = .finished
+        case .error where before.activity != .error:
+            self = .failed
+        default:
+            return nil
+        }
+    }
+
+    /// Below the session's name.
+    public func headline(_ status: LiveStatus) -> String {
+        let agent = status.agent.displayName
+        return switch self {
+        case .permission: "\(agent) needs permission"
+        case .question: "\(agent) needs your input"
+        case .finished: "\(agent) finished"
+        case .failed: "\(agent) failed"
+        case .command: status.activity == .error ? "Command failed" : "Command finished"
+        }
     }
 }

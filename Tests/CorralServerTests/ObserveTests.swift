@@ -319,6 +319,8 @@ struct ObserveTests {
         app.until { _ in !app.pushed("phone").isEmpty }
         let forwarded = try #require(app.pushed("phone").first)
         #expect((forwarded["request"] as? [String: Any])?["query"] as? String == "x" && forwarded["restricted"] as? Bool == true)
+        // Not one paired here: it has no name.
+        #expect(forwarded["by"] as? String == "")
         app.send(ServerWire.json(["t": "phoneReply", "phone": forwarded["phone"] as Any, "reply": ["ok": true, "results": [["key": "k"]]]]))
         let answer = try #require(phone.waitReply(asked))
         #expect(answer["t"] as? String == "app" && (answer["results"] as? [[String: Any]])?.first?["key"] as? String == "k")

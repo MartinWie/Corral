@@ -407,6 +407,7 @@ struct PhoneSettingsView: View {
                 } footer: {
                     Text("Shows agent sessions as their terminal instead of the conversation. Shells always show their terminal.")
                 }
+                PushSection()
                 Section {
                     Button("Pair with a Mac", systemImage: "qrcode.viewfinder") {
                         dismiss()

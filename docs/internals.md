@@ -667,6 +667,11 @@ this Mac or on a server, and need Corral running to pass messages on.
   so too (a login screen), or given up when the agent is back at its prompt.
   Stop closes a session that doesn't get idle (Claude sends no hook after an interrupt). A turn that leaves a background
   command running ends with what it said; what the agent adds later is posted too (phase `open`). It ends with the Stop hook's message (Claude, Codex) or the transcript's last one (PI, OpenCode).
+- Who writes (`BotTalk.turn`): the line before a message is Corral's word. The user goes by `BotStore.State.myName`; another person
+  (`BotMessage.author`) by `PairedPhone.person`, set on the Mac only and found by the iPhone's id, which its server takes from the
+  authorized_keys line its key opened (`by`), never from the request. Their text is quoted line by line, so it can't pose as the user's.
+  An iPhone the server can't name isn't taken for the user once other people have one. `BotTalk.edition` goes up when the
+  instructions say something new: running conversations are told with their next message.
 - Who answers in a channel: the mentioned bots; in a thread else the last one that spoke; else the lead. One bot, or
   several give the same answer. `@Name` in a bot's reply wakes that bot, `BotTalk.maxHandoffs` times in all per message
   of the user's; `NO_REPLY` posts nothing. Names in code and quotes don't count. What bots said
@@ -688,14 +693,19 @@ this Mac or on a server, and need Corral running to pass messages on.
   server, in a Docker container or not. `BotConnection.find` looks for them (a read-only script; in containers whose name
   or image says so) with the user who owns their files. Corral starts `<program> acp` there over ssh and talks the Agent
   Client Protocol (`ACPClient`: JSON-RPC, a line each, `LineProcess`), offering no files and no terminal. `BotLinks` keeps
-  one connection per bot, opened with a message and closed after `idleClose`; each chat, channel and thread is a
+  one connection per bot, closed `idleClose` after its last use. It opens with a message, or before one (`warm`: starting
+  the agent takes seconds) when its chat is shown on the Mac or a phone or someone types there; the conversation is
+  loaded then too, an empty one never made. It stays while the chat is on the Mac's screen and someone is there. A server
+  that isn't connected is not asked, as ssh could want a password; a quiet connection there is dropped when the server's
+  is, when its address changes, and when the Mac woke or changed networks (it may be dead without a word). Each chat, channel and thread is a
   conversation of the agent's (`BotSeat.conversation`), loaded again on the next connection. A new one starts only when
   the agent says the old one is gone, and is then told what was said. The seat is `.talking` meanwhile; quitting Corral
   ends that turn. Soul, memory, tools and access are the agent's own, so it counts as full access here; its permission
   questions, and questions with answers to pick (`BotPrompt.answers`), show in the chat, and Allow is offered only for "just this once" and when the whole input is shown. Settings:
   `ConnectedBotEditor`, with a page of the options the agent reports (`configOptions`); chosen ones are set for each
   conversation it opens, and one it refuses or no longer offers fails the message. Triggers go off on this Mac, while Corral is open; a server can't add ones that watch files or run commands. The icon
-  behind a bot's name is `BotMark`; the phone gets its symbol.
+  behind a bot's name is `BotMark`: Hermes' and OpenClaw's own logos (`AppIcons`), a symbol for the rest. The phone gets
+  its name and has the same logos in its assets.
 
 ## Session server
 
@@ -825,8 +835,13 @@ question counts only sessions that end with the app (`endsWithApp`).
   `phonesPerServer` give servers where such a phone is set up "local networks too", the access they had). A changed
   setting drops the server from the phones' `installed` until it confirms the new line. Pairing offers full access
   first. The phone then
-  scans `PairingInfo` (addresses, user, port, host-key fingerprints from hello's `hostKeys`/`tailnet`, pinned only
+  scans `PairingInfo` (addresses, for this Mac on the local network its `.local` name before its IPs, which change; the
+  phone takes that name over IPv4 only, as `from=` refuses public IPv6 addresses; user, port, host-key fingerprints from hello's `hostKeys`/`tailnet`, pinned only
   where this Mac's known_hosts, user and global, agrees and ssh checks them; others are left out and the Mac says so).
+- Addresses on the phone (`ConnectionView`, a machine's menu › Connection): the user's own (`Machine.own`, tried first,
+  kept through the Mac's updates and a new pairing), then the Mac's. Each connect notes how every address did
+  (`Remote.tries`). Another host key or a refusal ends the attempts, except at an address of the user's own or a `.local`
+  name, which may lead elsewhere (a refusal at one the Mac lists too is final); the host key is checked at every one.
 - With a phone paired the app sends `meta` (title, name, folder, agent, conversation, order, hidden for Undo Close
   holds) to servers; observers (`observe`) get `StatusBoard`'s status per session (it stores every reducer step,
   pushing only what observers see). `--approve-only` limits a connection to watching and `answer`. `--phone` makes
@@ -937,6 +952,41 @@ question counts only sessions that end with the app (`endsWithApp`).
   keeps files in a temp folder emptied at launch and when the session screen goes (renamed first, deleted in the
   background); bigger files wait for a tap; requests that time out fail alone (`closesLink: false`); the toolbar dot
   marks files newer than the last seen (`Remote.mediaSeen`).
+
+## Notifications on iPhones
+
+Off by default, on the Mac (Settings › Notifications › iPhone, `PushSettings`) and in the app (`Push`).
+
+- **Way.** Mac or server → relay (`relay/`, Node, one file) → Apple → `CorralPush`, the extension that opens the note.
+  The phone makes a key per pairing (`PushKeys`, shared keychain group) and gives it with Apple's token to its Mac
+  (`app` request `push`), only through that Mac's own server: a saved server could name any phone. `PushNote.sealed` cuts
+  a note to Apple's size and seals it (`PushSeal`, ChaCha20-Poly1305; `ChaCha` on Linux). Relay and Apple see the token,
+  size and time. `PushRelay.standard` is the relay used when none is entered.
+- **When, on the Mac.** `PushDelivery.offer`: at once when nobody is there (`Presence`: locked, displays asleep or no
+  input for 2 minutes) or "While you use this Mac" is on. Else the note waits: looked at again when the 2 minutes could
+  be over, on lock and when the displays sleep, for 30 minutes at most (`Presence.patience`), and sent only while it is
+  still news (the prompt open, the answer unread or nobody at the Mac since). What still waits goes out as the Mac falls
+  asleep (`willSleep`). After waking it holds back 8 s (`settle`), so what servers sent meanwhile isn't sent twice.
+  Kinds: `NotificationKind(before:after:)`, the same on servers.
+- **Servers** get a `PushOrder` (request `push`, kept in `.push.json`, 0600, next to the bots' folders) and tell the
+  phones themselves (`PushDesk`): a connected Mac is offered each note (`push-offer`) and takes it at once
+  (`push-taken`); one that doesn't within 10 s sleeps, the server sends, and the Mac hears so (`push-sent`). A Mac that
+  just disconnected has 30 s to come back (`grace`). This Mac's own server, with Corral closed, waits for the user to
+  leave like the app. `meta` says whose session it is (`owner`), which bot's chat (`bot`, `botId`, `room`, `thread`) and
+  what to keep quiet about (`mute`, `quiet`). Sending needs `curl` there.
+- **Keys and access.** A phone hears nothing once its access expired (`PushOrder.Phone.expires`). A server taken out of
+  Settings is told to forget the phones; as it knew their keys, each phone is asked for a new one when it next connects
+  (`pushStale`, answer `renew`). Forgetting a Mac in the app tells that Mac first (`Push.leave`).
+- **Bots' answers** come from their chats (`BotManager.tellPhones`), not from their sessions; an answer a server gave
+  while the Mac was away was told by that server. Approve-only phones hear nothing of bots.
+- **Bots write first**: `corral bot tell`, from a bot's own session, 20 an hour (`BotTells`), while Settings › Bots
+  allows it (`botsTell`: follows the iPhone switch until set) and the `corral` command is on. A bot
+  that a server runs is always heard there first (`BotDesk.tell`, an answered run its Mac picks up): asking a sleeping
+  Mac would hold up the bot.
+- `410` from the relay takes the phone's address out, if it is still the one sent to. A newer note about the same thing (`PushNote.collapse`: the
+  session, or a bot in one chat) replaces the older one, on the phone and on its way (`PushQueue`).
+- **Relay limits**: per iPhone and per caller (an IPv6 /64 is one). Only iPhones Apple knows count per day, and callers
+  sending to unknown ones are cut off. A connection to Apple that doesn't answer is dropped and the note tried once more.
 
 ## Releases
 

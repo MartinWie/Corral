@@ -3,7 +3,7 @@ import CorralCore
 
 /// Settings › Notifications: a switch and a sound per event, whether they also come while Corral is in
 /// front, and a notice while macOS doesn't let Corral notify. Clicking a notification opens its session.
-final class NotificationsPane: NSObject {
+final class NotificationsPane: NSObject, NSTextFieldDelegate {
     let manager: SessionManager
     private(set) var page: SettingsPage!
     let testButton = QuietButton(title: "Send Test", target: nil, action: nil)
@@ -30,6 +30,21 @@ final class NotificationsPane: NSObject {
         (.failed, "Errors", "A turn stopped on an API or tool error."),
         (.command, "Long commands", "A command in a plain terminal session finished after 10 seconds or more."),
     ]
+    /// What goes to iPhones, besides whether anything does (`pushSwitch`).
+    static let pushEntries: [(key: WritableKeyPath<PushSettings, Bool>, title: String, caption: String)] = [
+        (\.needs, "Permission requests and questions", "An agent can't go on without you."),
+        (\.finished, "Finished turns and errors", "Also long commands in a terminal."),
+        (\.bots, "Messages from bots", "Their answers, and what they write by themselves."),
+        (\.details, "Show details", "The command, question or message, also on the lock screen if the iPhone shows previews there."),
+        (\.always, "While you use this Mac", "Off: only once the Mac is locked, asleep or untouched for two minutes."),
+    ]
+    let pushSwitch = NSSwitch()
+    private(set) var pushRow: SettingsRow!
+    private(set) var pushSwitches: [NSSwitch] = []
+    let relayField = NSTextField(string: "")
+    private(set) var relayRow: SettingsRow!
+    let pushTestButton = QuietButton(title: "Send Test", target: nil, action: nil)
+
     static let soundOn = "speaker.wave.2.fill"
     static let soundOff = "speaker.slash.fill"
 
@@ -109,13 +124,74 @@ final class NotificationsPane: NSObject {
                                      + "there. Off: just the session and what it needs.",
                                  accessory: detailsSwitch)
         page.addSection("Delivery", SettingsList([whileActiveRow, detailsRow]))
+        buildPhones()
         applyTheme()
+    }
+
+    private func buildPhones() {
+        pushSwitch.target = self
+        pushSwitch.action = #selector(pushChanged(_:))
+        pushSwitch.setAccessibilityLabel("Notify on iPhones")
+        pushTestButton.target = self
+        pushTestButton.action = #selector(sendPushTest(_:))
+        for c in [pushSwitch, pushTestButton] as [NSControl] { c.controlSize = .small }
+        pushTestButton.font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .small))
+        let main = NSStackView(views: [pushTestButton, pushSwitch])
+        main.spacing = 10
+        main.setHuggingPriority(.required, for: .horizontal)
+        pushRow = SettingsRow(title: "Notify on iPhones", caption: " ", accessory: main)
+        relayField.placeholderString = PushRelay.standard == nil ? "https://push.example.com" : "Corral’s relay"
+        relayField.delegate = self
+        relayField.setAccessibilityLabel("Relay")
+        relayField.widthAnchor.constraint(equalToConstant: 230).isActive = true
+        relayRow = SettingsRow(title: "Relay", caption: " ", accessory: relayField)
+        var rows: [SettingsRow] = [pushRow, relayRow]
+        for (i, entry) in Self.pushEntries.enumerated() {
+            let toggle = NSSwitch()
+            toggle.controlSize = .small
+            toggle.tag = i
+            toggle.target = self
+            toggle.action = #selector(pushEntryChanged(_:))
+            toggle.setAccessibilityLabel("iPhones: \(entry.title)")
+            pushSwitches.append(toggle)
+            rows.append(SettingsRow(title: entry.title, caption: entry.caption, accessory: toggle))
+        }
+        page.addSection("iPhone", SettingsList(rows))
     }
 
     // MARK: State
 
+    private func refreshPhones() {
+        let push = manager.workspace.settings.notifications.push, phones = manager.workspace.settings.phones
+        pushSwitch.state = push.on ? .on : .off
+        for (i, entry) in Self.pushEntries.enumerated() {
+            pushSwitches[i].state = push[keyPath: entry.key] ? .on : .off
+            pushSwitches[i].isEnabled = push.on
+        }
+        if relayField.currentEditor() == nil { relayField.stringValue = push.relay }
+        relayField.isEnabled = push.on
+        pushTestButton.isEnabled = manager.push.isOn
+        pushRow.caption = Self.phonesCaption(push, phones, manager.push.last, unable: manager.workspace.settings.hosts.map(\.id).filter(manager.push.unable.contains).map(manager.serverName))
+        relayRow.caption = push.url == nil && !push.relay.isEmpty ? "That is no https address."
+            : "It passes notes on to Apple. They are encrypted for your iPhone: neither can read them."
+                + (PushRelay.standard == nil ? "" : " Leave it empty for Corral’s own, or enter one you host.")
+    }
+
+    static func phonesCaption(_ push: PushSettings, _ phones: [PairedPhone], _ last: [UUID: PushDelivery.Last], unable: [String]) -> String {
+        guard push.on else { return "When you are away from the Mac. Servers send them too while it sleeps." }
+        guard push.url != nil else { return "Enter the relay that passes them on." }
+        guard !phones.isEmpty else { return "Pair an iPhone in Settings › Mobile first." }
+        guard phones.contains(where: { $0.push != nil }) else { return "Now turn on Notifications in the iPhone app’s settings, while it is connected to this Mac." }
+        var parts = phones.filter { $0.push != nil }.map { p in
+            if case .failed(let why)? = last[p.id] { "\(p.name): the last one failed. \(why)" } else { "\(p.name): on." }
+        }
+        if !unable.isEmpty { parts.append("Can’t send from \(unable.joined(separator: ", ")): curl is missing there.") }
+        return parts.joined(separator: " ")
+    }
+
     /// Controls from `workspace.settings.notifications`.
     func refresh() {
+        refreshPhones()
         let prefs = manager.workspace.settings.notifications
         for entry in Self.entries {
             let rule = prefs[entry.kind]
@@ -216,6 +292,24 @@ final class NotificationsPane: NSObject {
         let on = sender.state == .on
         update { $0.showDetails = on }
     }
+
+    @objc func pushChanged(_ sender: NSSwitch) {
+        let on = sender.state == .on
+        update { $0.push.on = on }
+    }
+
+    @objc func pushEntryChanged(_ sender: NSSwitch) {
+        let on = sender.state == .on
+        update { $0.push[keyPath: Self.pushEntries[sender.tag].key] = on }
+    }
+
+    func controlTextDidEndEditing(_ note: Notification) {
+        let text = relayField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text != manager.workspace.settings.notifications.push.relay else { return }
+        update { $0.push.relay = text }
+    }
+
+    @objc func sendPushTest(_ sender: Any?) { manager.push.test() }
 
     @objc func sendTest(_ sender: Any?) {
         guard permission == .undecided else {
