@@ -32,8 +32,8 @@ final class OneOf: NSView {
 
 /// "2 hours": a number and its unit.
 final class SpanField: NSStackView {
-    let number = NSTextField(string: "")
-    let unit = NSPopUpButton()
+    let number = BoxField()
+    let unit = Dropdown()
     private static let units = [(1, "minutes"), (60, "hours"), (1440, "days")]
 
     init() {
@@ -70,13 +70,13 @@ final class BotTriggersForm: BotForm, NSTextFieldDelegate {
     private var index: Int?
     private let channels: [BotChannel]
     private let calendar = Calendar.current
-    let picker = NSPopUpButton()
+    let picker = Dropdown()
     let add = NSButton(title: "Add", target: nil, action: nil), remove = NSButton(title: "Remove", target: nil, action: nil)
     let on = NSButton(checkboxWithTitle: "On", target: nil, action: nil)
     let quiet = NSButton(checkboxWithTitle: "Only post when there is something to say", target: nil, action: nil)
-    let name = NSTextField(string: ""), command = NSTextField(string: "")
+    let name = BoxField(), command = BoxField()
     let path = BotFolderField(nil, empty: "Nothing chosen", files: true)
-    let kind = NSPopUpButton(), channel = NSPopUpButton()
+    let kind = Dropdown(), channel = Dropdown()
     let every = SpanField(), lookEvery = SpanField()
     let time = NSDatePicker(), days = NSSegmentedControl()
     let call = NSTextField(labelWithString: ""), copy = NSButton(title: "Copy", target: nil, action: nil)
@@ -84,18 +84,18 @@ final class BotTriggersForm: BotForm, NSTextFieldDelegate {
     var botName: String { didSet { refreshCall() } }
     let prompt: NSTextView
     private let detail = BotForm(), when = OneOf(), all = OneOf()
-    static let kinds = ["At an interval", "At a time of day", "When a file changes", "When a command’s output changes", "When a command calls it"]
-    static let intro = "A trigger wakes the bot without you: at set times, when a file or a command’s output changes, or when a script calls it."
-    static let callNote = "Text after it goes to the bot too, for example a file name. - reads it from a pipe."
-    static let controlNote = "Needs the corral command: turn on command line control in Settings › Agents."
+    static let kinds = ["At an interval", "At a time of day", "When a file changes", "When a command's output changes", "When a command calls it"]
+    static let intro = "A trigger starts the bot without you: at a set time, when a file or a command's output changes, or when a script calls it."
+    static let callNote = "You can add text for the bot at the end, for example a file name. Use - to read the text from a pipe."
+    static let controlNote = "This needs the corral command. Turn on “Let agents and scripts control Corral” in Settings › Agents."
     /// Per kind, for a bot on this Mac and one on a server.
-    static let notes = [timed, timed, "Watches this Mac, only while Corral is open.",
-                        "The command runs on this Mac, only while Corral is open. If it was due while Corral was closed, it runs once when you open it again.", ""]
-    private static let timed = "Goes off only while Corral is open on this Mac. If it was due while Corral was closed, it goes off once when you open it again."
-    static let serverNotes = [serverTimed, serverTimed, "Watches a file or folder on the bot’s server, also while this Mac is off.",
-                              "The command runs on the bot’s server, also while this Mac is off.",
-                              "Call it on the bot’s server, also while this Mac is off, or here while Corral is open."]
-    private static let serverTimed = "Its server sets it off, also while this Mac is off."
+    static let notes = [timed, timed, "This watches a file or folder on this Mac while Corral is open.",
+                        "The command runs on this Mac while Corral is open. If Corral was closed at the time, it runs once when you open Corral again.", ""]
+    private static let timed = "This works while Corral is open on this Mac. If Corral was closed at the time, the trigger runs once when you open Corral again."
+    static let serverNotes = [serverTimed, serverTimed, "This watches a file or folder on the bot's server, even while this Mac is off.",
+                              "The command runs on the bot's server, even while this Mac is off.",
+                              "You can call it on the bot's server at any time, or on this Mac while Corral is open."]
+    private static let serverTimed = "This runs on the bot's server, even while this Mac is off."
     /// The bot runs on a server, and so do its triggers.
     var onServer = false {
         didSet {

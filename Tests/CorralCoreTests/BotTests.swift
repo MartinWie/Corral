@@ -146,6 +146,22 @@ import Testing
         #expect(again.messages(BotPlace(room: room, thread: first.id)).map(\.text) == ["one", "two"])
     }
 
+    @Test func longRoomsReadBackTheirWindow() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("bots-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = BotStore(root: root), room = UUID(), empty = UUID()
+        let body = String(repeating: "ü→\n", count: 8_000), count = BotStore.window / body.utf8.count + 10
+        for i in 0..<count { store.append(BotMessage(text: "\(i) \(body)"), to: room) }
+        try Data().write(to: root.appendingPathComponent("rooms/\(empty.uuidString).jsonl"))
+        let again = BotStore(root: root), known = store.messages(room)
+        #expect(again.last(room)?.id == known.last?.id)
+        let read = again.messages(room)
+        // Whole lines from the end, in order; the one the window cuts is left out.
+        #expect(read.count < count && read.count > count - 40)
+        #expect(read.map(\.id) == known.suffix(read.count).map(\.id) && read.map(\.text) == known.suffix(read.count).map(\.text))
+        #expect(again.messages(empty).isEmpty && BotStore(root: root).last(empty) == nil)
+    }
+
     @Test func unreadableStateIsLeftAlone() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("bots-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }

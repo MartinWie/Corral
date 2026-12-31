@@ -490,7 +490,7 @@ extension SessionManager {
                 return fail("--env takes at most 32 variables of up to 4 KB each.")
             }
             // A guard rail, not a boundary: what corral starts keeps its permission prompts, unless the user
-            // lets it (Settings › Agents › Commands and agent arguments). Variables can run code too
+            // lets it (Settings › Agents › Requests that skip permission prompts). Variables can run code too
             // (VIMINIT, NODE_OPTIONS, GIT_CONFIG_*), and the user's own applications run anything.
             var asks: [String] = []
             if let shellCommand { asks.append("run this command in a new terminal:\n\(Self.shown(shellCommand))") }
@@ -1128,7 +1128,9 @@ extension SessionManager {
         return out
     }
 
-    static let gateHint = "To allow it, change Corral › Settings › Agents › Commands and agent arguments."
+    /// The setting; the CLI help and the skill name it too (`AgentSkill`, `CorralCLI`).
+    static let gateTitle = "Requests that skip permission prompts"
+    static let gateHint = "To allow it, change Corral › Settings › Agents › \(gateTitle)."
     static let gatedOff = "Sessions started through corral keep their permission prompts: --command, --env, your own "
         + "applications and agent arguments beyond --permission-mode plan, --append-system-prompt and --effort are off. " + gateHint
 
@@ -1190,7 +1192,7 @@ extension SessionManager {
         return CorralCLI.validEnvName(name) && !fixed.contains(upper) && !prefixes.contains { upper.hasPrefix($0) }
     }
 
-    /// `asks` (empty: nothing to ask about) per Settings › Agents › Commands and agent arguments: Ask shows
+    /// `asks` (empty: nothing to ask about) per Settings › Agents › Requests that skip permission prompts: Ask shows
     /// them to the user (Return denies), Allow lets them through, Off never gets here. `always`: shown whatever is set.
     func authorizeSpawn(_ asks: [String], always: [String] = [], caller: UUID?, host: RemoteHost?, completion: @escaping (Bool) -> Void) {
         let gate = workspace.settings.unrestrictedSpawn, lines = always + (gate == .allow ? [] : asks)

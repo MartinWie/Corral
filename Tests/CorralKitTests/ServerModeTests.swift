@@ -592,7 +592,7 @@ struct ServerModeTests {
         let w = SettingsWindowController(manager: f.manager)
         _ = w.window
         w.refreshDiagnostics()
-        #expect(!w.keepRunningSwitch.isEnabled && w.keepRunningRow?.caption == "Needs zsh as your login shell.")
+        #expect(!w.keepRunningSwitch.isEnabled && w.keepRunningRow?.caption == "This needs zsh as your login shell.")
         f.manager.setKeepSessionsRunning(true)
         w.refreshDiagnostics()
         #expect(w.keepRunningSwitch.isEnabled, "on from before the shell changed: can still be turned off")

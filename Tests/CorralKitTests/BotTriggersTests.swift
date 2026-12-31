@@ -280,7 +280,7 @@ import Testing
         // The command to run follows both names as they are typed.
         again.kind.selectItem(at: 4)
         // What each kind misses while Corral is closed is said; a command calls whenever it does.
-        #expect(!again.note.isHidden && again.note.stringValue.hasPrefix("Watches this Mac"))
+        #expect(!again.note.isHidden && again.note.stringValue.hasPrefix("This watches a file or folder on this Mac"))
         again.kindChanged()
         #expect(again.note.isHidden && BotTriggersForm.notes.count == BotTriggersForm.kinds.count)
         again.name.stringValue = "Look here"

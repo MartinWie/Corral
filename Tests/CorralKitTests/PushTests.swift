@@ -189,7 +189,7 @@ struct PushTests {
         #expect(f.manager.push.settings.on && pane.relayField.isEnabled)
         pane.relayField.stringValue = "http://push.example.com"
         pane.controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification))
-        #expect(pane.relayRow.caption == "That is no https address.")
+        #expect(pane.relayRow.caption == "Enter an address that starts with https://.")
         pane.relayField.stringValue = " push.example.com "
         pane.controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification))
         #expect(f.manager.push.settings.url?.host == "push.example.com" && pane.pushRow.caption.contains("Pair an iPhone"))
@@ -198,13 +198,13 @@ struct PushTests {
         #expect(f.manager.push.settings.finished)
         let id = f.manager.addPhone(key: PhoneTests.key(1), name: "P").id
         pane.refresh()
-        #expect(pane.pushRow.caption.contains("in the iPhone app"))
+        #expect(pane.pushRow.caption.contains("Open Corral on the iPhone"))
         f.manager.setPush(target, phone: id)
         pane.refresh()
         #expect(pane.pushRow.caption == "P: on." && pane.pushTestButton.isEnabled)
         let push = f.manager.push.settings, phones = f.manager.workspace.settings.phones
         #expect(NotificationsPane.phonesCaption(push, phones, [id: .failed("No route.")], unable: ["box"])
-                == "P: the last one failed. No route. Can’t send from box: curl is missing there.")
+                == "P: the last notification failed. No route. Install curl on box to get notifications from there.")
     }
 
     @Test func aBotsMessage() async throws {

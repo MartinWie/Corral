@@ -1397,8 +1397,8 @@ import Testing
         #expect(fields.map(\.stringValue) == ["haiku", "sonnet", "opus"])
         // Listed when the page shows.
         w.show(.agents, animated: false)
-        await waitUntil { fields[0].numberOfItems == 3 }
-        #expect(fields[0].objectValues as? [String] == [ModelField.standard, "claude/a", "claude/b"] && fields[0].stringValue == "haiku")
+        await waitUntil { fields[0].items.count == 3 }
+        #expect(fields[0].items == [ModelField.standard, "claude/a", "claude/b"] && fields[0].stringValue == "haiku")
         #expect(w.modelFields[.pi]?.map(\.stringValue) == ["", "", ""])
         fields[2].stringValue = "  claude-big-1 "
         w.modelChanged(fields[2])
@@ -1410,7 +1410,7 @@ import Testing
         fields[1].stringValue = "sonnet"
         w.modelChanged(fields[1])
         let popup = try #require(w.standardModelPopups[.claude])
-        #expect(popup.itemTitles == ["Agent's default", "Easy", "Medium", "High"] && popup.indexOfSelectedItem == 0)
+        #expect(popup.itemTitles == ["Agent's default", "Easy tasks", "Medium tasks", "Hard tasks"] && popup.indexOfSelectedItem == 0)
         popup.selectItem(at: 3)
         w.standardModelChanged(popup)
         #expect(f.manager.workspace.settings.model(for: .claude, named: nil) == "claude-big-1")

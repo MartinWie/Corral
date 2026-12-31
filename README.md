@@ -58,7 +58,7 @@ corral folder move "Nightly/Checks" ID   # group sessions in sidebar folders, co
 corral spawn --host box --cwd /srv/app "Run the migrations"   # on a server from Settings › Servers
 corral hosts       # servers, their state and sessions (retry NAME, restart NAME)
 corral events --json   # every state change as a line: one watcher for many sessions
-corral stats       # token use per session and flagged waste (Settings › Agents › Measure sessions)
+corral stats       # token use per session and flagged waste (Settings › Agents › Measure token use)
 ```
 
 Scripts get the outcome as exit status (`corral spawn --wait --done …`) or as `--json`.
@@ -73,7 +73,7 @@ corral rename ID "phase 2 · PR #123"
 
 Agent arguments after `--` are kept and passed again when a session resumes. Anything that could run code
 outside an agent's permission prompts is off by default: `--command`, `--env`, your own applications, and
-agent arguments other than `--permission-mode plan`, `--append-system-prompt` and `--effort`. **Settings › Agents › Commands and agent arguments** allows them, or asks you each time.
+agent arguments other than `--permission-mode plan`, `--append-system-prompt` and `--effort`. **Settings › Agents › Requests that skip permission prompts** allows them, or asks you each time.
 
 `easy`, `medium` and `high` are the models you set per agent in Settings. The command is the app
 itself (`~/.local/bin/corral`), so there is nothing else to install.

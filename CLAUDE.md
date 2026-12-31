@@ -178,6 +178,8 @@ the repo.
   cut short leaves stray row views until `reloadData`. Planned ops run only when `SidebarFX.canAnimate`;
   `Motion.displaysAsleep` turns animations off; `healIfNeeded` runs after updates settle, on activation, wake and
   show. Test windows are never on screen, so they stall like a sleeping display (`SidebarStressTests` relies on it).
+- Settings controls come from `Dropdown.swift` (`Dropdown`, `ChoiceField`, `BoxField`…), texts are in plain language (ISO 24495):
+  docs/internals.md › Settings.
 - Settings rows: a wrapping caption gets its width from constraints, never from its text, and never set
   `preferredMaxLayoutWidth` during layout (constraint loop, AppKit throws). Scroll views start below the transparent
   titlebar (else macOS 26 adds its edge blur and snapshots render the page empty).
