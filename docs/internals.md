@@ -733,7 +733,7 @@ this Mac or on a server, and need Corral running to pass messages on.
   image as a 256 px square), else a creature by the bot's id (always out of the first 24, so it stays the same). The user's (`BotStore.State.me`, set in Settings › Bots or by clicking it in a
   chat) is a gray figure until chosen.
 - Files from the user in the Mac's chat (`BotOutgoing`): pasted, dropped on the chat or picked with the paperclip. They are copied into
-  `attachments/` as they are added and show above the field until sent, per chat like the draft; a message sent meanwhile goes once they are
+  `unsent/` as they are added (emptied at the next start), move to `attachments/` with the message, and show above the field until sent, per chat like the draft; a message sent meanwhile goes once they are
   copied. Copied text that also comes as a picture (tables, web pages) is pasted as text.
 - Files from bots (`BotFiles`, `BotInbox`): a line of its own in what a bot says, `![](path)` or `MEDIA:path` (Hermes' and
   OpenClaw's own way), not in code, 10 per message. The message shows at once, its files as on their way; they are copied into
@@ -961,7 +961,7 @@ question counts only sessions that end with the app (`endsWithApp`).
   without asking, a bare path outside its folder needs permission. The chats show them as files (`AttachedFile.split`). A bot's files are always found by their id, never by the path a message has (`AttachedFile.renamed` puts in the
   reader's own; one that isn't there becomes its name). `BotParcels` takes them where the bot can open them (`Spot`: its server, its
   container, or first the one, then the other), under the same id, before the turn begins; in a container that is
-  `/tmp/corral/attachments` (`BotConnection.placing`, one at a time). On a server without the Mac `DeskTalks.handOver` does the same. A connected
+  `/tmp/corral[-<user>]/attachments` (`BotConnection.placing`, one at a time per machine). On a server without the Mac `DeskTalks.handOver` does the same. A connected
   agent also gets images inside the message (`AgentAttachments`, at most 2048 px; Linux sends them as they are, up to 5 MB). A file that
   can't get there fails its own message; later ones go without it. Picked files are copied (`Outbox`) and stay with the draft until sent.
 - Media (full connections only): `SessionMedia` lists images and videos changed in the session's folder (never `/`,

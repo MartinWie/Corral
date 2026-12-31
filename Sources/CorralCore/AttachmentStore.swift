@@ -80,6 +80,14 @@ public struct AttachmentStore: Sendable {
 
     private func partial(_ file: AttachedFile) -> String { root.appendingPathComponent(file.id, isDirectory: true).path + "/" + Self.part }
 
+    /// Takes `file` over from another store on the same disk; nil: it isn't there, or can't be moved.
+    public func take(_ file: AttachedFile, from other: AttachmentStore) -> AttachedFile? {
+        guard let there = other.find(file) else { return nil }
+        let folder = { (s: AttachmentStore) in s.root.appendingPathComponent(there.id, isDirectory: true).path }
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return rename(folder(other), folder(self)) == 0 ? find(file) : nil
+    }
+
     /// Forgets what an earlier try brought: it may be of another version.
     public func startOver(_ file: AttachedFile) { unlink(partial(file)) }
 

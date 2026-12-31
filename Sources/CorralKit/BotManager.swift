@@ -28,10 +28,10 @@ final class BotManager {
         var crowded = false
         /// Puts it in order and closes it when nobody writes; while that runs, its time limit.
         var idle: DispatchWorkItem?
-        /// What the chats last showed of it between its turns.
-        var shown: Work?
     }
     private var memos: [UUID: Memo] = [:]
+    /// What the chats last showed, by session.
+    private var drawn: [UUID: Work] = [:]
     /// Tells apart prompts the agent doesn't number (the trust question, OpenCode's): a new one for each that may be up.
     private var asks: [UUID: Int] = [:]
     private var lastAsk = 0
@@ -78,6 +78,12 @@ final class BotManager {
     /// What connected agents ask in a turn their server has.
     private var asksThere: [UUID: BotPrompt] = [:]
     /// Files that came with messages, here and on their way to servers.
+    /// Files added to messages not sent yet. Drafts end with Corral, so what an earlier run left goes.
+    private(set) lazy var unsent: AttachmentStore = {
+        let folder = store.root.deletingLastPathComponent().appendingPathComponent("unsent", isDirectory: true)
+        try? FileManager.default.removeItem(at: folder)
+        return AttachmentStore(root: folder)
+    }()
     private(set) lazy var attachments = AttachmentStore(root: store.root.deletingLastPathComponent().appendingPathComponent(AttachedFile.folder, isDirectory: true))
     /// Those bots send, on their way here.
     private(set) lazy var inbox = BotInbox(self)
@@ -106,6 +112,7 @@ final class BotManager {
         manager.listBots(!bots.isEmpty)
         servers.changed()
         checkWaiting()
+        drawn = Dictionary(store.state.seats.compactMap { s in s.session.flatMap { id in work(s).map { (id, $0) } } }) { $1 }
         manager.botsChanged()
         manager.tellPhonesOfBots()
         manager.push.changed()
@@ -184,10 +191,10 @@ final class BotManager {
         getReady()
     }
 
-    /// What a room's bots are doing, the most pressing first.
     /// What a room's row says.
     enum RoomState: String { case idle, background, working, needsInput }
 
+    /// What a room's bots are doing, the most pressing first.
     func activity(_ room: UUID) -> RoomState {
         let work = store.state.seats.filter { $0.place.room == room }.compactMap(work)
         if work.contains(where: { switch $0 { case .asking, .waiting: true; default: false } }) { return .needsInput }
@@ -864,6 +871,7 @@ final class BotManager {
                 guard let self, self.seat(session: id)?.running == nil, let now = self.manager.live[id]?.status, now.turn == turn,
                       now.activity == .working || now.activity == .needsInput else { return }
                 self.manager.close(id)
+                self.changed()
             }
             scheduleIdle(id)
         }
@@ -1595,11 +1603,7 @@ final class BotManager {
         case .idle, .open:
             if case .open(let turn) = seat.phase { followUp(id, seat, turn, s) }
             pump(seat.bot, seat.place)
-            let now = self.seat(session: id).flatMap(work)
-            if now != memos[id]?.shown {
-                memos[id, default: Memo()].shown = now
-                changed()
-            }
+            if self.seat(session: id).flatMap(work) != drawn[id] { changed() }
             return
         case .tidying(let step): return tidyChanged(id, seat, step, s)
         // Over already, or its server's to end, whatever the session does here.

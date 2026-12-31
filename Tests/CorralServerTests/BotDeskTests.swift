@@ -557,7 +557,7 @@ struct BotDeskTests {
         let other = "\"/etc/attachments/\(file.id)/plan.pdf\" \"/etc/attachments/0123456789ab/gone.txt\""
         #expect(ask("bot-post", ["text": other + "\nRead it."])?["ok"] as? Bool == true)
         #expect(await eventually(20) { said(ask("bot-chat")).last == "done with it" }, "\(b.runs.map(\.phase)) \(b.server.searchPath)")
-        let there = contained ? "\"/tmp/corral/attachments/\(file.id)/plan.pdf" : "@\"\(file.path)\""
+        let there = contained ? "\"/tmp/corral-10/attachments/\(file.id)/plan.pdf" : "@\"\(file.path)\""
         #expect(log().contains(contained ? "\\" + there : there) && log().contains("[gone.txt] Read it.") && !log().contains("/etc/"), "\(log())")
         if contained { #expect(try Data(contentsOf: b.home.appendingPathComponent("box/\(file.id)/plan.pdf")) == data) }
         // The iPhone sees it there, and can open it.

@@ -641,11 +641,29 @@ import Testing
         w.showBots(BotPlace(room: scout.id), focus: true)
         #expect(chat.outgoing.items.map(\.file) == [kept.file])
         chat.outgoing.remove(kept)
-        await waitUntil { bots.attachments.find(kept.file) == nil }
-        #expect(bots.attachments.find(kept.file) == nil && FileManager.default.fileExists(atPath: plan.path))
-        // At most ten.
-        chat.outgoing.add(Array(repeating: plan, count: BotFiles.maxFiles + 1))
-        #expect(chat.outgoing.items.count == BotFiles.maxFiles && told.last?.contains("up to 10") == true)
+        await waitUntil { bots.unsent.find(kept.file) == nil }
+        #expect(bots.unsent.find(kept.file) == nil && FileManager.default.fileExists(atPath: plan.path))
+        // Sent while one is copied that can't be: nothing goes without it.
+        chat.composer.string = "With the folder"
+        chat.outgoing.add([plan, folder])
+        chat.sendMessage()
+        await waitUntil { told.count == 2 && chat.outgoing.isReady }
+        #expect(chat.composer.string == "With the folder" && chat.outgoing.items.count == 1 && bots.messages(BotPlace(room: scout.id)).filter { $0.bot == nil && $0.notice != true }.count == 1)
+        // Only files, sent and taken out while they are copied: what comes later waits for Send.
+        chat.composer.string = ""
+        chat.outgoing.items.forEach(chat.outgoing.remove)
+        chat.outgoing.add([plan])
+        chat.sendMessage()
+        chat.outgoing.items.forEach(chat.outgoing.remove)
+        chat.composer.string = "Half a tho"
+        chat.outgoing.add([plan])
+        await waitUntil { chat.outgoing.isReady }
+        #expect(chat.composer.string == "Half a tho" && chat.outgoing.items.count == 1)
+        chat.outgoing.items.forEach(chat.outgoing.remove)
+        // At most ten, told once.
+        told = []
+        chat.outgoing.add(Array(repeating: plan, count: BotFiles.maxFiles + 5))
+        #expect(told.count == 1 && chat.outgoing.items.count == BotFiles.maxFiles && told.last?.contains("up to 10") == true)
         await waitUntil { chat.outgoing.isReady }
         w.window?.layoutIfNeeded()
         #expect(chat.outgoing.frame.height == BotOutgoing.rowHeight && chat.outgoing.frame.width == chat.composer.enclosingScrollView!.frame.width)

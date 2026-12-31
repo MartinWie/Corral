@@ -1,7 +1,7 @@
 import AppKit
 import CorralCore
 
-/// The files that go with the next message, above its field: copied into Corral's folder when they are added, so a
+/// The files that go with the next message, above its field: copied (`BotManager.unsent`) when they are added, so a
 /// screenshot's or another app's temporary file may go meanwhile.
 final class BotOutgoing: NSScrollView {
     final class Item {
@@ -23,6 +23,7 @@ final class BotOutgoing: NSScrollView {
     var isReady: Bool { items.allSatisfy(\.isReady) }
     private static let queue = DispatchQueue(label: "corral.bots.outgoing", qos: .userInitiated)
     static let rowHeight: CGFloat = 40
+    private static let full = "A message takes up to \(BotFiles.maxFiles) files."
 
     init(_ store: AttachmentStore) {
         self.store = store
@@ -75,7 +76,9 @@ final class BotOutgoing: NSScrollView {
     }
 
     func add(_ urls: [URL]) {
-        for url in urls {
+        let room = BotFiles.maxFiles - items.count
+        if urls.count > room { onProblem?(Self.full) }
+        for url in urls.prefix(max(0, room)) {
             add(url.lastPathComponent) { [store] file in
                 guard (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory != true else { throw BotFiles.Refusal("it is a folder") }
                 try store.adopt(BotFiles.resolve(url.path, folder: "/", home: "/", reach: .anywhere), as: file)
@@ -92,7 +95,7 @@ final class BotOutgoing: NSScrollView {
     }
 
     private func add(_ name: String, _ copy: @escaping (AttachedFile) throws -> Void) {
-        guard items.count < BotFiles.maxFiles else { onProblem?("A message takes up to \(BotFiles.maxFiles) files."); return }
+        guard items.count < BotFiles.maxFiles else { onProblem?(Self.full); return }
         guard let file = AttachedFile(root: store.root, id: AttachedFile.newId(), name: AttachedFile.clean(name)) else { return }
         let item = Item(file)
         items.append(item)
@@ -107,8 +110,9 @@ final class BotOutgoing: NSScrollView {
                 }
                 item.state = .failed
                 self?.items.removeAll { $0 === item }
-                self?.refresh()
+                // First: a message that waits for it doesn't go without it.
                 self?.onProblem?("“\(name)” can't be sent: \(e.localizedDescription).")
+                self?.refresh()
             }
         }
     }

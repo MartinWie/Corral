@@ -30,8 +30,8 @@ final class BotParcels {
     private unowned let manager: SessionManager
     let store: AttachmentStore
     private var states: [Key: State] = [:]
-    /// Into containers one at a time: each is a connection of its own.
-    private var isPlacing = false
+    /// Machines with a file on its way into a container: one at a time, each is a connection of its own.
+    private var placing: Set<UUID?> = []
     static let placeLimit: TimeInterval = 120
     /// Something arrived there, or won't.
     private let settled: (UUID?) -> Void
@@ -76,15 +76,15 @@ final class BotParcels {
     private func within(_ c: BotConnection, _ spot: Spot, _ file: AttachedFile) -> State {
         let key = Key(spot: spot, id: file.id)
         if let known = states[key] { return known }
-        guard !isPlacing else { return .sending }
+        guard !placing.contains(spot.host) else { return .sending }
         guard let size = store.find(file).flatMap({ AttachmentStore.size($0.path) }), let script = c.placing(file, size: size), let inside = c.inside(file),
               let run = manager.bots.links.reader(script, on: spot.host) else { return .failed("“\(file.name)” couldn't be handed over.") }
         states[key] = .sending
-        isPlacing = true
+        placing.insert(spot.host)
         Task { [weak self] in
             let r = await run(Self.placeLimit)
             DispatchQueue.main.async {
-                self?.isPlacing = false
+                self?.placing.remove(spot.host)
                 self?.end(key, r.status == 0 ? .there(inside) : .failed("“\(file.name)” couldn't be put into its container."))
             }
         }

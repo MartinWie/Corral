@@ -144,7 +144,7 @@ import Testing
         await waitUntil { texts(place).last == "re: read" }
         let told = try #require(log.last { $0.contains("told") })
         for f in files {
-            #expect(told.contains("\"/tmp/corral/attachments/\(f.id)/\(f.name)\""), "\(told)")
+            #expect(told.contains("\"/tmp/corral-10/attachments/\(f.id)/\(f.name)\""), "\(told)")
             #expect(try Data(contentsOf: home.appendingPathComponent("box/\(f.id)/\(f.name)")) == Data(contentsOf: URL(fileURLWithPath: f.path)))
         }
         #expect(!texts(place).contains { $0.contains("gets only the name") })

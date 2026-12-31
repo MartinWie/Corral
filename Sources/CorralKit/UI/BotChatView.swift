@@ -278,7 +278,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
 
     init(_ bots: BotManager, bar: String? = nil) {
         self.bots = bots
-        outgoing = BotOutgoing(bots.attachments)
+        outgoing = BotOutgoing(bots.unsent)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         fieldBox.wantsLayer = true
@@ -594,10 +594,11 @@ final class BotChatView: NSView, NSTextViewDelegate {
     // MARK: Message field
 
     @objc func sendMessage() {
-        let files = outgoing.items.map(\.file)
-        guard let place, !files.isEmpty || !composer.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        sendsSoon = !outgoing.isReady
-        guard !sendsSoon else { return }
+        sendsSoon = false
+        guard let place, !outgoing.items.isEmpty || !composer.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard outgoing.isReady else { return sendsSoon = true }
+        let files = outgoing.items.compactMap { bots.attachments.take($0.file, from: bots.unsent) ?? bots.attachments.find($0.file) }
+        guard files.count == outgoing.items.count else { return Presenter.tell("This message wasn't sent", "A file couldn't be read any more. Remove it and add it again.", on: window) }
         let text = AttachedFile.message(files.map { $0.mention(agent: nil) }, composer.string)
         composer.string = ""
         outgoing.clear()

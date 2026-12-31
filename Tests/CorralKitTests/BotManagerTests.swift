@@ -453,6 +453,19 @@ extension Fixture {
         hook(id, "Stop", text: "It crashed.")
         #expect(texts(place).last == "It crashed.")
         #expect(bots.seats(place).first?.phase == .idle && work() == nil && bots.activity(b.id) == .idle)
+        // One that ends without a word, and Stop while it goes on by itself: nothing is left showing.
+        hook(id, "PostToolUse")
+        stop("Runs again.")
+        #expect(work() == .background)
+        changes = 0
+        hook(id, "Stop")
+        #expect(work() == nil && changes > 0)
+        hook(id, "PostToolUse")
+        #expect(work() == .working)
+        bots.stop(place)
+        changes = 0
+        m.apply(.interrupted, to: id)
+        #expect(work() == nil && changes > 0 && texts(place).last == "Stopped.")
         // At its prompt with one running: a message goes in.
         m.apply(.backgroundCommands, to: id)
         bots.post("and now?", in: place)
