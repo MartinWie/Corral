@@ -1,9 +1,6 @@
 import CorralCore
 import Foundation
 import Synchronization
-#if canImport(ImageIO)
-import ImageIO
-#endif
 #if canImport(Glibc)
 import Glibc
 #endif
@@ -185,27 +182,15 @@ enum SessionMedia {
     /// Bigger images aren't thumbnailed here (the phone shows a placeholder): a small file can still
     /// decode to gigabytes (PNG isn't scaled while decoding), so pixels count too.
     static let maxThumbnailSource: Int64 = 64 << 20
-    static let maxThumbnailPixels = 100_000_000
 
     /// A JPEG of an image `list` would show, at most `pixels` on a side: the grid needs a few KB, not the file.
     static func thumbnail(root: String, home: String, since: Date, path rel: String, pixels: Int) -> (data: Data, modified: Double)? {
         guard kind(rel) == "image" else { return nil }
         return withShown(root: root, home: home, since: since, path: rel) { fd, st in
             guard Int64(st.st_size) <= maxThumbnailSource else { return nil }
-            guard let file = Beneath.read(fd, count: Int(st.st_size), at: 0), file.count == Int(st.st_size), let source = CGImageSourceCreateWithData(file as CFData, nil),
-                  let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-                  let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int,
-                  w > 0, h > 0, w * h <= maxThumbnailPixels,
-                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: max(16, min(pixels, 1024)),
-                  ] as CFDictionary) else { return nil }
-            let out = NSMutableData()
-            guard let dest = CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil) else { return nil }
-            CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
-            guard CGImageDestinationFinalize(dest) else { return nil }
-            return (out as Data, Beneath.modified(st))
+            guard let file = Beneath.read(fd, count: Int(st.st_size), at: 0), file.count == Int(st.st_size),
+                  let out = ImageScaler.jpeg(file, side: max(16, min(pixels, 1024))) else { return nil }
+            return (out, Beneath.modified(st))
         }
     }
     #endif

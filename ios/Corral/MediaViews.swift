@@ -385,7 +385,7 @@ private enum VideoAudio {
 
 /// Pinch, pan and double-tap like Photos: the image fits, stays centred while zoomed, and a new size
 /// (rotation) starts over. Decoded off the main thread, at most `MediaStore.maxPixels` on a side.
-private struct ZoomableImage: UIViewRepresentable {
+struct ZoomableImage: UIViewRepresentable {
     let url: URL
 
     func makeUIView(context: Context) -> ZoomView {

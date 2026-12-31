@@ -161,6 +161,10 @@ final class Remote: Identifiable {
     var mediaSeen: [UUID: Double] = [:]
     /// The end of each conversation read here, so it opens with its messages.
     @ObservationIgnored var conversations: [UUID: ConversationLog] = [:]
+    /// How long each transcript was at the last look.
+    @ObservationIgnored var conversationSizes: [UUID: Int64] = [:]
+    /// Sent to an agent from here and not in its conversation yet.
+    var sent: [UUID: [SentMessage]] = [:]
     /// The Mac's current pairing code for this phone and the machine ids it may keep (`machines`).
     @ObservationIgnored var onMachines: (PairingInfo, Set<String>) -> Void = { _, _ in }
     @ObservationIgnored var onReady: () -> Void = {}
@@ -315,6 +319,8 @@ final class Remote: Identifiable {
         let ids = Set(sessions.map(\.id))
         mediaSeen = mediaSeen.filter { ids.contains($0.key) }
         conversations = conversations.filter { ids.contains($0.key) }
+        conversationSizes = conversationSizes.filter { ids.contains($0.key) }
+        sent = sent.filter { ids.contains($0.key) }
     }
 
     /// Allow or Deny for the prompt the phone shows; the server checks it's still that one.
@@ -352,17 +358,33 @@ final class Remote: Identifiable {
         let before = sending[session]?.task
         sendCount += 1
         let mine = sendCount
+        let shown = show(message, for: original)
         sending[session] = (mine, Task { [weak self] in
             // However it ends: one that failed holds back only what was sent before it was known.
             defer { if self?.sending[session]?.count == mine { self?.sending[session] = nil } }
             // The one before didn't go through: this one would join its text, or go out alone.
-            guard await before?.value ?? true, let self else { failed(); return false }
+            guard await before?.value ?? true, let self else {
+                self?.sent[session]?.removeAll { $0.id == shown }
+                failed()
+                return false
+            }
             // What the message before changed doesn't hold this one back, unless a prompt came up.
             let now = self.sessions.first { $0.id == session }
             let from = before != nil && now?.promptGeneration == nil ? now ?? original : original
-            return await self.deliver(message, to: session, screen: screen, from: from, failed: failed, withheld: withheld, unsure: unsure)
+            let isSent = await self.deliver(message, to: session, screen: screen, from: from, failed: failed, withheld: withheld, unsure: unsure)
+            if !isSent { self.sent[session]?.removeAll { $0.id == shown } }
+            return isSent
         })
         return true
+    }
+
+    /// In the conversation at once, waiting. Not commands (`/`, `!`), which agents don't keep as messages.
+    private func show(_ message: String, for s: SessionStatus) -> UUID? {
+        let agent = s.agent.isEmpty || s.agent == "shell" ? s.meta["agent"] ?? "" : s.agent
+        guard !agent.isEmpty, agent != "shell", !message.hasPrefix("/"), !message.hasPrefix("!") else { return nil }
+        let m = SentMessage(id: UUID(), text: message, after: conversationSizes[s.id] ?? 0)
+        sent[s.id] = (sent[s.id] ?? []).suffix(19) + [m]
+        return m.id
     }
 
     /// Text, then Return; false when either didn't go in.
@@ -419,7 +441,7 @@ final class Remote: Identifiable {
         return try await self.request("app", ["request": request], timeout: timeout)
     }
 
-    private static let unreadable = WireClient.ServerError(message: "The server sent something unreadable.")
+    static let unreadable = WireClient.ServerError(message: "The server sent something unreadable.")
 
     /// A request that may take its time: a late one fails alone, the link stays.
     func request(_ type: String, _ fields: [String: Any], timeout: Duration = WireClient.timeout) async throws -> Message {
@@ -507,6 +529,8 @@ final class Remote: Identifiable {
         attaches[id] = nil
         mediaSeen[id] = nil
         conversations[id] = nil
+        conversationSizes[id] = nil
+        sent[id] = nil
     }
 
     private func dropped() {

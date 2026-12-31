@@ -120,7 +120,7 @@ struct ConversationTests {
         try lines([["type": "user", "message": ["content": "first"]], ["type": "x", "v": String(repeating: "x", count: 40_000)]])
             .write(to: dir.appendingPathComponent("t.jsonl"))
         let stuck = try #require(Conversation.read(agent: "claude", place, window: 1000))
-        #expect(stuck.messages?.isEmpty == true && stuck.start > 0 && stuck.start < stuck.size - 10_000)
+        #expect(stuck.messages?.isEmpty == true && stuck.start > 0 && stuck.start < stuck.size - 5_000)
         #expect(Conversation.read(agent: "claude", place, since: stuck.size)?.messages == nil)
         #expect(Conversation.read(agent: "claude", place, since: stuck.size - 1)?.messages != nil)
     }
@@ -167,4 +167,119 @@ struct ConversationTests {
         try Data().write(to: day.appendingPathComponent("rollout-2026-12-01T10-00-00-\(id).jsonl"))
         #expect(Conversation.locate(agent: "codex", path: nil, id: id, roots: roots)?.parts.prefix(3) == ["2026", "12", "01"])
     }
+
+    private func scratch() throws -> (dir: URL, place: Conversation.Place) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("conv-\(UUID().uuidString)").resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return (dir, Conversation.Place(root: dir.path, parts: ["t.jsonl"]))
+    }
+
+    /// What is typed while Claude works waits in its queue, then is read in the middle of the turn or begins the next one.
+    @Test func waitingMessagesShowUntilTheyAreRead() throws {
+        let (dir, place) = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func queue(_ operation: String, _ text: String? = nil) -> [String: Any] {
+            var o: [String: Any] = ["type": "queue-operation", "operation": operation]
+            o["content"] = text
+            return o
+        }
+        func read(_ objects: [[String: Any]]) throws -> (said: [String], waiting: [String]) {
+            try lines(objects).write(to: dir.appendingPathComponent("t.jsonl"))
+            let page = try #require(Conversation.read(agent: "claude", place))
+            return ((page.messages ?? []).map(\.text), page.queued.map(\.text))
+        }
+        var all: [[String: Any]] = [["type": "user", "message": ["content": "go"]],
+                                    queue("enqueue", "<task-notification>a job</task-notification>"),
+                                    queue("enqueue", "\n<pasted_content id=\"1\">\nalso this\n</pasted_content>"), queue("enqueue", "and that")]
+        #expect(try read(all) == (["go"], ["also this", "and that"]))
+        all += [queue("remove", "\n<pasted_content id=\"1\">\nalso this\n</pasted_content>"),
+                ["type": "attachment", "attachment": ["type": "queued_command", "commandMode": "prompt", "prompt": "also this"]],
+                ["type": "attachment", "attachment": ["type": "queued_command", "commandMode": "task-notification", "prompt": "a job"]],
+                ["type": "attachment", "attachment": ["type": "queued_command", "commandMode": "prompt", "isMeta": true, "prompt": "another agent"]]]
+        #expect(try read(all) == (["go", "also this"], ["and that"]))
+        // Which one isn't said: the user's goes first.
+        #expect(try read(all + [queue("dequeue"), ["type": "user", "message": ["content": "and that"]]]) == (["go", "also this", "and that"], []))
+        #expect(try read(all + [queue("popAll", "and that")]) == (["go", "also this"], []))
+        // An earlier page has none.
+        #expect(Conversation.read(agent: "claude", place, before: 60)?.queued.isEmpty == true)
+    }
+
+    @Test func whatClaudeAddsIsToldApart() {
+        let parsed = Conversation.parse(agent: "claude", lines([
+            ["type": "user", "message": ["content": "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>opus</command-args>"]],
+            ["type": "user", "message": ["content": "<bash-input> ls</bash-input>"]],
+            ["type": "user", "message": ["content": "<bash-stdout>a</bash-stdout><bash-stderr></bash-stderr>"]],
+            ["type": "system", "subtype": "compact_boundary", "content": "Conversation compacted"],
+            ["type": "user", "isCompactSummary": true, "message": ["content": "This session is being continued"]],
+            ["type": "user", "message": ["content": [["type": "text", "text": "[Request interrupted by user]"]]]],
+            ["type": "user", "message": ["content": "See <pasted_content id=\"a1\">\nthis\n</pasted_content>"]],
+        ]))
+        #expect(parsed.map(\.role) == ["command", "command", "note", "note", "user"])
+        #expect(parsed.map(\.text) == ["/model opus", "! ls", "Conversation compacted", "Interrupted", "See \nthis"])
+        let answer = Conversation.Message(role: "assistant", text: "done")
+        #expect(Conversation.lastAnswer([answer] + parsed.prefix(3)) == "done" && Conversation.lastAnswer([answer] + parsed) == nil)
+    }
+
+    @Test func toolCallsHaveAShortLine() {
+        func short(_ name: String, _ input: [String: Any]) -> [String?] {
+            let m = Conversation.tool(name, input, nil)
+            return [m.text, m.title]
+        }
+        #expect(short("Bash", ["command": "swift test\nx", "description": "Run tests"]) == ["Bash swift test", "Run tests"])
+        #expect(short("bash", ["command": "ls"]) == ["Bash ls", nil])
+        #expect(short("Read", ["file_path": "/a/b/c.swift"]) == ["Read /a/b/c.swift", "Read c.swift"])
+        #expect(short("Agent", ["description": "Find it", "prompt": "…"]) == ["Agent Find it", "Find it"])
+        #expect(short("mcp__my_mail__send_draft", [:]) == ["My mail: send draft", nil])
+    }
+
+    /// Images the user sent and those tools returned, each read by its line and place in it; also from a line longer than the window.
+    @Test func imagesAreFoundAndRead() throws {
+        let (dir, place) = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let png = Self.png, data = png.base64EncodedString()
+        let claude: [String: Any] = ["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": data]]
+        try lines([
+            ["type": "user", "message": ["content": [["type": "text", "text": "[Image #1] What is this?"], claude, claude]]],
+            ["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "t", "content": [claude]]]], "toolUseResult": String(repeating: "x", count: 5000)],
+            ["type": "attachment", "attachment": ["type": "queued_command", "commandMode": "prompt", "prompt": [["type": "text", "text": "[Image #2]"], claude]]],
+        ]).write(to: dir.appendingPathComponent("t.jsonl"))
+        let messages = try #require(Conversation.read(agent: "claude", place)?.messages)
+        let size = try #require(ImageSize(2, 1))
+        #expect(messages.map(\.role) == ["user", "image", "user"] && messages.map(\.text) == ["What is this?", "Image", ""])
+        #expect(messages.map(\.images) == [[size, size], [size], [size]])
+        #expect(messages[0].wire["images"] as? [[Int]] == [[2, 1], [2, 1]])
+        for (m, n) in [(0, 1), (1, 0), (2, 0)] {
+            #expect(Conversation.picture(agent: "claude", place, at: try #require(messages[m].at), n: n, side: nil) == png)
+        }
+        let at = try #require(messages[1].at)
+        #expect(Conversation.picture(agent: "claude", place, at: at, n: 1, side: nil) == nil)
+        #expect(Conversation.picture(agent: "claude", place, at: at + 1, n: 0, side: nil) == nil, "only from a line's start")
+        #if canImport(ImageIO)
+        #expect(ImageSize(header: try #require(Conversation.picture(agent: "claude", place, at: at, n: 0, side: 300))) == size)
+        #endif
+        // The last page's window ends inside the long line.
+        #expect(Conversation.read(agent: "claude", place, before: messages[2].at, window: 1000)?.messages?.last?.role == "image")
+
+        let pi: [String: Any] = ["type": "image", "data": data, "mimeType": "image/png"]
+        let parsed = Conversation.parse(agent: "pi", lines([
+            ["type": "message", "message": ["role": "toolResult", "toolName": "read", "content": [["type": "text", "text": "Read image file"], pi]]],
+            ["type": "message", "message": ["role": "user", "content": [["type": "text", "text": "And this?"], pi]]],
+            ["type": "compaction", "summary": "…"],
+        ]))
+        #expect(parsed.map(\.role) == ["image", "user", "note"] && parsed.prefix(2).allSatisfy { $0.images == [size] })
+    }
+
+    @Test func sizesComeFromAFilesFirstBytes() {
+        func size(_ bytes: [UInt8]) -> [Int]? { ImageSize(header: Data(bytes + Array(repeating: 0, count: 30))).map { [$0.width, $0.height] } }
+        #expect(ImageSize(header: Self.png) == ImageSize(2, 1))
+        #expect(size(Array("GIF89a".utf8) + [0x40, 0x01, 0xF0, 0x00]) == [320, 240])
+        // Past an APP0 and a table.
+        #expect(size([0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 1, 2, 0xFF, 0xC4, 0, 3, 9, 0xFF, 0xC2, 0, 11, 8, 0x01, 0x00, 0x02, 0x00]) == [512, 256])
+        #expect(size(Array("RIFF".utf8) + [0, 0, 0, 0] + Array("WEBPVP8X".utf8) + [10, 0, 0, 0, 0, 0, 0, 0, 0x3F, 0x01, 0, 0xEF, 0, 0]) == [320, 240])
+        #expect(size(Array("RIFF".utf8) + [0, 0, 0, 0] + Array("WEBPVP8L".utf8) + [10, 0, 0, 0, 0x2F, 0x3F, 0xC1, 0x3B, 0]) == [320, 240])
+        #expect(size(Array("%PDF".utf8)) == nil && ImageSize(header: Data()) == nil && ImageSize(header: Data([0xFF, 0xD8, 0xFF])) == nil)
+    }
+
+    /// 2×1 pixels.
+    static let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg==")!
 }

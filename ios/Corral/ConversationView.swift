@@ -12,6 +12,10 @@ struct ChatMessage: Identifiable, Equatable {
     let at: Int64?
     /// A question's parts and answers.
     let asked: [Asked]?
+    /// A tool call in short; `text` is all of it.
+    var title: String? = nil
+    /// Its line's images: their sizes, zero where unknown.
+    var images: [CGSize] = []
 
     struct Asked: Equatable {
         let header: String
@@ -30,6 +34,8 @@ struct ConversationPage {
     /// The transcript's file: another one is a new conversation.
     var file: String?
     var note: String?
+    /// Typed, but not read by the agent yet.
+    var queued: [String] = []
 }
 
 /// What a conversation screen shows, put together from the server's pages.
@@ -39,6 +45,8 @@ struct ConversationLog: Equatable {
     private(set) var file: String?
     /// Where the first message shown starts: earlier pages end there (0 or nil: none).
     private(set) var earliest: Int64?
+    /// Typed, but not read by the agent yet.
+    private(set) var queued: [String] = []
 
     /// What one screen keeps at most (earlier pages stop loading there).
     static let maxMessages = 5000
@@ -50,6 +58,7 @@ struct ConversationLog: Equatable {
     mutating func take(_ r: ConversationPage) {
         guard let latest = r.messages else { return }
         let start = r.start ?? 0
+        queued = r.queued
         defer { size = r.size }
         if r.file == file, let messages, let size, start <= size, (r.size ?? 0) >= size, latest.allSatisfy({ $0.at != nil }) {
             // Fewer bytes of messages than before may reach further back.
@@ -89,6 +98,7 @@ extension Remote {
         var page = ConversationPage(size: (r["size"] as? NSNumber)?.int64Value, start: (r["start"] as? NSNumber)?.int64Value,
                                     file: r["file"] as? String, note: r["note"] as? String)
         if r["unchanged"] as? Bool == true { return page }
+        page.queued = (r["queued"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }
         var seen: [String: Int] = [:]
         page.messages = (r["messages"] as? [[String: Any]] ?? []).compactMap { m -> ChatMessage? in
             guard let role = m["role"] as? String, let text = m["text"] as? String else { return nil }
@@ -99,9 +109,18 @@ extension Remote {
                 (a["question"] as? String).map { ChatMessage.Asked(header: a["header"] as? String ?? "", question: $0, answer: a["answer"] as? String) }
             }
             return ChatMessage(id: base + "|\(seen[base]!)", role: role, text: text, date: ts.map(Date.init(timeIntervalSince1970:)),
-                               at: at, asked: asked)
+                               at: at, asked: asked, title: m["title"] as? String,
+                               images: (m["images"] as? [[Int]] ?? []).map { $0.count == 2 ? CGSize(width: $0[0], height: $0[1]) : .zero })
         }
         return page
+    }
+
+    /// An image of a conversation, base64; without `pixels` as it is.
+    func conversationImage(_ session: UUID, file: String, at: Int64, n: Int, pixels: Int? = nil) async throws -> String {
+        var fields: [String: Any] = ["session": session.uuidString, "file": file, "at": at, "n": n]
+        fields["pixels"] = pixels
+        guard let data = try await request("conversation-image", fields, timeout: .seconds(60))["data"] as? String else { throw Self.unreadable }
+        return data
     }
 }
 
@@ -114,6 +133,9 @@ struct ConversationView: View {
     @State private var log: ConversationLog
     @State private var note: String?
     @State private var failure: String?
+    /// Runs of steps shown one by one.
+    @State private var expanded: Set<String> = []
+    @State private var shown: ChatImage.Source?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Opens with what was read last time, then catches up.
@@ -129,24 +151,27 @@ struct ConversationView: View {
     private var messages: [ChatMessage]? { log.messages }
     private var status: SessionStatus? { remote.sessions.first { $0.id == session } }
     private var activity: String? { status?.activity }
+    private var sent: [SentMessage] { remote.sent[session] ?? [] }
 
     var body: some View {
         Group {
             if messages == nil, let failure {
                 ContentUnavailableView("Can’t Load the Conversation", systemImage: "exclamationmark.bubble", description: Text(failure))
-            } else if let messages, messages.isEmpty, !log.hasEarlier {
+            } else if let messages, messages.isEmpty, !log.hasEarlier, sent.isEmpty {
                 ContentUnavailableView("No Messages Yet", systemImage: "text.bubble",
                                        description: Text(note ?? "The conversation shows here once the agent writes it."))
-            } else if let messages {
-                MessageScroll(messages: messages) {
+            } else if messages != nil {
+                MessageScroll(messages: ChatRow.rows(log, sent: sent, activity: activity, open: expanded)) {
                     if log.hasEarlier {
                         ProgressView()
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
                             .task(id: Earlier(end: log.earliest, file: log.file, connection: remote.connection)) { await loadEarlier() }
                     }
-                } row: { m in
-                    MessageRow(message: m, waiting: m.id == messages.last?.id && status?.asksQuestion == true)
+                } row: { row in
+                    ChatRowView(row: row, asksNow: status?.asksQuestion == true && row.id == log.messages?.last?.id, isWorking: activity == "working",
+                                images: remote.canType ? log.file.map { (remote, session, $0) } : nil,
+                                toggle: { if expanded.remove(row.id) == nil { expanded.insert(row.id) } }, open: { shown = $0 })
                 } bottom: {
                     if activity == "working" {
                         HStack(spacing: 6) {
@@ -160,15 +185,20 @@ struct ConversationView: View {
                 ProgressView()
             }
         }
+        .fullScreenCover(item: $shown) { ChatImageViewer(source: $0) }
         .onDisappear { if log.messages?.isEmpty == false { remote.conversations[session] = log.tail() } }
-        .task(id: Refresh(connection: remote.connection, activity: activity)) {
+        .task(id: Refresh(connection: remote.connection, activity: activity, sent: sent.last?.id)) {
             var after = Self.settling[...]
             repeat {
                 await load()
                 // Nothing shown yet and it failed: tried again, less often.
                 let failed = failure != nil && messages == nil
-                guard let wait = failed ? 5 : activity == "working" ? 2 : after.popFirst(),
-                      (try? await Task.sleep(for: .seconds(wait))) != nil else { return }
+                guard let wait = failed ? 5 : activity == "working" ? 2 : after.popFirst() else {
+                    // The agent rests and none of these showed up: they went elsewhere (a menu, an agent that keeps no word of them).
+                    if activity != "needsInput", failure == nil, !sent.isEmpty { withAnimation(.snappy) { remote.sent[session] = nil } }
+                    return
+                }
+                guard (try? await Task.sleep(for: .seconds(wait))) != nil else { return }
             } while !Task.isCancelled
         }
     }
@@ -182,6 +212,7 @@ struct ConversationView: View {
     private struct Refresh: Equatable {
         let connection: Int
         let activity: String?
+        let sent: UUID?
     }
 
     private func load() async {
@@ -192,10 +223,15 @@ struct ConversationView: View {
             note = r.note
             var next = log
             next.take(r)
-            guard next != log else { return }
+            remote.conversationSizes[session] = next.size
+            let left = SentMessage.missing(sent, in: next)
+            guard next != log || left != sent else { return }
             // New messages slide in; the first ones are there at once.
             let slides = !reduceMotion && log.messages?.isEmpty == false && next.messages?.last?.id != log.messages?.last?.id
-            withAnimation(slides ? .snappy : nil) { log = next }
+            withAnimation(slides ? .snappy : nil) {
+                log = next
+                if left != sent { remote.sent[session] = left }
+            }
         } catch {
             if !(error is CancellationError) { failure = error.localizedDescription }
         }
@@ -212,195 +248,5 @@ struct ConversationView: View {
             } catch {}
             try? await Task.sleep(for: .seconds(3))
         }
-    }
-}
-
-/// What the user said.
-struct UserBubble: View {
-    let text: String
-
-    var body: some View {
-        let (files, said) = AttachedFile.split(text)
-        VStack(alignment: .trailing, spacing: 6) {
-            ForEach(files, id: \.path) { file in
-                Label(file.name, systemImage: file.kind.symbol)
-                    .font(.subheadline)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 14))
-            }
-            if !said.isEmpty {
-                Text(said)
-                    .font(.body)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(Theme.accent.opacity(0.16), in: .rect(cornerRadius: 18))
-            }
-        }
-    }
-}
-
-private struct MessageRow: View {
-    let message: ChatMessage
-    /// The question up now (its card answers it).
-    var waiting = false
-
-    var body: some View {
-        switch message.role {
-        case "question":
-            QuestionRow(asked: message.asked ?? [], waiting: waiting)
-        case "user":
-            HStack {
-                Spacer(minLength: 48)
-                UserBubble(text: message.text)
-            }
-        case "tool":
-            Label {
-                Text(message.text).font(.footnote.monospaced()).lineLimit(2).foregroundStyle(.secondary)
-            } icon: {
-                Image(systemName: "chevron.right.2").font(.caption2.weight(.bold)).foregroundStyle(.tertiary)
-            }
-            .padding(.leading, 2)
-        default:
-            AgentText(text: message.text)
-        }
-    }
-}
-
-/// What an agent said: prose with inline Markdown, code and tables.
-struct AgentText: View {
-    let text: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(MarkdownBlock.split(text).enumerated()), id: \.offset) { _, block in
-                switch block {
-                case .code(let text):
-                    ScrollView(.horizontal) {
-                        Text(text).font(.footnote.monospaced()).textSelection(.enabled).padding(12)
-                    }
-                    .scrollIndicators(.hidden)
-                    .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 12))
-                case .table(let table): TableText(table: table)
-                case .prose(let text): Text(Self.markdown(text)).font(.body).textSelection(.enabled)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private final class Parsed { let text: AttributedString; init(_ t: AttributedString) { text = t } }
-    /// Rows are drawn again with every look at the conversation: parsing took longer than drawing.
-    private static let parsed: NSCache<NSString, Parsed> = {
-        let c = NSCache<NSString, Parsed>()
-        c.countLimit = 400
-        return c
-    }()
-
-    static func markdown(_ text: String) -> AttributedString {
-        if let known = parsed.object(forKey: text as NSString) { return known.text }
-        let read = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
-        var made = AttributedString()
-        for run in read.runs {
-            var part = AttributedString(read[run.range])
-            if let link = run.link {
-                if !WebLink.isWeb(link) { part.link = nil } else if let host = WebLink.realHost(String(part.characters), link) { part.characters.append(contentsOf: " (\(host))") }
-            }
-            made += part
-        }
-        parsed.setObject(Parsed(made), forKey: text as NSString)
-        return made
-    }
-}
-
-/// A table; one wider than the screen scrolls sideways.
-struct TableText: View {
-    let table: MarkdownTable
-
-    var body: some View {
-        ScrollView(.horizontal) {
-            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
-                row(table.header, isHeader: true)
-                ForEach(Array(table.rows.enumerated()), id: \.offset) { _, cells in
-                    Divider().gridCellUnsizedAxes(.horizontal)
-                    row(cells)
-                }
-            }
-            .background(.quaternary.opacity(0.2))
-            .clipShape(.rect(cornerRadius: 12))
-        }
-        .scrollIndicators(.hidden)
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        .clipShape(.rect(cornerRadius: 12))
-    }
-
-    private func row(_ cells: [String], isHeader: Bool = false) -> some View {
-        GridRow {
-            ForEach(Array(cells.enumerated()), id: \.offset) { i, cell in
-                let align = table.align[i]
-                WidthCap(limit: 240) {
-                    Text(AgentText.markdown(cell)).font(isHeader ? .subheadline.weight(.semibold) : .subheadline)
-                        .multilineTextAlignment(align == .right ? .trailing : align == .center ? .center : .leading)
-                        .textSelection(.enabled)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                // The whole column: a row's background is drawn cell by cell.
-                .frame(maxWidth: isHeader ? .infinity : nil, alignment: align == .right ? .trailing : align == .center ? .center : .leading)
-                .background(.quaternary.opacity(isHeader ? 0.5 : 0))
-                .gridColumnAlignment(align == .right ? .trailing : align == .center ? .center : .leading)
-            }
-        }
-    }
-}
-
-/// As wide as its content likes, up to `limit`: there it wraps. (A plain frame lets text in a sideways scroll view run on.)
-private struct WidthCap: Layout {
-    let limit: CGFloat
-
-    private func size(_ v: LayoutSubview) -> CGSize {
-        let ideal = v.sizeThatFits(.unspecified)
-        return ideal.width <= limit ? ideal : v.sizeThatFits(.init(width: limit, height: nil))
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { subviews.first.map(size) ?? .zero }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard let v = subviews.first else { return }
-        v.place(at: bounds.origin, proposal: .init(size(v)))
-    }
-}
-
-/// A question Claude asked: each part with its answer, as a quiet card.
-private struct QuestionRow: View {
-    let asked: [ChatMessage.Asked]
-    let waiting: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(asked.enumerated()), id: \.offset) { _, a in
-                VStack(alignment: .leading, spacing: 6) {
-                    if !a.header.isEmpty {
-                        Text(a.header.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                    }
-                    Text(a.question).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-                    if let answer = a.answer {
-                        Label(answer, systemImage: "checkmark")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Theme.accent)
-                    } else {
-                        Text(waiting ? "Waiting for your answer" : "Not answered")
-                            .font(.footnote)
-                            .foregroundStyle(waiting ? Theme.attention : .secondary)
-                    }
-                }
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.35), in: .rect(cornerRadius: 16))
-        .accessibilityElement(children: .combine)
     }
 }
