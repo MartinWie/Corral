@@ -95,6 +95,57 @@ struct CorePerformanceTests {
         budget("index no-op pass ms (+256 early renames waiting)", pending, below: noop + 15)
     }
 
+    /// Median, with the fastest and slowest printed.
+    func spread(_ name: String, _ xs: [Double]) -> Double {
+        let s = xs.sorted()
+        print("PERF   \(name): min \(String(format: "%.3f", s[0])), max \(String(format: "%.3f", s[s.count - 1])), n \(s.count)")
+        return s[s.count / 2]
+    }
+
+    /// Claude transcripts are mostly tool results: indexed, opened on the phone and read for `corral`.
+    @Test func claudeTranscripts() async throws {
+        let output = String(repeating: "build output line\n", count: 1100)
+        func transcript(_ i: Int, turns: Int) -> Data {
+            var text = ""
+            for t in 0..<turns {
+                let ts = "2026-12-01T10:00:00.000Z"
+                text += line(["type": "user", "cwd": "/repo", "timestamp": ts, "message": ["role": "user", "content": "turn \(t) of walrus\(i) tune the cache"]])
+                text += line(["type": "user", "cwd": "/repo", "timestamp": ts, "toolUseResult": ["stdout": output],
+                              "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t\(t)", "content": output]]]])
+                text += line(["type": "assistant", "cwd": "/repo", "timestamp": ts,
+                              "message": ["role": "assistant", "content": [["type": "text", "text": "Done with step \(t) for heron\(i)."]]]])
+            }
+            return Data(text.utf8)
+        }
+        var first: [Double] = [], bytes = 0
+        for _ in 0..<5 {
+            let s = try setup()
+            defer { try? FileManager.default.removeItem(at: s.dir) }
+            let project = s.roots.claudeProjects.appendingPathComponent("-repo")
+            try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+            bytes = 0
+            for i in 0..<100 {
+                let data = transcript(i, turns: 30)
+                try data.write(to: project.appendingPathComponent("\(UUID().uuidString).jsonl"))
+                bytes += data.count
+            }
+            first.append(await measure { await refresh(s, [.claude]) })
+        }
+        budget("Claude first index ms (100 sessions, \(bytes >> 20) MB, mostly tool output)", spread("Claude first index ms", first), below: 3000)
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try transcript(0, turns: 100).write(to: file)
+        let place = Conversation.Place(root: file.deletingLastPathComponent().path, parts: [file.lastPathComponent])
+        var open: [Double] = [], last: [Double] = []
+        for _ in 0..<50 {
+            open.append(ms { #expect(Conversation.read(agent: "claude", place)?.messages?.isEmpty == false) })
+            last.append(ms { #expect(TranscriptTail.lastAssistantText(path: file.path) != nil) })
+        }
+        budget("conversation open ms (last 1 MB)", spread("conversation open ms", open), below: 50)
+        budget("last answer ms (last 512 KB)", spread("last answer ms", last), below: 20)
+    }
+
     /// 2000 sessions over a year, 40 docs each (prompts, answers, commands, output): broad, multi-word,
     /// narrow and empty-result queries, as typed into Search.
     @Test func searchRankingCost() throws {
