@@ -4,9 +4,9 @@ Apple delivers notifications to an iPhone app only from whoever holds the app's 
 your Mac and servers don't have to. It takes a note, hands it to Apple and forgets it.
 
 - **It can't read your notes.** Your iPhone makes a key per pairing and gives it to your Mac over SSH. Titles and texts are
-  sealed with it (ChaCha20-Poly1305) before they leave the Mac. The relay and Apple see the iPhone's push token, the size
-  and the time.
-- It stores nothing and logs neither tokens nor notes. Only counters for its limits are kept, in memory.
+  sealed with it (ChaCha20-Poly1305) before they leave the Mac. The relay and Apple see the iPhone's push token, the size,
+  the time, whether it makes a sound, and a mark that is the same for notes of one chat (it says nothing about which).
+- It stores nothing and logs neither tokens nor notes. Only counters for its limits are kept, in memory, by address and push token.
 - One file, no dependencies, Node 20 or newer.
 
 Notifications are off until you turn them on in Corral › Settings › Notifications.
@@ -35,7 +35,7 @@ Put it behind HTTPS (Corral takes no other address, except on localhost), then e
 | `APNS_KEY_ID`, `APNS_TEAM_ID` | Its ID, and your team's |
 | `APNS_TOPIC` | The app's bundle ID, `dev.corral.Corral` by default |
 | `PORT` | 8080 by default |
-| `TRUST_PROXY` | `1` behind a reverse proxy: limits count per caller instead of per proxy |
+| `TRUST_PROXY` | `1` behind a reverse proxy that sets `X-Forwarded-For` (as `compose.yml` expects): limits count per caller. Without it all callers behind the proxy count as one |
 
 ## The request
 
