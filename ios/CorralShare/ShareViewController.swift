@@ -36,8 +36,11 @@ final class ShareViewController: UIViewController {
     private func leave(_ sent: Bool) {
         loading?.cancel()
         PhoneIdentity.lock()
+        if sent {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            extensionContext?.completeRequest(returningItems: nil)
+        } else { extensionContext?.cancelRequest(withError: CocoaError(.userCancelled)) }
         try? FileManager.default.removeItem(at: folder)
-        if sent { extensionContext?.completeRequest(returningItems: nil) } else { extensionContext?.cancelRequest(withError: CocoaError(.userCancelled)) }
     }
 }
 
@@ -92,7 +95,6 @@ private struct ShareView: View {
         }
         .tint(Theme.accent)
         .interactiveDismissDisabled(isSending)
-        .sensoryFeedback(.success, trigger: sender.phase == .sent) { _, now in now }
         .sensoryFeedback(.error, trigger: isFailed) { _, now in now }
         // One that is gone: not to another by itself.
         .onAppear { chosen = last.isEmpty ? board.chats.first?.id : board.chats.first { $0.id == last }?.id }
@@ -155,10 +157,8 @@ private struct ShareView: View {
         work = Task {
             defer { Self.key = nil }
             await sender.send(message, items.files, from: items.box, to: chat, on: board)
-            guard sender.phase == .sent else { return }
-            // Long enough to be seen.
-            try? await Task.sleep(for: .milliseconds(700))
-            leave(true)
+            // Closing is the confirmation, felt as it starts.
+            if sender.phase == .sent { leave(true) }
         }
     }
 

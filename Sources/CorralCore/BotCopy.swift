@@ -8,12 +8,8 @@ public struct BotCopy: Codable, Equatable, Sendable {
 
     public var bot: UUID
     public var name: String
-    public var about: String
     /// `BotPictures` name; the server asks for those it lacks.
     public var picture: String
-    /// `BotMark.symbol`, and its words.
-    public var mark: String
-    public var kind: String
     /// The newest, without what the chat doesn't show.
     public var messages: [BotMessage]
     public var unread: Int
@@ -23,8 +19,8 @@ public struct BotCopy: Codable, Equatable, Sendable {
     /// Kept small: a chat that changed is sent whole.
     public static let most = 60, maxText = 8_000, maxAll = 128 << 10
 
-    public init(_ bot: Bot, about: String, picture: String, mark: String, shown: [BotMessage], unread: Int) {
-        (self.bot, name, self.about, self.picture, self.mark, kind, self.unread) = (bot.id, bot.name, about, picture, mark, bot.kindName, unread)
+    public init(_ bot: Bot, picture: String, shown: [BotMessage], unread: Int) {
+        (self.bot, name, self.picture, self.unread) = (bot.id, bot.name, picture, unread)
         alone = bot.connection != nil
         messages = Self.newest(shown)
     }

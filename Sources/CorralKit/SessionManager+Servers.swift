@@ -466,6 +466,14 @@ extension SessionManager {
     /// Settings › General › Sidebar position, View › Sidebar on Right: every main window follows.
     func setSidebarOnRight(_ on: Bool) { update(\.sidebarOnRight, on) }
 
+    func setAppIcon(_ icon: String?) {
+        guard icon != workspace.settings.appIcon else { return }
+        update(\.appIcon, icon)
+        showAppIcon()
+    }
+
+    func showAppIcon() { env.setAppIcon(MainActor.assumeIsolated { DockIcon.image(workspace.settings.appIcon) }) }
+
     func setMenuBarIcon(_ on: Bool) { update(\.menuBarIcon, on) }
 
     func setKeepSessionsRunning(_ on: Bool) { update(\.keepSessionsRunning, on) { serverStartFailed = false } }

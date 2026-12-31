@@ -59,7 +59,8 @@ final class DeskTalks {
     func say(_ owner: String, _ run: BotRun, _ order: BotOrder, _ place: BotOrder.Place, _ connection: BotConnection) {
         let bot = order.bot
         guard links[bot.id]?.isBusy != true else { return }
-        let intro = BotTalk.introduction(bot, nil, [], user: order.user), message = run.message()
+        let intro = BotTalk.introduction(bot, nil, [], user: order.user)
+        var message = run.message(), pictures: [AttachedFile] = []
         let all = desk.said(before: run, owner)
         desk.edit(owner, run: run.id) { $0.phase = .talking(began: false, ask: nil) }
         desk.save()
@@ -81,7 +82,7 @@ final class DeskTalks {
             desk.edit(owner, bot.id, run.room, touch: true) { $0.conversation = session }
             desk.save()
             desk.tell(owner)
-            link.client.say(text, in: session) { [weak self] e in
+            link.client.say(text, files: pictures, in: session) { [weak self] e in
                 guard let self else { return }
                 switch e {
                 case .gone:
@@ -109,8 +110,46 @@ final class DeskTalks {
                 }
             }
         }
-        if let known = link.conversation, known == place.conversation { tell(known, isNew: false, again: false) } else { open(place.conversation, again: false) }
+        func begin() { if let known = link.conversation, known == place.conversation { tell(known, isNew: false, again: false) } else { open(place.conversation, again: false) } }
+        guard !AttachedFile.split(message.text).files.isEmpty else { return begin() }
+        // Nothing else is said to it meanwhile.
+        link.opening = true
+        handOver(message, connection) { r in
+            link.opening = false
+            guard isOn() else { return end(.failed(BotDesk.stopped, Date())) }
+            switch r {
+            case .failure(let why): end(.failed(why.localizedDescription, Date()))
+            case .success(let m):
+                pictures = AttachedFile.split(message.text).files.filter { $0.kind == .image }.compactMap(self.desk.server.attachments.find)
+                message = m
+                begin()
+            }
+        }
     }
+
+    /// Its files where the agent can open them: in its container, if it has one.
+    private func handOver(_ message: BotMessage, _ connection: BotConnection, _ done: @escaping (Result<BotMessage, BotFiles.Refusal>) -> Void) {
+        guard connection.container != nil else { return done(.success(desk.readable(message, ""))) }
+        let files = AttachedFile.split(message.text).files.compactMap(desk.server.attachments.find), env = desk.commandEnvironment, queue = desk.server.queue
+        let scripts = files.map { f in (f.name, AttachmentStore.size(f.path).flatMap { connection.placing(f, size: $0) }) }
+        Task.detached {
+            var why: BotFiles.Refusal?
+            for (name, script) in scripts where why == nil {
+                guard let script, case .printed = await WatchedCommand.run(script, environment: env, timeout: Self.placeLimit) else {
+                    why = BotFiles.Refusal("“\(name)” couldn't be put into its container. Send it again.")
+                    break
+                }
+            }
+            let failed = why
+            queue.async {
+                if let failed { return done(.failure(failed)) }
+                var m = message
+                m.text = AttachedFile.renamed(m.text) { f in files.contains { $0.id == f.id } ? connection.inside(f)?.mention(agent: nil) : nil }
+                done(.success(m))
+            }
+        }
+    }
+    static let placeLimit: TimeInterval = 120
 
     func ask(_ bot: UUID) -> BotPrompt? { links[bot].flatMap { l in l.conversation.flatMap(l.client.ask).map(BotPrompt.init) } }
 

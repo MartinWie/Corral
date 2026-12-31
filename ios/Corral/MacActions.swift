@@ -411,6 +411,7 @@ struct PhoneSettingsView: View {
                 }
                 PushSection()
                 DictationSection()
+                AppIconSection()
                 FaceIDSection {
                     dismiss()
                     pair(true)
@@ -427,6 +428,47 @@ struct PhoneSettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done", systemImage: "checkmark") { dismiss() } }
             }
+        }
+    }
+}
+
+/// The icon on the Home Screen; iOS confirms a change itself.
+struct AppIconSection: View {
+    /// Those of the asset catalog, each with a small `Preview…` image: iOS doesn't let an app load its icons.
+    static let icons: [(name: String?, title: String)] = [(nil, "Coral"), ("Cute", "Cute coral"), ("HappyCrab", "Crab"), ("HappyOctopus", "Octopus"), ("HappyTurtle", "Turtle")]
+    static func preview(_ name: String?) -> String { "Preview" + (name ?? "AppIcon") }
+
+    @State private var chosen = UIApplication.shared.alternateIconName
+    @State private var failure: String?
+
+    var body: some View {
+        Section {
+            HStack(spacing: 0) {
+                ForEach(Self.icons, id: \.title) { icon in
+                    Button { choose(icon.name) } label: {
+                        Image(Self.preview(icon.name))
+                            .resizable()
+                            .frame(width: 48, height: 48)
+                            .clipShape(.rect(cornerRadius: 11))
+                            .padding(3)
+                            .overlay { if icon.name == chosen { RoundedRectangle(cornerRadius: 14).stroke(Theme.accent, lineWidth: 2) } }
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(icon.title)
+                    .accessibilityAddTraits(icon.name == chosen ? .isSelected : [])
+                }
+            }
+        } header: { Text("App Icon") } footer: { if let failure { Text(failure).foregroundStyle(Theme.failed) } }
+    }
+
+    private func choose(_ name: String?) {
+        guard name != chosen else { return }
+        Task {
+            do {
+                try await UIApplication.shared.setAlternateIconName(name)
+                (chosen, failure) = (name, nil)
+            } catch { failure = "The icon couldn’t be changed. Try again." }
         }
     }
 }

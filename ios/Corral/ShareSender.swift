@@ -50,8 +50,8 @@ final class ShareSender {
     }
 
     private func deliver(_ text: String, _ files: [OutgoingFile], _ box: Outbox, _ chat: ShareBoard.Chat, _ machines: [Machine], _ id: UUID) async throws {
-        // All at once: a Mac that sleeps doesn't answer at any of its addresses. Files go through the Mac.
-        let tries = machines.filter { $0.info.isMac || files.isEmpty && !chat.channel }.map { m in (machine: m, link: Task { [open] in try await open(m) }) }
+        // All at once: a Mac that sleeps doesn't answer at any of its addresses. Channels need the Mac.
+        let tries = machines.filter { $0.info.isMac || !chat.channel }.map { m in (machine: m, link: Task { [open] in try await open(m) }) }
         defer {
             for t in tries {
                 t.link.cancel()
@@ -75,13 +75,13 @@ final class ShareSender {
             } catch where (try? answer.get()) == nil { why = error }
         }
         for s in servers {
-            guard let link = try? await s.link.value, link.features.contains("bot-chats"),
+            guard let link = try? await s.link.value, link.features.contains("bot-chats"), files.isEmpty || link.features.contains(AttachedFile.chatFeature),
                   let r = try? await link.request("app", ["request": ["cmd": "bots"]], WireClient.timeout),
                   (r["rooms"] as? [[String: Any]])?.contains(where: { ($0["id"] as? String).flatMap(UUID.init(uuidString:)) == chat.room }) == true else { continue }
-            return try await say(link, text)
+            return try await say(link, message(text, files, box, link))
         }
         if let why { throw why }
-        guard let mac else { throw WireClient.ServerError(message: files.isEmpty && !chat.channel ? "Its server didn’t answer." : "This needs your Mac. Pair with it again.") }
+        guard let mac else { throw WireClient.ServerError(message: !chat.channel ? "Its server didn’t answer." : "This needs your Mac. Pair with it again.") }
         let link = try await mac.link.value
         try await say(link, message(text, files, box, link))
     }

@@ -254,6 +254,8 @@ public struct ManagerEnvironment {
     public var userIdle: () -> TimeInterval = { Presence.idle() }
     public var pushSender = PushSender()
     public var setBadge: (String?) -> Void = { NSApp?.dockTile.badgeLabel = $0 }
+    /// nil: the bundle's own.
+    public var setAppIcon: (NSImage?) -> Void = { NSApp?.applicationIconImage = $0 }
     public var terminate: () -> Void = { NSApp?.terminate(nil) }
     /// The user's login shell; zsh gets the direct agent launch (`AgentLaunch`).
     public var loginShell: String = ManagerEnvironment.defaultLoginShell()

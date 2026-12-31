@@ -277,6 +277,32 @@ struct SidebarTests {
         #expect(s.outlineView(o, pasteboardWriterForItem: s.node(.closedHeader)) == nil)
     }
 
+    /// Bots among the bots, channels among the channels.
+    @Test func botsAreReordered() throws {
+        let (f, s) = make()
+        defer { f.cleanup() }
+        let o = s.outline, bots = f.manager.bots
+        for name in ["Ada", "Ben", "Cleo"] { try bots.save(Bot(name: name)) }
+        for name in ["one", "two"] { bots.save(BotChannel(name: name, members: [], lead: nil)) }
+        let ids = bots.bots.map(\.id), rooms = bots.channels.map(\.id), header = s.node(.botsHeader)
+        func drop(_ room: UUID, _ item: Any?, _ index: Int) -> Bool {
+            let drag = FakeDrag(token: "b:\(room.uuidString)")
+            guard s.outlineView(o, validateDrop: drag, proposedItem: item, proposedChildIndex: index) == .move else { return false }
+            return s.outlineView(o, acceptDrop: drag, item: item, childIndex: index)
+        }
+        #expect(s.outlineView(o, pasteboardWriterForItem: s.node(.room(ids[0]))) != nil)
+        #expect(drop(ids[2], header, 0) && bots.bots.map(\.name) == ["Cleo", "Ada", "Ben"])
+        // Below the channels: last of the bots.
+        #expect(drop(ids[2], header, 5) && bots.bots.map(\.name) == ["Ada", "Ben", "Cleo"])
+        #expect(drop(rooms[1], header, 0) && bots.channels.map(\.name) == ["two", "one"])
+        s.view.layoutSubtreeIfNeeded()
+        #expect(header.children.map(\.kind) == (bots.bots.map(\.id) + bots.channels.map(\.id)).map(SidebarNode.Kind.room))
+        #expect(!drop(ids[0], nil, 0) && !drop(ids[0], header, -1))
+        // Sessions don't go there.
+        f.manager.newSession(agent: .shell, cwd: f.dir.path, folder: .some(nil))
+        #expect(s.outlineView(o, validateDrop: FakeDrag(token: "s:\(f.selected!.uuidString)"), proposedItem: header, proposedChildIndex: 0) == [])
+    }
+
     /// With a server saved, the list groups by device (open and closed), and a drag never takes a session
     /// to another device's group or folder.
     /// Closed is capped per device: many on this Mac never push a server's out, and headers count them all.

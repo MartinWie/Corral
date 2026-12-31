@@ -225,7 +225,6 @@ public final class ACPClient {
         let turn = Turn(done: done), said: [String: Any] = ["type": "text", "text": text]
         turns[session] = turn
         guard !files.isEmpty else { return prompt([said], in: session) }
-        #if canImport(Darwin)
         Self.preparing.async { [canSee, queue] in
             let ready = AgentAttachments.prepare(files, images: canSee)
             queue.async { [weak self] in
@@ -234,10 +233,6 @@ public final class ACPClient {
                 self.prompt([said] + ready.blocks, in: session)
             }
         }
-        #else
-        left(files)
-        prompt([said], in: session)
-        #endif
     }
 
     private func prompt(_ blocks: [[String: Any]], in session: String) {

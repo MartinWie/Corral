@@ -121,7 +121,7 @@ struct BotControl {
     // MARK: What is told
 
     private func wire(_ bot: Bot) -> [String: Any] {
-        let state = switch bots.activity(bot.id) { case .idle: "idle"; case .working: "working"; case .needsInput: "needs_input"; default: "idle" }
+        let state = switch bots.activity(bot.id) { case .idle: "idle"; case .working: "working"; case .background: "background"; case .needsInput: "needs_input" }
         var out: [String: Any] = ["name": bot.name, "id": bot.id.uuidString.lowercased(), "agent": bot.connection?.kind.rawValue ?? bot.agent.rawValue, "state": state,
                                   "access": bots.access(bot).rawValue, "triggers": bots.triggers(of: bot.id).count, "unread": bots.unread(bot.id)]
         if !bot.model.isEmpty { out["model"] = bot.model }

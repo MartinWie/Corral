@@ -260,14 +260,19 @@ final class ConnectedBotEditor: BotForm {
     }
 }
 
-/// The small icon behind a bot's name: which agent it is.
+/// The small icon behind a bot's name: which agent it is, with that agent's own logo. iPhones show none.
 enum BotMark {
-    /// A system symbol, or `builtin:` and the logo's name (the iPhone app has the same ones).
     static func symbol(_ bot: Bot) -> String {
         switch bot.connection?.kind {
         case .hermes: "builtin:hermes"
         case .openclaw: "builtin:openclaw"
-        case nil: GlyphCache.agentSymbol(bot.agent)
+        case nil:
+            switch bot.agent {
+            case .claude: "builtin:claude"
+            case .opencode: "builtin:opencode"
+            case .pi: "builtin:pi"
+            case .codex, .shell: GlyphCache.agentSymbol(bot.agent)
+            }
         }
     }
 

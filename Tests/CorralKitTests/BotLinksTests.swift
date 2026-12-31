@@ -111,6 +111,50 @@ import Testing
         #expect(log.last { $0.contains("told") }?.contains("> fail") == true)
     }
 
+    /// Files go into its container; what can't go there is said, unless it fits into the message.
+    @Test func filesGoIntoItsContainer() async throws {
+        defer { f.cleanup() }
+        let docker = home.appendingPathComponent("bin/docker"), old = BotManager.askAgain
+        defer { BotManager.askAgain = old }
+        try FileManager.default.createDirectory(at: docker.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"""
+        #!/bin/sh
+        # Stands in for Docker: the container is this machine, with a folder of its own for what is put there.
+        [ -f "$HOME/broken" ] && exit 1
+        shift
+        while :; do case $1 in -i) shift;; -u) shift 2;; *) break;; esac; done
+        shift
+        [ "$1" = sh ] && exec sh -c "$3" sh "$HOME/box" "$6" "$7" "$8"
+        exec "$@"
+        """#.utf8).write(to: docker)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: docker.path)
+        let env = ["PATH": home.path + "/bin:/usr/bin:/bin", "HOME": home.path]
+        bots.links.environment = { env }
+        let b = try hermes {
+            $0.connection?.container = "box"
+            $0.connection?.user = "10"
+        }, place = BotPlace(room: b.id)
+        func attach(_ name: String, _ data: Data) throws -> AttachedFile {
+            let file = try #require(AttachedFile(root: bots.attachments.root, id: AttachedFile.newId(), name: name))
+            try bots.attachments.adopt(data, as: file)
+            return file
+        }
+        let files = [try attach("plan.pdf", Data([1, 0, 2])), try attach("notes.txt", Data("Buy milk.".utf8))]
+        bots.post(AttachedFile.message(files.map { $0.mention(agent: nil) }, "read"), in: place)
+        await waitUntil { texts(place).last == "re: read" }
+        let told = try #require(log.last { $0.contains("told") })
+        for f in files {
+            #expect(told.contains("\"/tmp/corral/attachments/\(f.id)/\(f.name)\""), "\(told)")
+            #expect(try Data(contentsOf: home.appendingPathComponent("box/\(f.id)/\(f.name)")) == Data(contentsOf: URL(fileURLWithPath: f.path)))
+        }
+        #expect(!texts(place).contains { $0.contains("gets only the name") })
+        FileManager.default.createFile(atPath: home.path + "/broken", contents: nil)
+        let more = try attach("more.pdf", Data([1, 0, 2]))
+        bots.post(AttachedFile.message([more.mention(agent: nil)], "and this"), in: place)
+        await waitUntil { texts(place).last == "re: [more.pdf] and this" }
+        #expect(texts(place).contains { $0.contains("gets only the name of “more.pdf”") } && log.last { $0.contains("told") }?.contains("[more.pdf] and this") == true, "\(texts(place))")
+    }
+
     @Test func itAsksAndStops() async throws {
         defer { f.cleanup() }
         let b = try hermes(), place = BotPlace(room: b.id)

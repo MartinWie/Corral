@@ -31,12 +31,13 @@ struct BotDeskTests {
             let path = NSTemporaryDirectory() + "bd-\(id).sock"
             let s = SessionServer(path: path, hookPath: ServerWire.hookPath(forSocket: path), controlPath: ServerWire.controlPath(forSocket: path))
             s.home = home.path
-            s.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin", "SHELL": "/bin/sh"]
+            s.environment = ["HOME": home.path, "PATH": home.path + "/.local/bin:/usr/bin:/bin", "SHELL": "/bin/sh"]
             s.loginShell = "/bin/sh"
             s.hookBinary = ServerBinary.path?.deletingLastPathComponent().appendingPathComponent("corral-hook").path
             s.skills = SkillFolders(home: home.path, off: home.path + "/off")
             s.botHomes = BotHomes(root: home.appendingPathComponent("homes", isDirectory: true))
             s.botOrders = home.appendingPathComponent("homes/.triggers.json")
+            s.attachments = AttachmentStore(root: home.appendingPathComponent("attachments", isDirectory: true))
             s.sync { (s.desk.restartDelay, s.desk.readRetry) = (0.2, 0.1) }
             try s.start()
             return s
@@ -435,7 +436,7 @@ struct BotDeskTests {
 
     /// The Mac's copy of Scout's chat, and an iPhone that may read it.
     func share(_ b: Box, _ c: TestClient, _ messages: [BotMessage], unread: Int = 0, phone: UUID, author: BotAuthor? = nil, _ extra: [String: Any] = [:]) -> [String: Any] {
-        let copy = BotCopy(b.bot, about: "Claude Code · Full access", picture: "art:crab", mark: "sparkles", shown: messages, unread: unread)
+        let copy = BotCopy(b.bot, picture: "art:crab", shown: messages, unread: unread)
         return b.ask(c, "chats", ["chats": BotWire.object([copy])!, "readers": BotWire.object([BotReader(phone: phone, author: author)])!, "all": [b.bot.id.uuidString]].merging(extra) { $1 })
     }
 
@@ -518,6 +519,64 @@ struct BotDeskTests {
         #expect((ask("bot-chat")?["messages"] as? [[String: Any]])?.allSatisfy { $0["author"] == nil } == true)
     }
 
+    static let docker = #"""
+    #!/bin/sh
+    # Stands in for Docker: the container is this machine, with a folder of its own for what is put there.
+    [ -f "$HOME/broken" ] && exit 1
+    shift
+    while :; do case $1 in -i) shift;; -u) shift 2;; *) break;; esac; done
+    shift
+    [ "$1" = sh ] && exec sh -c "$3" sh "$HOME/box" "$6" "$7" "$8"
+    exec "$@"
+    """#
+
+    /// What an iPhone sent along is found by an agent there, by one in a container too.
+    @Test(arguments: [false, true]) func filesComeWithoutTheMac(contained: Bool) async throws {
+        let b = try Box(), phone = UUID(), store = b.server.attachments
+        defer { b.stop() }
+        func log() -> String { ((try? String(contentsOf: b.home.appendingPathComponent(contained ? "hermes.log" : "log"), encoding: .utf8)) ?? "").replacingOccurrences(of: "\\/", with: "/") }
+        if contained {
+            for (name, script) in [("hermes", ScriptedHermes.script), ("docker", Self.docker)] {
+                let url = b.home.appendingPathComponent(".local/bin/\(name)")
+                try Data(script.utf8).write(to: url)
+                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+            }
+            b.bot.connection = BotConnection(kind: .hermes, container: "box", user: "10", program: b.home.path + "/.local/bin/hermes", folder: b.home.path)
+        }
+        var c: TestClient? = try b.mac()
+        _ = b.set(c!, [b.order([])])
+        _ = share(b, c!, [], phone: phone)
+        c = nil
+        func ask(_ cmd: String, _ fields: [String: Any] = [:]) -> [String: Any]? {
+            b.server.sync { b.server.desk.phone(["cmd": cmd, "room": b.bot.id.uuidString].merging(fields) { $1 }, phone, guest: false) }
+        }
+        #expect(await eventually { b.server.sync { b.server.botClient(b.owner) == nil } })
+        let file = try #require(AttachedFile(root: store.root, id: AttachedFile.newId(), name: "plan.pdf")), data = Data("%PDF \0 plan".utf8)
+        try store.adopt(data, as: file)
+        // Found by its id, whatever path it is said to have; one that never came goes by its name.
+        let other = "\"/etc/attachments/\(file.id)/plan.pdf\" \"/etc/attachments/0123456789ab/gone.txt\""
+        #expect(ask("bot-post", ["text": other + "\nRead it."])?["ok"] as? Bool == true)
+        #expect(await eventually(20) { said(ask("bot-chat")).last == "done with it" }, "\(b.runs.map(\.phase)) \(b.server.searchPath)")
+        let there = contained ? "\"/tmp/corral/attachments/\(file.id)/plan.pdf" : "@\"\(file.path)\""
+        #expect(log().contains(contained ? "\\" + there : there) && log().contains("[gone.txt] Read it.") && !log().contains("/etc/"), "\(log())")
+        if contained { #expect(try Data(contentsOf: b.home.appendingPathComponent("box/\(file.id)/plan.pdf")) == data) }
+        // The iPhone sees it there, and can open it.
+        let shown = try #require(((ask("bot-chat")?["messages"] as? [[String: Any]])?.first?["files"] as? [[String: Any]])?.first)
+        #expect(shown["file"] as? String == file.id && shown["size"] as? Int64 == Int64(data.count))
+        #expect(ask("bot-file", ["file": file.id, "offset": 0])?["data"] as? String == data.base64EncodedString())
+        #expect(ask("bot-file", ["file": "0123456789ab", "offset": 0])?["ok"] as? Bool == false && ask("bot-file", ["file": file.id, "pixels": 90])?["ok"] as? Bool == false)
+        guard contained else { return }
+        // It can't be put there: said so, and the next message goes on.
+        b.touch("broken")
+        let more = try #require(AttachedFile(root: store.root, id: AttachedFile.newId(), name: "more.pdf"))
+        try store.adopt(data, as: more)
+        _ = ask("bot-post", ["text": "\(more.mention(agent: nil))\nAnd this?"])
+        #expect(await eventually(20) { failure(b.runs.last)?.contains("more.pdf") == true })
+        try FileManager.default.removeItem(at: b.home.appendingPathComponent("broken"))
+        _ = ask("bot-post", ["text": "Go on."])
+        #expect(await eventually(20) { said(ask("bot-chat")).last == "done with it" && answered(b.runs.last) != nil })
+    }
+
     /// Chats shared with someone else: theirs from the sharing on, with nothing of the owner's or the server's.
     @Test func aGuestSeesOnlyWhatIsShared() async throws {
         let b = try Box(), kim = UUID(), mine = UUID(), since = Date(timeIntervalSinceNow: -50), secret = UUID()
@@ -530,7 +589,7 @@ struct BotDeskTests {
             BotMessage(bot: bot ? b.bot.id : nil, name: bot ? "Scout" : nil, text: text, date: Date(timeIntervalSinceNow: -age), notice: notice)
         }
         let shown = [line("Private.", 100), line("Look here.", 40, bot: false), line("Sure.", 30), line("No folder /srv/secret there.", 20, notice: true), line("Stopped.", 10, notice: true)]
-        let copy = BotCopy(b.bot, about: "In /srv/secret", picture: "art:crab", mark: "sparkles", shown: shown, unread: 2)
+        let copy = BotCopy(b.bot, picture: "art:crab", shown: shown, unread: 2)
         var other = copy
         (other.bot, other.name, other.picture) = (secret, "Secret", "art:shark")
         func share(_ rooms: [UUID: Date]) {
@@ -543,8 +602,9 @@ struct BotDeskTests {
             b.server.sync { b.server.desk.phone(["cmd": cmd, "room": b.bot.id.uuidString].merging(fields) { $1 }, id ?? kim, guest: guest) }
         }
         func room(_ r: [String: Any]?) -> [String: Any]? { (r?["rooms"] as? [[String: Any]])?.first }
+        #expect(b.server.sync { b.server.desk.shares(with: kim) && !b.server.desk.shares(with: mine) && !b.server.desk.shares(with: UUID()) })
         let home = ask("bots")
-        #expect((home?["rooms"] as? [Any])?.count == 1 && room(home)?["name"] as? String == "Scout" && room(home)?["about"] as? String == "" && room(home)?["unread"] as? Int == 1)
+        #expect((home?["rooms"] as? [Any])?.count == 1 && room(home)?["name"] as? String == "Scout" && room(home)?["about"] == nil && room(home)?["unread"] as? Int == 1)
         #expect((home?["sessions"] as? [Any])?.isEmpty == true && (ask("bots", by: mine, guest: false)?["rooms"] as? [Any])?.count == 2)
         let chat = ask("bot-chat")
         #expect(said(chat) == ["Look here.", "Sure.", "Something here needs Alex.", "Stopped."])
@@ -687,6 +747,14 @@ struct BotDeskTests {
         #expect(await eventually { b.server.sync { b.server.botClient(b.owner) == nil } })
         hook("Stop", "ended alone")
         #expect(said(ask("bot-chat")) == ["ended alone"] && (ask("bots")?["rooms"] as? [[String: Any]])?.first?["unread"] as? Int == 1)
+        // A command it started still runs, then it goes on by itself.
+        func room() -> String? { (ask("bots")?["rooms"] as? [[String: Any]])?.first?["activity"] as? String }
+        b.server.sync { b.server.board.apply(.backgroundCommands, to: id) }
+        #expect(state(ask("bot-chat")) == "background" && room() == "background")
+        hook("PostToolUse", nil, "Bash")
+        #expect(state(ask("bot-chat")) == "working" && room() == "working")
+        hook("Stop", "it ended too")
+        #expect(state(ask("bot-chat")) == nil && room() == "idle")
         // A question of the Mac's turn: what is written waits for nobody.
         hook("UserPromptSubmit")
         hook("PermissionRequest", "Bash: rm x", "Bash")

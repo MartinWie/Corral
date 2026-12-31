@@ -87,6 +87,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     let menuBarSwitch = NSSwitch()
     let undoClosePopup = Dropdown()
     let sidebarSidePopup = Dropdown()
+    let appIconButton = QuietButton(title: "Choose…", target: nil, action: nil)
+    let appIconView = NSImageView()
     static let undoCloseChoices: [(title: String, minutes: Int)] = [("Off", 0), ("1 minute", 1), ("5 minutes", 5),
                                                                    ("10 minutes", 10), ("30 minutes", 30)]
     let restartServerButton = QuietButton(title: "Restart", target: nil, action: nil)
@@ -449,7 +451,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         sidebarSidePopup.action = #selector(sidebarSideChanged(_:))
         sidebarSidePopup.setAccessibilityLabel("Sidebar position")
         sidebarSidePopup.widthAnchor.constraint(equalToConstant: FieldBox.width).isActive = true
-        page.addSection("Appearance", SettingsList([SettingsRow(title: "Sidebar position", accessory: sidebarSidePopup),
+        button(appIconButton, #selector(chooseAppIcon(_:)))
+        NSLayoutConstraint.activate([appIconView.widthAnchor.constraint(equalToConstant: 30), appIconView.heightAnchor.constraint(equalToConstant: 30)])
+        let icon = NSStackView(views: [appIconView, appIconButton])
+        icon.spacing = 8
+        icon.setHuggingPriority(.required, for: .horizontal)
+        page.addSection("Appearance", SettingsList([SettingsRow(title: "App icon", caption: "The Dock shows it while Corral is open.", accessory: icon),
+                                                    SettingsRow(title: "Sidebar position", accessory: sidebarSidePopup),
                                                     SettingsRow(title: "Show Corral in the menu bar", accessory: menuBarSwitch)]))
 
         if updater != nil {
@@ -1038,6 +1046,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if keepRunningSwitch.state != keep { keepRunningSwitch.state = keep }
         let bar: NSControl.StateValue = manager.workspace.settings.menuBarIcon ? .on : .off
         if menuBarSwitch.state != bar { menuBarSwitch.state = bar }
+        let icon = manager.workspace.settings.appIcon
+        if appIconView.image == nil || appIconView.toolTip != DockIcon.name(icon) {
+            appIconView.image = DockIcon.image(icon, side: 30) ?? DockIcon.shipped(30)
+            appIconView.toolTip = DockIcon.name(icon)
+        }
         let side = manager.workspace.settings.sidebarOnRight ? 1 : 0
         if sidebarSidePopup.indexOfSelectedItem != side { sidebarSidePopup.selectItem(at: side) }
         let minutes = manager.workspace.settings.undoCloseMinutes
@@ -1143,6 +1156,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     var restartApp: () -> Void = {}
 
     @objc func menuBarChanged(_ sender: NSSwitch) { manager.setMenuBarIcon(sender.state == .on) }
+
+    @objc func chooseAppIcon(_ sender: Any?) { DockIcon.choose(manager, on: window) }
 
     @objc func sidebarSideChanged(_ sender: NSPopUpButton) {
         manager.setSidebarOnRight(sender.indexOfSelectedItem == 1)

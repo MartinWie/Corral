@@ -1,3 +1,4 @@
+import CorralWire
 import SwiftUI
 
 /// A chat with a bot, a channel, or a channel's thread, as the Mac has it, or while that is away the bot's server. Loaded again when a session's state
@@ -54,7 +55,7 @@ struct BotChatView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let mac, let door, chat != nil {
                 // Files go through the Mac.
-                BotComposer(mac: door, attaches: door.takesFiles && door.machine.info.isMac, draft: draft(mac), members: room?.channel == true ? chat?.bots ?? [] : [],
+                BotComposer(mac: door, attaches: door.takesFiles && (door.machine.info.isMac || door.features.contains(AttachedFile.chatFeature)), draft: draft(mac), members: room?.channel == true ? chat?.bots ?? [] : [],
                             working: chat?.work.isEmpty == false, placeholder: link.thread == nil ? "Message" : "Reply",
                             send: { try await tell("bot-post", ["text": $0, "id": $1.uuidString]) }, stop: { try await tell("bot-stop") })
             }
@@ -206,7 +207,6 @@ private struct BotLineRow: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(line.name).font(.subheadline.weight(.semibold))
-                        BotMark.Icon(mark: face?.mark)
                         time
                     }
                     if !line.text.isEmpty { AgentText(text: line.text) }
@@ -268,6 +268,11 @@ private struct BotWorkRow: View {
                 }
                 .frame(minHeight: 32)
                 .accessibilityElement(children: .combine)
+            case .background:
+                Label("Waiting for a job to finish", systemImage: "hourglass")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(minHeight: 32)
             case .owner(let name):
                 Label("Waits for \(name) to answer", systemImage: "hourglass")
                     .font(.subheadline)

@@ -1432,6 +1432,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         case .session(let id): token = "s:\(id.uuidString)"
         case .folder(let id): token = "f:\(id.uuidString)"
         case .closed(let id): token = "c:\(id.uuidString)"
+        case .room(let id): token = "b:\(id.uuidString)"
         default: return nil
         }
         let pb = NSPasteboardItem()
@@ -1443,6 +1444,19 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         guard let s = info.draggingPasteboard.pasteboardItems?.first?.string(forType: Self.dragType),
               let kind = s.first, let id = UUID(uuidString: String(s.dropFirst(2))) else { return nil }
         return (kind, id)
+    }
+
+    /// Where among the bots and channels a dragged one goes; nil: not over them.
+    private func roomIndex(_ info: NSDraggingInfo, _ room: UUID, item: Any?, index: Int) -> Int? {
+        let header = node(.botsHeader)
+        guard let n = item as? SidebarNode else { return nil }
+        var at = index
+        if case .room = n.kind, let i = header.children.firstIndex(where: { $0 === n }) {
+            let rect = outline.rect(ofRow: outline.row(forItem: n)), y = outline.convert(info.draggingLocation, from: nil).y
+            at = y > rect.midY ? i + 1 : i
+        } else if n !== header || index == NSOutlineViewDropOnItemIndex { return nil }
+        let bots = manager.bots.bots.count
+        return manager.bots.bot(room) != nil ? min(at, bots) : max(at, bots)
     }
 
     /// Resolves a proposed drop to (folder, index in the model's tree); nil when it's not a valid place.
@@ -1521,6 +1535,12 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo,
                      proposedItem item: Any?, proposedChildIndex index: Int) -> NSDragOperation {
         guard let drag = dragged(info) else { outline.showDrop(.none); return [] }
+        if drag.kind == "b" {
+            guard let i = roomIndex(info, drag.id, item: item, index: index) else { outline.showDrop(.none); return [] }
+            outlineView.setDropItem(node(.botsHeader), dropChildIndex: i)
+            outline.showDrop(dropMark(folder: node(.botsHeader), index: i))
+            return .move
+        }
         var item = item, index = index
         if drag.kind == "f", let beside = besideFolder(info, dragged: drag.id) { (item, index) = beside }
         guard let dest = destination(item: item, index: index) else { outline.showDrop(.none); return [] }
@@ -1569,6 +1589,11 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
 
     func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
         guard let drag = dragged(info) else { return false }
+        if drag.kind == "b" {
+            guard let i = roomIndex(info, drag.id, item: item, index: index) else { return false }
+            manager.bots.move(drag.id, to: i)
+            return true
+        }
         let dest: (folder: UUID?, index: Int?)
         if let n = item as? SidebarNode, case .folder(let id) = n.kind {
             dest = (id, index == NSOutlineViewDropOnItemIndex ? nil : index)
