@@ -1870,6 +1870,8 @@ final class BotManager {
 
     /// Its session closes; `clean`: at its prompt, it can take what was written meanwhile. Else that resumes it.
     private func tidyEnded(_ id: UUID, clean: Bool = false) {
+        // Heard late (a Return that never went in): the timer may be the next round's by now.
+        guard seat(session: id)?.tidying != nil else { return }
         memos[id]?.idle?.cancel()
         // Not inside the status change that ended it, whose notification `mutes` still has to hold back.
         DispatchQueue.main.async { [weak self] in
