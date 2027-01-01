@@ -32,12 +32,15 @@ public enum ProcessInspector {
         }
     }
 
-    public static func parent(of pid: pid_t) -> pid_t? {
+    public static func parent(of pid: pid_t) -> pid_t? { origin(pid)?.parent }
+
+    private static func origin(_ pid: pid_t) -> (parent: pid_t, terminal: Int?)? {
         guard pid > 0, let stat = try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8),
               let close = stat.lastIndex(of: ")") else { return nil }
-        // After "pid (comm) state": the parent.
+        // After "pid (comm)": state, parent, group, session, terminal (0: none).
         let fields = stat[stat.index(after: close)...].split(separator: " ")
-        return fields.count > 1 ? pid_t(fields[1]) : nil
+        guard fields.count > 4, let parent = pid_t(fields[1]) else { return nil }
+        return (parent, Int(fields[4]).flatMap { $0 == 0 ? nil : $0 })
     }
     #else
     public static func parent(of pid: pid_t) -> pid_t? {
@@ -46,6 +49,16 @@ public enum ProcessInspector {
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
         return pid_t(info.pbi_ppid)
+    }
+
+    /// Also of another user's process (`login` above a terminal's shell), which `proc_pidinfo` refuses.
+    private static func origin(_ pid: pid_t) -> (parent: pid_t, terminal: Int?)? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        guard pid > 0, sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        let terminal = info.kp_eproc.e_tdev
+        return (info.kp_eproc.e_ppid, terminal == -1 ? nil : Int(terminal))
     }
 
     public static func executablePath(pid: pid_t) -> String? {
@@ -95,6 +108,21 @@ public enum ProcessInspector {
             p = up
         }
         return false
+    }
+
+    /// The terminal that controls `pid` (its device number); nil: none.
+    public static func terminal(of pid: pid_t) -> Int? { origin(pid)?.terminal }
+
+    /// The terminals of `pid` and of what it runs under, nearest first. One that left its terminal (`setsid`) is
+    /// still found through its parents; one whose parents are gone isn't.
+    public static func terminals(above pid: pid_t) -> [Int] {
+        var found: [Int] = [], p = pid
+        for _ in 0..<256 {
+            guard p > 1, let o = origin(p) else { break }
+            if let t = o.terminal, found.last != t { found.append(t) }
+            p = o.parent
+        }
+        return found
     }
 
     /// Commands Claude Code still runs in the background under the agent process `pid`: its Bash tool's

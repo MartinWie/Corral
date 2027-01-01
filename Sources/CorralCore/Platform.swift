@@ -65,6 +65,19 @@ public enum Sys {
         #endif
     }
 
+    /// The process at the other end of a Unix socket.
+    public static func peerPID(_ fd: Int32) -> pid_t? {
+        #if canImport(Darwin)
+        var pid: pid_t = 0
+        var len = socklen_t(MemoryLayout<pid_t>.size)
+        return getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &len) == 0 && pid > 0 ? pid : nil
+        #else
+        var cred: (pid_t, uid_t, gid_t) = (0, 0, 0)
+        var len = socklen_t(MemoryLayout<(pid_t, uid_t, gid_t)>.size)
+        return getsockopt(fd, SOL_SOCKET, 17, &cred, &len) == 0 && cred.0 > 0 ? cred.0 : nil
+        #endif
+    }
+
     /// The process a `waitid` result is about.
     public static func pid(_ info: siginfo_t) -> pid_t {
         #if canImport(Darwin)
