@@ -1480,11 +1480,7 @@ final class Session {
     }
 
     func start() {
-        let read = DispatchSource.makeReadSource(fileDescriptor: master, queue: queue)
-        read.setEventHandler { [weak self] in self?.readAvailable() }
-        masterFD.watch(read)
-        read.resume()
-        readSource = read
+        readSource = masterFD.onReadable(queue) { [weak self] in self?.readAvailable() }
         exitSource = ExitWatch(pid: pid, queue: queue) { [weak self] in self?.reap() }
     }
 
@@ -1614,11 +1610,7 @@ final class Session {
             if n < 0, errno == EAGAIN {
                 // The program isn't reading its input yet: wait until the terminal takes more.
                 if writeSource == nil {
-                    let w = DispatchSource.makeWriteSource(fileDescriptor: master, queue: queue)
-                    w.setEventHandler { [weak self] in self?.flushInput() }
-                    masterFD.watch(w)
-                    w.resume()
-                    writeSource = w
+                    writeSource = masterFD.onWritable(queue) { [weak self] in self?.flushInput() }
                 }
                 return
             }
@@ -1774,11 +1766,7 @@ final class Client {
     }
 
     func start() {
-        let r = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-        r.setEventHandler { [weak self] in self?.readAvailable() }
-        socket.watch(r)
-        r.resume()
-        readSource = r
+        readSource = socket.onReadable(queue) { [weak self] in self?.readAvailable() }
     }
 
     private func readAvailable() {
@@ -1931,11 +1919,7 @@ final class Client {
             if n < 0, errno == EINTR { continue }
             if n < 0, errno == EAGAIN {
                 if writeSource == nil {
-                    let w = DispatchSource.makeWriteSource(fileDescriptor: fd, queue: queue)
-                    w.setEventHandler { [weak self] in self?.flush() }
-                    socket.watch(w)
-                    w.resume()
-                    writeSource = w
+                    writeSource = socket.onWritable(queue) { [weak self] in self?.flush() }
                 }
                 return
             }

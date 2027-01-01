@@ -274,8 +274,26 @@ public final class SourceFD {
 
     public init(_ fd: Int32) { self.fd = fd }
 
+    /// Calls `handler` on `queue` while there is something to read (also its end), until the source is cancelled.
+    public func onReadable(_ queue: DispatchQueue, _ handler: @escaping () -> Void) -> DispatchSourceRead {
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        source.setEventHandler(handler: handler)
+        watch(source)
+        source.resume()
+        return source
+    }
+
+    /// The same while it takes more to write.
+    public func onWritable(_ queue: DispatchQueue, _ handler: @escaping () -> Void) -> DispatchSourceWrite {
+        let source = DispatchSource.makeWriteSource(fileDescriptor: fd, queue: queue)
+        source.setEventHandler(handler: handler)
+        watch(source)
+        source.resume()
+        return source
+    }
+
     /// Call before `source.resume()`; the source's cancel handler is taken.
-    public func watch(_ source: DispatchSourceProtocol) {
+    func watch(_ source: DispatchSourceProtocol) {
         sources += 1
         source.setCancelHandler { [self] in
             sources -= 1
