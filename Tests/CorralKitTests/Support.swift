@@ -240,8 +240,8 @@ final class Fixture {
 
 /// Runs the main queue until `condition` holds or `timeout` worth of 10 ms turns passed. Counted in turns,
 /// not wall time: another suite holding the main actor (a big autorelease pool draining) mustn't use it up.
-@MainActor
 /// A condition that never holds fails the test.
+@MainActor
 func waitUntil(timeout: Double = 10, sourceLocation: SourceLocation = #_sourceLocation, _ condition: () -> Bool) async {
     for _ in 0..<Int(timeout * 100) {
         if condition() { return }
