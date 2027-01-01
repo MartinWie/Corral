@@ -1045,7 +1045,10 @@ question counts only sessions that end with the app (`endsWithApp`).
   in it under their `folder` paths, folds folders and machines, and renames machines for itself only
   (`Remote.nickname`). Search places, orders and titles hits as the Mac's panel does (`searchPlace`, `searchLimit`).
   Conversation messages carry their line's offset (`at`), a reply its first message's (`start`); earlier pages are
-  kept across refreshes unless a gap opened, `file` changing starts over; AskUserQuestion shows as a `question` message
+  kept across refreshes unless a gap opened, `file` changing starts over. A look for news names the `file` its `since` is the size
+  of and then gets only messages made or changed after that (`Conversation.read(newOnly:)`; without it the last 80, as older
+  phones may replace their list). The first look after opening asks for those 80 even if nothing changed (`ConversationLog.known`), so a
+  message that got lost is back then; AskUserQuestion shows as a `question` message
   with each answer (`toolUseResult.answers`). What is typed while Claude works is in its transcript's queue (`queue-operation`, then an
   `attachment` once read in the middle of a turn): the reply's `queued` names what still waits. A message sent from the phone shows at once,
   waiting, until the transcript or that queue has it (`Remote.sent`, `SentMessage.missing`); PI and Codex keep no word of theirs, so those

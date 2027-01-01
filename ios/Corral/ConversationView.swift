@@ -47,6 +47,15 @@ struct ConversationLog: Equatable {
     private(set) var earliest: Int64?
     /// Typed, but not read by the agent yet.
     private(set) var queued: [String] = []
+    /// The server's last messages came since this was opened.
+    private var isChecked = false
+
+    /// What a look for news says the phone has. The first one after opening gets the last messages in any case (a byte less,
+    /// or an unchanged file brings none): one that got lost is back then.
+    var known: (since: Int64?, file: String?) {
+        guard let file, let size else { return (nil, nil) }
+        return isChecked ? (size, file) : (size - 1, nil)
+    }
 
     /// What one screen keeps at most (earlier pages stop loading there).
     static let maxMessages = 5000
@@ -59,6 +68,7 @@ struct ConversationLog: Equatable {
         guard let latest = r.messages else { return }
         let start = r.start ?? 0
         queued = r.queued
+        isChecked = true
         defer { size = r.size }
         if r.file == file, let messages, let size, start <= size, (r.size ?? 0) >= size, latest.allSatisfy({ $0.at != nil }) {
             // Fewer bytes of messages than before may reach further back.
@@ -73,8 +83,9 @@ struct ConversationLog: Equatable {
 
     /// Its last messages (whole lines), to open with next time; what came before loads again.
     func tail(_ count: Int = 100) -> ConversationLog {
-        guard let messages, messages.count > count, let first = messages[messages.count - count].at else { return self }
         var out = self
+        out.isChecked = false
+        guard let messages, messages.count > count, let first = messages[messages.count - count].at else { return out }
         out.messages = messages.filter { ($0.at ?? .max) >= first }
         out.earliest = first
         return out
@@ -90,9 +101,11 @@ struct ConversationLog: Equatable {
 }
 
 extension Remote {
-    func conversation(_ session: UUID, since: Int64? = nil, before: Int64? = nil) async throws -> ConversationPage {
+    /// `since`: the size of `file` at the last look; what it held then may be left out.
+    func conversation(_ session: UUID, since: Int64? = nil, file: String? = nil, before: Int64? = nil) async throws -> ConversationPage {
         var fields: [String: Any] = ["session": session.uuidString]
         if let since { fields["since"] = since }
+        fields["file"] = file
         if let before { fields["before"] = before }
         let r = try await request("conversation", fields)
         var page = ConversationPage(size: (r["size"] as? NSNumber)?.int64Value, start: (r["start"] as? NSNumber)?.int64Value,
@@ -228,7 +241,7 @@ struct ConversationView: View {
     private func load() async {
         guard remote.state == .ready else { return }
         do {
-            let r = try await remote.conversation(session, since: log.file == nil ? nil : log.size)
+            let known = log.known, r = try await remote.conversation(session, since: known.since, file: known.file)
             failure = nil
             note = r.note
             var next = log

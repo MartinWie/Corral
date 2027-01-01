@@ -467,6 +467,9 @@ struct ObserveTests {
         #expect((reply["messages"] as? [[String: Any]])?.first?["text"] as? String == "Fix it" && reply["agent"] as? String == "claude")
         let again = phone.waitReply(phone.request(["t": "conversation", "session": id.uuidString, "since": reply["size"] as Any]))
         #expect(again?["unchanged"] as? Bool == true)
+        // The first look after opening: a byte less brings the messages of an unchanged file too.
+        let size = try #require(reply["size"] as? Int), opened = phone.waitReply(phone.request(["t": "conversation", "session": id.uuidString, "since": size - 1]))
+        #expect((opened?["messages"] as? [Any])?.count == 1 && opened?["size"] as? Int == size)
         // An image of the conversation, and what still waits: full access only for the first.
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg=="
         let h = try FileHandle(forWritingTo: file)
@@ -479,7 +482,12 @@ struct ObserveTests {
         let news = try #require(phone.waitReply(phone.request(["t": "conversation", "session": id.uuidString, "since": reply["size"] as Any])))
         #expect((news["queued"] as? [[String: Any]])?.map { $0["text"] as? String } == ["next"])
         let shown = try #require((news["messages"] as? [[String: Any]])?.last)
-        #expect(shown["images"] as? [[Int]] == [[2, 1]])
+        #expect(shown["images"] as? [[Int]] == [[2, 1]] && (news["messages"] as? [Any])?.count == 2)
+        // Only what is new for a phone that names the file it has.
+        for (name, count) in [("t.jsonl", 1), ("before-a-clear.jsonl", 2)] {
+            let new = phone.waitReply(phone.request(["t": "conversation", "session": id.uuidString, "since": reply["size"] as Any, "file": name]))
+            #expect((new?["messages"] as? [Any])?.count == count && new?["queued"] != nil)
+        }
         var ask: [String: Any] = ["t": "conversation-image", "session": id.uuidString, "file": "t.jsonl", "at": shown["at"] as Any, "n": 0]
         #expect(phone.waitReply(phone.request(ask))?["t"] as? String == "error")
         #expect(c.waitReply(c.request(ask))?["data"] as? String == png)

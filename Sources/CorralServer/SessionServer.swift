@@ -761,7 +761,9 @@ public final class SessionServer {
             let (agent, conversationId, path) = conversation(session)
             let image = (m["t"] as? String == "conversation-image" ? m["at"] as? NSNumber : nil)?.int64Value, n = m["n"] as? Int ?? 0, side = m["pixels"] as? Int
             if m["t"] as? String != "conversation", image == nil || agent == "opencode" { return fail("No image there.") }
-            // `before`: an earlier page, ending where the phone's first message starts.
+            // `before`: an earlier page, ending where the phone's first message starts. `file`: what `since` is the size of; a phone
+            // that says so keeps what it has (older ones may replace it) and gets only what is new.
+            let had = m["file"] as? String
             let since = (m["since"] as? NSNumber)?.int64Value, before = (m["before"] as? NSNumber)?.int64Value
             let started = s.started.timeIntervalSince1970
             var env = agentEnvironment
@@ -784,7 +786,7 @@ public final class SessionServer {
                         }
                         return later(["t": "conversation-image", "data": data.base64EncodedString()], bulk: true)
                     }
-                    guard let place, let page = Conversation.read(agent: agent, place, before: before, since: since) else { return send(["messages": []]) }
+                    guard let place, let page = Conversation.read(agent: agent, place, before: before, since: since, newOnly: had != nil && had == place.parts.last) else { return send(["messages": []]) }
                     if known == nil { self?.queue.async { if self?.sessions[session] === s { self?.board.places[session] = (key, place) } } }
                     // `file`: a new conversation (Claude's /clear) starts the phone's list over.
                     let file = place.parts.last ?? ""
