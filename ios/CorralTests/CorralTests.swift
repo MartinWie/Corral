@@ -402,6 +402,10 @@ struct ModelTests {
         // New messages keep the earlier pages; unchanged keeps all.
         log.take(page(25..<35, size: 35))
         #expect(shown(log) == Array(10..<15) + Array(20..<35))
+        // The server can't find its file (any more): what was read stays.
+        let read = log
+        log.take(ConversationPage(messages: [], isMissing: true))
+        #expect(log == read)
         log.take(ConversationPage(size: 35, file: "a"))
         #expect(shown(log).count == 20 && log.size == 35)
         // A short look for news keeps a first page that went further back.

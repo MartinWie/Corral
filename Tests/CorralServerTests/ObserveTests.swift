@@ -499,6 +499,37 @@ struct ObserveTests {
         #expect((refused?["messages"] as? [Any])?.isEmpty == true)
     }
 
+    /// Resumed in another folder than its transcript is in (a worktree it had moved to): found all the same, and read
+    /// from where its hooks say once Claude writes there. One that is nowhere isn't an empty conversation.
+    @Test func aResumedConversationIsFoundInItsOwnFolder() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("conv-\(UUID().uuidString)").resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let s = try base.hookServer()
+        defer { s.stop() }
+        s.sync { s.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin"] }
+        let projects = home.appendingPathComponent(".claude/projects"), talk = UUID().uuidString.lowercased()
+        func file(_ folder: String, says text: String) throws -> URL {
+            let dir = projects.appendingPathComponent(folder), file = dir.appendingPathComponent(talk + ".jsonl")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data((#"{"type":"user","message":{"content":"\#(text)"}}"# + "\n").utf8).write(to: file)
+            return file
+        }
+        let old = try file("-repo-worktrees-a", says: "From the worktree"), named = projects.appendingPathComponent("-repo/\(talk).jsonl")
+        let c = try TestClient(path: s.path), id = try base.spawnShell(c)
+        func ask() -> [String: Any] { c.waitReply(c.request(["t": "conversation", "session": id.uuidString])) ?? [:] }
+        func texts(_ r: [String: Any]) -> [String] { (r["messages"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String } }
+        #expect(ask()["missing"] == nil, "nothing was said there")
+        let start = #"{"session_id":"\#(talk)","source":"resume","transcript_path":"\#(named.path)"}"#
+        #expect(EventClient.send(SessionServerTests.hookLine(id, "SessionStart", payload: start), to: ServerWire.hookPath(forSocket: s.path)))
+        #expect(c.until { _ in s.sync { s.board.transcripts[id] } != nil })
+        #expect(texts(ask()) == ["From the worktree"] && texts(ask()) == ["From the worktree"])
+        _ = try file("-repo", says: "Said here")
+        #expect(texts(ask()) == ["Said here"])
+        for f in [old, named] { try FileManager.default.removeItem(at: f) }
+        let none = ask()
+        #expect(none["missing"] as? Bool == true && texts(none).isEmpty && none["note"] is String)
+    }
+
     @Test func restrictedConnectionsOnlyWatch() throws {
         let s = try base.hookServer()
         defer { s.stop() }

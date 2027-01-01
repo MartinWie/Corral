@@ -55,7 +55,7 @@ import Foundation
 ///   asking phone's current pairing code and the machine ids it may keep (servers added or removed since it scanned)
 ///   app {request} → app {…} (the app's answer): a phone's request for Corral on the Mac, pushed to the subscribed app as
 ///   phone {phone, request, restricted}, answered with phoneReply {phone, reply} · conversation {session, since?} →
-///   conversation {agent, messages: [{role, text, title?, images?, ts?}] | unchanged, queued?, size?, note?}: the transcript's end
+///   conversation {agent, messages: [{role, text, title?, images?, ts?}] | unchanged, queued?, size?, note?, missing?}: the transcript's end
 ///   (`Conversation`), and what the agent has yet to read · conversation-image {session, file, at, n, pixels?} →
 ///   conversation-image {data (base64)}: the `n`th image of the message at `at`; full connections only
 ///   bots {op: pull | done | set, owner, …} → bots (`BotWire`): the bots that run here for one Mac, pushed as bots when
@@ -776,9 +776,17 @@ public final class SessionServer {
             }
             guard agent == "opencode" else {
                 let key = [agent, path ?? "", conversationId ?? ""].joined(separator: "\u{0}")
-                let known = board.places[session].flatMap { $0.key == key ? $0.place : nil }
+                let found = board.places[session].flatMap { $0.key == key ? $0.place : nil }
+                // Something was said there (Claude writes the first message after its hook), or taken up again: no file
+                // then isn't an empty conversation.
+                let isBegun = status.map { $0.turn > ($0.activity == .working ? 1 : 0) } == true || board.resumed.contains(session)
                 return conversationQueue.async { [weak self] in
+                    // Found elsewhere, until the file its hooks name is written.
+                    let known = found.flatMap { k in k.path == path || path.map(FileManager.default.fileExists(atPath:)) != true ? k : nil }
                     let place = known ?? Conversation.locate(agent: agent, path: path, id: conversationId, roots: .standard(env))
+                    if image == nil, isBegun, place?.isThere != true {
+                        return send(["messages": [], "missing": true, "note": "Its transcript wasn’t found on this computer. The agent may have moved or deleted it. The terminal still shows the session."])
+                    }
                     if let image {
                         // `file`: the conversation the phone means; after a `/clear` the same place is in another.
                         guard let place, place.parts.last == m["file"] as? String, let data = Conversation.picture(agent: agent, place, at: image, n: n, side: side) else {

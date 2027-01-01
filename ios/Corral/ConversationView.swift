@@ -34,6 +34,8 @@ struct ConversationPage {
     /// The transcript's file: another one is a new conversation.
     var file: String?
     var note: String?
+    /// The agent's file isn't where the server looks for it.
+    var isMissing = false
     /// Typed, but not read by the agent yet.
     var queued: [String] = []
 }
@@ -65,6 +67,8 @@ struct ConversationLog: Equatable {
     /// The latest page. What came before it stays, unless a gap opened since the last look or it's another
     /// conversation: then it starts over.
     mutating func take(_ r: ConversationPage) {
+        // What was read before stays readable.
+        if r.isMissing, messages?.isEmpty == false { return }
         guard let latest = r.messages else { return }
         let start = r.start ?? 0
         queued = r.queued
@@ -111,6 +115,7 @@ extension Remote {
         var page = ConversationPage(size: (r["size"] as? NSNumber)?.int64Value, start: (r["start"] as? NSNumber)?.int64Value,
                                     file: r["file"] as? String, note: r["note"] as? String)
         if r["unchanged"] as? Bool == true { return page }
+        page.isMissing = r["missing"] as? Bool == true
         page.queued = (r["queued"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }
         var seen: [String: Int] = [:]
         page.messages = (r["messages"] as? [[String: Any]] ?? []).compactMap { m -> ChatMessage? in
@@ -148,6 +153,7 @@ struct ConversationView: View {
     let asksNow: Bool
     @State private var log: ConversationLog
     @State private var note: String?
+    @State private var isMissing = false
     @State private var failure: String?
     /// Steps whose run shows one by one, and how often the user opened or closed one.
     @State private var expanded: Set<String> = []
@@ -175,7 +181,7 @@ struct ConversationView: View {
             if messages == nil, let failure {
                 ContentUnavailableView("Can’t Load the Conversation", systemImage: "exclamationmark.bubble", description: Text(failure))
             } else if let messages, messages.isEmpty, !log.hasEarlier, sent.isEmpty {
-                ContentUnavailableView("No Messages Yet", systemImage: "text.bubble",
+                ContentUnavailableView(isMissing ? "Conversation Not Found" : "No Messages Yet", systemImage: isMissing ? "exclamationmark.bubble" : "text.bubble",
                                        description: Text(note ?? "The conversation shows here once the agent writes it."))
             } else if messages != nil {
                 MessageScroll(messages: ChatRow.rows(log, sent: sent, activity: activity, open: expanded), stay: toggles) {
@@ -243,7 +249,7 @@ struct ConversationView: View {
         do {
             let known = log.known, r = try await remote.conversation(session, since: known.since, file: known.file)
             failure = nil
-            note = r.note
+            (note, isMissing) = (r.note, r.isMissing)
             var next = log
             next.take(r)
             remote.conversationEnds[session] = (next.file, next.size ?? 0)

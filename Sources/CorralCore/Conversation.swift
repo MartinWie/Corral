@@ -89,6 +89,8 @@ public enum Conversation {
     public struct Place: Equatable, Sendable {
         public var root: String
         public var parts: [String]
+        public var path: String { ([root] + parts).joined(separator: "/") }
+        public var isThere: Bool { FileManager.default.fileExists(atPath: path) }
     }
 
     /// `path`: what the agent's hooks reported (Claude, Codex); `id`: its session id (PI: its file).
@@ -103,14 +105,16 @@ public enum Conversation {
         }
         switch agent {
         case "claude":
-            if let p = beneath(roots.claude, path, depth: 2...2) { return p }
-            // No hook yet (a resume): the id's file in any project folder.
+            let said = beneath(roots.claude, path, depth: 2...2)
+            if let said, said.isThere { return said }
+            // No hook yet, or one of a resume in another folder (a worktree left), which names a file Claude
+            // hasn't written there: the id's file in any project folder.
             guard let id, UUID(uuidString: id) != nil,
-                  let dirs = try? FileManager.default.contentsOfDirectory(atPath: roots.claude) else { return nil }
+                  let dirs = try? FileManager.default.contentsOfDirectory(atPath: roots.claude) else { return said }
             for d in dirs where !d.hasPrefix(".") && FileManager.default.fileExists(atPath: "\(roots.claude)/\(d)/\(id).jsonl") {
                 return Place(root: roots.claude, parts: [d, id + ".jsonl"])
             }
-            return nil
+            return said
         case "codex":
             if let p = beneath(roots.codex, path, depth: 1...4) { return p }
             guard let id, UUID(uuidString: id) != nil else { return nil }
