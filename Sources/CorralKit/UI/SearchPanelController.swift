@@ -72,18 +72,7 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
 
     init(manager: SessionManager) {
         self.manager = manager
-        let panel = SearchPanel(contentRect: NSRect(origin: .zero, size: Self.size),
-                                styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-        panel.title = "Search Sessions"
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.isFloatingPanel = true
-        panel.hidesOnDeactivate = true
-        panel.isMovableByWindowBackground = true
-        panel.becomesKeyOnlyIfNeeded = false
-        panel.animationBehavior = .none
-        panel.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
+        let panel = SearchPanel(title: "Search Sessions", size: Self.size)
         super.init(window: panel)
         panel.delegate = self
         panel.onCancel = { [weak self] in self?.cancel() }
@@ -135,34 +124,12 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
         status.alignment = .right
         status.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        let column = NSTableColumn(identifier: .init("hit"))
-        column.resizingMask = .autoresizingMask
-        column.width = Self.size.width - 16
-        table.addTableColumn(column)
-        table.headerView = nil
-        table.style = .plain
-        table.backgroundColor = .clear
-        table.gridStyleMask = []
-        table.intercellSpacing = NSSize(width: 0, height: 2)
-        table.usesAutomaticRowHeights = false
-        table.rowSizeStyle = .custom
-        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-        table.selectionHighlightStyle = .none   // SearchRowView draws the pill; AppKit's own highlight stays off
-        table.focusRingType = .none
-        table.refusesFirstResponder = true
-        table.allowsEmptySelection = true
+        table.setUp(in: scroll, width: Self.size.width - 16)
         table.dataSource = self
         table.delegate = self
         table.target = self
         table.doubleAction = #selector(openSelected)
         table.setAccessibilityLabel("Results")
-        scroll.documentView = table
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.scrollerStyle = .overlay
-        scroll.automaticallyAdjustsContentInsets = false
-        scroll.contentInsets = NSEdgeInsets(top: 4, left: 0, bottom: 8, right: 0)
 
         emptyGlyph.symbol = "text.magnifyingglass"
         emptyGlyph.size = 28

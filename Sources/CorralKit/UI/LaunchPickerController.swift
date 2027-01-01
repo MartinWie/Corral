@@ -77,17 +77,7 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
 
     init(manager: SessionManager) {
         self.manager = manager
-        let panel = SearchPanel(contentRect: NSRect(origin: .zero, size: Self.size),
-                                styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-        panel.title = "New Session"
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.isFloatingPanel = true
-        panel.hidesOnDeactivate = true
-        panel.isMovableByWindowBackground = true
-        panel.animationBehavior = .none
-        panel.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
+        let panel = SearchPanel(title: "New Session", size: Self.size)
         super.init(window: panel)
         panel.delegate = self
         panel.onCancel = { [weak self] in self?.dismiss() }
@@ -397,30 +387,12 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
         field.delegate = self
         field.setAccessibilityLabel("Agent and place")
 
-        let column = NSTableColumn(identifier: .init("option"))
-        column.width = Self.size.width - 16
-        table.addTableColumn(column)
-        table.headerView = nil
-        table.style = .plain
-        table.backgroundColor = .clear
-        table.gridStyleMask = []
-        table.intercellSpacing = NSSize(width: 0, height: 2)
-        table.rowSizeStyle = .custom
-        table.selectionHighlightStyle = .none
-        table.focusRingType = .none
-        table.refusesFirstResponder = true
+        table.setUp(in: scroll, width: Self.size.width - 16)
         table.dataSource = self
         table.delegate = self
         table.target = self
         table.action = #selector(chooseClicked)
         table.setAccessibilityLabel("Places")
-        scroll.documentView = table
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.scrollerStyle = .overlay
-        scroll.automaticallyAdjustsContentInsets = false
-        scroll.contentInsets = NSEdgeInsets(top: 4, left: 0, bottom: 8, right: 0)
 
         keepDefault.controlSize = .small
         keepDefault.font = Fonts.caption

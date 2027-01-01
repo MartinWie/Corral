@@ -9,6 +9,20 @@ final class SearchPanel: NSPanel {
     /// The query field: typing keys go back to it after a click into the details' text (selecting
     /// to copy), so ←, ↑↓, ↩ and esc keep working. ⌘ shortcuts (⌘C) stay with the selection.
     weak var queryField: NSTextField?
+
+    convenience init(title: String, size: NSSize) {
+        self.init(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        self.title = title
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        isFloatingPanel = true
+        hidesOnDeactivate = true
+        isMovableByWindowBackground = true
+        animationBehavior = .none
+        collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
+    }
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     override func cancelOperation(_ sender: Any?) { onCancel?() }
@@ -336,6 +350,30 @@ final class SearchResultsTable: NSTableView {
     private var tracking: NSTrackingArea?
 
     private weak var observedClip: NSClipView?
+
+    /// One column in `scroll`, without a header; the row views draw the selection.
+    func setUp(in scroll: NSScrollView, width: CGFloat) {
+        let column = NSTableColumn(identifier: .init("row"))
+        column.resizingMask = .autoresizingMask
+        column.width = width
+        addTableColumn(column)
+        headerView = nil
+        style = .plain
+        backgroundColor = .clear
+        gridStyleMask = []
+        intercellSpacing = NSSize(width: 0, height: 2)
+        rowSizeStyle = .custom
+        selectionHighlightStyle = .none
+        focusRingType = .none
+        refusesFirstResponder = true
+        scroll.documentView = self
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.contentInsets = NSEdgeInsets(top: 4, left: 0, bottom: 8, right: 0)
+    }
 
     /// Its scroll view is set up: a scroll moves another row under a resting pointer.
     override func viewDidMoveToSuperview() {
