@@ -1321,16 +1321,20 @@ import Testing
         await waitUntil { !answer.isEmpty }
         let rows = try #require(answer["stats"] as? [[String: Any]])
         #expect(rows.count == 2 && rows[0]["stats"] == nil && (rows[1]["stats"] as? [String: Any])?["tokens"] as? Int == 12)
-        // From a session: its children; one named; the path its hooks gave wins.
+        // From a session: its children; one named; the path its hooks gave wins once Claude has written it.
         answer = [:]
         f.manager.handleControl(["cmd": "stats", "caller": boss.uuidString]) { answer = $0 }
         await waitUntil { !answer.isEmpty }
         #expect((answer["stats"] as? [[String: Any]])?.count == 1)
-        f.manager.control.transcripts[child] = "/no/such.jsonl"
-        answer = [:]
-        f.manager.handleControl(["cmd": "stats", "id": child.uuidString]) { answer = $0 }
-        await waitUntil { !answer.isEmpty }
-        #expect((answer["stats"] as? [[String: Any]])?.first?["stats"] == nil)
+        let named = f.dir.appendingPathComponent("named.jsonl")
+        f.manager.control.transcripts[child] = named.path
+        for (written, tokens) in [(false, 12), (true, 3)] {
+            if written { try Data(#"{"type":"assistant","message":{"id":"m2","content":[],"usage":{"input_tokens":1,"output_tokens":2}}}"#.utf8).write(to: named) }
+            answer = [:]
+            f.manager.handleControl(["cmd": "stats", "id": child.uuidString]) { answer = $0 }
+            await waitUntil { !answer.isEmpty }
+            #expect(((answer["stats"] as? [[String: Any]])?.first?["stats"] as? [String: Any])?["tokens"] as? Int == tokens)
+        }
         #expect(ask(f, ["cmd": "stats", "caller": child.uuidString])["error"] as? String == "No sessions to measure.")
     }
 }

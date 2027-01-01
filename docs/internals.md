@@ -958,7 +958,8 @@ question counts only sessions that end with the app (`endsWithApp`).
   start while the Mac sleeps; the Mac lists them once it is back. It knows no per-agent settings (model, arguments). The
   Mac's own server doesn't: Corral there ends what it doesn't know.
 - `conversation`: the server reads the transcript tail (`Conversation`: Claude and Codex by `transcript_path` or id, PI
-  by its file, only beneath each agent's folder, links not followed; OpenCode through `opencode export`, one at a time
+  by its file, only beneath each agent's folder, links not followed; a resumed Claude may name a file it hasn't written, so one
+  that isn't there is looked for by id in all project folders (`locate`), and `missing` says that none was found; OpenCode through `opencode export`, one at a time
   per session, reused for 3 s, 10 s while it works, never past a state change; its newest 1 MB of text); `since` answers
   `unchanged` or the last 80 messages, which the phone merges; else pages of 250, `before` pages back (5000 at most), stepping over up to 16 windows without messages (a tool result can be longer than one).
 - Attachments (not with approve-only): photos, videos and documents picked for a message go to the machine at once, in parts

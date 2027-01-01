@@ -33,6 +33,8 @@ final class StatusBoard {
     /// Those before it in the same session (Claude's /clear starts a new one), oldest first.
     private(set) var earlier: [UUID: [String]] = [:]
     static let maxEarlier = 20
+    /// Sessions whose agent took up an earlier conversation.
+    private(set) var resumed: Set<UUID> = []
     /// Each session's transcript once found, and what it was looked up by (agent, path, id).
     var places: [UUID: (key: String, place: Conversation.Place)] = [:]
     /// The last `opencode export` per session and conversation: a phone asks again on every change while it watches.
@@ -63,6 +65,7 @@ final class StatusBoard {
         earlier[id] = nil
         MediaMentions.forget(id)
         places[id] = nil
+        resumed.remove(id)
         exports[id] = nil
         changed.remove(id)
     }
@@ -74,6 +77,7 @@ final class StatusBoard {
             if let before = transcripts[id], before != path { earlier[id] = ((earlier[id] ?? []).filter { $0 != before && $0 != path } + [before]).suffix(Self.maxEarlier) }
             transcripts[id] = path
         }
+        if case .hook(let e) = signal, e.event == "SessionStart" { if e.source == "resume" { resumed.insert(id) } else if e.source != "compact" { resumed.remove(id) } }
         StatusReducer.reduce(&s, signal, focused: false)
         if s.activity != .needsInput {
             asked[id] = nil
