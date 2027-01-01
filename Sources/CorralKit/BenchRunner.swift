@@ -83,7 +83,7 @@ final class BenchRunner {
     }
 
     /// Throwaway state with empty agent folders (watched like real ones: an OpenCode database in WAL
-    /// mode, Claude projects and jobs), no background agents, no notifications.
+    /// mode, Claude projects and jobs), no background agents, no notifications. The app removes it as it quits.
     static var benchDirectory: URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("corral-bench-\(getpid())")
     }
@@ -177,11 +177,6 @@ final class BenchRunner {
             self.measureServerMode {
               self.measureConversationCopy {
                 self.write()
-                // Throwaway state only: never touch a real state directory.
-                if self.manager.env.store.url.path.hasPrefix(Self.benchDirectory.path) {
-                    self.manager.prepareForTermination()
-                    try? FileManager.default.removeItem(at: Self.benchDirectory)
-                }
                 completion()
               }
             }

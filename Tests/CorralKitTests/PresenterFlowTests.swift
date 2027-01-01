@@ -218,5 +218,6 @@ struct PresenterFlowTests {
         #expect(d.applicationShouldTerminate(NSApplication.shared) == .terminateNow)
         d.main.window?.orderOut(nil)
         d.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        #expect(!FileManager.default.fileExists(atPath: BenchRunner.benchDirectory.path))
     }
 }
