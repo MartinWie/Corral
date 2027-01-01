@@ -6,8 +6,9 @@ import Testing
 /// `corral-server hooks install|remove`: Corral's reporters on a host, only for agents that ran there.
 struct HostHooksTests {
     func run(_ args: [String], home: URL) throws -> Int32 {
+        let binary: URL = try #require(ServerBinary.path)
         let p = Process()
-        p.executableURL = try #require(ServerBinary.path)
+        p.executableURL = binary
         p.arguments = args
         var env = ProcessInfo.processInfo.environment
         env["HOME"] = home.path

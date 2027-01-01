@@ -138,7 +138,8 @@ import Testing
         let t = tree(f), shell = try await Shell(f.dir.appendingPathComponent("shell"))
         defer { shell.stop() }
         f.manager.split(t.boss, direction: .right)
-        f.terminal(try #require(f.manager.panes.keys.first))?.device = shell.device
+        let pane: UUID = try #require(f.manager.panes.keys.first)
+        f.terminal(pane)?.device = shell.device
         #expect(try await shell.ask(rename(t.others, as: nil), path)["ok"] as? Bool == true)
     }
 }
