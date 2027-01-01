@@ -38,7 +38,7 @@ targets:
         # iPhone only: the layout is made and tested for it.
         TARGETED_DEVICE_FAMILY: "1"
         # The user's to choose in Settings (AppIconSection).
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: Cute HappyCrab HappyOctopus HappyTurtle
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: Cute OnlyCoral OnlyCoralLight OnlyCoralBlack
     sources:
       - path: Corral
       - path: Shared

@@ -156,7 +156,8 @@ loads after it. ⌘/ (or the keyboard icon next to the sidebar counts) shows eve
   controller gets them first, with the user's own keys (Settings › Shortcuts) on any keyboard layout.
   A recording shortcut field still gets every key first.
 - App icon (`DockIcon`, `AppSettings.appIcon`): set on the running app only. The bundle's icon is part of its signature, so the Finder and
-  a closed app keep the first one. On the iPhone they are alternate icons in the asset catalog (`AppIconSection`).
+  a closed app keep the first one. On the iPhone they are alternate icons in the asset catalog (`AppIconSection`);
+  those without the terminal are drawn from the art by `scripts/make-phone-icons.swift`. An icon a new version no longer has is back to the first one.
 - Dropdowns and fields (`Dropdown.swift`): `Dropdown`, `ChoiceField` (a list that can be typed in, as models are), `BoxField`,
   `BoxSearchField` and `BoxSecureField` share one box (`FieldBox`, 220 by 28) and its colours (`FieldColors`: the card's in Settings, the
   system's in dialogs). Never a plain `NSPopUpButton` or `NSTextField()` there. The open list (`DropList`) is a child panel that never

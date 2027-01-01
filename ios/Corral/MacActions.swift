@@ -435,7 +435,7 @@ struct PhoneSettingsView: View {
 /// The icon on the Home Screen; iOS confirms a change itself.
 struct AppIconSection: View {
     /// Those of the asset catalog, each with a small `Preview…` image: iOS doesn't let an app load its icons.
-    static let icons: [(name: String?, title: String)] = [(nil, "Coral"), ("Cute", "Cute coral"), ("HappyCrab", "Crab"), ("HappyOctopus", "Octopus"), ("HappyTurtle", "Turtle")]
+    static let icons: [(name: String?, title: String)] = [(nil, "Coral"), ("Cute", "Cute coral"), ("OnlyCoral", "Coral without terminal"), ("OnlyCoralLight", "Light"), ("OnlyCoralBlack", "Black")]
     static func preview(_ name: String?) -> String { "Preview" + (name ?? "AppIcon") }
 
     @State private var chosen = UIApplication.shared.alternateIconName
