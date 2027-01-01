@@ -138,20 +138,10 @@ final class ServersPane: NSObject {
         addField.setAccessibilityLabel("Server to add")
         addField.translatesAutoresizingMaskIntoConstraints = false
         addField.widthAnchor.constraint(equalToConstant: FieldBox.width).isActive = true
-        small(addButton, #selector(addClicked(_:)))
-        let accessory = NSStackView(views: [addField, addButton])
-        accessory.orientation = .horizontal
-        accessory.spacing = 8
-        accessory.setHuggingPriority(.required, for: .horizontal)
+        addButton.wire(self, #selector(addClicked(_:)))
+        let accessory = SettingsRow.controls([addField, addButton])
         addRow = SettingsRow(title: "Add a server", caption: Self.addCaption, accessory: accessory)
         page.addSection(nil, SettingsList([addRow]))
-    }
-
-    private func small(_ b: NSButton, _ action: Selector) {
-        b.target = self
-        b.action = action
-        b.setContentHuggingPriority(.required, for: .horizontal)
-        b.setContentCompressionResistancePriority(.required, for: .horizontal)
     }
 
     // MARK: State
@@ -196,20 +186,14 @@ final class ServersPane: NSObject {
     }
 
     private func makeRow(_ host: RemoteHost) -> HostRow {
-        let remove = GhostButton(symbol: "minus.circle", size: 12, frame: NSRect(x: 0, y: 0, width: 20, height: 20),
-                                 target: self, action: #selector(removeClicked(_:)))
-        remove.surface = .card
-        remove.toolTip = "Remove"
-        let accessory = NSStackView()
-        accessory.orientation = .horizontal
-        accessory.spacing = 8
-        accessory.setHuggingPriority(.required, for: .horizontal)
+        let remove = GhostButton.remove(self, #selector(removeClicked(_:)))
+        let accessory = SettingsRow.controls()
         let row = SettingsRow(title: host.name, caption: host.target, accessory: accessory)
         let r = HostRow(id: host.id, row: row, remove: remove)
-        small(r.action, #selector(actionClicked(_:)))
-        small(r.retry, #selector(retryClicked(_:)))
-        small(r.edit, #selector(editClicked(_:)))
-        small(r.free, #selector(freeClicked(_:)))
+        r.action.wire(self, #selector(actionClicked(_:)))
+        r.retry.wire(self, #selector(retryClicked(_:)))
+        r.edit.wire(self, #selector(editClicked(_:)))
+        r.free.wire(self, #selector(freeClicked(_:)))
         r.free.isHidden = true
         for v in [r.free, r.action, r.retry, r.edit, remove] { accessory.addArrangedSubview(v) }
         return r

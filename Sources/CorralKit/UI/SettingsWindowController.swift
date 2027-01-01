@@ -208,7 +208,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     static let terminalFootnote = "Fonts, colors, themes and key bindings come from your Ghostty settings. Corral's window "
         + "takes its colors from the terminal background."
 
-    private static let smallFont = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .small))
     private static let placeholderFont = NSFont.systemFont(ofSize: 12, weight: .regular)
     private static let menuImages = menuSymbols(["folder", "arrow.turn.down.right"])
     private static let folderImage = menuImages[0]
@@ -375,14 +374,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         applyTheme(animated: false)
     }
 
-    /// Small push button; `target` nil sends `action` up the responder chain.
-    private func button(_ b: NSButton, _ action: Selector, target: AnyObject? = nil, chain: Bool = false) {
-        b.target = chain ? nil : (target ?? self)
-        b.action = action
-        b.setContentHuggingPriority(.required, for: .horizontal)
-        b.setContentCompressionResistancePriority(.required, for: .horizontal)
-    }
-
     private func buildSessions() -> SettingsPage {
         let page = SettingsPage(title: SettingsPane.sessions.title, subtitle: SettingsPane.sessions.subtitle)
         keepRunningSwitch.target = self
@@ -392,7 +383,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let keepRunning = SettingsRow(title: "Run sessions in the background", caption: Self.keepRunningCaption,
                                       accessory: keepRunningSwitch)
         keepRunningRow = keepRunning
-        button(restartServerButton, #selector(restartServer(_:)))
+        restartServerButton.wire(self, #selector(restartServer(_:)))
         let serverRow = SettingsRow(title: "Background server", caption: Self.serverCaption(nil), accessory: restartServerButton)
         self.serverRow = serverRow
         undoClosePopup.addItems(withTitles: Self.undoCloseChoices.map(\.title))
@@ -420,7 +411,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         page.addSection("Servers", SettingsList([copies]))
         refreshCopyLimit()
 
-        button(rebuildButton, #selector(rebuildIndex(_:)))
+        rebuildButton.wire(self, #selector(rebuildIndex(_:)))
         searchRow = SettingsRow(title: "Search index", caption: Self.searchCaption(), accessory: rebuildButton)
         page.addSection("Search", SettingsList([searchRow]))
 
@@ -451,7 +442,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         sidebarSidePopup.action = #selector(sidebarSideChanged(_:))
         sidebarSidePopup.setAccessibilityLabel("Sidebar position")
         sidebarSidePopup.widthAnchor.constraint(equalToConstant: FieldBox.width).isActive = true
-        button(appIconButton, #selector(chooseAppIcon(_:)))
+        appIconButton.wire(self, #selector(chooseAppIcon(_:)))
         NSLayoutConstraint.activate([appIconView.widthAnchor.constraint(equalToConstant: 30), appIconView.heightAnchor.constraint(equalToConstant: 30)])
         let icon = NSStackView(views: [appIconView, appIconButton])
         icon.spacing = 8
@@ -467,7 +458,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             autoUpdateSwitch.setAccessibilityLabel("Check for updates automatically")
             let auto = SettingsRow(title: "Check for updates automatically", caption: "", accessory: autoUpdateSwitch)
             updatesRow = auto
-            button(checkNowButton, #selector(checkForUpdatesNow(_:)))
+            checkNowButton.wire(self, #selector(checkForUpdatesNow(_:)))
             let version = SettingsRow(title: "Corral " + UpdateText.version(appInfo()), accessory: checkNowButton)
             page.addSection("Updates", SettingsList([auto, version]))
         }
@@ -509,12 +500,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             var accessory: NSView?
             if agent != .shell {
                 let install = QuietButton(title: "Install Hooks", target: nil, action: nil)
-                button(install, #selector(installIntegration(_:)))
+                install.wire(self, #selector(installIntegration(_:)))
                 install.tag = i
                 install.setAccessibilityLabel("Install \(agent.displayName) status hooks")
                 installButtons[agent] = install
                 let remove = QuietButton(title: "Remove", kind: .destructive)
-                button(remove, #selector(removeIntegration(_:)))
+                remove.wire(self, #selector(removeIntegration(_:)))
                 remove.tag = i
                 remove.setAccessibilityLabel("Remove \(agent.displayName) status hooks")
                 removeButtons[agent] = remove
@@ -526,14 +517,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 controls.spacing = 5
                 if let target = AgentSkill.Target(rawValue: agent.rawValue) {
                     let skill = QuietButton(title: "Install Skill")
-                    button(skill, #selector(installSkill(_:)))
+                    skill.wire(self, #selector(installSkill(_:)))
                     skill.setContentHuggingPriority(.defaultHigh, for: .horizontal)
                     skill.widthAnchor.constraint(greaterThanOrEqualToConstant: install.intrinsicContentSize.width).isActive = true
                     skill.toolTip = "Teach \(target.title) to use corral and turn on command-line control."
                     skill.setAccessibilityLabel("Install the Corral skill for \(target.title) and turn on command-line control")
                     skillButtons[target] = skill
                     let disable = QuietButton(title: "Disable", kind: .destructive)
-                    button(disable, #selector(disableSkill(_:)))
+                    disable.wire(self, #selector(disableSkill(_:)))
                     disable.setAccessibilityLabel("Disable the Corral skill for \(target.title)")
                     disableSkillButtons[target] = disable
                     let on = installedStatus("Corral skill on", action: disable, accessibility: "\(target.title) Corral skill installed")
@@ -562,7 +553,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             clear.toolTip = "Clear"
             clear.setAccessibilityLabel("Clear \(agent.displayName) start directory")
             let choose = QuietButton(title: "Choose…", target: nil, action: nil)
-            button(choose, #selector(chooseDirectory(_:)))
+            choose.wire(self, #selector(chooseDirectory(_:)))
             choose.tag = i
             choose.setAccessibilityLabel("Choose \(agent.displayName) start directory")
             let pathGroup = NSStackView(views: [path, clear, choose])
@@ -765,9 +756,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     private func buildTerminal() -> SettingsPage {
         let page = SettingsPage(title: SettingsPane.terminal.title, subtitle: SettingsPane.terminal.subtitle)
-        button(configButton, #selector(openConfig(_:)))
-        button(overridesButton, #selector(openOverrides(_:)))
-        button(reloadButton, #selector(reloadConfig(_:)))
+        configButton.wire(self, #selector(openConfig(_:)))
+        overridesButton.wire(self, #selector(openOverrides(_:)))
+        reloadButton.wire(self, #selector(reloadConfig(_:)))
         configRow = SettingsRow(title: "Ghostty settings", caption: "", accessory: configButton)
         overridesRow = SettingsRow(title: "Settings for Corral only", caption: "", accessory: overridesButton)
         reloadRow = SettingsRow(title: "Reload settings", caption: "", accessory: reloadButton)

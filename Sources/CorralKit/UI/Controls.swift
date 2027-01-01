@@ -30,6 +30,14 @@ final class GhostButton: NSButton {
         NotificationCenter.default.addObserver(self, selector: #selector(themeChanged), name: .corralThemeDidChange, object: nil)
     }
 
+    /// Takes an entry out of a list in Settings.
+    static func remove(_ target: AnyObject, _ action: Selector) -> GhostButton {
+        let b = GhostButton(symbol: "minus.circle", size: 12, frame: NSRect(x: 0, y: 0, width: 20, height: 20), target: target, action: action)
+        b.surface = .card
+        b.toolTip = "Remove"
+        return b
+    }
+
     required init?(coder: NSCoder) { fatalError() }
 
     deinit { NotificationCenter.default.removeObserver(self) }
@@ -358,6 +366,11 @@ final class QuietButton: NSButton {
 
     required init?(coder: NSCoder) { fatalError() }
     deinit { NotificationCenter.default.removeObserver(self) }
+
+    func wire(_ target: AnyObject, _ action: Selector) {
+        self.target = target
+        self.action = action
+    }
 
     override var title: String { didSet { refresh() } }
     override var isEnabled: Bool { didSet { refresh() } }

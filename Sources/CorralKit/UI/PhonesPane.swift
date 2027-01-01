@@ -69,29 +69,20 @@ final class PhonesPane: NSObject {
 
     private func build() {
         page = SettingsPage(title: SettingsPane.iphone.title, subtitle: SettingsPane.iphone.subtitle)
-        small(openSharing, #selector(openSharingClicked(_:)))
-        small(keysOnly, #selector(keysOnlyClicked(_:)))
+        openSharing.wire(self, #selector(openSharingClicked(_:)))
+        keysOnly.wire(self, #selector(keysOnlyClicked(_:)))
         openSharing.isHidden = true
         keysOnly.isHidden = true
-        let buttons = NSStackView(views: [keysOnly, openSharing])
-        buttons.spacing = 8
-        buttons.setHuggingPriority(.required, for: .horizontal)
+        let buttons = SettingsRow.controls([keysOnly, openSharing])
         loginRow = SettingsRow(title: "Remote Login", caption: "Checking…", accessory: buttons)
         page.addSection("This Mac", SettingsList([loginRow]))
         emptyRow = SettingsRow(title: "No iPhones yet", caption: "Install Corral on the iPhone and keep it next to this Mac to pair it.")
         list = SettingsList([emptyRow])
         page.addSection("iPhones", list)
-        small(addButton, #selector(addClicked(_:)))
+        addButton.wire(self, #selector(addClicked(_:)))
         page.addSection(nil, SettingsList([SettingsRow(title: "Pair an iPhone",
                                                        caption: "This Mac scans a code on the iPhone. Then the iPhone scans a code on this Mac.",
                                                        accessory: addButton)]))
-    }
-
-    private func small(_ b: NSButton, _ action: Selector) {
-        b.target = self
-        b.action = action
-        b.setContentHuggingPriority(.required, for: .horizontal)
-        b.setContentCompressionResistancePriority(.required, for: .horizontal)
     }
 
     private var phones: [PairedPhone] { manager.workspace.settings.phones }
@@ -156,18 +147,12 @@ final class PhonesPane: NSObject {
     }
 
     private func makeRow(_ p: PairedPhone) -> PhoneRow {
-        let remove = GhostButton(symbol: "minus.circle", size: 12, frame: NSRect(x: 0, y: 0, width: 20, height: 20),
-                                 target: self, action: #selector(removeClicked(_:)))
-        remove.surface = .card
-        remove.toolTip = "Remove"
-        let accessory = NSStackView()
-        accessory.orientation = .horizontal
-        accessory.spacing = 8
-        accessory.setHuggingPriority(.required, for: .horizontal)
+        let remove = GhostButton.remove(self, #selector(removeClicked(_:)))
+        let accessory = SettingsRow.controls()
         let r = PhoneRow(id: p.id, row: SettingsRow(title: p.name, caption: "", accessory: accessory), remove: remove)
-        small(r.code, #selector(codeClicked(_:)))
-        small(r.renew, #selector(renewClicked(_:)))
-        small(r.edit, #selector(editClicked(_:)))
+        r.code.wire(self, #selector(codeClicked(_:)))
+        r.renew.wire(self, #selector(renewClicked(_:)))
+        r.edit.wire(self, #selector(editClicked(_:)))
         for v in [r.renew, r.code, r.edit, remove] { accessory.addArrangedSubview(v) }
         return r
     }

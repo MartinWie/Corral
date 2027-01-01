@@ -68,12 +68,9 @@ final class NotificationsPane: NSObject, NSTextFieldDelegate {
         noticeIcon.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([noticeIcon.widthAnchor.constraint(equalToConstant: 22),
                                      noticeIcon.heightAnchor.constraint(equalToConstant: 22)])
-        noticeButton.target = self
-        noticeButton.action = #selector(noticeClicked(_:))
+        noticeButton.wire(self, #selector(noticeClicked(_:)))
         noticeButton.controlSize = .small
         noticeButton.font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .small))
-        noticeButton.setContentHuggingPriority(.required, for: .horizontal)
-        noticeButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         noticeRow = SettingsRow(title: "", caption: " ", leading: noticeIcon, accessory: noticeButton)
         noticeRow.titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         notice = SettingsList([noticeRow], separatorInset: 0)
@@ -93,11 +90,7 @@ final class NotificationsPane: NSObject, NSTextFieldDelegate {
                                     target: self, action: #selector(soundClicked(_:)))
             sound.surface = .card
             sound.tag = i
-            let accessory = NSStackView(views: [sound, toggle])
-            accessory.orientation = .horizontal
-            accessory.spacing = 10
-            // Hug the pair: a stretched stack would leave it wherever the caption ends.
-            accessory.setHuggingPriority(.required, for: .horizontal)
+            let accessory = SettingsRow.controls([sound, toggle], spacing: 10)
             let row = SettingsRow(title: entry.title, caption: entry.caption, accessory: accessory)
             switches[entry.kind] = toggle
             sounds[entry.kind] = sound

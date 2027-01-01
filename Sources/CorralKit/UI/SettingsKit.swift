@@ -151,6 +151,14 @@ final class SettingsRow: NSView {
     static let padding: CGFloat = 14
     static let minHeight: CGFloat = 44
 
+    /// Several controls as one accessory. Hugs them: a stretched stack would leave them wherever the caption ends.
+    static func controls(_ views: [NSView] = [], spacing: CGFloat = 8) -> NSStackView {
+        let stack = NSStackView(views: views)
+        stack.spacing = spacing
+        stack.setHuggingPriority(.required, for: .horizontal)
+        return stack
+    }
+
     init(title: String, caption: String? = nil, leading: NSView? = nil, accessory: NSView? = nil, titleWidth: CGFloat? = nil) {
         // A caption under a fixed title column would wrap by its own text (the layout loop below).
         precondition(titleWidth == nil || (caption ?? "").isEmpty, "SettingsRow: no caption with a fixed title column")
