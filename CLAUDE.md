@@ -2,9 +2,10 @@
 
 macOS session orchestrator for Claude Code, Codex CLI, OpenCode and PI on embedded libghostty, with a session server
 (also on Linux hosts over SSH) and an iPhone app. Public repo (github.com/MartinWie/Corral); releases and updates go
-through GitHub Releases. README.md is the public overview (keep it short). docs/internals.md holds behaviour details,
-wire and server internals, perf numbers and the source layout: read the section for the area you change, and keep it
-current.
+through GitHub Releases. README.md is the public overview (only the main features, short), docs/features.md lists
+every feature for users, both from A to Z: a change they see goes there too. docs/internals.md holds behaviour
+details, wire and server internals, perf numbers and the source layout: read the section for the area you change, and
+keep it current.
 
 Privacy rule: nothing committed or shipped may identify the author. No real names, emails, home paths, host names,
 employer, ticket keys or work project names, in code, test fixtures, docs, assets (strip image metadata) or build
