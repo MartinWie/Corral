@@ -1230,6 +1230,44 @@ struct SidebarTests {
         #expect(m.stateList == nil && sections(s).isEmpty && row(s, .folder(folder)) >= 0 && m.workspace.settings.shownStates.isEmpty)
     }
 
+    /// A full reload hands its cells on to other rows: each looks like a new one.
+    @Test func cellsKeptOverAReloadLookLikeNewOnes() throws {
+        let (f, s, w) = makeWindowed()
+        defer { f.cleanup(); w.close() }
+        let m = f.manager!
+        f.effects.active = false
+        m.newFolder(name: "Folder")
+        let ids = states(f)
+        func picture(_ v: NSView) throws -> Data {
+            let rep = try #require(v.bitmapImageRepForCachingDisplay(in: v.bounds))
+            v.cacheDisplay(in: v.bounds, to: rep)
+            return try #require(rep.tiffRepresentation)
+        }
+        settle(w)
+        cell(s, .session(ids[1]), as: SessionRowView.self)?.setHovered(true, animated: false)
+        func cells() -> Set<ObjectIdentifier> {
+            var out: Set<ObjectIdentifier> = []
+            s.outline.enumerateAvailableRowViews { rv, _ in (rv as? SidebarRowView)?.cellView.map { _ = out.insert(ObjectIdentifier($0)) } }
+            return out
+        }
+        for chosen in [[.working], [.done, .error], [], [.idle]] as [Set<ListState>] {
+            m.setShownStates(chosen)
+            settle(w)
+            let before = cells()
+            s.reload(forceFull: true)
+            settle(w)
+            #expect(before == cells() && !before.isEmpty)
+            let fresh = SidebarViewController(manager: m), other = NSWindow(contentRect: w.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            other.isReleasedWhenClosed = false
+            defer { other.close() }
+            other.contentView = fresh.view
+            settle(other)
+            // Both set up in place once: a chevron learns which way is down only in its window.
+            for v in [s, fresh] { v.reload() }
+            #expect(try picture(s.outline) == picture(fresh.outline), "\(chosen)")
+        }
+    }
+
     /// Looked at, a finished session isn't done any more: its row stays until another one is on screen.
     @Test(.ownsGlobals) func theShownSessionKeepsItsRow() async {
         let delay = SidebarViewController.regroupDelay

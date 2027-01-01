@@ -117,11 +117,17 @@ struct SidebarStressTests {
                 return s.outline.rect(ofRow: row).height != s.outlineView(s.outline, heightOfRowByItem: item)
             }
             let inPlace = placed(s, step)
-            guard shown == expected, closedNow == (header >= 0), orphans.isEmpty, wrongHeight == nil,
+            // Cells are handed on from row to row: each must show its own row's session.
+            var ownCells = true
+            s.outline.enumerateAvailableRowViews { rv, row in
+                guard let cell = (rv as? SidebarRowView)?.cellView as? SessionRowView, let n = s.outline.item(atRow: row) as? SidebarNode else { return }
+                if cell.session.map(Kind.session) != n.kind { ownCells = false }
+            }
+            guard ownCells, shown == expected, closedNow == (header >= 0), orphans.isEmpty, wrongHeight == nil,
                   s.outline.hiddenRowIndexes.isEmpty, s.rowsMatchModel(), inPlace else {
                 let what = "seed \(seed) step \(step) after \(log.suffix(4)): header row \(header), orphans \(orphans.count), "
                     + "rows \(shown.count)/\(expected.count), wrong height at \(String(describing: wrongHeight)), "
-                    + "matches \(s.rowsMatchModel()), in place \(inPlace)"
+                    + "matches \(s.rowsMatchModel()), in place \(inPlace), own cells \(ownCells)"
                 Issue.record(Comment(rawValue: what))
                 return s
             }
