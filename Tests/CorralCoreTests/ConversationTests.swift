@@ -7,6 +7,23 @@ struct ConversationTests {
         objects.reduce(Data()) { $0 + (try! JSONSerialization.data(withJSONObject: $1)) + Data([0x0A]) }
     }
 
+    /// Read by hand, as the formatter has it; other forms still go to that.
+    @Test func timesAreReadAsTheFormatterReadsThem() {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        // Every day for 140 years, at another time each.
+        for day in 0..<51_000 {
+            let s = f.string(from: Date(timeIntervalSince1970: Double(day) * 86_400 + Double(day * 7919 % 86_400) + Double(day % 1000) / 1000))
+            guard let expected = f.date(from: s)?.timeIntervalSince1970, let read = Conversation.timestamp(s), abs(read - expected) < 0.0005 else {
+                Issue.record("\(s)")
+                return
+            }
+        }
+        for s in ["2026-12-01T10:00:00Z", "2026-12-01T10:00:00.000+02:00", "2026-02-29T10:00:00.000Z", "2026-12-01T10:00:00.12Z", "2026-13-01T10:00:00.000Z", "2026-12-01 10:00:00.000Z", "nonsense", ""] {
+            #expect(Conversation.timestamp(s) == (f.date(from: s) ?? ISO8601DateFormatter().date(from: s))?.timeIntervalSince1970, "\(s)")
+        }
+    }
+
     @Test func eachAgentsMessagesAndToolCalls() throws {
         let claude = Conversation.parse(agent: "claude", lines([
             ["type": "user", "message": ["content": "Fix the login test"], "timestamp": "2026-12-01T10:00:00.000Z"],

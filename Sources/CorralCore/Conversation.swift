@@ -580,9 +580,36 @@ public enum Conversation {
     private static let isoWhole = ISO8601DateFormatter()
 
     /// Seconds since 1970 from an ISO 8601 string or a number (milliseconds past 1e11).
+    /// "2026-12-01T10:00:00.000Z", as the agents write it on every line: the formatter took most of a read. nil: another form.
+    private static func utc(_ s: String) -> Double? {
+        var s = s
+        return s.withUTF8 { c in
+            guard c.count == 24, c[4] == 0x2D, c[7] == 0x2D, c[10] == 0x54, c[13] == 0x3A, c[16] == 0x3A, c[19] == 0x2E, c[23] == 0x5A else { return nil }
+            func number(_ i: Int, _ n: Int) -> Int? {
+                var v = 0
+                for b in c[i..<i + n] {
+                    guard (0x30...0x39).contains(b) else { return nil }
+                    v = v * 10 + Int(b - 0x30)
+                }
+                return v
+            }
+            guard let year = number(0, 4), let month = number(5, 2), let day = number(8, 2), let hour = number(11, 2), let minute = number(14, 2),
+                  let second = number(17, 2), let ms = number(20, 3),
+                  year >= 1970, (1...12).contains(month), day >= 1, day <= days(year, month), hour < 24, minute < 60, second < 60 else { return nil }
+            // Years counted from March: the leap day is the last.
+            let y = month > 2 ? year : year - 1, m = month > 2 ? month - 3 : month + 9
+            let date = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day - 719_469
+            return Double(((date * 24 + hour) * 60 + minute) * 60 + second) + Double(ms) / 1000
+        }
+    }
+
+    private static func days(_ year: Int, _ month: Int) -> Int {
+        month == 2 ? (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 29 : 28) : [4, 6, 9, 11].contains(month) ? 30 : 31
+    }
+
     static func timestamp(_ v: Any?) -> Double? {
         if let n = v as? Double { return n > 1e11 ? n / 1000 : n }
         guard let s = v as? String else { return nil }
-        return (iso.date(from: s) ?? isoWhole.date(from: s))?.timeIntervalSince1970
+        return utc(s) ?? (iso.date(from: s) ?? isoWhole.date(from: s))?.timeIntervalSince1970
     }
 }
