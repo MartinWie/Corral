@@ -130,6 +130,9 @@ extension Remote {
 struct ConversationView: View {
     let remote: Remote
     let session: UUID
+    /// Of its status only what shows here, and not read here: `Remote.sessions` changes with every step of every session.
+    let activity: String?
+    let asksNow: Bool
     @State private var log: ConversationLog
     @State private var note: String?
     @State private var failure: String?
@@ -140,9 +143,11 @@ struct ConversationView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Opens with what was read last time, then catches up.
-    init(remote: Remote, session: UUID) {
+    init(remote: Remote, session: UUID, activity: String?, asksNow: Bool) {
         self.remote = remote
         self.session = session
+        self.activity = activity
+        self.asksNow = asksNow
         _log = State(initialValue: remote.conversations[session] ?? ConversationLog())
     }
 
@@ -150,8 +155,6 @@ struct ConversationView: View {
     static let settling = [0.5, 1, 2, 4]
 
     private var messages: [ChatMessage]? { log.messages }
-    private var status: SessionStatus? { remote.sessions.first { $0.id == session } }
-    private var activity: String? { status?.activity }
     private var sent: [SentMessage] { remote.sent[session] ?? [] }
 
     var body: some View {
@@ -170,7 +173,7 @@ struct ConversationView: View {
                             .task(id: Earlier(end: log.earliest, file: log.file, connection: remote.connection)) { await loadEarlier() }
                     }
                 } row: { row in
-                    ChatRowView(row: row, asksNow: status?.asksQuestion == true && row.id == log.messages?.last?.id, isWorking: activity == "working",
+                    ChatRowView(row: row, asksNow: asksNow && row.id == log.messages?.last?.id, isWorking: activity == "working",
                                 images: remote.canType ? log.file.map { (remote, session, $0) } : nil,
                                 toggle: toggle, open: { shown = $0 })
                 } bottom: {
