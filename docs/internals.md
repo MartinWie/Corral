@@ -243,10 +243,13 @@ when Corral isn't running it starts it with `open -g`.
 - `approve` / `deny` type 1 / Esc into a Claude permission prompt, like the notification buttons, and
   Return / Esc into OpenCode's (its "Allow once" is preselected). A session may approve, type into and
   close only the sessions it started and theirs, unless **Let sessions control every session** is on;
-  commands from outside any session always may. The caller is read from the environment
-  (`CORRAL_SESSION`), so this keeps sessions out of each other's way; it is not a security boundary: any
-  process of the user can set that variable, or leave it out and count as a script. The boundary is the
-  socket itself (0600, same-uid peers only) and the Settings switch that turns control on.
+  commands from outside any session always may. The caller is the session whose terminal the
+  asking process, or one it runs under, sits in (`SessionManager.named`: the socket's peer pid, its parents and
+  their terminals, against those of the sessions in the app and in this Mac's server); it wins over what the
+  request names. On a server, `corral-server` does the same for its sessions before it relays a request. Where no
+  session's terminal is above the process (scripts, tmux), `CORRAL_SESSION` names the caller. This keeps sessions
+  out of each other's way; it is not a security boundary. That is the socket itself (0600, same-uid peers only)
+  and the Settings switch that turns control on.
 - A session started by another open one shows "↳" before its name in the sidebar. A turn's end nobody
   waited for is kept with the session (`SessionRecord.unreported`), so the next `wait` reports it even
   after Corral restarted.

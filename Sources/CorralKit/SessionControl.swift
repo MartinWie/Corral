@@ -216,7 +216,7 @@ extension SessionManager {
 
     /// A session may act on (approve, type into, close) the sessions it started, and theirs. Commands
     /// from outside any session (the user's scripts) and, when the user allows it, every session may
-    /// act on all. The caller comes from the environment: a guard rail against mix-ups, not a lock.
+    /// act on all.
     func mayAct(_ caller: UUID?, on target: UUID) -> Bool {
         guard let caller, !workspace.settings.controlAll else { return true }
         return descends(target, from: caller)
@@ -401,6 +401,30 @@ extension SessionManager {
     }
 
     // MARK: Requests
+
+    /// `request` with the session it comes from as its `caller`: the one whose terminal the asking process, or one
+    /// it runs under, sits in, whatever the request names. Where none is above it (the user's scripts, tmux) the
+    /// request's own word stands. Keeps sessions out of each other's way; the boundary is the socket.
+    func named(_ request: [String: Any], from terminals: [Int], _ done: @escaping ([String: Any]) -> Void) {
+        guard !terminals.isEmpty else { return done(request) }
+        func caller(_ sessions: [Int: UUID]) -> Bool {
+            guard let id = terminals.lazy.compactMap({ sessions[$0] }).first else { return false }
+            done(request.merging(["caller": id.uuidString]) { $1 })
+            return true
+        }
+        let shown = live.map { ($0.key, $0.value.terminal) } + panes.map { ($0.key, $0.value.terminal) }
+        if caller(Dictionary(shown.compactMap { id, t in t.device.map { ($0, id) } }) { a, _ in a }) { return }
+        guard live.keys.contains(where: { workspace.sessions[$0]?.serverHosted == true }) else { return done(request) }
+        // Those of this Mac's server have their terminal there.
+        askServer(["t": "list"]) { reply in
+            let there = (reply?["sessions"] as? [[String: Any]] ?? []).compactMap { s -> (Int, UUID)? in
+                guard let id = (s["session"] as? String).flatMap(UUID.init(uuidString:)), let pid = (s["pid"] as? Int).flatMap(pid_t.init(exactly:)),
+                      let device = ProcessInspector.terminal(of: pid) else { return nil }
+                return (device, id)
+            }
+            if !caller(Dictionary(there) { a, _ in a }) { done(request) }
+        }
+    }
 
     /// Answers through `reply`, at once or (wait) later. Returns what to run when the client leaves
     /// before it was answered.

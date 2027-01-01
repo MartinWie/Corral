@@ -29,6 +29,8 @@ public protocol TerminalSurface: AnyObject {
     var view: NSView { get }
     /// Process in the terminal's foreground (the shell or what it runs).
     var foregroundPid: pid_t { get }
+    /// The terminal's device number, as its processes have it (`ProcessInspector.terminal`); nil: not known.
+    var device: Int? { get }
     /// A process other than the idle shell is running.
     var needsConfirmQuit: Bool { get }
     /// Non-composing key presses that aren't shortcuts.
@@ -61,6 +63,7 @@ public protocol TerminalFactory: AnyObject {
 }
 
 public extension TerminalSurface {
+    var device: Int? { nil }
     func viewportText() -> String { screenText() }
     func renderReport() -> [String: Any] { [:] }
 }
