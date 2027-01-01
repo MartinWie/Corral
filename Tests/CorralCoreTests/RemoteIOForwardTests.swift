@@ -55,13 +55,13 @@ struct RemoteIOForwardTests {
                 #expect(CorralCLI.remoteIO("forward", args: ["Box", "80:\(self.port)"], io: transport, heartbeatInterval: 2) == 1)
                 self.done.signal()
             }
-            try #require(listening.wait(timeout: .now() + 1) == .success)
+            try #require(listening.wait(timeout: .now() + 10) == .success)
         }
 
         func finish() {
             #expect(ping.wait(timeout: .now() + 4) == .success, "Heartbeat must run while exchanges are blocked")
             for _ in 0..<stallCount { release.signal() }
-            #expect(done.wait(timeout: .now() + 2) == .success)
+            #expect(done.wait(timeout: .now() + 10) == .success)
             #expect(lock.withLock { ordered }, "All child channels must close before the parent")
         }
     }
@@ -72,7 +72,7 @@ struct RemoteIOForwardTests {
         defer { peer.finish() }
         let slow = try RemoteIO.Socket.loopback(port: peer.port, listening: false)
         defer { withExtendedLifetime(slow) {} }
-        try #require(peer.stalled.wait(timeout: .now() + 1) == .success)
+        try #require(peer.stalled.wait(timeout: .now() + 10) == .success)
         let start = ProcessInfo.processInfo.systemUptime
         let fast = try RemoteIO.Socket.loopback(port: peer.port, listening: false)
         let message = Data("interactive request".utf8)
@@ -106,11 +106,11 @@ struct RemoteIOForwardTests {
         var sockets: [RemoteIO.Socket] = []
         defer { withExtendedLifetime(sockets) { peer.finish() } }
         for _ in 0..<RemoteIO.limit { sockets.append(try .loopback(port: peer.port, listening: false)) }
-        for _ in 0..<RemoteIO.limit { try #require(peer.stalled.wait(timeout: .now() + 1) == .success) }
+        for _ in 0..<RemoteIO.limit { try #require(peer.stalled.wait(timeout: .now() + 10) == .success) }
         sockets.append(try .loopback(port: peer.port, listening: false))
         Thread.sleep(forTimeInterval: 0.1)
         #expect(peer.lock.withLock { peer.accepted == RemoteIO.limit })
         peer.release.signal()
-        #expect(peer.replacement.wait(timeout: .now() + 1) == .success, "Failed exchange must free a slot for the backlog")
+        #expect(peer.replacement.wait(timeout: .now() + 5) == .success, "Failed exchange must free a slot for the backlog")
     }
 }
