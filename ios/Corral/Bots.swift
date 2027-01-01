@@ -190,7 +190,7 @@ struct BotChat: Equatable {
 /// state changes: a bot's turn is one too.
 @Observable
 final class BotsModel {
-    private struct Home: Equatable {
+    struct Home: Equatable {
         var rooms: [BotRoom] = []
         var sessions: Set<UUID> = []
     }
@@ -214,6 +214,9 @@ final class BotsModel {
     @ObservationIgnored private var keepsFaces = false
     /// Bots whose picture couldn't be had, and from whom.
     @ObservationIgnored private var faceless: [String: String] = [:]
+    /// What the keychain holds for the share sheet, and what `keepFaces` last went through: it is slow, and mostly nothing changed.
+    @ObservationIgnored private var shared: ShareBoard?
+    @ObservationIgnored private var facesKept: [String]?
 
     /// The Mac's; while it is away with what servers have newer, and those only they have.
     func rooms(_ pairing: UUID) -> [BotRoom] {
@@ -252,30 +255,29 @@ final class BotsModel {
         let known = Set(model.remotes.map(\.machine.pairing))
         if homes.keys.contains(where: { !known.contains($0) }) { homes = homes.filter { known.contains($0.key) } }
         var now: Set<UUID> = []
-        for mac in model.remotes where mac.machine.info.isMac && mac.state == .ready {
-            // Narrowed to approve-only since.
-            guard mac.reach != .watching else {
-                homes[mac.machine.pairing] = nil
-                continue
-            }
-            // One that refuses (an older Corral, not running) shows none; one out of reach keeps its own.
-            do {
-                take(try await mac.app(["cmd": "bots"]).fields, mac.machine.pairing)
+        let macs = model.remotes.filter { $0.machine.info.isMac && $0.state == .ready }
+        // Narrowed to approve-only since.
+        for mac in macs where mac.reach == .watching { homes[mac.machine.pairing] = nil }
+        // One that refuses (an older Corral, not running) shows none; one out of reach keeps its own.
+        await Self.ask(macs.filter { $0.reach != .watching }, Self.home(of:)) { mac, answer in
+            switch answer {
+            case .home(let home):
+                take(home, mac.machine.pairing)
                 now.insert(mac.machine.pairing)
-            } catch is WireClient.ServerError {
+            case .refused:
                 homes[mac.machine.pairing] = nil
                 answered = false
-            } catch {}
+            case .away: break
+            }
         }
         // The rest: from the servers their bots run on. One out of reach keeps what it said.
         var there = served.filter { s in !now.contains(s.value.pairing) && model.remotes.contains { $0.id == s.key } }
-        for server in model.remotes where server.servesBots && !now.contains(server.machine.pairing) {
-            do {
-                let r = try await server.app(["cmd": "bots"]).fields
-                there[server.id] = Served(pairing: server.machine.pairing, home: Self.home(r, server.machine.pairing))
-            } catch is WireClient.ServerError {
-                there[server.id] = nil
-            } catch {}
+        await Self.ask(model.remotes.filter { $0.servesBots && !now.contains($0.machine.pairing) }, Self.home(of:)) { server, answer in
+            switch answer {
+            case .home(let home): there[server.id] = Served(pairing: server.machine.pairing, home: home)
+            case .refused: there[server.id] = nil
+            case .away: break
+            }
         }
         if reached != now { reached = now }
         if served != there { served = there }
@@ -284,13 +286,30 @@ final class BotsModel {
         return answered
     }
 
+    enum Answer: Sendable { case home(Home), refused, away }
+
+    /// All at once: a slow one holds nobody up. `heard` as each answers.
+    static func ask(_ remotes: [Remote], _ home: @escaping @MainActor (Remote) async throws -> Home, heard: (Remote, Answer) -> Void) async {
+        await withTaskGroup(of: (Int, Answer).self) { group in
+            for (i, r) in remotes.enumerated() { group.addTask { (i, await answer(of: r, home)) } }
+            for await (i, answer) in group { heard(remotes[i], answer) }
+        }
+    }
+
+    private static func answer(of remote: Remote, _ home: @MainActor (Remote) async throws -> Home) async -> Answer {
+        do { return .home(try await home(remote)) } catch is WireClient.ServerError { return .refused } catch { return .away }
+    }
+
+    private static func home(of remote: Remote) async throws -> Home { home(try await remote.app(["cmd": "bots"]).fields, remote.machine.pairing) }
+
     private static func home(_ reply: [String: Any], _ pairing: UUID) -> Home {
         Home(rooms: (reply["rooms"] as? [[String: Any]] ?? []).compactMap { BotRoom($0, pairing: pairing) },
              sessions: Set((reply["sessions"] as? [String] ?? []).compactMap(UUID.init(uuidString:))))
     }
 
-    func take(_ reply: [String: Any], _ pairing: UUID) {
-        let home = Self.home(reply, pairing)
+    func take(_ reply: [String: Any], _ pairing: UUID) { take(Self.home(reply, pairing), pairing) }
+
+    private func take(_ home: Home, _ pairing: UUID) {
         if homes[pairing] != home { homes[pairing] = home }
     }
 
@@ -301,20 +320,23 @@ final class BotsModel {
 
     /// For the share sheet.
     func share(_ model: AppModel) {
-        let had: ShareBoard?
-        do { had = try ShareBoard.read() } catch { return }
+        let had: ShareBoard
+        do { had = try shared ?? ShareBoard.read() ?? ShareBoard() } catch { return }
         let remotes = model.remotes, pairings = Set(remotes.map(\.machine.pairing))
         let board = ShareBoard.next(after: had, machines: remotes.map(\.machine),
                                     known: Dictionary(uniqueKeysWithValues: pairings.map { ($0, rooms($0).map { ShareBoard.Chat($0) }) }), answered: Set(homes.keys),
                                     watching: Set(remotes.filter { $0.machine.info.isMac && $0.state == .ready && $0.reach == .watching }.map(\.machine.pairing)))
-        if board != had ?? ShareBoard() { board.write() }
+        shared = board == had || board.write() ? board : nil
     }
 
     /// Their pictures for notifications and the share sheet, which show while the app doesn't run.
     private func keepFaces(_ model: AppModel) async {
-        guard !keepsFaces else { return }
+        let wanted = Set(model.remotes.map(\.machine.pairing)).sorted { $0.uuidString < $1.uuidString }.flatMap { p in
+            ["\(p) \(reached.contains(p)) " + doors(p, model).map { "\($0.id)#\($0.connection)" }.joined()] + rooms(p).filter { !$0.channel }.map { "\($0.id) \($0.picture ?? "")" }
+        }
+        guard !keepsFaces, wanted != facesKept else { return }
         keepsFaces = true
-        defer { keepsFaces = false }
+        defer { (keepsFaces, facesKept) = (false, wanted) }
         var kept = PushFaces.names()
         for pairing in Set(model.remotes.map(\.machine.pairing)) {
             for bot in rooms(pairing) where !bot.channel {

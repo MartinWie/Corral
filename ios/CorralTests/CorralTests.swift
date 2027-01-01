@@ -506,6 +506,27 @@ struct ModelTests {
         #expect(SessionFilter.toggled(.idle, in: [.needsYou, .working, .done, .error]) == [], "all chosen is all")
     }
 
+    /// Each answers only once all are asked: one after another they would wait for good.
+    @Test func machinesAreAskedForTheirBotsAtOnce() async throws {
+        func remote(_ id: String) throws -> Remote {
+            Remote(machine: Machine(pairing: UUID(), info: try JSONDecoder().decode(PairingInfo.Machine.self, from: JSONSerialization.data(withJSONObject:
+                ["id": id, "name": id, "user": "u", "port": 22, "addresses": ["127.0.0.1"], "hostKeys": ["SHA256:AAAA"]]))))
+        }
+        let remotes = [try remote("a"), try remote("b"), try remote("c")]
+        var asked = 0, got: [String: String] = [:]
+        await BotsModel.ask(remotes) { r in
+            asked += 1
+            for _ in 0..<200 where asked < 3 { try await Task.sleep(for: .milliseconds(10)) }
+            guard asked == 3 else { throw WireClient.Closed() }
+            if r.id.contains("b") { throw WireClient.ServerError(message: "no") }
+            if r.id.contains("c") { throw WireClient.Closed() }
+            return BotsModel.Home()
+        } heard: { r, answer in
+            got[r.machine.info.id] = switch answer { case .home: "home"; case .refused: "refused"; case .away: "away" }
+        }
+        #expect(got == ["a": "home", "b": "refused", "c": "away"])
+    }
+
     @Test func botsShowAsTheirChats() throws {
         let pairing = UUID(), bot = UUID(), seat = UUID()
         func session(_ id: UUID, _ activity: String) throws -> SessionStatus {
