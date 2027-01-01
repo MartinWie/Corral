@@ -236,6 +236,8 @@ struct ObserveTests {
             p.executableURL = URL(fileURLWithPath: "/bin/sh")
             p.arguments = ["-c", "sleep 30; true # /tmp/x/shell-snapshots/snapshot-zsh-1.sh"]
             try p.run()
+            // macOS' sh starts another shell in its place: for a moment it has no arguments.
+            for _ in 0..<200 where !ProcessInspector.claudeBackgroundShells(agent: getpid()).contains(p.processIdentifier) { usleep(10_000) }
             return p
         }
         let first = try command()
