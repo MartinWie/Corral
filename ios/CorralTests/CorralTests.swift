@@ -95,6 +95,24 @@ struct TerminalScreenTests {
         #expect(String(screen.lines[0].characters).hasPrefix("one"))
     }
 
+    /// What scrolls keeps its row (only the new line is drawn), also below a line that stays, and each row is there once.
+    @Test func scrollingMovesRows() async throws {
+        let screen = try #require(TerminalScreen(cols: 10, rows: 6))
+        func text(_ y: Int) -> String { String(screen.lines[y].characters).trimmingCharacters(in: .whitespaces) }
+        screen.feed(Data("\u{1b}[2;6rtop\u{1b}[2;1Ha\r\n\u{1b}[31mb\u{1b}[0m\r\nsame\r\nsame\r\ne".utf8))
+        #expect(await eventually { text(5) == "e" })
+        let before = screen.grid
+        screen.feed(Data("\r\nf".utf8))
+        #expect(await eventually { text(5) == "f" })
+        #expect((0..<6).map(text) == ["top", "b", "same", "same", "e", "f"])
+        #expect(screen.grid[0] == before[0] && screen.grid[1] == before[2] && screen.grid[4] == before[5])
+        #expect(screen.grid[1].id == before[2].id && screen.grid[5].id == before[1].id)
+        #expect(!before.contains(screen.grid[5]) && Set(screen.grid.map(\.id)).count == 6)
+        screen.resize(cols: 12, rows: 8)
+        #expect(await eventually { screen.grid.count == 8 })
+        #expect(Set(screen.grid.map(\.id)).count == 8 && text(4) == "e")
+    }
+
     /// Parsing runs off the main actor; a flood and a resize still land in order, size and rows together.
     @Test func floodThenResizeStaysInOrder() async throws {
         let screen = try #require(TerminalScreen(cols: 20, rows: 4))
