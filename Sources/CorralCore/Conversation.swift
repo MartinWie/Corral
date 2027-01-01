@@ -579,7 +579,6 @@ public enum Conversation {
 
     private static let isoWhole = ISO8601DateFormatter()
 
-    /// Seconds since 1970 from an ISO 8601 string or a number (milliseconds past 1e11).
     /// "2026-12-01T10:00:00.000Z", as the agents write it on every line: the formatter took most of a read. nil: another form.
     private static func utc(_ s: String) -> Double? {
         var s = s
@@ -607,6 +606,7 @@ public enum Conversation {
         month == 2 ? (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 29 : 28) : [4, 6, 9, 11].contains(month) ? 30 : 31
     }
 
+    /// Seconds since 1970 from an ISO 8601 string or a number (milliseconds past 1e11).
     static func timestamp(_ v: Any?) -> Double? {
         if let n = v as? Double { return n > 1e11 ? n / 1000 : n }
         guard let s = v as? String else { return nil }
