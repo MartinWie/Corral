@@ -515,9 +515,9 @@ struct ContainerTests {
             let plate = tile.keycap.layer?.backgroundColor
             #expect(plate == ActionTile.keycapColors(on: fill).plate.cgColor)
             #expect(plate != fill.cgColor)
-            #expect(ColorMath.contrast(RGB(tile.keycap.plate), RGB(fill)) > 1.04)
-            #expect(tile.keycap.edge.backgroundColor == tile.keycap.edgeColor.cgColor)
-            #expect(tile.keycap.edgeColor != tile.keycap.plate)
+            #expect(ColorMath.contrast(RGB(tile.keycap.colors!.plate), RGB(fill)) > 1.04)
+            #expect(tile.keycap.edge.backgroundColor == tile.keycap.colors!.edge.cgColor)
+            #expect(tile.keycap.colors!.edge != tile.keycap.colors!.plate)
         }
         // Resting, hovered and pressed tiles all show a plate (the shared KeyCap's sunken plate
         // would vanish on the sunken resting tile).
@@ -530,11 +530,11 @@ struct ContainerTests {
         tile.setHovered(false)
         check(r.sunken)
         // Same colors again: no-op.
-        tile.keycap.setColors(plate: tile.keycap.plate, edge: tile.keycap.edgeColor, animated: true, duration: 0.1)
-        #expect(tile.keycap.layer?.animation(forKey: "cap.plate") == nil)
+        tile.keycap.setColors(plate: tile.keycap.colors!.plate, edge: tile.keycap.colors!.edge, animated: true, duration: 0.1)
+        #expect(tile.keycap.layer?.animation(forKey: "cap.color") == nil)
         tile.keycap.setColors(plate: r.hover, edge: r.hairline, animated: true, duration: 0.1)
-        #expect(tile.keycap.layer?.animation(forKey: "cap.plate") != nil)
-        #expect(tile.keycap.edge.animation(forKey: "cap.edge") != nil)
+        #expect(tile.keycap.layer?.animation(forKey: "cap.color") != nil)
+        #expect(tile.keycap.edge.animation(forKey: "cap.color") != nil)
         #expect(tile.keycap.layer?.backgroundColor == r.hover.cgColor)
         // Edge stays inside the rounded plate.
         tile.keycap.layout()

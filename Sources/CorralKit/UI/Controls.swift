@@ -141,8 +141,11 @@ final class ProminentButton: NSButton {
 /// Keyboard shortcut chip, e.g. ⌘K.
 final class KeyCap: NSView {
     private let label = NSTextField(labelWithString: "")
-    private let bottom = CALayer()
+    let edge = CALayer()
+    private let edgeInset: CGFloat
     var surface: Surface = .chrome { didSet { needsDisplay = true } }
+    /// Set by a tile, whose own fill is the keycap's usual one.
+    private(set) var colors: (plate: NSColor, edge: NSColor)?
 
     /// Kept natively so per-row change checks don't read back (and compare) a bridged string.
     var stringValue: String = "" {
@@ -153,14 +156,15 @@ final class KeyCap: NSView {
         }
     }
 
-    init(_ text: String = "", surface: Surface = .chrome) {
+    init(_ text: String = "", surface: Surface = .chrome, edgeInset: CGFloat = 0) {
         self.surface = surface
+        self.edgeInset = edgeInset
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 4
         layer?.cornerCurve = .continuous
-        bottom.actions = ["backgroundColor": NSNull(), "frame": NSNull(), "position": NSNull(), "bounds": NSNull()]
-        layer?.addSublayer(bottom)
+        edge.actions = ["backgroundColor": NSNull(), "frame": NSNull(), "position": NSNull(), "bounds": NSNull()]
+        layer?.addSublayer(edge)
         label.font = Fonts.keycap
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
@@ -186,14 +190,29 @@ final class KeyCap: NSView {
 
     override func updateLayer() {
         let r = Theme.ramp(surface)
-        layer?.backgroundColor = r.sunken.cgColor
-        bottom.backgroundColor = r.hairline.cgColor
+        layer?.backgroundColor = (colors?.plate ?? r.sunken).cgColor
+        edge.backgroundColor = (colors?.edge ?? r.hairline).cgColor
         label.textColor = r.secondary
     }
 
     override func layout() {
         super.layout()
-        Motion.quiet { bottom.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 1) }
+        Motion.quiet { edge.frame = CGRect(x: edgeInset, y: 0, width: max(0, bounds.width - 2 * edgeInset), height: 1) }
+    }
+
+    /// Crossfades with the tile's hover and press.
+    func setColors(plate: NSColor, edge edgeColor: NSColor, animated: Bool, duration: Double) {
+        guard colors.map({ $0 != (plate, edgeColor) }) ?? true else { return }
+        if animated, let l = layer {
+            for (layer, color) in [(l, plate), (edge, edgeColor)] {
+                layer.add(Motion.basic("backgroundColor", from: (layer.presentation() ?? layer).backgroundColor, to: color.cgColor, duration: duration), forKey: "cap.color")
+            }
+        }
+        colors = (plate, edgeColor)
+        Motion.quiet {
+            layer?.backgroundColor = plate.cgColor
+            edge.backgroundColor = edgeColor.cgColor
+        }
     }
 }
 

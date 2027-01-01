@@ -561,7 +561,7 @@ final class ActionTile: NSView {
     let selector: Selector
     let glyph = NSImageView()
     let label: NSTextField
-    let keycap = TileKeyCap()
+    let keycap = KeyCap(surface: .card, edgeInset: 2)
     private(set) var hovered = false
     private(set) var pressed = false
     private var tracking: NSTrackingArea?
@@ -744,74 +744,6 @@ final class ActionTile: NSView {
         let inside = bounds.contains(convert(event.locationInWindow, from: nil))
         setPressed(false)
         if inside { perform() }
-    }
-}
-
-/// Keycap inside an `ActionTile`. Same metrics as the shared `KeyCap` (keycap font, padding 5×2, r4,
-/// 1 px bottom edge), but the tile sets its plate so it stays one step above the tile fill.
-final class TileKeyCap: NSView {
-    private let label = NSTextField(labelWithString: "")
-    let edge = CALayer()
-    private(set) var plate: NSColor = .clear
-    private(set) var edgeColor: NSColor = .clear
-
-    var stringValue: String {
-        get { label.stringValue }
-        set { label.stringValue = newValue; isHidden = newValue.isEmpty }
-    }
-
-    init() {
-        super.init(frame: .zero)
-        wantsLayer = true
-        layerContentsRedrawPolicy = .onSetNeedsDisplay
-        layer?.cornerRadius = 4
-        layer?.cornerCurve = .continuous
-        edge.actions = ["backgroundColor": NSNull(), "frame": NSNull(), "position": NSNull(), "bounds": NSNull()]
-        layer?.addSublayer(edge)
-        label.font = Fonts.keycap
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(label)
-        translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
-            label.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
-        ])
-        isHidden = true
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    /// Sets the plate and bottom-edge colors; crossfades them with the tile's hover/press (M29).
-    func setColors(plate: NSColor, edge edgeColor: NSColor, animated: Bool, duration: Double) {
-        guard plate != self.plate || edgeColor != self.edgeColor else { return }
-        if animated, let l = layer {
-            let from = (l.presentation() ?? l).backgroundColor
-            l.add(Motion.basic("backgroundColor", from: from, to: plate.cgColor, duration: duration), forKey: "cap.plate")
-            let edgeFrom = (edge.presentation() ?? edge).backgroundColor
-            edge.add(Motion.basic("backgroundColor", from: edgeFrom, to: edgeColor.cgColor, duration: duration), forKey: "cap.edge")
-        }
-        self.plate = plate
-        self.edgeColor = edgeColor
-        Motion.quiet {
-            layer?.backgroundColor = plate.cgColor
-            edge.backgroundColor = edgeColor.cgColor
-        }
-    }
-
-    override var wantsUpdateLayer: Bool { true }
-
-    override func updateLayer() {
-        layer?.backgroundColor = plate.cgColor
-        edge.backgroundColor = edgeColor.cgColor
-        label.textColor = Theme.ramp(.card).secondary
-    }
-
-    override func layout() {
-        super.layout()
-        // Inset by the corner so the edge stays inside the rounded plate.
-        Motion.quiet { edge.frame = CGRect(x: 2, y: 0, width: max(0, bounds.width - 4), height: 1) }
     }
 }
 
