@@ -912,6 +912,11 @@ struct LinkTests {
         }
         await ChatFiles.trim(dir.appending(path: "old"), to: 250)
         #expect(try fm.contentsOfDirectory(atPath: dir.path).sorted() == ["now", "old"])
+        // Later: only the one that may still be on screen.
+        await ChatFiles.trim(dir.appending(path: "now"), now: .now + 300)
+        #expect(try fm.contentsOfDirectory(atPath: dir.path).sorted() == ["now", "old"])
+        await ChatFiles.trim(dir.appending(path: "now"), now: .now + 700)
+        #expect(try fm.contentsOfDirectory(atPath: dir.path) == ["now"])
     }
 }
 

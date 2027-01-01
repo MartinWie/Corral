@@ -138,7 +138,7 @@ struct ChatImageViewer: View {
         let url = folder.appending(path: "Image." + (kinds[type] ?? "png"))
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try data.write(to: url)
+            try data.write(to: url, options: .completeFileProtectionUnlessOpen)
             return url
         } catch {
             return nil

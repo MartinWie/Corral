@@ -28,6 +28,7 @@ struct CorralApp: App {
                     if now == .background {
                         model.disconnectAll()
                         PhoneIdentity.lock()
+                        Task { await ChatFiles.trim() }
                         wasAway = true
                     }
                     // Only back from the background: Face ID's own sheet makes the app inactive, and a
