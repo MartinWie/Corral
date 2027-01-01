@@ -411,6 +411,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     }
 
     private func botPlaceChanged() {
+        if container.coveringPage == .bots { manager.chatShown(container.bots.place?.room) }
         sidebar.syncSelection()
         updateTitle()
     }
@@ -436,6 +437,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     private func leaveBots() {
         guard let back = manager.previouslyShown() ?? manager.workspace.listedSessionsInOrder.first else {
             container.leaveBots()
+            manager.chatShown(nil)
             sidebar.syncSelection()
             return updateTitle()
         }

@@ -9,6 +9,8 @@ public struct Workspace: Codable, Equatable, Sendable {
     /// Open sessions and folders in sidebar order. Closed sessions are not in the tree.
     public var tree: [TreeItem] = []
     public var selected: UUID?
+    /// The bot or channel whose chat is shown while no session is selected.
+    public var chat: UUID?
     /// Per agent kind (rawValue): where new sessions of that kind start and which folder they join.
     public var agentDefaults: [String: AgentDefaults] = [:]
     /// App-wide preferences (Settings › General).
@@ -33,11 +35,11 @@ public struct Workspace: Codable, Equatable, Sendable {
     public init() {}
 
     // Every field optional on decode so older state files keep loading after new fields appear.
-    enum CodingKeys: String, CodingKey { case version, sessions, folders, tree, selected, agentDefaults, settings, splits, foundUntil, foundHeld, hostCloses }
+    enum CodingKeys: String, CodingKey { case version, sessions, folders, tree, selected, chat, agentDefaults, settings, splits, foundUntil, foundHeld, hostCloses }
 
     public static func == (a: Workspace, b: Workspace) -> Bool {
         a.version == b.version && a.sessions == b.sessions && a.folders == b.folders && a.tree == b.tree
-            && a.selected == b.selected && a.agentDefaults == b.agentDefaults && a.settings == b.settings
+            && a.selected == b.selected && a.chat == b.chat && a.agentDefaults == b.agentDefaults && a.settings == b.settings
             && a.splits == b.splits && a.foundUntil == b.foundUntil
             && a.foundHeld == b.foundHeld && a.hostCloses == b.hostCloses
     }
@@ -52,6 +54,7 @@ public struct Workspace: Codable, Equatable, Sendable {
         folders = try c.decodeIfPresent([UUID: Folder].self, forKey: .folders) ?? [:]
         tree = try c.decodeIfPresent([TreeItem].self, forKey: .tree) ?? []
         selected = try c.decodeIfPresent(UUID.self, forKey: .selected)
+        chat = try? c.decodeIfPresent(UUID.self, forKey: .chat)
         agentDefaults = try c.decodeIfPresent([String: AgentDefaults].self, forKey: .agentDefaults) ?? [:]
         settings = try c.decodeIfPresent(AppSettings.self, forKey: .settings) ?? AppSettings()
         splits = (try? c.decodeIfPresent([UUID: PaneLayout].self, forKey: .splits)) ?? [:]

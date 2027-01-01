@@ -869,7 +869,9 @@ final class SessionManager: TerminalActionHandler {
     func start() {
         syncPhoneKeysAtLaunch()
         let order = workspace.openSessionsInOrder
-        if workspace.selected == nil { workspace.selected = workspace.listedSessionsInOrder.first }
+        // The last run ended in a chat.
+        let chat = workspace.chat.flatMap { workspace.selected == nil && (bots.bot($0) != nil || bots.channel($0) != nil) ? $0 : nil }
+        if workspace.selected == nil, chat == nil { workspace.selected = workspace.listedSessionsInOrder.first }
         // Cards shared by sessions of the last run (only open ones; shells in panes aren't kept).
         for (owner, layout) in workspace.openSplits { setLayout(layout, for: owner) }
         saveSplits()
@@ -943,6 +945,7 @@ final class SessionManager: TerminalActionHandler {
         }
         emit(.structure)
         emit(.selection)
+        if let chat { ui?.showBots(BotPlace(room: chat), focus: true) }
         if let problem = stateProblem {
             // Once the window is up.
             DispatchQueue.main.async { [env] in env.alert("Corral couldn’t load your sessions", Self.explain(problem, env.store.url)) }
@@ -1472,6 +1475,7 @@ final class SessionManager: TerminalActionHandler {
             if shownBefore.count > Self.shownBeforeLimit { shownBefore.removeFirst() }
         }
         workspace.selected = id
+        if id != nil { workspace.chat = nil }
         if let id, workspace.sessions[id] != nil {
             workspace.sessions[id]?.lastActiveAt = Date()
         }
@@ -1480,6 +1484,13 @@ final class SessionManager: TerminalActionHandler {
         emit(.selection)
         markSelectedViewed()
         if changed { scheduleSave() }
+    }
+
+    /// The next start opens it again.
+    func chatShown(_ room: UUID?) {
+        guard workspace.chat != room else { return }
+        workspace.chat = room
+        scheduleSave()
     }
 
     /// What the sidebar (and the menu bar) call a session.

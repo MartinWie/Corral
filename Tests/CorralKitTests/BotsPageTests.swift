@@ -365,6 +365,36 @@ import Testing
         #expect(w.container.coveringPage != .bots && f.manager.bots.shown == nil)
     }
 
+    @Test func theLastChatOpensAgainAtTheNextStart() throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        f.manager.newSession(agent: .shell, cwd: f.dir.path)
+        let shell = try #require(f.selected)
+        for name in ["Scout", "Octo"] { try f.manager.bots.save(Bot(name: name), soul: "x") }
+        let octo = f.manager.bots.bots[1].id
+        func restart() -> MainWindowController {
+            f.manager.prepareForTermination()
+            f.makeManager()
+            let w = Self.window(f)
+            f.manager.start()
+            return w
+        }
+        Self.window(f).showBots(BotPlace(room: octo), focus: true)
+        var w = restart()
+        #expect(f.selected == nil && f.manager.bots.shown == .chat(BotPlace(room: octo)))
+        #expect(w.window?.title == "Octo")
+        // Left for a session: that one, as before.
+        f.manager.select(shell)
+        w = restart()
+        #expect(f.selected == shell && w.container.coveringPage != .bots)
+        // Its bot is gone: a session.
+        w.showBots(BotPlace(room: octo), focus: true)
+        f.manager.prepareForTermination()
+        try FileManager.default.removeItem(at: f.manager.bots.store.root.appendingPathComponent("bots.json"))
+        w = restart()
+        #expect(f.selected == shell && w.container.coveringPage != .bots)
+    }
+
     @Test func theHeaderSwitchesBetweenChatAndTerminal() async throws {
         let f = Fixture.withHooks()
         defer { f.cleanup() }
