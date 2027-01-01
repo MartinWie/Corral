@@ -39,7 +39,10 @@ public struct LiveStatus: Equatable, Sendable {
     public var activity: Activity { phase.activity }
     /// Short reason, e.g. the permission prompt's text.
     public var detail: String? { phase.detail }
-    public var prompt: Prompt? { if case .needsInput(let p) = phase { p } else { nil } }
+    public var prompt: Prompt? { if case .needsInput(let p, _) = phase { p } else { nil } }
+    /// What other Claude agents ask meanwhile: each comes up once those before it are answered.
+    public var waiting: [Prompt] { if case .needsInput(_, let others) = phase { others } else { [] } }
+    var open: [Prompt] { (prompt.map { [$0] } ?? []) + waiting }
     /// What the session waits for while `needsInput`.
     public var need: Need { prompt?.kind == .permission ? .permission : .input }
     /// The turn is over but commands it started still run: at its prompt, and going on once they end.
@@ -51,7 +54,7 @@ public struct LiveStatus: Equatable, Sendable {
 public enum Phase: Equatable, Sendable {
     case idle
     case working(Work)
-    case needsInput(Prompt)
+    case needsInput(Prompt, then: [Prompt] = [])
     case done(String?)
     case error(String?)
     case exited
@@ -115,7 +118,7 @@ public enum Phase: Equatable, Sendable {
         switch self {
         case .working(.turn(let d)), .done(let d), .error(let d): d
         case .working(.background): "Background command"
-        case .needsInput(let p): p.text
+        case .needsInput(let p, _): p.text
         case .working(.compacting), .idle, .exited: nil
         }
     }
@@ -134,14 +137,20 @@ public struct Prompt: Equatable, Sendable {
     /// Which call it is about (`HookEvent.call`): another tool or subagent finishing meanwhile doesn't
     /// answer it.
     public var call: String?
+    /// The Claude subagent that asks (`HookEvent.subagent`); nil: the session's own agent.
+    public var subagent: String?
+    /// The tool's input as JSON (`HookEvent.toolInput`).
+    public var input: String?
 
     public static let trustText = "Trust this folder?"
 
-    public init(_ kind: Kind, _ text: String?, id: UUID? = nil, call: String? = nil) {
+    public init(_ kind: Kind, _ text: String?, id: UUID? = nil, call: String? = nil, subagent: String? = nil, input: String? = nil) {
         self.kind = kind
         self.text = text
         self.id = id
         self.call = call
+        self.subagent = subagent
+        self.input = input
     }
 }
 
@@ -204,6 +213,12 @@ public struct HookEvent: Codable, Equatable, Sendable {
     /// The agent process that ran the hook (corral-hook's nearest ancestor that isn't a shell).
     public var agentPid: Int32?
     public var isSubSession: Bool
+    /// Claude: the subagent the hook is about; nil for the session's own agent.
+    public var subagent: String?
+    /// Claude: subagents this says have ended (`TaskStop`, or the notice that starts a turn).
+    public var endedAgents: [String]?
+    /// Claude Stop: what still runs in the background, subagents among it; nil when it doesn't say.
+    public var runningTasks: [String]?
     /// Agent exit status (`CorralAgentExit`, sent by the direct launch script).
     public var exitCode: Int?
     /// `ProgramResume.event`: the command a program reported (nil: it cleared it).
@@ -313,8 +328,10 @@ public enum StatusReducer {
             s.phase = .exited
         case .userSubmitted:
             // Answering a permission prompt: assume the agent continues until a hook says otherwise.
-            if s.activity == .needsInput {
-                s.phase = .busy
+            if let prompt = s.prompt {
+                // A question may have more to ask: with others waiting, its hook says when it is through.
+                if !s.waiting.isEmpty, askingTools.contains(prompt.call ?? "") { break }
+                if !drop(&s, focused: focused, { $0 == prompt }) { s.phase = .busy }
             } else if s.agent == .shell, s.activity == .done || s.activity == .error {
                 // The next command: its own end (if long) is news again.
                 s.phase = .idle
@@ -324,7 +341,7 @@ public enum StatusReducer {
             }
         case .userCancelled:
             switch s.phase {
-            case .needsInput: s.phase = .idle
+            case .needsInput(let prompt, _): if !drop(&s, focused: focused, { $0 == prompt }) { s.phase = .idle }
             // Esc stops a `/compact`: no SessionStart follows.
             case .working(.compacting(let rest)): s.phase = rest.phase
             default: break
@@ -332,6 +349,7 @@ public enum StatusReducer {
         case .viewed:
             s.unread = false
         case .backgroundCommands:
+            if drop(&s, focused: focused, { $0.subagent == nil }) { break }
             s.phase = .working(.background)
             s.unread = false
         case .interrupted:
@@ -399,26 +417,46 @@ public enum StatusReducer {
             if !s.isCompacting { s.phase = .working(.compacting(Phase.Rest(s.phase))) }
         case (.claude, "PreCompact"):
             break
-        // A call without its tool (a payload too big to pass on) may be the one asked about.
-        case (.claude, "PostToolUse") where s.prompt?.call != nil && e.call != nil && s.prompt?.call != e.call:
-            break
-        case (.claude, "PostToolUseFailure"):
+        case (.claude, "PostToolUse"), (.claude, "PostToolUseFailure"):
             // Allowed, then failed: Claude goes on. Any other failure says nothing new.
-            guard let prompt = s.prompt, prompt.call == nil || e.call == nil || prompt.call == e.call else { break }
+            if s.prompt == nil, e.event == "PostToolUseFailure" { break }
+            // A call without its tool (a payload too big to pass on) may be the one asked about.
+            let alone = s.waiting.isEmpty
+            if drop(&s, focused: focused, { p in
+                ended(p, e) || p.call == nil || (e.call == nil ? alone : p.call == e.call && p.subagent == e.subagent)
+            }) { break }
             s.phase = .busy
             s.unread = false
-        case (.claude, "UserPromptSubmit"), (.claude, "PostToolUse"), (.codex, "UserPromptSubmit"), (.codex, "PostToolUse"):
+        // All calls of one answer have a result, denied ones too (those get no hook of their own). Only the
+        // agent that asked: others go on while a subagent's prompt is up. Without its payload it could be any.
+        case (.claude, "PostToolBatch"):
+            guard e.sessionId != nil, s.prompt != nil,
+                  !drop(&s, focused: focused, { $0.call != nil && $0.subagent == e.subagent }) else { break }
+            s.phase = .busy
+            s.unread = false
+        case (.claude, "UserPromptSubmit"):
+            // Also Claude's own, when a background subagent ends: others may still ask.
+            s.turn &+= 1
+            if drop(&s, focused: focused, { $0.subagent == nil || ended($0, e) }) { break }
+            s.phase = .busy
+            s.unread = false
+        case (.codex, "UserPromptSubmit"), (.codex, "PostToolUse"):
             if e.event == "UserPromptSubmit" { s.turn &+= 1 }
             s.phase = .busy
             s.unread = false
         case (.codex, "Interrupt"):
             s.phase = .idle
         case (.codex, "PermissionRequest"):
-            block(&s, Prompt(.permission, e.message ?? "Permission needed"), focused: focused)
+            block(&s, Prompt(.permission, e.message ?? "Permission needed", input: e.toolInput), focused: focused)
         case (.claude, "PermissionRequest"):
             let asks = askingTools.contains(e.tool ?? "")
-            block(&s, Prompt(asks ? .input : .permission, e.message ?? "Permission needed",
-                             id: !asks && e.tool != nil ? UUID() : nil, call: e.call), focused: focused)
+            let prompt = Prompt(asks ? .input : .permission, e.message ?? "Permission needed",
+                                id: !asks && e.tool != nil ? UUID() : nil, call: e.call, subagent: e.subagent, input: e.toolInput)
+            // Claude shows one at a time, the first first. Of one agent only the newest is known to be open.
+            var open = s.open.filter { $0.call != nil }
+            if let i = open.firstIndex(where: { $0.subagent == prompt.subagent }) { open[i] = prompt } else { open.append(prompt) }
+            s.phase = .needsInput(open[0], then: Array(open.dropFirst()))
+            s.unread = !focused
         case (.claude, "Notification"):
             switch e.notificationType ?? "" {
             case "idle_prompt":
@@ -432,10 +470,11 @@ public enum StatusReducer {
                 let permission = e.notificationType == "permission_prompt"
                 block(&s, Prompt(permission ? .permission : .input, e.message ?? "Needs input"), focused: focused)
             }
+        // Background subagents go on after the turn, and so do their prompts.
         case (.claude, "Stop"), (.codex, "Stop"):
-            finish(&s, focused: focused)
+            if !drop(&s, focused: focused, { over($0, atStop: e) }) { finish(&s, focused: focused) }
         case (.claude, "StopFailure"):
-            failed(&s, e.message, focused: focused)
+            if !drop(&s, focused: focused, { over($0, atStop: e) }) { failed(&s, e.message, focused: focused) }
         case (.claude, "SessionEnd"), (.codex, "SessionEnd"):
             agentQuit(&s)
 
@@ -518,6 +557,24 @@ public enum StatusReducer {
     static let openCodeAborts: Set<String> = ["MessageAbortedError", "Aborted", "The operation was aborted.", "This operation was aborted"]
     /// PermissionRequest tools that put a question to the user rather than ask to act.
     static let askingTools: Set<String> = ["AskUserQuestion", "ExitPlanMode"]
+
+    /// Takes the open prompts that are `over` away; the next one comes up. False when none is left: the caller says what follows.
+    private static func drop(_ s: inout LiveStatus, focused: Bool, _ over: (Prompt) -> Bool) -> Bool {
+        let left = s.open.filter { !over($0) }
+        guard let next = left.first else { return false }
+        if next != s.prompt { s.unread = !focused }
+        s.phase = .needsInput(next, then: Array(left.dropFirst()))
+        return true
+    }
+
+    private static func ended(_ p: Prompt, _ e: HookEvent) -> Bool {
+        p.subagent.map { e.endedAgents?.contains($0) == true } ?? false
+    }
+
+    private static func over(_ p: Prompt, atStop e: HookEvent) -> Bool {
+        guard let agent = p.subagent else { return true }
+        return e.runningTasks.map { !$0.contains(agent) } ?? false
+    }
 
     private static func block(_ s: inout LiveStatus, _ prompt: Prompt, focused: Bool) {
         s.phase = .needsInput(prompt)

@@ -34,7 +34,7 @@ public enum Integrations {
 
     /// Hook events Corral listens to.
     public static let claudeEvents = [
-        "SessionStart", "SessionEnd", "UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "PermissionRequest",
+        "SessionStart", "SessionEnd", "UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "PostToolBatch", "PermissionRequest",
         "Notification", "Stop", "StopFailure", "PreCompact",
     ]
     /// Runs only inside Corral, where CORRAL_HOOK points at the bundled corral-hook binary.

@@ -724,6 +724,44 @@ import Testing
         #expect(page.chat.undoManager(for: field)?.canUndo == false)
     }
 
+    /// Nobody answers and Claude denies the call itself: what showed the question goes on to "working" by itself.
+    @Test func aPromptThatEndsByItselfShowsInTheChat() throws {
+        let f = Fixture.withHooks { $0.notifications = true }
+        defer { f.cleanup() }
+        let bots = f.manager.bots, b = Bot(name: "Ada"), place = BotPlace(room: b.id)
+        try bots.save(b, soul: "x")
+        let w = Self.window(f), outline = w.sidebar.outline
+        w.showBots(place, focus: false)
+        bots.post("tidy up", in: place)
+        let id = try #require(bots.seats(place).first?.session)
+        f.manager.launchReady(id)
+        func hook(_ event: String, _ command: String? = nil) throws {
+            var payload: [String: Any] = ["session_id": f.manager.workspace.sessions[id]?.agentSessionId ?? ""]
+            if let command { payload["tool_name"] = "Bash"; payload["tool_input"] = ["command": command] }
+            let line = try #require(HookWire.encode(surface: id.uuidString, agent: "claude", event: event, payload: payload))
+            f.manager.handleHook(try #require(HookWire.decode(line: line)))
+        }
+        let row = outline.row(forItem: w.sidebar.node(.room(b.id)))
+        let cell = try #require(outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? RoomRowView)
+        func chat() -> String {
+            func labels(_ v: NSView) -> [String] { ((v as? NSTextField).map { [$0.stringValue] } ?? []) + v.subviews.flatMap(labels) }
+            return labels(w.container.bots.chat.activity).joined(separator: "\n")
+        }
+        // On screen in the active app it posts no notification.
+        f.effects.active = false
+        try hook("UserPromptSubmit")
+        #expect(chat().hasPrefix("Ada is working…") && cell.trailing.stringValue == "WORKING")
+        try hook("PermissionRequest", "make clean")
+        try hook("PostToolUse", "ls")
+        #expect(chat().hasPrefix("Ada needs permission: Bash") && chat().contains("make clean") && cell.trailing.stringValue == "NEEDS YOU")
+        #expect(f.effects.badges.last == "1" && f.effects.notes.last?.session == id)
+        let withdrawn = f.effects.withdrawn.count
+        try hook("PostToolBatch")
+        #expect(chat().hasPrefix("Ada is working…") && cell.trailing.stringValue == "WORKING")
+        #expect(f.effects.badges.last == .some(nil) && f.effects.withdrawn.dropFirst(withdrawn) == [id.uuidString])
+        #expect(f.manager.controlState(id) == "working" && bots.seat(session: id)?.hasStarted == true)
+    }
+
     @Test func aLongPromptScrolls() throws {
         let f = Fixture.withHooks { $0.notifications = false }
         defer { f.cleanup() }

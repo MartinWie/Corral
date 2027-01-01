@@ -48,6 +48,15 @@ public enum HookWire {
         }
         if agent == .claude || agent == .codex { e.transcriptPath = str(payload["transcript_path"]) }
         if agent == .claude {
+            e.subagent = str(payload["agent_id"])
+            if name == "PostToolUse", e.tool == "TaskStop" {
+                e.endedAgents = str((payload["tool_input"] as? [String: Any])?["task_id"]).map { [$0] }
+            } else if name == "UserPromptSubmit", let prompt = str(payload["prompt"]), prompt.hasPrefix("<task-notification>") {
+                e.endedAgents = prompt.components(separatedBy: "<task-id>").dropFirst().prefix(maxTasks)
+                    .compactMap { $0.components(separatedBy: "</task-id>").first }
+            } else if name.hasPrefix("Stop"), let tasks = payload["background_tasks"] as? [[String: Any]] {
+                e.runningTasks = tasks.prefix(maxTasks).compactMap { str($0["id"]) }
+            }
             // "API Error: Rate limit reached", else the error kind ("rate_limit").
             if name == "StopFailure", e.message == nil {
                 e.message = (str(payload["last_assistant_message"]) ?? str(payload["error_details"]) ?? str(payload["error"]))
@@ -69,7 +78,7 @@ public enum HookWire {
     }
 
     /// Caps on what a hook may leave in memory per session.
-    static let maxToolInput = 8_000
+    static let maxToolInput = 8_000, maxTasks = 200
     public static let maxResult = 20_000
 
     public static func encode(surface: String, agent: String, event: String, payload: Any?) -> Data? {
