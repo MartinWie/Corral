@@ -789,7 +789,8 @@ this Mac or on a server, and need Corral running to pass messages on.
   conversation it opens, and one it refuses or no longer offers fails the message. An answer over 50,000 characters is
   cut and says so; past `maxAsks` open questions the next are cancelled. Triggers go off on this Mac, while Corral is open; a server can't add ones that watch files or run commands. The icon
   behind a bot's name is `BotMark`: the agents' own logos (`AppIcons`), a symbol for Codex. iPhones get a bot's name and picture
-  only: which agent it is doesn't matter there.
+  only: which agent it is doesn't matter there. A message is a label; one with a table is drawn by `BotBody` with the older text
+  engine, since a label leaves out a table's lines and the newer engine has no tables.
 
 ## Session server
 
@@ -1014,7 +1015,7 @@ question counts only sessions that end with the app (`endsWithApp`).
   that ignores the forced command (Tailscale SSH) runs nothing.
 - `PhoneIdentity`: Secure Enclave key, usable only while the phone is unlocked, replaced only on evidence it's gone (`gone`,
   then `IdentityError.voided`); the simulator gets a software key. Require Face ID (Settings, off) is the app's own check,
-  good for 5 min; turning it off takes one too. The setting is a keychain item, and what can't be read counts as on. Keys from before the setting have `.userPresence` built in and always ask:
+  good for 5 min; turning it off takes one too. Only with it on does a cover hide the app in the app switcher (`PrivacyCover`). The setting is a keychain item, and what can't be read counts as on. Keys from before the setting have `.userPresence` built in and always ask:
   turning it off there pairs again with a new key (`publicPoint(next:)`), which replaces the old one once the Mac's code is saved (`adopt`).
 - Terminal: attaches ask for `viewport` (no scrollback, 1 MB backlog); libghostty-vt runs on its own queue
   (`VTEngine`), handing the main actor changed rows (`Frame`) at most every 33 ms under load; key encoding there too.
@@ -1090,7 +1091,7 @@ question counts only sessions that end with the app (`endsWithApp`).
   keeps files in a temp folder emptied at launch and when the session screen goes (renamed first, deleted in the
   background); bigger files wait for a tap; requests that time out fail alone (`closesLink: false`); the toolbar dot
   marks files newer than the last seen (`Remote.mediaSeen`). An image opened there, in a conversation or a bot's chat grows out of
-  its place (`navigationTransition(.zoom)`) and a swipe down puts it back; `KeepOpen` holds that gesture off where a drag means
+  its place (`navigationTransition(.zoom)`) and a swipe puts it back: straight down is iOS's own gesture, upwards and slanted are `SwipeAway`. `KeepOpen` holds that gesture off where a drag means
   something else (zoomed in, another page). A bot's GIFs, videos and documents open in Quick Look.
 
 ## Notifications on iPhones

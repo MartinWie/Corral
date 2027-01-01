@@ -218,6 +218,79 @@ final class GestureTests: XCTestCase {
         isBack("closed")
     }
 
+    /// The way a thumb does it: a short flick, slanted, upwards, or after fingers that hardly pinched.
+    @MainActor func testAnImageClosesHoweverItIsSwiped() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
+            throw XCTSkip("no demo environment")
+        }
+        continueAfterFailure = true
+        let app = XCUIApplication()
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        app.launch()
+        func at(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate { app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)) }
+        func drag(_ from: XCUICoordinate, _ to: XCUICoordinate, _ v: XCUIGestureVelocity) { from.press(forDuration: 0.01, thenDragTo: to, withVelocity: v, thenHoldForDuration: 0) }
+        let ways: [(String, () -> Void)] = [
+            ("fast down", { app.swipeDown(velocity: .fast) }),
+            ("short flick down", { drag(at(0.5, 0.5), at(0.5, 0.6), 1500) }),
+            ("slanted down", { drag(at(0.4, 0.45), at(0.65, 0.7), .default) }),
+            ("up", { drag(at(0.5, 0.55), at(0.5, 0.25), .default) }),
+            ("fast up", { app.swipeUp(velocity: .fast) }),
+            ("down after a slight pinch", {
+                app.images["Image"].firstMatch.pinch(withScale: 1.04, velocity: 0.5)
+                Thread.sleep(forTimeInterval: 0.6)
+                drag(at(0.5, 0.45), at(0.5, 0.8), .default)
+            }),
+        ]
+        let scout = app.descendants(matching: .any)["bot-Scout"].firstMatch
+        XCTAssertTrue(scout.waitForExistence(timeout: 20))
+        func all(_ tile: XCUIElement, _ place: String, _ ways: [(String, () -> Void)]) {
+            XCTAssertTrue(tile.waitForExistence(timeout: 15), place)
+            let close = app.buttons["Close"]
+            for (how, swipe) in ways {
+                tile.tap()
+                XCTAssertTrue(close.waitForExistence(timeout: 10), "\(place): not open for \(how)")
+                Thread.sleep(forTimeInterval: 1)
+                swipe()
+                let gone = close.waitForNonExistence(timeout: 2.5)
+                XCTAssertTrue(gone, "\(place): still open after \(how)")
+                if !gone { close.tap() }
+                Thread.sleep(forTimeInterval: 0.7)
+            }
+        }
+        scout.tap()
+        all(app.buttons["chatFile-login-after.png"], "bot", ways)
+        app.navigationBars.buttons.firstMatch.tap()
+        row("Dark mode for settings", in: app).tap()
+        XCTAssertTrue(app.buttons["media"].waitForExistence(timeout: 10))
+        app.buttons["media"].tap()
+        all(app.buttons["media-settings-dark.png"], "session", Array(ways.dropLast()))
+        all(app.buttons["media-settings-switch.mp4"], "video", [ways[0], ways[3]])
+    }
+
+    /// The demo doesn't require Face ID: the app switcher shows the app as it was.
+    @MainActor func testTheAppSwitcherShowsTheAppWithoutFaceID() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
+            throw XCTSkip("no demo environment")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["bot-Scout"].firstMatch.waitForExistence(timeout: 20))
+        let screen = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.999))
+            .press(forDuration: 0.05, thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 1)
+        Thread.sleep(forTimeInterval: 1.5)
+        if let dir = env["CORRAL_SHOTS"] {
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("6-app-switcher.png"))
+        }
+        XCTAssertFalse(app.images["privacyCover"].exists)
+        app.activate()
+    }
+
     /// Pictures, steps, lists and what still waits for the agent; a message shows as soon as it is sent.
     @MainActor func testAConversationShowsItAll() throws {
         let env = ProcessInfo.processInfo.environment

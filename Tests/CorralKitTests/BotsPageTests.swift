@@ -955,6 +955,41 @@ import Testing
         #expect(!s.string.contains("|") && s.string.hasSuffix("\nAfter"))
     }
 
+    /// A label leaves out a table's lines until it is clicked: the message draws them itself, where the click then shows them.
+    @Test func aTableHasItsLinesBeforeAClick() throws {
+        let text = "Seven of them are needed.\n\n| Simulators | Needed? | GB |\n|---|---|--:|\n| One, two and three | **Yes.** The script can't make them again, and one holds the test data. | 20 |\n| Four | No. | 6 |\n\nAfter it."
+        let row = BotMessageRow(BotMessage(bot: nil, text: text), bot: nil, picture: nil, replies: 0, threads: false)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let content = try #require(window.contentView)
+        content.addSubview(row)
+        NSLayoutConstraint.activate([row.leadingAnchor.constraint(equalTo: content.leadingAnchor), row.topAnchor.constraint(equalTo: content.topAnchor),
+                                     row.widthAnchor.constraint(equalToConstant: 520)])
+        content.layoutSubtreeIfNeeded()
+        func picture(_ name: String) throws -> NSBitmapImageRep {
+            let rep = try #require(row.bitmapImageRepForCachingDisplay(in: row.bounds))
+            row.cacheDisplay(in: row.bounds, to: rep)
+            if let dir = ProcessInfo.processInfo.environment["CORRAL_TABLE_SHOTS"] {
+                try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+            }
+            return rep
+        }
+        /// Rows of pixels that are one line from side to side: a table's edges.
+        func edges(_ rep: NSBitmapImageRep) -> [Int] {
+            let scale = CGFloat(rep.pixelsWide) / row.bounds.width, from = Int((row.body.frame.minX + 20) * scale), to = Int((row.body.frame.minX + 150) * scale)
+            return (0..<rep.pixelsHigh).filter { y in stride(from: from, to: to, by: 3).allSatisfy { (rep.colorAt(x: $0, y: y)?.alphaComponent ?? 0) > 0.1 } }
+        }
+        let before = edges(try picture("before"))
+        #expect(!before.isEmpty)
+        row.body.selectText(nil)
+        row.body.currentEditor()?.selectedRange = NSRange(location: 0, length: 0)
+        #expect(row.body.currentEditor() != nil)
+        #expect(edges(try picture("clicked")) == before)
+        window.makeFirstResponder(nil)
+        #expect(edges(try picture("after")) == before)
+        window.close()
+    }
+
     @Test func markdownKeepsWebLinksOnly() {
         let r = Theme.ramp(.card)
         let s = BotText.render("[a](https://x.example) [b](file:///etc/passwd) **c**\n- d", r)

@@ -152,7 +152,8 @@ with any other bot.
 
 The iPhone app shows your sessions and bots, and lets you answer them.
 
-- **App icon and Face ID.** Choose an icon and turn on **Require Face ID** in the app's settings.
+- **App icon and Face ID.** Choose an icon and turn on **Require Face ID** in the app's settings. With it on, the app
+  switcher hides what Corral shows.
 - **Bots.** Chat with your bots and channels. If the Mac is off, you can still chat with the bots on your servers.
   Channels need the Mac.
 - **Dictation.** Speak a message instead of typing it. It is never sent by itself.
