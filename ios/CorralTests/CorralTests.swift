@@ -113,6 +113,17 @@ struct TerminalScreenTests {
         #expect(Set(screen.grid.map(\.id)).count == 8 && text(4) == "e")
     }
 
+    /// Wider only: a row that gets empty shows nothing of before, and each row is there once.
+    @Test func widerLeavesNothingOld() async throws {
+        let screen = try #require(TerminalScreen(cols: 10, rows: 4))
+        func text(_ y: Int) -> String { String(screen.lines[y].characters).trimmingCharacters(in: .whitespaces) }
+        screen.feed(Data("abcdefghijklmn\r\nx".utf8))
+        #expect(await eventually { text(2) == "x" })
+        screen.resize(cols: 20, rows: 4)
+        #expect(await eventually { text(0) == "abcdefghijklmn" })
+        #expect((0..<4).map(text) == ["abcdefghijklmn", "x", "", ""] && Set(screen.grid.map(\.id)).count == 4)
+    }
+
     /// Parsing runs off the main actor; a flood and a resize still land in order, size and rows together.
     @Test func floodThenResizeStaysInOrder() async throws {
         let screen = try #require(TerminalScreen(cols: 20, rows: 4))

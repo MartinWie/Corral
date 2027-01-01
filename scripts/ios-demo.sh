@@ -76,7 +76,8 @@ for look in $looks; do
     export TEST_RUNNER_CORRAL_SHOT_PREFIX="$look-"
     if [[ -n ${CORRAL_LIVE:-} ]]; then
         chat=$(ls "$T"/mac/home/.claude/projects/-work-ios-app/*.jsonl)
-        [[ $CORRAL_LIVE != testAConversationShowsItAll ]] || python3 -I - "$chat" "$T/media" <<'PY'
+        withImages=$([[ $CORRAL_LIVE == testAConversationShowsItAll || $CORRAL_LIVE == testAnImageClosesWithASwipe ]] && echo 1 || true)
+        [[ -z $withImages ]] || python3 -I - "$chat" "$T/media" <<'PY'
 import base64, glob, json, sys, time
 def image(name): return {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(open(f"{sys.argv[2]}/{name}.png", "rb").read()).decode()}}
 def line(kind, content): return {"type": kind, "message": {"role": kind, "content": content}}
@@ -94,7 +95,7 @@ with open(sys.argv[1], "a") as f:
         {"type": "queue-operation", "operation": "enqueue", "content": "Then do the about screen too"},
     ]: f.write(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), **o}) + "\n")
 PY
-        [[ $CORRAL_LIVE == testAConversationShowsItAll ]] && times=0 || times=2000
+        [[ -n $withImages ]] && times=0 || times=2000
         (for ((i = 1; i < times; i++)); do
             printf '{"type":"assistant","timestamp":"%s","message":{"role":"assistant","content":[{"type":"text","text":"Live %d: one more screen follows the system."}]}}\n' \
                 "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" "$i" >> "$chat"
