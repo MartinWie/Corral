@@ -525,6 +525,7 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   Claude's shell snapshot (`ProcessInspector.claudeBackgroundShells`) is held: the session reads working
   ("Background command"), nothing is announced, exits are watched with kqueue (`ExitWatch`). Any other hook ends
   the hold (`BackgroundHold`); when the commands are gone and Claude stays quiet for `backgroundGrace` the held end applies.
+  Subagents left running (Stop's `background_tasks`) read the same without a hold: Claude starts a turn when one reports.
   A session
   attached to a Claude background job (`bgJobId`) runs its scripts in Claude's daemon: after a turn's end its job
   file's `inFlight` gives "Background command" (`applyBackground`), and the job's later state ends it. On a server the
@@ -609,7 +610,7 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   by device, and drops map group indexes to tree indexes (`treeIndex`/`groupIndex`). Folded devices:
   `AppSettings.collapsedDevices` (Cmd+1…9 skip them); folded ones inside Closed: UserDefaults. A new selection inside
   a folded device or folder unfolds them in the model (`SessionManager.unfold`, then a structure reload): a hidden
-  row can't be selected.
+  row can't be selected. So does the start, which without a last selection takes the first session in view.
 - Undo Close (`undoCloseMinutes`, default 5, 0 off): a user-closed agent session in this Mac's server is held there
   (`Parked.held`, Ctrl-C first if it was working); Reopen Closed Session attaches if the server still lists it, else
   resumes. One work item fires at the earliest deadline; forgetting, turning it off and quitting end held ones.
@@ -1027,7 +1028,7 @@ question counts only sessions that end with the app (`endsWithApp`).
   SwiftUI's scroll views settle these one after the other, which jumped. The loader of earlier messages is a row too: it runs only near the
   top. Rows are hosted apart from the navigation stack: no `NavigationLink` in them. `CORRAL_LIVE=testALiveChatHoldsStill scripts/ios-demo.sh` swipes through a
   chat that grows meanwhile, `CORRAL_LIVE=testAPhotoGoesAlong` picks a photo; `MessageScrollTests` compares every frame.
-- List filters (`SessionFilter`): each session is in one state, and several can be chosen (none is All); a filtered list
+- List filters (`SessionFilter`): each session is in one state, and several can be chosen (none is All), kept in UserDefaults (`shownStates`); a filtered list
   is flat, by machine, without folders. Rows open with the plain push: the zoom transition hides its source row until
   well after going back. The Bots chip behind them shows or hides the bots (`showsBots`, kept); one without a session that
   asks something shows all the same.
@@ -1059,7 +1060,7 @@ question counts only sessions that end with the app (`endsWithApp`).
   older; Scan Updated Code (`PairView(updating:)`) without Remote Login.
 - Scripts: `scripts/ios-e2e.sh` (throwaway sshd on 127.0.0.1:2222 with a full and an approve-only key, sandboxed
   `corral-server stdio`; Face ID path not covered), `scripts/ios-demo.sh` (sandbox machines with made-up sessions,
-  then the UI tour into `dist/ios-demo/`, simulator-only `Demo.swift`; with `CORRAL_SWIPES=1` also `GestureTests`), shared setup `scripts/ios-sandbox.sh`.
+  then the UI tour into `dist/ios-demo/`, simulator-only `Demo.swift`; with `CORRAL_SWIPES=1` also `GestureTests`), shared setup `scripts/ios-sandbox.sh`. The README's picture: `scripts/make-header.swift`, from that data.
 - Smaller rules: `ServerWire.json` already frames its message. A scanned code is shown (machines, short host-key
   fingerprints) before it's saved; pairing again replaces the same machine's entry; Scan Updated Code requires the same
   pairing id. Reconnects retry with backoff (`WireClient.Closed`, unreachable) but not after a server `error` reply,

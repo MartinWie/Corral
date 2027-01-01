@@ -1,6 +1,6 @@
 # Corral
 
-<img src="assets/header.png" alt="Corral, a session manager that stays out of your way" width="100%">
+<img src="assets/header.png" alt="Corral on a Mac and an iPhone: bots, Claude Code and PI sessions in one list" width="100%">
 
 A macOS app that runs your Claude Code, Codex CLI, OpenCode and PI sessions side by side. Every session is a real
 Ghostty terminal. The sidebar shows which agent is working, which is done and which waits for you.

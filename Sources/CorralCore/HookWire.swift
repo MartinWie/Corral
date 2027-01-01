@@ -55,7 +55,7 @@ public enum HookWire {
                 e.endedAgents = prompt.components(separatedBy: "<task-id>").dropFirst().prefix(maxTasks)
                     .compactMap { $0.components(separatedBy: "</task-id>").first }
             } else if name.hasPrefix("Stop"), let tasks = payload["background_tasks"] as? [[String: Any]] {
-                e.runningTasks = tasks.prefix(maxTasks).compactMap { str($0["id"]) }
+                e.runningAgents = tasks.prefix(maxTasks).filter { $0["type"] as? String == "subagent" }.compactMap { str($0["id"]) }
             }
             // "API Error: Rate limit reached", else the error kind ("rate_limit").
             if name == "StopFailure", e.message == nil {

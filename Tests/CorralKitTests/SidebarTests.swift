@@ -358,6 +358,32 @@ struct SidebarTests {
         #expect(o.selectedRow >= 0 && o.selectedRow == o.row(forItem: s.node(.session(inFolder))))
     }
 
+    /// What a start shows has its row marked: one in view if none was selected, else its folder opens.
+    @Test func aStartMarksTheShownSession() {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let m = f.manager!
+        func session(in folder: UUID) -> UUID { m.newSession(agent: .shell, cwd: f.dir.path, folder: .some(folder)); return f.selected! }
+        let folded = m.newFolder(name: "Folded"), open = m.newFolder(name: "Open")
+        let hidden = session(in: folded), inView = session(in: open)
+        func restart(selected: UUID?) -> SidebarViewController {
+            f.manager.setExpanded(folded, false)
+            f.manager.select(selected)
+            f.manager.setExpanded(folded, false)
+            f.manager.prepareForTermination()
+            f.makeManager()
+            let s = SidebarViewController(manager: f.manager)
+            _ = s.view
+            f.manager.start()
+            return s
+        }
+        var s = restart(selected: nil)
+        #expect(f.selected == inView && s.outline.selectedRow == row(s, .session(inView)) && s.outline.selectedRow >= 0)
+        #expect(f.manager.workspace.folders[folded]?.expanded == false)
+        s = restart(selected: hidden)
+        #expect(f.selected == hidden && s.outline.selectedRow == row(s, .session(hidden)) && s.outline.selectedRow >= 0)
+    }
+
     @Test func devicesGroupTheList() {
         let f = Fixture(start: true) { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
         let s = SidebarViewController(manager: f.manager)

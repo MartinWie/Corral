@@ -109,7 +109,7 @@ struct PromptAndNestingTests {
         var s = LiveStatus()
         apply(&s, try ask("a1", "x"))
         apply(&s, try stop(running: ["a2"]))
-        #expect(s.activity == .done)
+        #expect(s.prompt == nil && s.inBackground)
     }
 
     /// The main agent is done, its background subagent waits for the user.
@@ -133,8 +133,27 @@ struct PromptAndNestingTests {
         // The session's own prompt ends with its turn.
         var s = LiveStatus()
         apply(&s, try ask(nil, "x"))
-        apply(&s, try stop(running: ["a1"]))
+        apply(&s, try stop(running: []))
         #expect(s.activity == .done)
+    }
+
+    /// Done only once they reported. A command still running is the hold's to watch.
+    @Test func aTurnThatLeftSubagentsRunningIsAtWork() throws {
+        var s = LiveStatus()
+        apply(&s, try hook("UserPromptSubmit"))
+        apply(&s, try stop(running: ["a1"]))
+        #expect(s.activity == .working && s.inBackground && !s.unread)
+        apply(&s, try hook("PostToolUse", tool: "Read", subagent: "a1"))
+        #expect(s.activity == .working)
+        apply(&s, try notice("a1"))
+        apply(&s, try stop(running: []))
+        #expect(s.activity == .done && s.unread)
+        apply(&s, try hook("UserPromptSubmit"))
+        apply(&s, try hook("Stop", extra: ["background_tasks": [["id": "b1", "type": "shell", "status": "running"]]]))
+        #expect(s.activity == .done)
+        apply(&s, try hook("UserPromptSubmit"))
+        apply(&s, try stop(running: ["a1"], "StopFailure"))
+        #expect(s.activity == .error)
     }
 
     /// Claude shows the first one's prompt and then the next.

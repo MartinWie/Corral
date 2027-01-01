@@ -871,7 +871,11 @@ final class SessionManager: TerminalActionHandler {
         let order = workspace.openSessionsInOrder
         // The last run ended in a chat.
         let chat = workspace.chat.flatMap { workspace.selected == nil && (bots.bot($0) != nil || bots.channel($0) != nil) ? $0 : nil }
-        if workspace.selected == nil, chat == nil { workspace.selected = workspace.listedSessionsInOrder.first }
+        if workspace.selected == nil, chat == nil {
+            workspace.selected = workspace.visibleSessionsInOrder.first ?? workspace.listedSessionsInOrder.first
+        }
+        // Its row shows: one in a folded folder had no marker.
+        if let id = workspace.selected { _ = unfold(around: id) }
         // Cards shared by sessions of the last run (only open ones; shells in panes aren't kept).
         for (owner, layout) in workspace.openSplits { setLayout(layout, for: owner) }
         saveSplits()

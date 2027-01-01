@@ -648,12 +648,8 @@ final class GestureTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.5)
         XCTAssertFalse(file.isHittable)
         shot("bots-file")
-        // Quick Look hides its buttons after a moment; a tap brings them back.
-        let close = app.buttons["QLOverlayDoneButtonAccessibilityIdentifier"]
-        for _ in 0..<6 where !file.isHittable {
-            if close.exists, close.isHittable { close.tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
-            Thread.sleep(forTimeInterval: 1)
-        }
+        app.buttons["Close"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 1)
         XCTAssertTrue(file.isHittable)
         let field = app.textViews["Message"]
         field.tap()
@@ -706,6 +702,10 @@ final class GestureTests: XCTestCase {
         needsYou.tap()
         XCTAssertTrue(login.waitForExistence(timeout: 5) && dark.exists && working.isSelected && needsYou.isSelected && !all.isSelected)
         shot("list-two")
+        // The next start shows the same.
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(login.waitForExistence(timeout: 20) && working.isSelected && needsYou.isSelected && !all.isSelected)
         working.tap()
         XCTAssertTrue(dark.waitForNonExistence(timeout: 5) && login.exists)
         all.tap()

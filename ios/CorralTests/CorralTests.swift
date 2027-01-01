@@ -515,6 +515,8 @@ struct ModelTests {
         #expect(SessionFilter.toggled(.done, in: chosen) == [.working])
         #expect(SessionFilter.toggled(.working, in: [.working]) == [], "none chosen shows all")
         #expect(SessionFilter.toggled(.idle, in: [.needsYou, .working, .done, .error]) == [], "all chosen is all")
+        #expect(SessionFilter.chosen(SessionFilter.saved([.done, .needsYou])) == [.needsYou, .done] && SessionFilter.chosen("") == [])
+        #expect(SessionFilter.chosen("working,gone") == [.working], "a state a later version dropped")
     }
 
     /// Each answers only once all are asked: one after another they would wait for good.

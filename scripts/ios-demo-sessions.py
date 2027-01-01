@@ -62,6 +62,12 @@ SCREENS = {
         c(R, "??") + " notes/release-0.4.md",
         c(G, "~/web-app") + " " + c(DIM, "main") + " $ ",
     ]),
+    "search": agent_screen("web-app", [
+        c(B, "● ") + "Profiling a search over 10,000 documents.",
+        c(DIM, "  ⎿  ") + "212 ms, of it 170 ms in " + c(CY, "rankResults"),
+        c(B, "● ") + "It sorts all hits. The best 50 are enough:",
+        c(DIM, "  ⎿  ") + c(G, "+ const top = hits.takeBest(50)"),
+    ], [c(M, "  ✻ Working… ") + c(DIM, "(18s · esc to interrupt)")]),
     "bench": agent_screen("perf", [
         c(B, "● ") + "Running the nightly benchmarks.",
         "",
@@ -89,12 +95,13 @@ PLANS = {
     "mac": [
         ("login", "Fix login redirect", "Web app", "permission"),
         ("dark", "Dark mode for settings", "iOS app", "working"),
+        ("search", "Speed up search", "Web app", "working", "pi"),
         ("notes", "Release notes 0.4", "Web app", "done"),
         ("shell", "web-app", "Web app", "shell"),
     ],
     "server": [
-        ("bench", "Nightly benchmarks", "Performance", "working"),
-        ("migrate", "Archive old orders", "API", "input"),
+        ("bench", "Nightly benchmarks", "Performance", "working", "pi"),
+        ("migrate", "Archive old orders", "API", "input", "pi"),
     ],
 }
 
@@ -123,8 +130,8 @@ class Client:
             if not chunk: raise SystemExit("server closed")
             self.buf += chunk
 
-def hook(session, event, payload=None):
-    line = json.dumps({"surface": session, "agent": "claude", "event": event, "payload": payload or {}}) + "\n"
+def hook(session, event, payload=None, agent="claude"):
+    line = json.dumps({"surface": session, "agent": agent, "event": event, "payload": payload or {}}) + "\n"
     h = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     h.connect(hook_path)
     h.sendall(line.encode())
@@ -157,7 +164,7 @@ if old:
     client.request({"t": "close", "sessions": old})
     time.sleep(0.3)
 metas = []
-for key, name, folder, state in PLANS[profile]:
+for key, name, folder, state, *other in PLANS[profile]:
     script = "printf '%s'; exec sleep 86400" % SCREENS[key].replace("'", "'\\''").replace("%", "%%")
     cwd = "/"
     if key == "dark" and media:
@@ -174,14 +181,17 @@ for key, name, folder, state in PLANS[profile]:
         for i, f in enumerate(sorted(os.listdir(media))):
             shutil.copy(os.path.join(media, f), os.path.join(cwd, "screenshots", f))
             os.utime(os.path.join(cwd, "screenshots", f), (start + i * 0.05, start + i * 0.05))
-    agent = "" if state == "shell" else "claude"
+    agent = "" if state == "shell" else (other or ["claude"])[0]
     metas.append({"session": sid, "name": name, "folder": folder, "agent": agent})
-    if state != "shell":
+    if agent == "pi":
+        hook(sid, "agent_start", agent=agent)
+        if state == "input": hook(sid, "needs_input", {"message": "Which value for existing rows?"}, agent)
+    elif state != "shell":
         about = {"session_id": sid.lower(), "transcript_path": conversation(sid, sorted(os.listdir(media)) if media else [])} if key == "dark" else {}
         hook(sid, "UserPromptSubmit", about)
     if state == "permission":
         hook(sid, "PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "npm test -- auth"}})
-    elif state == "input":
+    elif state == "input" and agent != "pi":
         hook(sid, "Notification", {"notification_type": "question", "message": "Which value for existing rows?"})
     elif state == "done":
         hook(sid, "Stop")

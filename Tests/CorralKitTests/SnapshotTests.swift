@@ -355,7 +355,7 @@ struct SnapshotTests {
         let code = NSHomeDirectory() + "/code"
         let palettes: [(String, NSAppearance.Name, UInt32, UInt32)] = [("dark", .darkAqua, 0x1E1E2E, 0xCDD6F4), ("light", .aqua, 0xFDF6E3, 0x657B83)]
         for (name, appearance, bg, fg) in palettes {
-            let f = Fixture { $0.agentPresent = { _, _ in false } }  // no hooks banner
+            let f = Fixture.withHooks { $0.agentPresent = { _, _ in false } }  // no hooks banner
             defer { f.cleanup() }
             f.factory.backgroundColor = RGB(hex: bg).color
             f.factory.foregroundColor = RGB(hex: fg).color
@@ -370,9 +370,29 @@ struct SnapshotTests {
             defer { window.orderOut(nil) }
             if let item = w.split.splitViewItems.first, item.isCollapsed { item.isCollapsed = false }
 
-            let m = f.manager!
-            let garden = m.newFolder(name: "Garden Planner", directory: code + "/garden-planner")
-            let photos = m.newFolder(name: "Photo Library", directory: code + "/photo-library")
+            // The same bots and projects as in the iPhone app's demo (scripts/ios-demo-sessions.py).
+            let m = f.manager!, bots = m.bots
+            BotsPageTests.useShippedPictures()
+            for (bot, picture) in [("Scout", "octopus"), ("Harbor", "crab")] {
+                var b = Bot(name: bot)
+                b.picture = "art:" + picture
+                try bots.save(b, soul: "x")
+            }
+            let scout = bots.bots[0]
+            bots.save(BotChannel(name: "team", members: bots.bots.map(\.id), lead: scout.id))
+            bots.store.change { $0.unread[scout.id.uuidString] = 1 }
+            let asks = BotPlace(room: bots.bots[1].id)
+            bots.post("Clean up the old branches", in: asks)
+            let seat = try #require(bots.seats(asks).first?.session)
+            m.launchReady(seat)
+            for event in ["UserPromptSubmit", "PermissionRequest"] {
+                var e = HookEvent(agent: .claude, event: event, message: "Bash: git branch -d old-login", tool: "Bash")
+                e.sessionId = m.workspace.sessions[seat]?.agentSessionId
+                m.handleHook(HookWire.Message(surface: seat, event: e))
+            }
+            let web = m.newFolder(name: "Web app", directory: code + "/web-app")
+            let phone = m.newFolder(name: "iOS app", directory: code + "/ios-app")
+            let speed = m.newFolder(name: "Performance", directory: code + "/perf")
             var ids: [String: UUID] = [:]
             func add(_ title: String, _ agent: AgentKind, _ dir: String, in folder: UUID?, _ signals: [Signal]) {
                 m.newSession(agent: agent, cwd: code + "/" + dir, folder: .some(folder))
@@ -385,18 +405,18 @@ struct SnapshotTests {
                 ids[title] = id
             }
             f.effects.active = false
-            let done: [Signal] = [.hook(HookEvent(agent: .claude, event: "UserPromptSubmit")), .hook(HookEvent(agent: .claude, event: "Stop"))]
-            add("Watering schedule API", .claude, "garden-planner", in: garden, done)
-            add("HEIC thumbnails", .claude, "photo-library", in: photos,
-                [.hook(HookEvent(agent: .claude, event: "PermissionRequest", message: "Bash: npm test -- thumbnails"))])
-            add("Upload retry queue", .opencode, "photo-library", in: photos, [.hook(HookEvent(agent: .opencode, event: "session.status", status: "busy"))])
-            add("EXIF metadata import", .pi, "photo-library", in: photos, [.hook(HookEvent(agent: .pi, event: "agent_start"))])
-            add("Plant search index", .claude, "garden-planner", in: garden, [.hook(HookEvent(agent: .claude, event: "UserPromptSubmit"))])
-            add("npm run dev", .shell, "garden-planner", in: garden, [])
-            add("websocket refactor", .pi, "chat-server", in: nil, [.hook(HookEvent(agent: .pi, event: "agent_start"))])
-            m.applyBackground([BackgroundAgent(id: "5f2a91c3", sessionId: "5f2a91c3-x", name: "Nightly thumbnail refresh",
-                                               cwd: code + "/photo-library", state: "working", needs: nil)])
-            m.select(ids["Watering schedule API"]!)
+            let working: [Signal] = [.hook(HookEvent(agent: .claude, event: "UserPromptSubmit"))], pi: [Signal] = [.hook(HookEvent(agent: .pi, event: "agent_start"))]
+            add("Dark mode for settings", .claude, "ios-app", in: phone, working)
+            add("Profile screen", .pi, "ios-app", in: phone, [])
+            add("Fix login redirect", .claude, "web-app", in: web,
+                [.hook(HookEvent(agent: .claude, event: "PermissionRequest", message: "Bash: npm test -- auth"))])
+            add("Speed up search", .pi, "web-app", in: web, pi)
+            add("Release notes 0.4", .claude, "web-app", in: web, working + [.hook(HookEvent(agent: .claude, event: "Stop"))])
+            add("web-app", .shell, "web-app", in: web, [])
+            add("Nightly benchmarks", .pi, "perf", in: speed, pi)
+            add("Memory report", .claude, "perf", in: speed, [])
+            add("Archive old orders", .pi, "api", in: nil, [])
+            m.select(ids["Dark mode for settings"]!)
 
             let dark = name == "dark"
             let colors = (dim: RGB(hex: dark ? 0x7F849C : 0x93A1A1).color, accent: RGB(hex: dark ? 0xF38BA8 : 0xCB4B16).color,
@@ -428,26 +448,25 @@ struct SnapshotTests {
                 t.view.wantsLayer = true
                 t.view.layer?.backgroundColor = RGB(hex: bg).color.cgColor
             }
-            draw(ids["Watering schedule API"]!, [
-                [("> ", colors.dim), ("Add an endpoint for this week's watering schedule", colors.text)], [],
-                [("● ", colors.accent), ("GET /api/schedule returns each plant's watering days,", colors.text)],
-                [("  ", colors.text), ("computed from its interval and the last watering.", colors.text)],
-                [("  └ ", colors.dim), ("Write src/routes/schedule.ts", colors.dim)],
-                [("  └ ", colors.dim), ("Bash curl -s localhost:3000/api/schedule", colors.dim)], [],
-                [("> ", colors.dim), ("Skip days with rain in the forecast", colors.text)], [],
-                [("● ", colors.accent), ("Days with more than 5 mm of forecast rain are skipped;", colors.text)],
-                [("  ", colors.text), ("the next watering moves one day later.", colors.text)],
-                [("  └ ", colors.dim), ("Edit src/schedule/plan.ts ", colors.dim), ("+18 ", colors.green), ("-2", colors.accent)],
-                [("  └ ", colors.dim), ("Bash npm test -- schedule", colors.dim)],
-                [("      Tests: ", colors.dim), ("12 passed", colors.green), (", 12 total", colors.dim)], [],
-                [("● ", colors.accent), ("Done. The schedule now follows the forecast.", colors.text)],
+            draw(ids["Dark mode for settings"]!, [
+                [("> ", colors.dim), ("The settings are white in dark mode. Fix it.", colors.text)], [],
+                [("● ", colors.accent), ("23 places use fixed colors. I'm replacing them with ones", colors.text)],
+                [("  ", colors.text), ("that follow light and dark mode.", colors.text)],
+                [("  └ ", colors.dim), ("Search Color( in Settings/", colors.dim)],
+                [("  └ ", colors.dim), ("Edit Settings/ProfileView.swift ", colors.dim), ("+14 ", colors.green), ("-9", colors.accent)], [],
+                [("> ", colors.dim), ("Take screenshots of both modes too", colors.text)], [],
+                [("● ", colors.accent), ("The profile screen is done. Next is the about screen.", colors.text)],
+                [("  └ ", colors.dim), ("Edit Settings/AboutView.swift ", colors.dim), ("+6 ", colors.green), ("-4", colors.accent)],
+                [("  └ ", colors.dim), ("Bash swift test --filter Settings", colors.dim)],
+                [("      Tests: ", colors.dim), ("31 passed", colors.green), (", 31 total", colors.dim)], [],
+                [("✻ ", colors.accent), ("Working… ", colors.accent), ("(42s · esc to interrupt)", colors.dim)],
             ])
-            draw(ids["HEIC thumbnails"]!, [
-                [("> ", colors.dim), ("HEIC thumbnails come out rotated. Fix it.", colors.text)], [],
-                [("● ", colors.accent), ("EXIF orientation was read after the resize.", colors.text)],
-                [("  └ ", colors.dim), ("Edit src/thumbs/resize.ts ", colors.dim), ("+6 ", colors.green), ("-3", colors.accent)], [],
+            draw(ids["Fix login redirect"]!, [
+                [("> ", colors.dim), ("After login I land on the start page. Fix it.", colors.text)], [],
+                [("● ", colors.accent), ("The redirect drops the page you came from.", colors.text)],
+                [("  └ ", colors.dim), ("Edit src/auth/redirect.ts ", colors.dim), ("+6 ", colors.green), ("-3", colors.accent)], [],
                 [("  Bash command", colors.text)],
-                [("    npm test -- thumbnails", colors.dim)],
+                [("    npm test -- auth", colors.dim)],
                 [("  Do you want to proceed?", colors.text)],
                 [("  ❯ 1. Yes", colors.accent)],
                 [("    2. No, and tell Claude what to do", colors.dim)],
@@ -456,7 +475,7 @@ struct SnapshotTests {
             Self.render(w.window!.contentView!.superview ?? w.window!.contentView!, to: out.appendingPathComponent("main-\(name).png"))
 
             // Two sessions on one card.
-            m.showBeside(ids["HEIC thumbnails"]!, of: ids["Watering schedule API"]!)
+            m.showBeside(ids["Fix login redirect"]!, of: ids["Dark mode for settings"]!)
             RunLoop.main.run(until: Date().addingTimeInterval(0.3))
             Self.render(w.window!.contentView!.superview ?? w.window!.contentView!, to: out.appendingPathComponent("split-\(name).png"))
 

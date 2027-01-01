@@ -83,7 +83,7 @@ public enum Phase: Equatable, Sendable {
     public enum Work: Equatable, Sendable {
         /// A turn, or a program; with what it says it does.
         case turn(String?)
-        /// Commands a finished turn left running (`Signal.backgroundCommands`).
+        /// Commands (`Signal.backgroundCommands`) or subagents a finished turn left running.
         case background
         /// `/compact` between turns: its SessionStart returns to what was before, as no Stop follows.
         case compacting(Rest)
@@ -217,8 +217,8 @@ public struct HookEvent: Codable, Equatable, Sendable {
     public var subagent: String?
     /// Claude: subagents this says have ended (`TaskStop`, or the notice that starts a turn).
     public var endedAgents: [String]?
-    /// Claude Stop: what still runs in the background, subagents among it; nil when it doesn't say.
-    public var runningTasks: [String]?
+    /// Claude Stop: the subagents still at work; nil when it doesn't say.
+    public var runningAgents: [String]?
     /// Agent exit status (`CorralAgentExit`, sent by the direct launch script).
     public var exitCode: Int?
     /// `ProgramResume.event`: the command a program reported (nil: it cleared it).
@@ -472,7 +472,9 @@ public enum StatusReducer {
             }
         // Background subagents go on after the turn, and so do their prompts.
         case (.claude, "Stop"), (.codex, "Stop"):
-            if !drop(&s, focused: focused, { over($0, atStop: e) }) { finish(&s, focused: focused) }
+            if drop(&s, focused: focused, { over($0, atStop: e) }) { break }
+            // Claude goes on by itself once they report.
+            if e.runningAgents?.isEmpty == false { s.phase = .working(.background); s.unread = false } else { finish(&s, focused: focused) }
         case (.claude, "StopFailure"):
             if !drop(&s, focused: focused, { over($0, atStop: e) }) { failed(&s, e.message, focused: focused) }
         case (.claude, "SessionEnd"), (.codex, "SessionEnd"):
@@ -573,7 +575,7 @@ public enum StatusReducer {
 
     private static func over(_ p: Prompt, atStop e: HookEvent) -> Bool {
         guard let agent = p.subagent else { return true }
-        return e.runningTasks.map { !$0.contains(agent) } ?? false
+        return e.runningAgents.map { !$0.contains(agent) } ?? false
     }
 
     private static func block(_ s: inout LiveStatus, _ prompt: Prompt, focused: Bool) {
