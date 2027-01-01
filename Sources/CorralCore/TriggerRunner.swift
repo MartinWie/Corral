@@ -49,7 +49,8 @@ public final class TriggerRunner: @unchecked Sendable {
     public static var quiet: TimeInterval = 3
     /// A file that keeps changing sets it off this often.
     public static var gap: TimeInterval = 60
-    public static let ownChange: TimeInterval = 5
+    /// A file that changes this soon after the bot's own turn was its own doing.
+    public static var ownChange: TimeInterval = 5
 
     public init(_ owner: TriggerOwner, queue: DispatchQueue) {
         self.owner = owner
