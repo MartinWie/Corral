@@ -10,6 +10,8 @@ Ghostty terminal. The sidebar shows which agent is working, which is done and wh
 - **Agent orchestration.** Agents and your scripts start and steer other agents with the `corral` command.
 - **Bots.** Chat with agents that have a job and a memory, alone or several in a channel.
 - **Full-text search.** ⌘K searches every conversation of all four agents.
+- **Hermes and OpenClaw support.** Already run one of them? Connect it and chat with it like with any other bot.
+  [How it works](docs/features.md#hermes-and-openclaw)
 - **Mobile support.** Follow and answer your agents and bots from your iPhone.
 - **Privacy.** No account and no analytics. [What Corral connects to](docs/features.md#privacy-and-security)
 - **Servers.** Run agents on Linux and other Macs over SSH, in the same sidebar.

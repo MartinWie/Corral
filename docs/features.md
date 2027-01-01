@@ -5,6 +5,7 @@ Every feature from A to Z, and where to find it. New here? Start with the [READM
 - [Agent orchestration](#agent-orchestration)
 - [Bots](#bots)
 - [Full-text search](#full-text-search)
+- [Hermes and OpenClaw](#hermes-and-openclaw)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Mobile support](#mobile-support)
 - [Privacy and security](#privacy-and-security)
@@ -99,8 +100,7 @@ A bot is an agent you chat with. It needs the status hooks of its agent.
 - **Channels and threads.** Put several bots in a channel and mention one with `@Name`. Bots can hand work to each
   other the same way. Reply in a thread to keep a topic together.
 - **Files.** Paste, drop or attach files. Bots can send pictures, videos and documents back.
-- **Hermes and OpenClaw.** If one already runs on this Mac or a server, also in Docker, you can chat with it in
-  Corral. It keeps its own soul, memory and tools. Choose it when you click **New Bot**.
+- **Hermes and OpenClaw.** You can connect one that already runs. See [Hermes and OpenClaw](#hermes-and-openclaw).
 - **Let a bot write first.** It can then message you while it still works. Turn it on in **Settings › Bots**. It needs
   the [`corral` command](#agent-orchestration).
 - **Move a bot.** You can move it to another computer in **Settings › Bots**. Its soul and memory go along. With
@@ -120,6 +120,20 @@ A bot is an agent you chat with. It needs the status hooks of its agent.
   agent. That starts a new session, which is told what the old one was about.
 - **Servers, also offline.** Corral copies the Claude Code and PI conversations of your servers to this Mac, so you
   can search them while a server is offline. Set a size limit in **Settings › Sessions**.
+
+## Hermes and OpenClaw
+
+Hermes and OpenClaw are agents that run on their own. If you already use one, connect it and chat with it in Corral like
+with any other bot.
+
+- **Chats.** Each chat, channel and thread is a conversation of its own in Hermes or OpenClaw, and goes on later.
+- **Connect one.** Press ⇧⌘B, click **New Bot** and choose Hermes or OpenClaw. Corral looks for it on this Mac or on one of
+  your servers, also in Docker containers.
+- **iPhone.** Its chat is in the iPhone app too. If it runs on a server, that also works while the Mac is off.
+- **Its own settings stay.** It keeps its soul, memory, tools and permissions. In Corral you change its name, picture and
+  triggers, and the options it offers itself.
+- **Questions and permission requests.** They show in the chat, and you answer them there.
+- **Triggers.** They need Corral open on the Mac, also if the agent runs on a server.
 
 ## Keyboard shortcuts
 
