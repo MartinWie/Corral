@@ -45,15 +45,17 @@ struct ShareBoard: Codable, Equatable {
         return try? JSONDecoder().decode(ShareBoard.self, from: data)
     }
 
-    func write() {
+    /// False: the keychain refused.
+    @discardableResult
+    func write() -> Bool {
         guard !chats.isEmpty, let data = try? JSONEncoder().encode(self) else {
-            SecItemDelete(Self.query as CFDictionary)
-            return
+            return [errSecSuccess, errSecItemNotFound].contains(SecItemDelete(Self.query as CFDictionary))
         }
-        guard SecItemUpdate(Self.query as CFDictionary, [kSecValueData as String: data] as CFDictionary) == errSecItemNotFound else { return }
+        let updated = SecItemUpdate(Self.query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        guard updated == errSecItemNotFound else { return updated == errSecSuccess }
         var q = Self.query
         q[kSecValueData as String] = data
         q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(q as CFDictionary, nil)
+        return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
     }
 }
