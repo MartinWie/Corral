@@ -920,9 +920,11 @@ question counts only sessions that end with the app (`endsWithApp`).
   (`phones-check`, after every change and when Corral connects; `phones` on servers). A connection that names a phone without
   a valid line (one ssh kept open) is closed at once (`seen`). The app refuses phones it doesn't list too.
 - Addresses on the phone (`ConnectionView`, a machine's menu › Connection): the user's own (`Machine.own`, tried first,
-  kept through the Mac's updates and a new pairing), then the Mac's. Each connect notes how every address did
-  (`Remote.tries`). Another host key or a refusal ends the attempts, except at an address of the user's own or a `.local`
-  name, which may lead elsewhere (a refusal at one the Mac lists too is final); the host key is checked at every one.
+  kept through the Mac's updates and a new pairing), then the Mac's. The next one starts when the one before failed or
+  after `SSHLink.headStart`, and the first to answer is taken, so an address nobody answers at (Tailscale is off) doesn't
+  hold up the rest. Each connect notes how the addresses did (`Remote.tries`). Another host key or a refusal ends the
+  attempts once those before it failed too, except at an address of the user's own or a `.local` name, which may lead
+  elsewhere (a refusal at one the Mac lists too is final); the host key is checked at every one.
 - With a phone paired the app sends `meta` (title, name, folder, agent, conversation, order, hidden for Undo Close
   holds) to servers; observers (`observe`) get `StatusBoard`'s status per session (it stores every reducer step,
   pushing only what observers see). `--approve-only` limits a connection to watching and `answer`. `--phone` makes
