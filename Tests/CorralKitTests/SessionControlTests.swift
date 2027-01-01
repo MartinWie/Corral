@@ -57,7 +57,7 @@ import Testing
         #expect(record.parent == boss && record.model == "haiku" && record.customName == "Counter" && record.agent == .claude)
         let sid = try #require(record.agentSessionId)
         let launch = try #require(f.terminal(id)?.launch)
-        #expect(launch.agentInput == "claude --session-id \(sid) --model haiku --permission-mode plan 'count the files'")
+        #expect(launch.agentInput == AgentLaunch.followingTerminal("claude --session-id \(sid) --model haiku --permission-mode plan 'count the files'", extra: []))
         #expect(launch.env[CorralCLI.sessionVariable] == id.uuidString && launch.cwd == f.dir.path)
         #expect(f.selected == boss)
         #expect(f.manager.workspace.openSessionsInOrder == [boss, id, other])
@@ -269,7 +269,7 @@ import Testing
         #expect(f.manager.workspace.sessions[id]?.model == "opus")
         // Not for a session that resumes a conversation, nor for agents without that tier.
         let resumed = f.manager.newSession(agent: .claude, cwd: f.dir.path, input: "claude --resume abc", agentSessionId: "abc")
-        #expect(f.terminal(resumed)?.launch.agentInput == "claude --resume abc" && f.manager.workspace.sessions[resumed]?.model == nil)
+        #expect(f.terminal(resumed)?.launch.agentInput == AgentLaunch.followingTerminal("claude --resume abc", extra: []) && f.manager.workspace.sessions[resumed]?.model == nil)
         let pi = f.manager.newSession(agent: .pi, cwd: f.dir.path)
         #expect(f.terminal(pi)?.launch.agentInput == "pi")
         let shell = f.manager.newSession(agent: .shell, cwd: f.dir.path)

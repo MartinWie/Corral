@@ -143,6 +143,7 @@ struct AttachClientTests {
         try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
         let path = NSTemporaryDirectory() + "cs-\(UInt32.random(in: 0...UInt32.max)).sock"
         let server = SessionServer(path: path)
+        server.home = home.path
         server.environment["HOME"] = home.path
         server.environment["CLAUDE_CONFIG_DIR"] = nil
         try server.start()
@@ -157,6 +158,13 @@ struct AttachClientTests {
         let classic = try Pane(binary: binary, socket: path, session: UUID(), cols: 80, rows: 24,
                                more: ["--terminal", "--spawn", "--", command], env: [spawn])
         #expect(classic.until { $0.contains("flicker-none") }, "\(classic.text)")
+
+        let theme = "/bin/sh -c 'echo follows-${CORRAL_CLAUDE_FOLLOWS:-none}; sleep 3'"
+        for (saved, shown) in [("dark", "follows-1"), ("light", "follows-none")] {
+            try Data(#"{"theme": "\#(saved)"}"#.utf8).write(to: settings)
+            let pane = try Pane(binary: binary, socket: path, session: UUID(), cols: 80, rows: 24, more: ["--terminal", "--spawn", "--", theme])
+            #expect(pane.until { $0.contains(shown) }, "\(pane.text)")
+        }
     }
 
     @Test func noServerOrNoSessionEndsThePaneAtOnce() throws {

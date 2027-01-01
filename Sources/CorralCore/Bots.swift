@@ -92,8 +92,7 @@ public struct Bot: Codable, Identifiable, Equatable, Sendable {
     public static func launch(_ agent: AgentKind, access: BotAccess, home: String, soul: SoulRule = .asked) -> (extra: [String], env: [String: String]) {
         switch (agent, access) {
         case (.claude, .full):
-            // The setting skips Claude's one-time warning about this mode, which would wait unseen.
-            return (["--dangerously-skip-permissions", "--settings", #"{"skipDangerousModePermissionPrompt":true}"#], [:])
+            return (["--dangerously-skip-permissions", "--settings", AgentLaunch.botSettings], [:])
         case (.claude, .ask):
             // Its memory it may always edit; its soul only with the user's yes, or when its rule says so.
             return (["--permission-mode", "manual", "--allowedTools=Edit(/\(home)/MEMORY.md)" + (soul == .own ? ",Edit(/\(home)/SOUL.md)" : "")], [:])

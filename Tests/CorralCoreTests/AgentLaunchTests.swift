@@ -411,5 +411,71 @@ struct AgentLaunchTests {
             #expect(remote.hasPrefix(evil) && !remote.contains("PWNED\n"), "on a host with \(shell): \(remote)")
         }
     }
+
+    /// Only the last `--settings` counts for Claude: a bot's gets the theme, the user's own stays, also in an alias.
+    @Test func claudesThemeFollowsTheTerminal() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("corral-theme-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let claude = dir.appendingPathComponent("claude")
+        try Data("#!/bin/sh\nprintf '%s\\n' \"$@\"\n".utf8).write(to: claude)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: claude.path)
+        func arguments(_ sh: String, _ input: String, before: String = "", follows: String? = nil) throws -> [String] {
+            let p = Process(), out = Pipe()
+            p.executableURL = URL(fileURLWithPath: sh)
+            // zsh reads the whole text before an alias in it counts: its rc file, as in a session.
+            let zsh = sh.hasSuffix("zsh") && !before.isEmpty
+            if zsh { try Data("PATH=\(dir.path):/usr/bin:/bin\n\(before)\n".utf8).write(to: dir.appendingPathComponent(".zshrc")) }
+            p.arguments = zsh ? ["-lic", AgentLaunch.innerScript(input: input)] : ["-c", before + "\n" + input]
+            p.environment = ["PATH": dir.path + ":/usr/bin:/bin", "HOME": dir.path, "ZDOTDIR": dir.path].merging(follows.map { [AgentLaunch.claudeFollows: $0] } ?? [:]) { $1 }
+            p.standardInput = FileHandle.nullDevice
+            p.standardOutput = out
+            p.standardError = FileHandle.nullDevice
+            try p.run()
+            p.waitUntilExit()
+            return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n").map(String.init)
+        }
+        let auto = ["--settings", #"{"theme":"auto"}"#], prompt = "it's claude --settings * $HOME"
+        let start = try #require(AgentKind.claude.startInput(sessionId: "s1", prompt: prompt)), plain = ["--session-id", "s1", prompt]
+        let extra = Bot.launch(.claude, access: .full, home: "/b").extra
+        let bot = try #require(AgentKind.claude.startInput(prompt: "hi", extra: extra))
+        let both = ["--dangerously-skip-permissions", "--settings", #"{"skipDangerousModePermissionPrompt":true,"theme":"auto"}"#, "hi"]
+        for sh in ["/bin/sh", "/bin/dash", "/bin/bash", "/bin/zsh"] where FileManager.default.isExecutableFile(atPath: sh) {
+            let here = AgentLaunch.followingTerminal(start, extra: []), there = AgentLaunch.followingTerminal(start, extra: [], onHost: true)
+            #expect(try arguments(sh, here) == auto + plain, "\(sh)")
+            #expect(try arguments(sh, there, follows: "1") == auto + plain && arguments(sh, there) == plain, "\(sh)")
+            #expect(try arguments(sh, AgentLaunch.followingTerminal(bot, extra: extra)) == both, "\(sh)")
+            let botThere = AgentLaunch.followingTerminal(bot, extra: extra, onHost: true)
+            #expect(try arguments(sh, botThere, follows: "1") == both && arguments(sh, botThere) == extra + ["hi"], "\(sh)")
+            let own = "alias claude='claude --settings mine.json'"
+            #expect(try arguments(sh, here, before: (sh.hasSuffix("bash") ? "shopt -s expand_aliases\n" : "") + own) == ["--settings", "mine.json"] + plain, "\(sh)")
+        }
+        for sh in ["/bin/bash", "/bin/zsh"] {
+            let ran = try arguments(sh, AgentLaunch.followingTerminal(start, extra: []), before: "claude() { command claude --settings mine.json \"$@\"; }")
+            #expect(ran == ["--settings", "mine.json"] + plain, "\(sh)")
+        }
+        #expect(AgentLaunch.followingTerminal("claude --settings mine.json", extra: ["--settings", "mine.json"]) == "claude --settings mine.json")
+        for other in ["claude attach j1", "codex resume s1", "pi"] { #expect(AgentLaunch.followingTerminal(other, extra: []) == other) }
+    }
+
+    @Test func onlyADarkOrUnsavedThemeFollows() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("corral-theme-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let settings = home.appendingPathComponent(".claude/settings.json")
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        func follows() -> Bool { Integrations.claudeFollowsTerminal(settings: settings) }
+        #expect(follows())
+        for (theme, expected) in [("dark", true), ("auto", false), ("light", false), ("dark-daltonized", false), ("custom:x", false)] {
+            try Data(#"{"theme":"\#(theme)"}"#.utf8).write(to: settings)
+            #expect(follows() == expected, "\(theme)")
+        }
+        // What older versions saved elsewhere.
+        try Data("{}".utf8).write(to: settings)
+        let older = home.appendingPathComponent(".claude.json")
+        try Data(#"{"theme":"light"}"#.utf8).write(to: older)
+        #expect(!follows())
+        try Data(#"{"theme":"dark"}"#.utf8).write(to: older)
+        #expect(follows())
+    }
 }
 

@@ -17,7 +17,7 @@ struct LaunchTests {
         let id = try #require(f.selected)
         let t = try #require(f.terminal(id))
         #expect(t.launch.initialInput == nil)
-        let start = "claude --session-id \(try #require(f.manager.workspace.sessions[id]?.agentSessionId))"
+        let start = AgentLaunch.followingTerminal("claude --session-id \(try #require(f.manager.workspace.sessions[id]?.agentSessionId))", extra: [])
         #expect(t.launch.agentInput == start)
         #expect(t.launch.command == AgentLaunch.command(input: start, shell: "/bin/zsh", agent: .claude))
         #expect(t.launch.env["CORRAL_HOOK"] == "/bin/true")
@@ -50,6 +50,19 @@ struct LaunchTests {
         try Data(#"{"tui": "fullscreen"}"#.utf8).write(to: settings)
         f.manager.newSession(agent: .claude, cwd: f.dir.path)
         #expect(f.terminal(f.selected)?.launch.env[key] == "1")
+    }
+
+    /// A light terminal with Claude's dark colours can't be read; a theme the user picked stays.
+    @Test func claudeStartsWithTheTerminalsTheme() throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let settings = f.env.integrationPaths.claudeSettings
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        for (saved, follows) in [(#"{"theme":"dark"}"#, true), ("{}", true), (#"{"theme":"light"}"#, false), (#"{"theme":"auto"}"#, false)] {
+            try Data(saved.utf8).write(to: settings)
+            f.manager.newSession(agent: .claude, cwd: f.dir.path)
+            #expect(f.terminal(f.selected)?.launch.agentInput?.contains(#"{"theme":"auto"}"#) == follows, "\(saved)")
+        }
     }
 
     @Test func unknownShellsGetNothingTyped() throws {
@@ -98,7 +111,7 @@ struct LaunchTests {
                                       updated: Date(), snippets: []))
         let resumed = try #require(f.selected)
         #expect(f.manager.launchKind(resumed) == .resuming)
-        #expect(f.terminal(resumed)?.launch.command?.contains("claude --resume s1") == true)
+        #expect(f.terminal(resumed)?.launch.command?.contains("--resume s1") == true)
 
         f.manager.attach(BackgroundAgent(id: "job1", sessionId: "s-job1", name: "Job", cwd: f.dir.path, state: "working"))
         let attached = try #require(f.selected)
