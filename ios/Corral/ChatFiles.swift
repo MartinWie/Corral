@@ -10,6 +10,8 @@ struct ChatFile: Identifiable, Hashable, Sendable {
     let size: Int64?
     let isComing: Bool
     var kind: AttachedFile.Kind { AttachedFile.kind(name) }
+    /// Shown by this app's own viewer; the rest (a GIF moves) by Quick Look.
+    var isStill: Bool { kind == .image && !name.lowercased().hasSuffix(".gif") }
 
     init?(_ m: [String: Any]) {
         guard let id = m["file"] as? String, let name = m["name"] as? String, name == AttachedFile.clean(name),
@@ -123,21 +125,37 @@ final class ChatFiles {
 struct ChatFilesView: View {
     let files: [ChatFile]
     let link: BotLink
+    /// In Quick Look.
     @State private var shown: URL?
+    @State private var picture: Picture?
+    @Namespace private var zoom
+
+    private struct Picture: Identifiable {
+        let id: String
+        let url: URL
+    }
 
     var body: some View {
         let pictures = files.filter { $0.kind != .document }
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(files.filter { $0.kind == .document }) { ChatFileTile(file: $0, link: link, large: false, shown: $shown) }
+            ForEach(files.filter { $0.kind == .document }) { tile($0) }
             if pictures.count == 1 {
-                ChatFileTile(file: pictures[0], link: link, large: true, shown: $shown)
+                tile(pictures[0], large: true)
             } else if !pictures.isEmpty {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible())], spacing: 6) {
-                    ForEach(pictures) { ChatFileTile(file: $0, link: link, large: false, shown: $shown) }
+                    ForEach(pictures) { tile($0) }
                 }
             }
         }
         .quickLookPreview($shown)
+        .fullScreenCover(item: $picture) { ChatImageViewer(file: $0.url).navigationTransition(.zoom(sourceID: $0.id, in: zoom)) }
+    }
+
+    private func tile(_ file: ChatFile, large: Bool = false) -> some View {
+        ChatFileTile(file: file, link: link, large: large) { url in
+            if file.isStill { picture = Picture(id: file.id, url: url) } else { shown = url }
+        }
+        .matchedTransitionSource(id: file.id, in: zoom)
     }
 }
 
@@ -146,7 +164,7 @@ private struct ChatFileTile: View {
     let file: ChatFile
     let link: BotLink
     let large: Bool
-    @Binding var shown: URL?
+    let open: (URL) -> Void
     @State private var image: UIImage?
 
     private struct Need: Equatable { let here: Bool; let ready: Bool }
@@ -161,7 +179,7 @@ private struct ChatFileTile: View {
     var body: some View {
         Button {
             if store.progress[file.id] != nil { return store.stop(file) }
-            Task { if let url = await store.open(file, room: link.room, from: model.bots.door(link, model)) { shown = url } }
+            Task { if let url = await store.open(file, room: link.room, from: model.bots.door(link, model)) { open(url) } }
         } label: {
             if file.kind == .document { document } else { picture }
         }

@@ -1,6 +1,11 @@
 import SwiftUI
 import UIKit
 
+extension EnvironmentValues {
+    /// Where the chat's images grow from and go back to.
+    @Entry var imageZoom: Namespace.ID?
+}
+
 /// An image of a conversation, small; a tap opens it.
 struct ChatImage: View {
     struct Source: Identifiable {
@@ -18,6 +23,8 @@ struct ChatImage: View {
     let open: (Source) -> Void
     @State private var image: UIImage?
     @State private var failed = false
+    @Environment(\.imageZoom) private var zoom
+    @Namespace private var alone
 
     nonisolated private static let pixels = 720
     private static let loaded: NSCache<NSString, UIImage> = {
@@ -48,6 +55,7 @@ struct ChatImage: View {
             .clipShape(.rect(cornerRadius: 14))
         }
         .buttonStyle(.plain)
+        .matchedTransitionSource(id: source.id, in: zoom ?? alone)
         .animation(.easeOut(duration: 0.2), value: image != nil)
         .task(id: source.remote.connection) { await load() }
         .accessibilityLabel("Image")
@@ -79,10 +87,18 @@ struct ChatImage: View {
 
 /// One image full screen; pinch or double-tap zooms.
 struct ChatImageViewer: View {
-    let source: ChatImage.Source
+    /// Fetched here and gone afterwards; nil: a file that is there already.
+    private let source: ChatImage.Source?
     @Environment(\.dismiss) private var dismiss
     @State private var url: URL?
     @State private var error: String?
+
+    init(source: ChatImage.Source) { self.source = source }
+
+    init(file: URL) {
+        source = nil
+        _url = State(initialValue: file)
+    }
 
     var body: some View {
         NavigationStack {
@@ -114,11 +130,13 @@ struct ChatImageViewer: View {
             }
         }
         .environment(\.colorScheme, .dark)
+        .accessibilityAction(.escape) { dismiss() }
         .task { await load() }
-        .onDisappear { if let url { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) } }
+        .onDisappear { if source != nil, let url { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) } }
     }
 
     private func load() async {
+        guard let source, url == nil else { return }
         error = nil
         do {
             let data = try await source.remote.conversationImage(source.session, file: source.file, at: source.at, n: source.n)

@@ -1073,7 +1073,9 @@ question counts only sessions that end with the app (`endsWithApp`).
   timeout each, decoded and written off the main actor into its own part file), cancels a fetch nobody waits for,
   keeps files in a temp folder emptied at launch and when the session screen goes (renamed first, deleted in the
   background); bigger files wait for a tap; requests that time out fail alone (`closesLink: false`); the toolbar dot
-  marks files newer than the last seen (`Remote.mediaSeen`).
+  marks files newer than the last seen (`Remote.mediaSeen`). An image opened there, in a conversation or a bot's chat grows out of
+  its place (`navigationTransition(.zoom)`) and a swipe down puts it back; `KeepOpen` holds that gesture off where a drag means
+  something else (zoomed in, another page). A bot's GIFs, videos and documents open in Quick Look.
 
 ## Notifications on iPhones
 

@@ -159,6 +159,8 @@ struct ConversationView: View {
     @State private var expanded: Set<String> = []
     @State private var toggles = 0
     @State private var shown: ChatImage.Source?
+    /// An opened image grows out of its place in the chat; a swipe down puts it back.
+    @Namespace private var zoom
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Opens with what was read last time, then catches up.
@@ -195,6 +197,7 @@ struct ConversationView: View {
                     ChatRowView(row: row, asksNow: asksNow && row.id == log.messages?.last?.id, isWorking: activity == "working",
                                 images: remote.canType ? log.file.map { (remote, session, $0) } : nil,
                                 toggle: toggle, open: { shown = $0 })
+                        .environment(\.imageZoom, zoom)
                 } bottom: {
                     if activity == "working" {
                         HStack(spacing: 6) {
@@ -208,7 +211,7 @@ struct ConversationView: View {
                 ProgressView()
             }
         }
-        .fullScreenCover(item: $shown) { ChatImageViewer(source: $0) }
+        .fullScreenCover(item: $shown) { ChatImageViewer(source: $0).navigationTransition(.zoom(sourceID: $0.id, in: zoom)) }
         .onDisappear { if log.messages?.isEmpty == false { remote.conversations[session] = log.tail() } }
         .task(id: Refresh(connection: remote.connection, activity: activity, sent: sent.last?.id)) {
             var after = Self.settling[...]
