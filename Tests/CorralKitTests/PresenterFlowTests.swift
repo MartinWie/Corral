@@ -197,7 +197,7 @@ struct PresenterFlowTests {
     @Test func benchModeRunsAndFinishes() async throws {
         let f = Fixture()
         defer { f.cleanup() }
-        f.factory.emitReady = true
+        f.factory.answerTheBench()
         let d = AppDelegate(makeTerminals: { f.factory })
         let out = f.dir.appendingPathComponent("bench.json")
         d.benchOutput = out.path
@@ -214,7 +214,8 @@ struct PresenterFlowTests {
         d.launch()
         await waitUntil(timeout: 10) { finished }
         #expect(finished)
-        #expect(FileManager.default.fileExists(atPath: out.path))
+        let metrics = try JSONDecoder().decode([BenchRunner.Metric].self, from: Data(contentsOf: out))
+        #expect(metrics.first { $0.name == "find_counts_matches" }?.p50 == 1)
         #expect(d.applicationShouldTerminate(NSApplication.shared) == .terminateNow)
         d.main.window?.orderOut(nil)
         d.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
