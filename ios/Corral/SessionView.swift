@@ -54,7 +54,7 @@ struct SessionView: View {
         ZStack {
             (conversational ? Color(.systemBackground) : screen?.background ?? Color(.systemBackground)).ignoresSafeArea()
             if conversational {
-                ConversationView(remote: remote, session: session)
+                ConversationView(remote: remote, session: session, activity: status?.activity, asksNow: status?.asksQuestion == true)
                     .opacity(ready ? 1 : 0.45)
                     .transition(.opacity)
             } else if let screen {
