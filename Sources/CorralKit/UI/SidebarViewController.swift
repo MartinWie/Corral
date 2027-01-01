@@ -341,7 +341,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         }
     }
 
-    /// Structure path (§4.4): rebuild nodes, then animate a planned diff or fall back to `reloadData`
+    /// Structure path: rebuild nodes, then animate a planned diff or fall back to `reloadData`
     /// (always with `forceFull`). `rows`: the manager's `listedRows`, when they are at hand.
     func reload(forceFull: Bool = false, rows: [SessionManager.ListedRow]? = nil) {
         regroup?.cancel()
@@ -753,7 +753,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         waiting = w
     }
 
-    /// Status path (§4.4): reconfigure the visible cell, its row view and folder ancestors in place.
+    /// Status path: reconfigure the visible cell, its row view and folder ancestors in place.
     private func reloadStatus(_ id: UUID) {
         let rows = manager.listedRows
         if regroupNow(rows) { return }
