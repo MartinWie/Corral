@@ -612,6 +612,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public static let defaultResumePrograms = ["nvim", "vim"]
     /// Sidebar device groups folded away (`Workspace.deviceKey`).
     public var collapsedDevices: [String] = []
+    /// States the sidebar is narrowed to (`ListState`); empty shows all.
+    public var shownStates: [String] = []
     /// Which closed sessions stay listed (and searchable by their last screen); the rest are forgotten.
     public var keepClosed: KeepClosed = .all
     /// Settings › Mobile.
@@ -629,7 +631,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.notifications = notifications
     }
 
-    enum CodingKeys: String, CodingKey { case appIcon, keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, botAccess, botsWrite, botHost, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, sidebarOnRight, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, keepClosed, formerHosts, skillSources, applications, applicationDefaultsVersion, resumePrograms, mirrorLimitGB, phones, phoneRemovals, phonesPerServer }
+    enum CodingKeys: String, CodingKey { case appIcon, keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, botAccess, botsWrite, botHost, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, sidebarOnRight, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, shownStates, keepClosed, formerHosts, skillSources, applications, applicationDefaultsVersion, resumePrograms, mirrorLimitGB, phones, phoneRemovals, phonesPerServer }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -671,6 +673,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         resumePrograms = (try? c.decodeIfPresent([String].self, forKey: .resumePrograms)) ?? AppSettings.defaultResumePrograms
         mirrorLimitGB = (try? c.decodeIfPresent(Int.self, forKey: .mirrorLimitGB)) ?? nil
         collapsedDevices = (try? c.decodeIfPresent([String].self, forKey: .collapsedDevices)) ?? []
+        shownStates = (try? c.decodeIfPresent([String].self, forKey: .shownStates)) ?? []
         keepClosed = (try? c.decodeIfPresent(KeepClosed.self, forKey: .keepClosed)) ?? .all
         phones = (try? c.decodeIfPresent([Kept<PairedPhone>].self, forKey: .phones))?.compactMap(\.value) ?? []
         phoneRemovals = (try? c.decodeIfPresent([String: [UUID]].self, forKey: .phoneRemovals)) ?? [:]

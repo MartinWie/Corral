@@ -742,13 +742,15 @@ final class SectionHeaderView: NSTableCellView, SidebarCell {
         add.action = action
     }
 
-    func configure(title text: String, count: Int, noun: String, expanded: Bool, animated: Bool) {
+    /// `expanded` nil: it doesn't fold.
+    func configure(title text: String, count: Int, noun: String, expanded: Bool?, animated: Bool) {
         let r = Theme.ramp(.chrome)
         let titleString = Fonts.sectionString(text, color: r.tertiary)
         if title.attributedStringValue != titleString { title.attributedStringValue = titleString }
         let countString = Fonts.sectionString("\(count)", color: r.quaternary)
         if countLabel.attributedStringValue != countString { countLabel.attributedStringValue = countString }
-        chevron.setExpanded(expanded, animated: animated)
+        chevron.isHidden = expanded == nil
+        chevron.setExpanded(expanded ?? true, animated: animated)
         setAccessibilityLabel("\(text), \(count) \(noun)\(count == 1 ? "" : "s")")
     }
 

@@ -304,6 +304,8 @@ from GitHub or a link. You can turn each one on or off.
   Claude Code you can allow or deny in the notification. Choose them in **Settings › Notifications**.
 - **Status in the sidebar.** Each session shows if it works, waits for you, is done or had an error. Folders count the
   sessions in them that wait.
+- **Show only some states.** Click a symbol above the sidebar's list, for example **Working** or **Done**. You can choose
+  several. Sessions that need you always stay on top. **All** brings the folders back.
 
 ## Triggers
 

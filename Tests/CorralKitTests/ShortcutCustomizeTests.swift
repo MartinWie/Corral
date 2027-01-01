@@ -295,7 +295,6 @@ struct ShortcutCustomizeTests {
         s.store.set(KeyCombo(key: "/", mods: [.command, .shift]), for: NSStringFromSelector(#selector(MainWindowController.showShortcuts(_:))))
         #expect(w.sidebar.bottomBar.shortcutsButton.toolTip == "Keyboard Shortcuts (⇧⌘/)")
         s.store.set(nil, for: NSStringFromSelector(#selector(MainWindowController.nextAttention(_:))))
-        #expect(SidebarStatusBar.tooltip(.needsInput) == "Next needing input")
         #expect(w.container.placeholder.attentionKey.stringValue == "")
     }
 

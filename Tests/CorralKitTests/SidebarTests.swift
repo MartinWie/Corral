@@ -1165,54 +1165,135 @@ struct SidebarTests {
 
     // MARK: Chrome
 
-    @Test func statuslineCountsAndSegments() {
+    @Test func chipsCountTheStates() {
         let (f, s) = make()
         defer { f.cleanup() }
-        let bar = s.bottomBar
-        #expect(bar.counts?.total == 0)
-        #expect(!bar.totalLabel.isHidden)
-        #expect(bar.totalLabel.stringValue == "0 sessions")
-        #expect(bar.newFolderButton.action == #selector(MainWindowController.newFolder(_:)))
+        let bar = s.filterBar
+        #expect(s.bottomBar.newFolderButton.action == #selector(MainWindowController.newFolder(_:)))
         f.effects.active = false
-        var ids: [UUID] = []
-        for _ in 0..<5 {
-            f.manager.newSession(agent: .claude, cwd: f.dir.path)
-            ids.append(f.selected!)
-        }
-        #expect(bar.totalLabel.stringValue == "5 sessions")
-        f.manager.apply(.hook(HookEvent(agent: .claude, event: "PermissionRequest")), to: ids[0])
-        f.manager.apply(.hook(HookEvent(agent: .claude, event: "UserPromptSubmit")), to: ids[1])
-        f.manager.apply(.hook(HookEvent(agent: .claude, event: "UserPromptSubmit")), to: ids[2])
-        f.manager.apply(.hook(HookEvent(agent: .claude, event: "Stop")), to: ids[2])
-        f.manager.apply(.hook(HookEvent(agent: .claude, event: "StopFailure", message: "x")), to: ids[3])
-        #expect(bar.counts == SidebarStatusBar.Counts(needsInput: 1, working: 1, doneUnread: 1, error: 1, total: 5))
-        #expect(bar.totalLabel.isHidden)
-        for seg in SidebarStatusBar.Segment.allCases {
-            #expect(bar.buttons[seg]?.isHidden == false)
-            #expect(bar.buttons[seg]?.countLabel.stringValue == "1")
-        }
-        #expect(bar.buttons[.needsInput]?.accessibilityLabel() == "1 waiting for input")
-
-        // Segments cycle through sessions in that state.
-        f.manager.select(ids[4])
-        s.statusSegmentClicked(.working)
-        #expect(f.selected == ids[1])
-        s.statusSegmentClicked(.error)
-        #expect(f.selected == ids[3])
-        f.manager.select(ids[4])
-        s.statusSegmentClicked(.done)
-        #expect(f.selected == ids[2])
-        s.statusSegmentClicked(.needsInput)
-        #expect(f.selected == ids[0])
-        // The button path goes through the same handler.
-        f.manager.select(ids[4])
-        bar.segmentClicked(bar.buttons[.working]!)
-        #expect(f.selected == ids[1])
-
+        let ids = states(f)
+        #expect(ListState.allCases.map { bar.chip($0).count } == [1, 1, 1, 1, 1] && bar.all.count == 5 && !bar.isHidden)
         f.manager.apply(.hook(HookEvent(agent: .claude, event: "UserPromptSubmit")), to: ids[0])
-        #expect(bar.counts?.needsInput == 0)
-        #expect(bar.buttons[.needsInput]?.isHidden == true)
-        #expect(bar.buttons[.working]?.countLabel.stringValue == "2")
+        #expect(bar.chip(.needsYou).isHidden && bar.chip(.working).count == 2)
+    }
+
+    /// One session in each state, in the order of `ListState`.
+    private func states(_ f: Fixture) -> [UUID] {
+        let ids = ListState.allCases.map { _ in
+            f.manager.newSession(agent: .claude, cwd: f.dir.path)
+            return f.selected!
+        }
+        func hook(_ i: Int, _ event: String) { f.manager.apply(.hook(HookEvent(agent: .claude, event: event, message: "x")), to: ids[i]) }
+        hook(0, "PermissionRequest")
+        hook(1, "UserPromptSubmit")
+        hook(2, "UserPromptSubmit")
+        hook(2, "Stop")
+        hook(3, "StopFailure")
+        return ids
+    }
+
+    /// The list's sections while it is narrowed.
+    private func sections(_ s: SidebarViewController) -> [StateList.Section: [Kind]] {
+        Dictionary(uniqueKeysWithValues: s.roots.compactMap { n in
+            if case .states(let section) = n.kind { (section, n.children.map(\.kind)) } else { nil }
+        })
+    }
+
+    @Test func aChosenStateNarrowsTheList() async {
+        let (f, s) = make()
+        defer { f.cleanup() }
+        let m = f.manager!
+        f.effects.active = false
+        let folder = m.newFolder(name: "Folded")
+        let ids = states(f)
+        m.move(ids[1], to: folder, at: 0)
+        m.setExpanded(folder, false)
+        m.select(ids[1])
+        s.filterBar.clicked(s.filterBar.chip(.working))
+        // What needs the user is there too, and no folder hides a row.
+        #expect(sections(s) == [.state(.needsYou): [.session(ids[0])], .state(.working): [.session(ids[1])]])
+        #expect(s.rowsMatchModel() && s.outline.selectedRow == row(s, .session(ids[1])) && s.outline.selectedRow >= 0)
+        #expect(m.workspace.settings.shownStates == ["working"])
+        // A state that changes moves its row.
+        m.apply(.hook(HookEvent(agent: .claude, event: "UserPromptSubmit")), to: ids[0])
+        #expect(sections(s)[.state(.working)]?.count == 2 && sections(s)[.state(.needsYou)] == nil)
+        // The next and previous session are those in the list.
+        m.selectRelative(1)
+        m.selectRelative(1)
+        #expect(f.selected == ids[1])
+        // A second state adds to it, an empty one says so.
+        s.filterBar.clicked(s.filterBar.chip(.error))
+        #expect(sections(s)[.state(.error)] == [.session(ids[3])])
+        m.close(ids[3])
+        #expect(sections(s)[.state(.error)] == [])
+        s.filterBar.clicked(s.filterBar.all)
+        #expect(m.stateList == nil && sections(s).isEmpty && row(s, .folder(folder)) >= 0 && m.workspace.settings.shownStates.isEmpty)
+    }
+
+    /// Looked at, a finished session isn't done any more: its row stays until another one is on screen.
+    @Test(.ownsGlobals) func theShownSessionKeepsItsRow() async {
+        let delay = SidebarViewController.regroupDelay
+        SidebarViewController.regroupDelay = 0.02
+        defer { SidebarViewController.regroupDelay = delay }
+        let (f, s) = make()
+        defer { f.cleanup() }
+        let m = f.manager!
+        f.effects.active = false
+        let ids = states(f)
+        m.select(ids[4])
+        m.setShownStates([.done])
+        #expect(sections(s) == [.shown: [.session(ids[4])], .state(.needsYou): [.session(ids[0])], .state(.done): [.session(ids[2])]])
+        f.effects.active = true
+        m.select(ids[2])
+        m.apply(.viewed, to: ids[2])
+        #expect(ListState(m.status(ids[2])) == .idle && sections(s)[.state(.done)] == [.session(ids[2])])
+        await waitUntil { self.sections(s)[.shown] == nil }
+        #expect(sections(s)[.shown] == nil && s.outline.selectedRow == row(s, .session(ids[2])))
+        // One the filter hides, from elsewhere (a shortcut, a notification): in view at once.
+        m.select(ids[3])
+        #expect(sections(s)[.shown] == [.session(ids[3])] && s.outline.selectedRow == row(s, .session(ids[3])))
+        await waitUntil { self.sections(s)[.state(.done)] == [] }
+        #expect(sections(s)[.state(.done)] == [])
+    }
+
+    /// Clicked, a finished session turns idle: it must not jump to the Idle section under the pointer.
+    @Test func aClickedRowStaysInDone() {
+        let row = Kind.session(UUID())
+        func list(_ state: ListState, shown: Kind?, before: StateList?) -> StateList {
+            StateList([(row, state)], chosen: [.done, .idle], shown: shown, before: before)
+        }
+        func section(_ l: StateList) -> StateList.Section? { l.groups.first { $0.rows.contains(row) }?.section }
+        let done = list(.done, shown: nil, before: nil), seen = list(.idle, shown: row, before: done)
+        #expect(section(seen) == .state(.done) && section(list(.idle, shown: row, before: seen)) == .state(.done))
+        #expect(section(list(.idle, shown: nil, before: seen)) == .state(.idle))
+        #expect(section(list(.working, shown: row, before: seen)) == .state(.done))
+    }
+
+    @Test func theNarrowedListIsKept() {
+        let f = Fixture()
+        defer { f.cleanup() }
+        _ = states(f)
+        f.manager.setShownStates([.idle, .error])
+        f.manager.prepareForTermination()
+        f.makeManager()
+        #expect(f.manager.shownStates == [.idle, .error])
+        f.manager.setShownStates(Set(ListState.allCases))
+        #expect(f.manager.shownStates.isEmpty, "all of them is no choice")
+    }
+
+    @Test func botsAreInTheNarrowedListToo() throws {
+        let f = Fixture.withHooks()
+        defer { f.cleanup() }
+        let s = SidebarViewController(manager: f.manager)
+        _ = s.view
+        let bots = f.manager.bots
+        for name in ["Scout", "Harbor"] { try bots.save(Bot(name: name), soul: "x") }
+        let scout = bots.bots[0].id, harbor = bots.bots[1].id
+        bots.store.change { $0.unread[scout.uuidString] = 1 }
+        f.manager.setShownStates([.done])
+        #expect(sections(s)[.state(.done)] == [.room(scout)])
+        f.manager.setShownStates([.idle])
+        #expect(sections(s)[.state(.idle)]?.contains(.room(harbor)) == true)
     }
 
     @Test func edgeChipsPointAtOffscreenWaitingRows() {
@@ -1367,7 +1448,7 @@ struct SidebarTests {
         #expect(fc?.badge.layer?.animation(forKey: "sidebar.badge.out") != nil, "shrinks out, then hides")
         f.manager.apply(.hook(HookEvent(agent: .claude, event: "PermissionRequest")), to: ids[0])
         #expect(fc?.badge.isHidden == false)
-        #expect(s.bottomBar.counts?.needsInput == 1)
+        #expect(s.filterBar.chip(.needsYou).count == 1)
 
         // Hover and selection crossfades on the same items.
         s.outline.setHoveredRow(row(s, .session(ids[2])))

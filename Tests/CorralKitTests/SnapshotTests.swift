@@ -474,6 +474,11 @@ struct SnapshotTests {
             RunLoop.main.run(until: Date().addingTimeInterval(0.3))
             Self.render(w.window!.contentView!.superview ?? w.window!.contentView!, to: out.appendingPathComponent("main-\(name).png"))
 
+            m.setShownStates([.working])
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            Self.render(w.window!.contentView!.superview ?? w.window!.contentView!, to: out.appendingPathComponent("working-\(name).png"))
+            m.setShownStates([])
+
             // Two sessions on one card.
             m.showBeside(ids["Fix login redirect"]!, of: ids["Dark mode for settings"]!)
             RunLoop.main.run(until: Date().addingTimeInterval(0.3))

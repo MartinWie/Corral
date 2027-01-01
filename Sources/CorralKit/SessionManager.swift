@@ -383,6 +383,8 @@ final class SessionManager: TerminalActionHandler {
     weak var ui: SessionUI?
 
     private var observers: [(ManagerChange) -> Void] = []
+    /// What the narrowed sidebar lists now; it sets this. nil: everything, in folders.
+    var stateList: StateList?
     private var eventServer: EventServer?
     private var controlServer: ControlServer?
     /// Connections to the saved remote hosts (`AppSettings.hosts`).
@@ -1401,6 +1403,16 @@ final class SessionManager: TerminalActionHandler {
         scheduleSave()
     }
 
+    /// Kept across launches.
+    func setShownStates(_ states: Set<ListState>) {
+        // All of them is no choice.
+        let list = states.count == ListState.allCases.count ? [] : ListState.allCases.filter(states.contains).map(\.rawValue)
+        guard list != workspace.settings.shownStates else { return }
+        workspace.settings.shownStates = list
+        scheduleSave()
+        emit(.structure)
+    }
+
     func setExpanded(_ id: UUID, _ expanded: Bool) {
         guard let current = workspace.folders[id]?.expanded, current != expanded else { return }
         workspace.folders[id]?.expanded = expanded
@@ -1513,14 +1525,17 @@ final class SessionManager: TerminalActionHandler {
     }
 
     /// Cmd+N: the Nth visible session (collapsed folders skipped); Int.max = last.
+    /// The sessions in the sidebar now, from the top.
+    var sessionsInView: [UUID] { stateList?.sessions ?? workspace.visibleSessionsInOrder }
+
     func selectIndex(_ n: Int) {
-        let order = workspace.visibleSessionsInOrder
+        let order = sessionsInView
         guard !order.isEmpty else { return }
         select(order[min(max(n, 0), order.count - 1)])
     }
 
     func selectRelative(_ delta: Int) {
-        let order = workspace.listedSessionsInOrder
+        let order = stateList?.sessions ?? workspace.listedSessionsInOrder
         guard !order.isEmpty else { return }
         let i = workspace.selected.flatMap { order.firstIndex(of: $0) } ?? 0
         select(order[((i + delta) % order.count + order.count) % order.count])
@@ -1560,31 +1575,6 @@ final class SessionManager: TerminalActionHandler {
         } else if let bg = background.first(where: { $0.activity == .needsInput }) {
             attach(bg)
         }
-    }
-
-    /// Bottom-bar segments: cycle through sessions in one state (unread only for done).
-    func selectNext(activity: Activity, unreadOnly: Bool = false) {
-        for id in othersInOrder {
-            guard let s = live[id]?.status, s.activity == activity, !unreadOnly || s.unread else { continue }
-            show(id)
-            return
-        }
-    }
-
-    /// Counts per state for the status line and toolbar; `total` as the sidebar lists them.
-    var activityCounts: (needsInput: Int, working: Int, doneUnread: Int, error: Int, total: Int) {
-        var c = (0, 0, 0, 0, live.keys.count { workspace.sessions[$0]?.bot == nil })
-        for ls in live.values {
-            switch ls.status.activity {
-            case .needsInput: c.0 += 1
-            case .working: c.1 += 1
-            case .done where ls.status.unread: c.2 += 1
-            case .error: c.3 += 1
-            default: break
-            }
-        }
-        c.0 += unattachedBackground.filter { $0.activity == .needsInput }.count
-        return (c.0, c.1, c.2, c.3, c.4)
     }
 
     /// On screen in the key window of the active app: the selected session, or one sharing its card.

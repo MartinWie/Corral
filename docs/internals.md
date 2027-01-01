@@ -115,7 +115,7 @@ there. Being menu items, they win over your own Ghostty bindings on ⌥⌘ arrow
 Shortcuts to give the keys back to the terminal).
 Ghostty handles ⌘K and ⇧⌘T itself ("performable" bindings), so Corral layers a small defaults file
 (`~/Library/Application Support/Corral/ghostty-defaults`) that unbinds them; `~/.config/corral/ghostty`
-loads after it. ⌘/ (or the keyboard icon next to the sidebar counts) shows every shortcut.
+loads after it. ⌘/ (or the keyboard icon below the sidebar) shows every shortcut.
 
 **Settings (⌘,).** A nav column and a card, like the main window:
 - *General*: keep the Mac awake while agents work (an idle-sleep assertion, like `caffeinate -i`,
@@ -611,6 +611,12 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   `AppSettings.collapsedDevices` (Cmd+1…9 skip them); folded ones inside Closed: UserDefaults. A new selection inside
   a folded device or folder unfolds them in the model (`SessionManager.unfold`, then a structure reload): a hidden
   row can't be selected. So does the start, which without a last selection takes the first session in view.
+- State chips above the list (`SidebarFilterBar`, hidden with fewer than two sessions): `AppSettings.shownStates`
+  empty shows the tree; else the sidebar shows `SessionManager.stateList` (`StateList`), one section per chosen state
+  and always what needs the user, without folders, devices and Closed, and nothing can be dropped there. ⌘1…9 and
+  next/previous session follow it. A session on screen keeps its row when its state changes (looked at, a finished one
+  is idle); it moves after another one is shown, and only once a double click is over. One no chosen state holds goes
+  under On Screen. `regroupNow` rebuilds the list only when it differs.
 - Undo Close (`undoCloseMinutes`, default 5, 0 off): a user-closed agent session in this Mac's server is held there
   (`Parked.held`, Ctrl-C first if it was working); Reopen Closed Session attaches if the server still lists it, else
   resumes. One work item fires at the earliest deadline; forgetting, turning it off and quitting end held ones.
