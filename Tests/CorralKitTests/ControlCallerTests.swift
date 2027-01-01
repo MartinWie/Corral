@@ -42,7 +42,8 @@ import Testing
             asked += 1
             let json = String(decoding: try JSONSerialization.data(withJSONObject: request), as: UTF8.self)
             let out = "answer\(asked)"
-            try Data("{ printf '%s\\n' \(shellQuote(json)); while [ ! -s \(out) ]; do sleep 0.02; done; } | nc -U \(shellQuote(socket)) > \(out)\n".utf8).write(to: dir.appendingPathComponent("ask"))
+            // Counted: nobody else ends one left without an answer.
+            try Data("{ printf '%s\\n' \(shellQuote(json)); n=0; while [ ! -s \(out) ] && [ $n -lt 1500 ]; do n=$((n+1)); sleep 0.02; done; } | nc -U \(shellQuote(socket)) > \(out)\n".utf8).write(to: dir.appendingPathComponent("ask"))
             try Data((way.rawValue + "/bin/sh ./ask\n").utf8).write(to: dir.appendingPathComponent("next"), options: .atomic)
             await waitUntil { self.text(out)?.hasSuffix("}") == true }
             let answer = try JSONSerialization.jsonObject(with: Data((text(out) ?? "").utf8)) as? [String: Any]
