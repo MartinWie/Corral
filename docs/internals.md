@@ -1086,6 +1086,9 @@ Off by default, on the Mac (Settings › Notifications › iPhone, `PushSettings
   (`app` request `push`), only through that Mac's own server: a saved server could name any phone. `PushNote.sealed` cuts
   a note to Apple's size and seals it (`PushSeal`, ChaCha20-Poly1305; `ChaCha` on Linux). Relay and Apple see the token,
   size, time and which notes replace each other: a keyed hash (`PushSeal.mark`), not the session's or bot's id. `PushRelay.standard` is the relay used when none is entered.
+- **Once.** The extension remembers the notes it opened for the 25 hours it takes them (`SeenNotes`, 2000 at most): one
+  that comes again within 3 minutes (the sender got no answer) takes the first one's place without a sound, a later one
+  shows only the relay's plain words.
 - **Pictures.** A bot's note names it (`PushNote.bot`). The app keeps each bot's picture in the shared keychain group (`PushFaces`,
   after every list of bots) and the extension shows the note as a message from it (`PushContent.message`, needs the
   communication entitlement). The Mac's own notifications have it as an attachment. An iPhone paired again is told once (`setPush`).

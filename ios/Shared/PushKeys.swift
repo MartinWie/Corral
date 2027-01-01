@@ -108,6 +108,42 @@ nonisolated enum PushFaces {
     }
 }
 
+/// The notes this iPhone has shown, so that each counts once. In the extension's own settings: only it opens notes.
+nonisolated final class SeenNotes: @unchecked Sendable {
+    enum Time { case first, again }
+
+    static let shared = SeenNotes()
+    /// Apple keeps none longer: an older one isn't shown, and needn't be remembered.
+    static let life: TimeInterval = 25 * 3600
+    /// A sender that gets no answer tries again for this long (`PushSender.pauses` and its timeouts).
+    static let retries: TimeInterval = 180
+    static let most = 2000
+
+    private let defaults: UserDefaults
+    private let key = "seenNotes"
+    /// Notes come side by side.
+    private let lock = NSLock()
+
+    init(_ defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    /// nil: too old, or shown before.
+    func take(_ sealed: String, of date: Date, now: Date) -> Time? {
+        guard now.timeIntervalSince(date) < Self.life, let data = Data(base64Encoded: sealed) else { return nil }
+        // Its tag: no other note has the same.
+        let id = data.suffix(16).base64EncodedString()
+        return lock.withLock {
+            // When each was first shown, and until when it would be taken.
+            var all = defaults.dictionary(forKey: key) as? [String: [Double]] ?? [:]
+            if let first = all[id]?.first { return abs(now.timeIntervalSince1970 - first) < Self.retries ? .again : nil }
+            all = all.filter { ($0.value.last ?? 0) > now.timeIntervalSince1970 }
+            if all.count >= Self.most, let oldest = all.min(by: { ($0.value.last ?? 0) < ($1.value.last ?? 0) }) { all[oldest.key] = nil }
+            all[id] = [now.timeIntervalSince1970, date.timeIntervalSince1970 + Self.life]
+            defaults.set(all, forKey: key)
+            return .first
+        }
+    }
+}
+
 nonisolated enum PushContent {
     /// As a message from the bot, its picture in place of the app's icon; nil: no picture here, or not a bot's.
     static func message(_ content: UNNotificationContent, face: (UUID, UUID) -> Data? = PushFaces.png) -> UNNotificationContent? {
@@ -125,11 +161,12 @@ nonisolated enum PushContent {
     }
 
     /// Opens the sealed note into what is shown; one that no key opens keeps the relay's plain words.
-    static func fill(_ content: UNMutableNotificationContent, keys: [UUID: Data]) {
+    static func fill(_ content: UNMutableNotificationContent, keys: [UUID: Data], seen: SeenNotes = .shared, now: Date = .now) {
         guard let sealed = content.userInfo["sealed"] as? String,
               let (pairing, note) = keys.lazy.compactMap({ id, key in PushNote.open(sealed, key: key).map { (id, $0) } }).first,
-              // Apple keeps none longer: an older one was sent again by someone who can't read it.
-              -note.date.timeIntervalSinceNow < 25 * 3600 else { return }
+              let time = seen.take(sealed, of: note.date, now: now) else { return }
+        // The sender didn't hear it arrived: in the place of the first, without a second sound.
+        if time == .again { (content.sound, content.interruptionLevel) = (nil, .passive) }
         content.title = note.title
         content.subtitle = note.subtitle
         content.body = note.body

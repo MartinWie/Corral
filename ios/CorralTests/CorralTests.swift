@@ -1598,6 +1598,36 @@ nonisolated final class Lines: SoundSource, Recognizer {
         #expect(PushContent.message(open) { _, _ in Data() } == nil)
     }
 
+    @Test func aNoteCountsOnce() throws {
+        let name = "seen-\(UUID().uuidString)", defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let key = PushSeal.newKey(), now = Date()
+        func sealed(_ body: String, hoursAgo: Double = 0) throws -> String { try #require(PushNote(title: "Ada", body: body, date: now - hoursAgo * 3600).sealed(key)) }
+        /// As each note finds it: the extension may have been started anew.
+        func shown(_ sealed: String, after seconds: Double = 0) -> UNMutableNotificationContent {
+            let c = UNMutableNotificationContent()
+            (c.title, c.sound, c.userInfo) = ("Corral", .default, ["sealed": sealed])
+            PushContent.fill(c, keys: [UUID(): key], seen: SeenNotes(defaults), now: now + seconds)
+            return c
+        }
+        let a = try sealed("a"), b = try sealed("a")
+        #expect(shown(a).title == "Ada" && shown(b).sound != nil, "the same words twice are two notes")
+        // The sender tried again: it takes the place of the first.
+        let again = shown(a, after: 60)
+        #expect(again.title == "Ada" && again.sound == nil && again.interruptionLevel == .passive)
+        #expect(shown(a, after: 600).title == "Corral" && shown(a, after: 24 * 3600).title == "Corral")
+        // The iPhone was off.
+        let late = try sealed("late", hoursAgo: 24), tooLate = try sealed("too late", hoursAgo: 26)
+        #expect(shown(late).body == "late" && shown(late, after: 600).title == "Corral")
+        #expect(shown(tooLate).title == "Corral")
+        func count() -> Int { defaults.dictionary(forKey: "seenNotes")?.count ?? 0 }
+        #expect(count() == 3)
+        _ = shown(try #require(PushNote(title: "Ada", body: "next day", date: now + 26 * 3600).sealed(key)), after: 26 * 3600)
+        #expect(count() == 1, "those no longer taken are forgotten")
+        defaults.set(Dictionary(uniqueKeysWithValues: (0..<SeenNotes.most).map { ("\($0)", [now.timeIntervalSince1970, now.timeIntervalSince1970 + 3600 + Double($0)]) }), forKey: "seenNotes")
+        #expect(shown(try sealed("one more")).title == "Ada" && count() == SeenNotes.most && defaults.dictionary(forKey: "seenNotes")?["0"] == nil)
+    }
+
     @Test func aBotsNoteShowsItsPicture() throws {
         let pairing = UUID(), bot = UUID(), key = PushSeal.newKey()
         let png = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { $0.fill(CGRect(x: 0, y: 0, width: 8, height: 8)) }
