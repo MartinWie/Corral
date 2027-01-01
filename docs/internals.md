@@ -630,7 +630,7 @@ this Mac or on a server, and need Corral running to pass messages on.
 - `BotManager` (Kit): each seat is an ordinary Corral session (`SessionRecord.bot`) in a "Bots" folder per device, so
   terminals, approvals, restarts and the iPhone work as for any other. The sidebar lists the room instead
   (`Workspace.listed`), and what would select such a session opens its chat
-  (`SessionManager.show`). A message
+  (`SessionManager.show`). The chat shown when Corral quits (`Workspace.chat`) opens again at the next start. A message
   goes on the command line of a new or resumed session, else is typed once the running one is idle. A seat's session
   closes after `idleClose` (30 min; put in order first, below) and resumes with the next message, as does one whose setup changed since (access, model, job:
   `setup`), `restartDelay` after a close so the old process's exit report can't reach it.
