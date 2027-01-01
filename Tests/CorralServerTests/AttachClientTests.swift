@@ -106,7 +106,10 @@ struct AttachClientTests {
         pane!.type("stty size\r")
         #expect(pane!.until { $0.contains("30 100") })
         pane!.resize(cols: 120, rows: 40)
-        usleep(200_000)
+        #expect(c.until { _ in
+            let list = c.waitReply(c.request(["t": "list"]))?["sessions"] as? [[String: Any]]
+            return list?.first?["cols"] as? Int == 120
+        })
         pane!.type("stty size\r")
         #expect(pane!.until { $0.contains("40 120") })
         pane = nil  // the pane closes

@@ -191,9 +191,10 @@ struct SessionServerTests {
         #expect(c.pushed("exited").first?["code"] as? Int == 7)
         #expect((c.waitReply(c.request(["t": "list"]))?["sessions"] as? [Any])?.isEmpty == true)
         // A program that can't run: the session says why and ends with 127, like a shell.
-        let bad = try #require(c.waitReply(c.request(["t": "spawn", "path": "/nonexistent/x", "cwd": "/"])))
-        let badId = try #require((bad["session"] as? String).flatMap { UUID(uuidString: $0) })
-        _ = c.waitReply(c.request(["t": "attach", "session": badId.uuidString]))
+        // Attached in the same write, as a pane does: after the answer it may have ended already.
+        let badId = UUID()
+        c.send(ServerWire.json(["t": "spawn", "session": badId.uuidString, "path": "/nonexistent/x", "cwd": "/"])
+            + ServerWire.json(["t": "attach", "session": badId.uuidString]))
         #expect(c.until { _ in c.pushed("exited").contains { $0["session"] as? String == badId.uuidString } })
         #expect(c.pushed("exited").first { $0["session"] as? String == badId.uuidString }?["code"] as? Int == 127)
         #expect(c.output(badId).contains("corral-server: can't run /nonexistent/x"))
@@ -413,8 +414,9 @@ struct SessionServerTests {
         defer { s.stop() }
         let c = try TestClient(path: s.path)
         let id = try spawnShell(c)
-        c.send(ServerWire.input(session: id, bytes: Data("sleep 30 && echo after-$((1+1))\n".utf8)))
-        usleep(300_000)
+        c.send(ServerWire.input(session: id, bytes: Data("sh -c 'echo up-$((1+2)); exec sleep 30' && echo after-$((1+1))\n".utf8)))
+        // Said by the command, not the shell: one still starting it may take the Ctrl-C itself.
+        #expect(c.until { _ in self.screen(c, id).contains("up-3") })
         #expect(c.waitReply(c.request(["t": "interrupt", "session": id.uuidString]))?["t"] as? String == "ok")
         c.send(ServerWire.input(session: id, bytes: Data("echo back-$((2+2))\n".utf8)))
         let deadline = Date().addingTimeInterval(5)
