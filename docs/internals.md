@@ -364,7 +364,7 @@ Claude transcripts (`~/.claude/projects/*/*.jsonl`: prompts, answers, Bash comma
 output, no thinking), Codex (`$CODEX_HOME/sessions` rollout files, prompts and replies),
 OpenCode (`~/.local/share/opencode/opencode.db`, read-only), PI
 (`~/.pi/agent/sessions`), and the final scrollback of closed shell sessions. Incremental
-(byte offsets / watermark), triggered by FSEvents: only the Claude and Codex transcripts FSEvents named
+(byte offsets / watermark), triggered by FSEvents: only the Claude, Codex and PI transcripts FSEvents named
 (a folder-level event walks all), and per OpenCode session only parts from the last indexed one on
 (it may still have been streaming). OpenCode counts as changed only when `opencode.db` or its `-wal`
 changes: Corral's own read-only open updates `-shm`. Enter on a result focuses the open session,

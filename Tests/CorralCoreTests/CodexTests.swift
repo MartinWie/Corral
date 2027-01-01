@@ -175,7 +175,7 @@ extension SearchIndexTests {
             try handle.write(contentsOf: Data(entry.utf8))
         }
         try handle.close()
-        await withCheckedContinuation { c in f.index.refresh([.codex], roots: roots, codexChanged: [file.path]) { c.resume() } }
+        await withCheckedContinuation { c in f.index.refresh([.codex], roots: roots, changed: [file.path]) { c.resume() } }
         #expect(try search(f, "amethyst").first?.matchCount == 2)
         #expect(try search(f, "quartz").first?.matchCount == 2)
     }
