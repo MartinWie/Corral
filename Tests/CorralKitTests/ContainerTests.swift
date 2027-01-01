@@ -671,7 +671,7 @@ struct ContainerTests {
         let f = Fixture()
         defer { f.cleanup() }
         let c = makeContainer(f)
-        let apply = { Theme.update(background: f.factory.backgroundColor, foreground: f.factory.foregroundColor, windowTheme: nil) }
+        let apply = { _ = Theme.update(background: f.factory.backgroundColor, foreground: f.factory.foregroundColor, windowTheme: nil) }
         apply()
         var posts = 0
         let token = NotificationCenter.default.addObserver(forName: .corralThemeDidChange, object: nil, queue: nil) { _ in posts += 1 }
