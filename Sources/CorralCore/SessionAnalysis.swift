@@ -105,12 +105,10 @@ public enum SessionAnalysis {
         }
         var first: Date?, last: Date?
         var worked: Double = 0
-        let dates = ISO8601DateFormatter()
-        dates.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let found = lines(of: path) { line in
             autoreleasepool {
                 guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
-                if let stamp = (obj["timestamp"] as? String).flatMap(dates.date(from:)) {
+                if let stamp = Conversation.timestamp(obj["timestamp"]).map(Date.init(timeIntervalSince1970:)) {
                     if first == nil { first = stamp }
                     last = stamp
                 }

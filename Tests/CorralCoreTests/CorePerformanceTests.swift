@@ -143,6 +143,11 @@ struct CorePerformanceTests {
             last.append(ms { #expect(TranscriptTail.lastAssistantText(path: file.path) != nil) })
         }
         budget("conversation open ms (last 1 MB)", spread("conversation open ms", open), below: 50)
+        // Many short lines: what each costs counts.
+        try Data(String(repeating: line(["type": "assistant", "cwd": "/repo", "timestamp": "2026-12-01T10:00:00.000Z",
+                                         "message": ["role": "assistant", "content": [["type": "text", "text": String(repeating: "word ", count: 60)]]]]), count: 4000).utf8).write(to: file)
+        let short = (0..<20).map { _ in ms { _ = Conversation.read(agent: "claude", place) } }
+        budget("conversation open ms (last 1 MB, short lines)", spread("conversation open ms, short lines", short), below: 60)
         budget("last answer ms (last 512 KB)", spread("last answer ms", last), below: 20)
     }
 
