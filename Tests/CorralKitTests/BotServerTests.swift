@@ -43,6 +43,15 @@ import Testing
         return Box(f: f, host: host, home: home, socket: socket)
     }
 
+    /// One where `claude` is a script that answers, asked for news often.
+    func scripted() throws -> Box {
+        (BotServers.delay, BotServers.retry) = (0.05, 0.2)
+        let b = try box()
+        try Data(ScriptedClaude.script.utf8).write(to: b.home.appendingPathComponent(".local/bin/claude"))
+        try Data("PATH=\"$HOME/.local/bin:/usr/bin:/bin\"; export PATH\n".utf8).write(to: b.home.appendingPathComponent(".profile"))
+        return b
+    }
+
     func connect(_ b: Box) async {
         b.f.manager.hosts.connects = true
         b.f.manager.hosts.sync(b.f.manager.workspace.settings.hosts)
@@ -671,13 +680,8 @@ import Testing
     }
 
     @Test func itsTriggersGoOffWithoutThisMac() async throws {
-        BotServers.delay = 0.05
-        BotServers.retry = 0.2
-        defer { (BotServers.delay, BotServers.retry) = (1, 2) }
-        let b = try box()
-        defer { b.stop() }
-        try Data(ScriptedClaude.script.utf8).write(to: b.home.appendingPathComponent(".local/bin/claude"))
-        try Data("PATH=\"$HOME/.local/bin:/usr/bin:/bin\"; export PATH\n".utf8).write(to: b.home.appendingPathComponent(".profile"))
+        let b = try scripted()
+        defer { b.stop(); (BotServers.delay, BotServers.retry) = (1, 2) }
         b.f.manager.setControl(true)
         await connect(b)
         let m = b.f.manager!, bots = b.bots, file = b.home.appendingPathComponent("support/bot-homes/.triggers.json")
@@ -757,13 +761,8 @@ import Testing
 
     /// Written to on an iPhone through its server, with this Mac there and away: one chat in the end.
     @Test func anIPhoneReachesItWithoutThisMac() async throws {
-        BotServers.delay = 0.05
-        BotServers.retry = 0.2
-        defer { (BotServers.delay, BotServers.retry) = (1, 2) }
-        let b = try box()
-        defer { b.stop() }
-        try Data(ScriptedClaude.script.utf8).write(to: b.home.appendingPathComponent(".local/bin/claude"))
-        try Data("PATH=\"$HOME/.local/bin:/usr/bin:/bin\"; export PATH\n".utf8).write(to: b.home.appendingPathComponent(".profile"))
+        let b = try scripted()
+        defer { b.stop(); (BotServers.delay, BotServers.retry) = (1, 2) }
         let m = b.f.manager!, bots = b.bots, key = try #require(PhoneKey(point: Data([4]) + Data(repeating: 7, count: 64)))
         var mine = PairedPhone(name: "iPhone", key: key), other = PairedPhone(name: "Old", key: key)
         (mine.access, mine.installed) = (.full, [b.host.id.uuidString])
@@ -850,13 +849,8 @@ import Testing
 
     /// Someone else's iPhone gets a key on the server while a bot shared with it runs there, for that chat only.
     @Test func aGuestReachesASharedBotWithoutThisMac() async throws {
-        BotServers.delay = 0.05
-        BotServers.retry = 0.2
-        defer { (BotServers.delay, BotServers.retry) = (1, 2) }
-        let b = try box()
-        defer { b.stop() }
-        try Data(ScriptedClaude.script.utf8).write(to: b.home.appendingPathComponent(".local/bin/claude"))
-        try Data("PATH=\"$HOME/.local/bin:/usr/bin:/bin\"; export PATH\n".utf8).write(to: b.home.appendingPathComponent(".profile"))
+        let b = try scripted()
+        defer { b.stop(); (BotServers.delay, BotServers.retry) = (1, 2) }
         let m = b.f.manager!, bots = b.bots, keys = b.home.appendingPathComponent(".ssh/authorized_keys")
         try bots.save(Bot(name: "Ada", host: b.host.id), soul: "You are Ada.")
         try bots.save(Bot(name: "Eve", host: b.host.id), soul: "You are Eve.")

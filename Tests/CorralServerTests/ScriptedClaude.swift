@@ -1,4 +1,4 @@
-/// A `claude` that is a script: it reports its turns through the real hook.
+/// A `claude` that is a script: it reports its turns through the real hook. CorralKitTests links to this file.
 enum ScriptedClaude {
     /// Each prompt is logged; "WAIT" in it: not answered before `go` is there; "QUIET": nothing to tell.
     static let script = #"""

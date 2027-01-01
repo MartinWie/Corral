@@ -130,7 +130,6 @@ struct ServerModeTests {
         let server = FakeServer()
         let f = fixture(server)
         defer { f.cleanup() }
-        f.manager.setKeepSessionsRunning(true)
         f.manager.newSession(agent: .claude, cwd: f.dir.path)
         let agent = try #require(f.selected)
         let command = try #require(f.terminal(agent)?.launch.command)
@@ -166,7 +165,6 @@ struct ServerModeTests {
             $0.serverAsync = { work, done in later.append { done(work()) } }
         }
         defer { f.cleanup() }
-        f.manager.setKeepSessionsRunning(true)
         f.manager.newSession(agent: .claude, cwd: f.dir.path)
         let id = try #require(f.selected)
         func hook(_ event: String) { f.manager.handleHook(HookWire.Message(surface: id, event: HookEvent(agent: .claude, event: event))) }
@@ -193,7 +191,6 @@ struct ServerModeTests {
         let server = FakeServer()
         let f = fixture(server)
         defer { f.cleanup() }
-        f.manager.setKeepSessionsRunning(true)
         f.manager.newSession(agent: .claude, cwd: f.dir.path)
         let id = try #require(f.selected)
         f.manager.launchReady(id)
@@ -230,7 +227,6 @@ struct ServerModeTests {
         let server = FakeServer()
         let f = fixture(server)
         defer { f.cleanup() }
-        f.manager.setKeepSessionsRunning(true)
         var ids: [UUID] = []
         for _ in 0..<3 {
             f.manager.newSession(agent: .claude, cwd: f.dir.path)
@@ -255,17 +251,13 @@ struct ServerModeTests {
         let server = FakeServer()
         let f = fixture(server)
         defer { f.cleanup() }
-        f.manager.setKeepSessionsRunning(true)
         f.manager.newSession(agent: .claude, cwd: f.dir.path)
         let id = try #require(f.selected)
         f.manager.launchReady(id)
         f.transcripts(try #require(f.manager.workspace.sessions[id]?.agentSessionId))
         server.alive = [id]
         server.version = ServerWire.version + 1
-        f.manager.saveNow(wait: true)
-        f.manager.prepareForTermination()
-        f.makeManager()
-        f.manager.start()
+        f.relaunch()
         #expect(server.closed(id))
         let command = try #require(f.terminal(id)?.launch.command)
         #expect(!command.contains("corral-server") && command.contains("--resume"))
@@ -277,7 +269,6 @@ struct ServerModeTests {
         let server = FakeServer()
         let f = fixture(server)
         defer { f.cleanup() }
-        f.manager.setKeepSessionsRunning(true)
         f.manager.newSession(agent: .claude, cwd: f.dir.path)
         let id = try #require(f.selected)
         f.manager.launchReady(id)
@@ -305,7 +296,6 @@ struct ServerModeTests {
             $0.watchExit = { _, _ in NSObject() }
         }
         defer { f.cleanup() }
-        f.manager.setKeepSessionsRunning(true)
         f.manager.newSession(agent: .claude, cwd: f.dir.path)
         let held = try #require(f.selected)
         f.manager.newSession(agent: .opencode, cwd: f.dir.path)
@@ -327,7 +317,6 @@ struct ServerModeTests {
         let server = FakeServer()
         let f = fixture(server)
         defer { f.cleanup() }
-        f.manager.setKeepSessionsRunning(true)
         f.manager.newSession(agent: .claude, cwd: f.dir.path)
         let kept = try #require(f.selected)
         f.manager.live[kept]?.status.phase = Phase(.working)
@@ -488,7 +477,6 @@ struct ServerModeTests {
         let server = FakeServer()
         let f = fixture(server)
         defer { f.cleanup() }
-        f.manager.setKeepSessionsRunning(true)
         f.manager.newSession(agent: .shell, cwd: f.dir.path)
         let id = try #require(f.selected)
         f.manager.closeRequested(try #require(f.terminal(id)), processAlive: false)
@@ -500,15 +488,11 @@ struct ServerModeTests {
         let server = FakeServer()
         let f = fixture(server)
         defer { f.cleanup() }
-        f.manager.setKeepSessionsRunning(true)
         f.manager.newSession(agent: .shell, cwd: f.dir.path)
         let kept = try #require(f.selected)
         let stray = UUID()
         server.alive = [kept, stray]
-        f.manager.saveNow(wait: true)
-        f.manager.prepareForTermination()
-        f.makeManager()
-        f.manager.start()
+        f.relaunch()
         #expect(server.closed(stray) && !server.closed(kept))
         #expect(f.terminal(kept)?.launch.command?.contains("--spawn") == false)
     }
@@ -519,7 +503,6 @@ struct ServerModeTests {
         server.startable = false
         let f = fixture(server)
         defer { f.cleanup() }
-        f.manager.setKeepSessionsRunning(true)
         f.manager.newSession(agent: .shell, cwd: f.dir.path)
         f.manager.newSession(agent: .shell, cwd: f.dir.path)
         #expect(server.starts == 1 && !f.manager.usesServer)
@@ -537,7 +520,6 @@ struct ServerModeTests {
         let server = FakeServer()
         let f = fixture(server)
         defer { f.cleanup() }
-        f.manager.setKeepSessionsRunning(true)
         f.manager.newSession(agent: .claude, cwd: f.dir.path)
         let alive = try #require(f.selected)
         f.manager.newSession(agent: .claude, cwd: f.dir.path)
@@ -545,10 +527,7 @@ struct ServerModeTests {
         for id in [alive, gone] { f.manager.launchReady(id) }
         f.transcripts(try #require(f.manager.workspace.sessions[gone]?.agentSessionId))
         server.alive = [alive]
-        f.manager.saveNow(wait: true)
-        f.manager.prepareForTermination()
-        f.makeManager()
-        f.manager.start()
+        f.relaunch()
         let attach = try #require(f.terminal(alive)?.launch.command)
         #expect(attach == "/Apps/Corral.app/Contents/MacOS/corral-server attach --socket /tmp/support/server.sock --session \(alive.uuidString)")
         #expect(f.manager.launchKind(alive) == nil)
@@ -563,7 +542,6 @@ struct ServerModeTests {
         server.startable = false
         let f = fixture(server)
         defer { f.cleanup() }
-        f.manager.setKeepSessionsRunning(true)
         f.manager.newSession(agent: .claude, cwd: f.dir.path)
         let id = try #require(f.selected)
         #expect(f.terminal(id)?.launch.command?.contains("corral-server") == false)

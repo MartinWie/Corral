@@ -202,10 +202,7 @@ struct ApplicationsTests {
         report(nvim, agent)
         #expect(f.manager.workspace.sessions[shell]?.resume == nvim && f.manager.workspace.sessions[agent]?.resume == nil)
         #expect(f.manager.live[shell]?.status.hooksSeen == false, "not a status signal")
-        f.manager.saveNow(wait: true)
-        f.manager.prepareForTermination()
-        f.makeManager()
-        f.manager.start()
+        f.relaunch()
         f.manager.restore(shell)
         let launch = try #require(f.terminal(shell)?.launch)
         let line = #"/usr/bin/env -- nvim -S 'it'\''s.vim'"#

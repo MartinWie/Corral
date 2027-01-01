@@ -499,10 +499,7 @@ struct SessionManagerTests {
         let id = f.selected!
         f.manager.apply(.hook(HookEvent(agent: .claude, event: "SessionStart", sessionId: "keep", cwd: f.dir.path, source: "startup")), to: id)
         f.manager.newSession(agent: .shell, cwd: f.dir.path)
-        f.manager.prepareForTermination()
-
-        f.makeManager()
-        f.manager.start()
+        f.relaunch()
         #expect(f.manager.live.count == 2)
         #expect(f.terminal(id)?.launch.agentInput == AgentLaunch.followingTerminal("claude --resume keep", extra: []))
         #expect(f.manager.status(id)?.agentSessionId == "keep")
