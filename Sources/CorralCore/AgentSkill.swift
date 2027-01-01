@@ -112,26 +112,27 @@ public enum AgentSkill {
     ```sh
     $c spawn --model easy|medium|high --cwd DIR --name "Fix login test" --folder "Job/Checks" "PROMPT"   # prints the id, returns at once
     $c wait [ID…] [--done] [--timeout S]   # blocks until one needs permission or input, is done, failed or gone
-    $c approve ID | deny ID                # permission prompt, or the folder trust question
+    $c approve ID | deny ID                # permission prompt of Claude Code or OpenCode, or Claude's folder trust question
     $c send ID "follow-up"                 # --raw 2: press keys only (menus)
-    $c status ID | output ID [--screen] | capture ID | list [--mine] [--host NAME] | rename ID NAME | close ID
+    $c status ID | output ID [--screen] [--lines N] | list [--mine] [--host NAME] | rename ID NAME | close ID   # 40 lines by default
     $c hosts [retry NAME]                  # servers (Settings › Servers); spawn --host NAME --cwd /path/there runs on one
     $c folder list | move PATH ID… | collapse PATH | expand PATH | rename PATH NAME | delete PATH
     $c events [ID…] [--mine] [--json]      # every state change as a line, until interrupted (one watcher for many sessions)
-    $c stats [ID]                          # tokens and flagged waste, if the user turned measuring on
+    $c stats [ID]                          # Claude Code's tokens and flagged waste, if the user turned measuring on
+    $c cp box:PATH DEST | cp FILE box:PATH | forward box 3000[:LOCAL]   # one file, never overwrites | a server's port, until interrupted; if the user allowed both
     $c trigger BOT NAME ["input"]          # wake one of the user's bots through a trigger made for it
     $c bot … | channel …                   # make, change and ask the user's bots and channels: read bots.md first
-    $c report [--fail] "one-line result"   # when another session started you: once, before your final answer
+    $c report [--fail] "one-line result"   # when another session started you: once, before your final answer; at most 4000 characters
     ```
 
-    - Spawn: the prompt must stand alone (goal, paths, what done looks like, what to report). Pick the cheapest tier that does the job, or name a model. `--trust` answers Claude's folder trust question with yes (only in a folder the user has their own session open in). `--prompt-file F`, `--agent claude|opencode|pi|codex` (default: your own agent), `--focus`, `--beside`/`--below` (on your card, next to you; `--target ID` on that session's card), agent arguments after `--` (kept for resumes). `--app NAME` starts an application from Settings › Applications instead of an agent. `--command CMD`, `--env KEY=VALUE`, the user's own applications and agent arguments beyond `--permission-mode plan`, `--append-system-prompt`, `--effort` work only if the user allowed them (Settings › Agents › Requests that skip permission prompts); don't ask them to change it.
-    - In Pi with the current Corral hook loaded, use `corral_spawn_watch` if the tool is available. Otherwise use `spawn` and `wait`; on this Mac, Settings › Agents › PI offers Update Hooks for the older Corral extension. The tool provides delegation callbacks: it starts one child, reports input requests without answering them, and keeps watching until completion, error, or timeout. Don't also wait on the same child. Session switch, reload, or exit cancels the watch, not the child.
-    - In Pi, use `corral_watch` for an existing direct child by full ID or eight-character prefix. It returns an already available status or wakes you once on input, completion or timeout. After handling input, watch again if needed. Never double-watch a child started with `corral_spawn_watch`. Both tools ship in Corral's `corral.ts`; move any old separate `corral-watch.ts` outside Pi's extensions directory before reloading.
+    - Spawn: the prompt must stand alone (goal, paths, what done looks like, what to report). Pick the cheapest tier that does the job, or name a model. `--trust` answers Claude's folder trust question with yes (only in a folder the user has their own session open in). `--prompt-file F`, `--agent claude|opencode|pi|codex` (default: your own agent), `--focus`, `--beside`/`--below` (on your card, next to you; `--target ID` on that session's card), agent arguments after `--` (kept for resumes). `--app NAME` starts an application from Settings › Applications instead of an agent. `--command CMD`, `--env KEY=VALUE`, the user's own applications and most agent arguments work only if the user allowed them (Settings › Agents › Requests that skip permission prompts); don't ask them to change it. Always fine: for Claude Code `--permission-mode plan`, `--append-system-prompt`, `--effort`; for Codex `--search`, `--image`, `--sandbox read-only|workspace-write`.
+    - In PI, if you have the tools, use `corral_spawn_watch` to start a child and `corral_watch` for a direct child that runs already, instead of `spawn` and `wait`. They wake you on input, completion, error or timeout, and never answer a prompt. Don't also `wait` on that child; after handling its input, `corral_watch` it again.
     - Wait: without ids it watches what you started. Run it as a background command, handle the event, run it again; each event comes once. `--done` returns only at the end and leaves prompts to the user.
-    - Events: `needs_permission` shows `request:` (tool and input); `needs_input` is a question (read it with `output ID --screen`); `done` has `result:` and the child's `report:`. From scripts `spawn --wait --done` blocks; exit status 0 done, 3 reported failed, 10 permission, 11 input, 12 error, 13 gone, 124 timeout. An `error` whose detail names a rate or usage limit isn't a failed task: the session stays open, Claude Code usually continues it itself at the reset; if it is still idle after the reset, `send ID "continue"`.
-    - You may approve, type into and close only sessions you started. Approve what you would run yourself for the task you gave; deny or leave the rest for the user.
+    - Events: `needs_permission` shows `request:` (tool and input); `needs_input` is a question (read it with `output ID --screen`); `done` has `result:` and the child's `report:`. Other states: `starting`, `idle`, `working`, `error`, `exited` (the agent quit), `closed`. From scripts `spawn --wait --done` blocks. Exit status, also of `wait`: 0 done, 3 reported failed, 10 permission, 11 input, 12 error, 13 gone, 124 timeout. An `error` whose detail names a rate or usage limit isn't a failed task: the session stays open, Claude Code usually continues it itself at the reset; if it is still idle after the reset, `send ID "continue"`.
+    - A prompt of Codex or PI, and any menu: read it with `output ID --screen`, press keys with `send ID --raw`. `send` without `--raw` is refused while a permission prompt is up.
+    - You may approve, type into, rename and close only sessions you started, and theirs. Approve what you would run yourself for the task you gave; deny or leave the rest for the user.
     - Without `--folder` what you start goes in a folder of yours below you; collapse what the user needn't see. Close sessions you are done with; don't spawn what you can do faster yourself.
-    - On a server Corral connects to, the same commands reach Corral on the user's Mac: you see and steer that server's sessions only, what you spawn runs there, and `--cwd` is a path there. `hosts`, `folder`, `channel`, `stats` and `debug` work only on the Mac; `trigger` and `bot` there mean that server's bots.
+    - On a server Corral connects to, the same commands reach Corral on the user's Mac: you see and steer that server's sessions only, what you spawn runs there, and `--cwd` is a path there. `hosts`, `folder`, `channel`, `stats`, `cp` and `forward` work only on the Mac; `trigger` and `bot` there mean that server's bots.
     """
 
     /// Static like `markdown`.
@@ -142,28 +143,28 @@ public enum AgentSkill {
 
     ```sh
     $c bot list | show BOT                 # show: settings, soul, memory, triggers
-    $c bot create "Scout" --soul-file F --access ask [--agent claude|opencode|pi|codex] [--model easy|medium|high|NAME] [--host NAME] [--cwd DIR]
-    $c bot edit BOT [--name NEW] [--soul-file F] [--memory-file F] [--soul-rule asked|own|never] [same options]   # --host mac, --cwd none, --model default
+    $c bot create "Scout" --soul-file F --access ask [--agent claude|opencode|pi|codex] [--model easy|medium|high|NAME] [--host NAME] [--cwd DIR] [--soul-rule asked|own|never] [--picture NAME]
+    $c bot edit BOT [--name NEW] [--soul-file F] [--memory-file F] [same options]   # --host mac, --cwd none, --model default
     $c bot delete BOT
     $c bot say BOT "question" --wait       # prints its answer; exit status 0 answered, 3 failed, 124 timeout (--timeout S)
     $c bot read BOT --last 20
     $c bot tell "TEXT"                     # if you are a bot: write to the user now, before your turn ends
     $c bot trigger list BOT
-    $c bot trigger add BOT "Morning report" "PROMPT" --at 09:00 --days weekdays
-    $c bot trigger edit BOT NAME ["PROMPT"] [WHEN] [--name NEW] [--on|--off] [--quiet|--loud]
+    $c bot trigger add BOT "Morning report" "PROMPT" --at 09:00 --days weekdays [--quiet] [--off] [--channel NAME]
+    $c bot trigger edit BOT NAME ["PROMPT"] [WHEN] [--name NEW] [--on|--off] [--quiet|--loud] [--channel NAME|none]
     $c bot trigger remove BOT NAME
-    $c channel list | show NAME | create NAME --bots A,B --lead A | edit NAME … | say NAME "TEXT" --wait | read NAME | delete NAME
+    $c channel list | show NAME | create NAME --bots A,B [--lead A] [--cwd DIR] | edit NAME [--name NEW] [same options] | say NAME "TEXT" --wait | read NAME | delete NAME
     ```
 
     - WHEN is one of `--every 30m|2h|1d`, `--at 09:00 [--days weekdays|weekends|mon-thu,sat]`, `--file PATH` (a file or folder changes), `--command CMD [--every 15m]` (what it prints changes), `--call` (`$c trigger BOT NAME "input"` from a script). Give only what changes to `edit`; a new WHEN replaces the old one whole.
     - A trigger's prompt must stand alone: nobody is there to ask. `--quiet`: the bot posts only when there is something worth telling, right for checks that mostly find nothing. `--channel NAME` says it in a channel the bot is in.
     - Write a soul as instructions to the bot: what it is for, what it should and shouldn't do, how it reports. Read the old one with `show` before replacing it: `--soul-file` replaces all of it. Leave the memory to the bot unless the user asks.
     - Paths (`--cwd`, `--file`) and commands are those of the machine the bot runs on. Quote `'~/notes'` so it means the home there. A bot on a server has its triggers there, and they go off also while the Mac is off.
-    - `--access ask`: the agent's permission prompts show in the bot's chat. `--access full` works without them; making such a bot, writing to one you didn't make, and `--command` triggers work only if the user allowed them (Settings › Agents › Requests that skip permission prompts). Don't ask them to change it.
+    - `--access ask`: the agent's permission prompts show in the bot's chat (PI has none: always full). `--access full` works without them, and is usually what a bot gets without `--access`. Making such a bot, writing to one you didn't make or giving it a trigger, and `--command` triggers work only if the user allowed them (Settings › Agents › Requests that skip permission prompts). Don't ask them to change it.
     - You may change and delete bots you made. For the others, and always if you are a bot yourself, Corral asks the user: say in your answer that a dialog waits on their Mac. Make or change bots only when the user wants it.
     - A bot whose agent is `hermes` or `openclaw` runs on its own: only its name, picture, triggers and chat are changed here. The user connects one in Corral (New Bot); its triggers go off while Corral is open.
     - A bot sends a picture, video or document with a line of its own in its answer: `![](/path/to/file)`.
-    - Bots can't write to each other this way; in a channel they mention each other with `@Name`.
+    - Bots can't write to or trigger each other this way; in a channel they mention each other with `@Name`.
     - `tell` works only in a bot's own session, if the user lets bots write first (Settings › Bots). It posts in that chat and notifies them, on their iPhone too. At most 20 an hour, and only what they would want to know at once.
     - On a server you see that server's bots only, and `bot` (except `tell`) needs the user's Mac connected; `trigger` doesn't.
     """

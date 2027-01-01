@@ -306,7 +306,7 @@ public enum BotTalk {
     public static let compact = "/compact"
     public static let maxHistory = 40
     /// Raised when `instructions` or `introduction` say something new: running conversations are told.
-    public static let edition = "3"
+    public static let edition = "4"
     static let maxHistoryText = 10_000, maxMemory = 8_000
 
     /// The bots `text` names as `@Name` (any case, the longest name that fits; `@everyone` is all of them),
@@ -417,7 +417,7 @@ public enum BotTalk {
         - `~/.local/bin/corral bot trigger add BOT NAME "PROMPT" --at 09:00 --days weekdays`, or `--every 30m`
         - `--file PATH` or `--command CMD --every 15m` instead: when a file or a command's output changes
         - `--quiet`: you are woken, but they hear of it only when you have something to say
-        `~/.local/bin/corral bot trigger list BOT` shows yours. Don't keep a turn waiting, and use no cron job or sleep for this.
+        `~/.local/bin/corral bot trigger list BOT` shows yours. If Corral refuses it, give them the name, time and prompt to add under Triggers in your settings. Don't keep a turn waiting, and use no cron job or sleep for this.
         """ : "They add it in your settings in Corral, under Triggers: suggest it when they ask for a reminder, a daily summary or to keep an eye on something."
         out += "\n\n# SOUL.md\n\n" + clip(soul, maxMemory)
         let memory = memory.trimmingCharacters(in: .whitespacesAndNewlines)

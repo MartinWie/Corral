@@ -64,7 +64,7 @@ public enum CorralCLI {
                                            --beside, --below: on this session's card, right of or below it
                                            (--target ID: on that session's card instead)
                                            --app: an application from Settings › Applications
-                                           --command, and agent arguments that skip permission prompts:
+                                           --command, --env, your own applications and most agent arguments:
                                            Settings › Agents › Requests that skip permission prompts
       corral list [--mine] [--host NAME]   open sessions (--mine: the ones this session started)
       corral hosts                         servers, their state and open sessions
@@ -72,7 +72,7 @@ public enum CorralCLI {
       corral status ID                     state, and the request or result that goes with it
       corral wait [ID…] [--timeout S] [--done]   until a session needs permission or input, is done, failed
                                            or gone (--done: only when it is finished, failed or gone)
-      corral approve ID | corral deny ID   answer a permission prompt
+      corral approve ID | corral deny ID   answer a permission prompt (Claude Code, OpenCode) or Claude's folder question
       corral send ID TEXT [--raw]          type a prompt and submit it (--raw: keys only, no Return; - reads stdin)
       corral output ID [--screen] [--lines N]   the last answer, or the terminal's screen
       corral capture ID [--lines N]        the terminal's screen as text
@@ -87,13 +87,13 @@ public enum CorralCLI {
                     | rename PATH NAME | delete PATH
                                            sidebar folders; PATH is names from the top, like Monitoring/Disk
                                            (move makes missing folders, / is the top level; delete keeps the sessions)
-      corral cp SOURCE DESTINATION         copy one regular file to/from SERVER:PATH (Mac only; no overwrite)
+      corral cp SOURCE DESTINATION         copy one regular file to/from SERVER:PATH (Mac only; no overwrite; Settings › Agents)
       corral forward SERVER REMOTE_PORT[:LOCAL_PORT]   forward remote localhost to Mac localhost (Ctrl-C stops)
       corral skill install [claude|opencode|pi|codex|FOLDER]
-      corral debug [ID]                    how a terminal is drawn right now (the shown session without ID)
+      corral debug [ID]                    how a terminal is drawn right now (the shown session without ID; Settings › General)
 
-    What a bot without permission prompts is told, and commands of triggers, follow Settings › Agents › Commands and
-    agent arguments. Changing a bot this session didn't make asks the user.
+    What a bot without permission prompts is told, and commands of triggers, follow Settings › Agents › Requests that
+    skip permission prompts. Changing a bot this session didn't make asks the user.
 
     IDs may be shortened to a unique prefix. --json prints the app's answer as JSON.
     Without IDs, wait watches the sessions started from the session it runs in.
@@ -311,7 +311,7 @@ public enum CorralCLI {
         return .request(call)
     }
 
-    private static func options(_ command: String, _ args: [String]) -> (values: Set<String>, switches: Set<String>) {
+    static func options(_ command: String, _ args: [String]) -> (values: Set<String>, switches: Set<String>) {
         switch command {
         case "bot", "channel": return botOptions(command, args)
         case "spawn": return (["agent", "model", "host", "cwd", "name", "folder", "prompt-file", "app", "command", "target"],
