@@ -323,6 +323,27 @@ import Testing
         #expect(state(f, UUID()) == "starting")
     }
 
+    /// Two of Claude's agents ask: each is reported with its own request, and approving answers the one on screen.
+    @Test func promptsOfTwoAgentsAreAnsweredInTurn() throws {
+        let (f, boss) = try setup()
+        defer { f.cleanup() }
+        let id = try spawn(f, from: boss)
+        f.manager.handleHook(.init(surface: id, event: hook("UserPromptSubmit")))
+        for (agent, command) in [("a1", "first"), ("a2", "second")] {
+            var e = hook("PermissionRequest", message: "Bash: \(command)", tool: "Bash")
+            (e.subagent, e.toolInput) = (agent, command)
+            f.manager.handleHook(.init(surface: id, event: e))
+        }
+        f.manager.handleHook(.init(surface: id, event: hook("Stop")))
+        for command in ["first", "second"] {
+            var answers: [[String: Any]] = []
+            f.manager.handleControl(["cmd": "wait", "ids": [id.uuidString], "caller": boss.uuidString]) { answers.append($0) }
+            #expect(answers.first?["request"] as? String == command && state(f, id) == "needs_permission")
+            #expect(ask(f, ["cmd": "approve", "id": id.uuidString, "caller": boss.uuidString])["ok"] as? Bool == true)
+        }
+        #expect(f.terminal(id)?.bindings.filter { $0 == "text:1" }.count == 2 && state(f, id) == "working")
+    }
+
     @Test func waitReturnsEachEventOnce() throws {
         let (f, boss) = try setup()
         defer { f.cleanup() }
@@ -349,7 +370,6 @@ import Testing
 
         #expect(ask(f, ["cmd": "approve", "id": id.uuidString, "caller": boss.uuidString])["ok"] as? Bool == true)
         #expect(f.terminal(id)?.bindings.last == "text:1" && state(f, id) == "working")
-        #expect(f.manager.control.requests[id] == nil)
 
         // The turn ends: the result is the closing message.
         f.manager.handleHook(.init(surface: id, event: {

@@ -40,8 +40,6 @@ final class ControlState {
 
     var waiters: [Waiter] = []
     var delivered: [UUID: Token] = [:]
-    /// Tool input of the permission prompt that is up.
-    var requests: [UUID: String] = [:]
     /// Closing message of the last turn.
     var results: [UUID: String] = [:]
     var transcripts: [UUID: String] = [:]
@@ -70,7 +68,6 @@ final class ControlState {
 
     func forget(_ id: UUID) {
         delivered[id] = nil
-        requests[id] = nil
         results[id] = nil
         transcripts[id] = nil
         reports[id] = nil
@@ -131,7 +128,7 @@ extension SessionManager {
         if let report = control.reports[id] { out["report"] = ["text": report.text, "failed": report.failed] }
         switch session["state"] as? String {
         case "needs_permission":
-            if let input = control.requests[id] { out["request"] = input }
+            if let input = live[id]?.status.prompt?.input { out["request"] = input }
         case "done":
             if let result = controlResult(id) { out["result"] = result }
         case "starting", "idle":
@@ -171,7 +168,6 @@ extension SessionManager {
         }
         // A host's path is on the host, and a host mustn't choose what the app reads here.
         if e.agent == .claude, let path = e.transcriptPath, workspace.sessions[msg.surface]?.host == nil { control.transcripts[msg.surface] = path }
-        if e.event == "PermissionRequest" { control.requests[msg.surface] = e.toolInput }
         if e.event == "Stop" { control.results[msg.surface] = e.lastMessage }
     }
 
@@ -181,7 +177,6 @@ extension SessionManager {
         } else if before.agent != .shell {
             control.quit.insert(id)
         }
-        if after.activity != .needsInput { control.requests[id] = nil }
         if after.activity == .working, workspace.sessions[id]?.unreported != nil { setUnreported(nil, for: id) }
         // A new turn (also where no UserPromptSubmit hook says so): the last one's report is history.
         if after.activity == .working, [.done, .idle, .error].contains(before.activity) { control.reports[id] = nil }
@@ -384,7 +379,6 @@ extension SessionManager {
         let waiting = control.waiters
         control.waiters = []
         waiting.forEach { finish($0, ["ok": false, "error": Self.controlOff]) }
-        control.requests = [:]
         control.results = [:]
         control.reports = [:]
         let listening = control.subscribers

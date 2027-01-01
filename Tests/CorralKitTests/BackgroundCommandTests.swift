@@ -55,6 +55,25 @@ struct BackgroundCommandTests {
         #expect(f.manager.backgroundHolds[id] == nil && fake.released >= 1)
     }
 
+    /// The turn ends with a command running and a subagent asking: the prompt shows, not the command.
+    @Test func aSubagentsPromptStaysUpWhileACommandRuns() async throws {
+        let fake = Fake()
+        let f = fixture(fake)
+        defer { f.cleanup() }
+        f.manager.newSession(agent: .claude, cwd: f.dir.path)
+        let id = try #require(f.selected)
+        fake.shells = [7]
+        var ask = HookEvent(agent: .claude, event: "PermissionRequest", message: "Bash: ls", tool: "Bash")
+        ask.subagent = "a1"
+        f.manager.handleHook(HookWire.Message(surface: id, event: ask))
+        hook(f, id, "Stop")
+        #expect(f.manager.live[id]?.status.need == .permission && f.manager.live[id]?.status.activity == .needsInput)
+        fake.shells = []
+        fake.exits[7]?()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(f.manager.live[id]?.status.activity == .needsInput)
+    }
+
     /// Hooks that change nothing (an idle compaction, a prompt's idle notice) neither end the hold nor hide the prompt.
     @Test func hooksThatChangeNothingKeepTheState() async throws {
         let fake = Fake()

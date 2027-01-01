@@ -77,9 +77,13 @@ final class StatusBoard {
         StatusReducer.reduce(&s, signal, focused: false)
         if s.activity != .needsInput {
             asked[id] = nil
+        } else if let next = s.prompt, before.waiting.contains(next) {
+            asked[id] = Asked(about: Self.about(next))
+            changed.insert(id)
         } else if case .hook(let e) = signal, StatusReducer.accepts(before, e),
-                  asked[id] == nil || s.prompt?.id != before.prompt?.id || e.event == "PermissionRequest" || (e.agent == .pi && e.event == "needs_input") {
-            asked[id] = Asked(about: Self.about(e))
+                  asked[id] == nil || s.prompt?.id != before.prompt?.id || (e.event == "PermissionRequest" && s.waiting.isEmpty)
+                    || (e.agent == .pi && e.event == "needs_input") {
+            asked[id] = Asked(about: s.prompt.flatMap(Self.about) ?? Self.piConfirmation(e))
             changed.insert(id)
         }
         // Kept whatever observers see: the reducer's bookkeeping (compaction, hooks seen) matters later.
@@ -91,8 +95,11 @@ final class StatusBoard {
     /// A session's status, before and after.
     var onChange: (UUID, LiveStatus, LiveStatus) -> Void = { _, _, _ in }
 
-    private static func about(_ e: HookEvent) -> Asked.About? {
-        if e.event == "PermissionRequest", let json = e.toolInput { return e.tool == "AskUserQuestion" ? .question(json) : .call(json) }
+    private static func about(_ p: Prompt) -> Asked.About? {
+        p.input.map { p.call == "AskUserQuestion" ? .question($0) : .call($0) }
+    }
+
+    private static func piConfirmation(_ e: HookEvent) -> Asked.About? {
         guard e.agent == .pi, e.event == "needs_input", let tag = e.notificationType, tag.hasPrefix("confirm:") else { return nil }
         let token = String(tag.dropFirst("confirm:".count))
         return PiConfirmation.nonce(token) != nil ? .piConfirmation(token: token, review: nil, tries: 0) : nil
