@@ -901,6 +901,29 @@ struct LinkTests {
         #expect(later[machines.all[0].id, session].text == "unsent")
     }
 
+    @Test func theNextPartIsOnItsWay() async throws {
+        let size = Int64(AttachedFile.maxPart) * 3 + 10
+        var asked: [Int64] = [], short = false
+        let parts = ReadAhead { offset -> Int64 in
+            asked.append(offset)
+            // The first comes only once the second is asked for.
+            for _ in 0..<200 where asked.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+            return asked.count < 2 ? 0 : min(Int64(short ? 100 : AttachedFile.maxPart), size - offset)
+        }
+        var offset: Int64 = 0
+        while offset < size {
+            let n = try await parts.part(at: offset, of: size)
+            try #require(n > 0)
+            offset += n
+        }
+        #expect(offset == size && asked == (0..<4).map { $0 * Int64(AttachedFile.maxPart) })
+        // A part shorter than asked for: the one on its way isn't what comes next.
+        (asked, short) = ([], true)
+        #expect(try await parts.part(at: 0, of: size) == 100)
+        #expect(try await parts.part(at: 100, of: size) == 100 && asked.contains(100))
+        parts.stop()
+    }
+
     @Test func oldFilesMakeRoom() async throws {
         let dir = try folder(), fm = FileManager.default
         defer { try? fm.removeItem(at: dir) }

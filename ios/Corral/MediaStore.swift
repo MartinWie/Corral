@@ -1,4 +1,5 @@
 import AVFoundation
+import CorralWire
 import CryptoKit
 import Foundation
 import ImageIO
@@ -73,8 +74,8 @@ final class MediaStore {
         var cancelled: Bool { gone > 0 && gone >= waiters }
     }
     @ObservationIgnored private var fetches: [String: Fetch] = [:]
-    /// One part in flight: they share the connection with the terminals.
-    @ObservationIgnored private var busy = false
+    /// Parts in flight, two at most: they share the connection with the terminals.
+    @ObservationIgnored private var flying = 0
     @ObservationIgnored private var queue: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private var urgentQueue: [CheckedContinuation<Void, Never>] = []
 
@@ -197,24 +198,23 @@ final class MediaStore {
             show(nil)
             if !done { Task.detached { try? FileManager.default.removeItem(at: part) } }
         }
-        var offset: Int64 = 0
-        show(0)
-        while offset < f.size {
-            try Task.checkCancellation()
+        let parts = ReadAhead { [weak self] offset -> (data: String, size: Int64, modified: Double) in
+            guard let self else { throw CancellationError() }
             await enter(urgent: fetches[f.id].map { $0.token == token && $0.urgent } ?? false)
             // Waited behind other parts: maybe nobody wants this one any more.
             if Task.isCancelled {
                 leave()
                 throw CancellationError()
             }
-            let r: (data: String, size: Int64, modified: Double)
-            do {
-                r = try await remote.mediaPart(session, path: f.path, offset: offset)
-                leave()
-            } catch {
-                leave()
-                throw error
-            }
+            defer { leave() }
+            return try await remote.mediaPart(session, path: f.path, offset: offset)
+        }
+        defer { parts.stop() }
+        var offset: Int64 = 0
+        show(0)
+        while offset < f.size {
+            try Task.checkCancellation()
+            let r = try await parts.part(at: offset, of: f.size)
             // Changed while it was fetched: the list is stale.
             guard r.size == f.size, r.modified == f.modified else {
                 Task { await refresh() }
@@ -231,8 +231,8 @@ final class MediaStore {
     }
 
     private func enter(urgent: Bool) async {
-        if !busy {
-            busy = true
+        if flying < 2 {
+            flying += 1
             return
         }
         await withCheckedContinuation { c in
@@ -246,7 +246,7 @@ final class MediaStore {
         } else if !queue.isEmpty {
             queue.removeFirst().resume()
         } else {
-            busy = false
+            flying -= 1
         }
     }
 
@@ -309,5 +309,29 @@ final class MediaStore {
             case .unreadable: "The server sent something unreadable."
             }
         }
+    }
+}
+
+/// A file's parts, one after another, the next one on its way meanwhile: with one per round trip the line stood idle.
+final class ReadAhead<Part: Sendable> {
+    private let ask: (Int64) async throws -> Part
+    private var next: (offset: Int64, task: Task<Part, Error>)?
+
+    init(_ ask: @escaping (Int64) async throws -> Part) { self.ask = ask }
+
+    func part(at offset: Int64, of size: Int64) async throws -> Part {
+        let now: Task<Part, Error>
+        if let next, next.offset == offset { now = next.task } else {
+            stop()
+            now = Task { [ask] in try await ask(offset) }
+        }
+        let after = offset + Int64(AttachedFile.maxPart)
+        next = after < size ? (after, Task { [ask] in try await ask(after) }) : nil
+        return try await withTaskCancellationHandler { try await now.value } onCancel: { now.cancel() }
+    }
+
+    func stop() {
+        next?.task.cancel()
+        next = nil
     }
 }

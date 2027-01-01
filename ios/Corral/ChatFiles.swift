@@ -70,11 +70,13 @@ final class ChatFiles {
         var isDone = false
         defer { if !isDone { try? FileManager.default.removeItem(at: folder) } }
         try await MediaStore.prepare(part)
-        var offset: Int64 = 0, size: Int64 = 1
+        let parts = ReadAhead { try await mac.app(["cmd": "bot-file", "room": room.uuidString, "file": file.id, "offset": $0], timeout: .seconds(60)) }
+        defer { parts.stop() }
+        var offset: Int64 = 0, size = max(1, file.size ?? 1)
         progress[file.id] = 0
         while offset < size {
             try Task.checkCancellation()
-            let r = try await mac.app(["cmd": "bot-file", "room": room.uuidString, "file": file.id, "offset": offset], timeout: .seconds(60))
+            let r = try await parts.part(at: offset, of: size)
             guard let data = r["data"] as? String, let all = (r["size"] as? NSNumber)?.int64Value, all > 0, all <= AttachedFile.maxSize else { throw WireClient.ServerError(message: "That file can’t be read.") }
             let n = try await MediaStore.append(data, to: part, at: offset)
             guard n > 0 else { throw WireClient.ServerError(message: "That file can’t be read.") }
