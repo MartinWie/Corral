@@ -238,7 +238,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
                 // Rows say whether their host is reachable; closed ones name it.
                 self.rebuildWaiting()
                 self.reconfigureVisibleRows(animated: false)
-                self.refreshChrome(animated: true)
+                self.refreshChrome(self.manager.listedRows, animated: true)
             case .settings:
                 // An application's icon (or the agent it stands for) may have changed.
                 self.refreshAppIcons()
@@ -342,10 +342,11 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     /// Structure path (§4.4): rebuild nodes, then animate a planned diff or fall back to `reloadData`
-    /// (always with `forceFull`).
-    func reload(forceFull: Bool = false) {
+    /// (always with `forceFull`). `rows`: the manager's `listedRows`, when they are at hand.
+    func reload(forceFull: Bool = false, rows: [SessionManager.ListedRow]? = nil) {
         regroup?.cancel()
-        let list = manager.currentStateList()
+        let rows = rows ?? manager.listedRows
+        let list = manager.currentStateList(rows)
         manager.stateList = list
         roots = list.map(sections) ?? tree()
         let old = shown
@@ -384,7 +385,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             syncSelection()
         }
         if !commandHints.isEmpty { setCommandHeld(true) }
-        refreshChrome(animated: true)
+        refreshChrome(rows, animated: true)
     }
 
     private func sections(_ list: StateList) -> [SidebarNode] {
@@ -398,9 +399,9 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     private var regroup: DispatchWorkItem?
 
     /// A row's state changed: in the narrowed list it may belong elsewhere. False when all stays where it is.
-    private func regroupNow() -> Bool {
-        guard manager.stateList != nil, manager.currentStateList() != manager.stateList else { return false }
-        reload()
+    private func regroupNow(_ rows: [SessionManager.ListedRow]) -> Bool {
+        guard manager.stateList != nil, manager.currentStateList(rows) != manager.stateList else { return false }
+        reload(rows: rows)
         return true
     }
 
@@ -411,7 +412,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         guard manager.stateList != nil else { return }
         regroup?.cancel()
         if let row = manager.shownRow, nodes[row] == nil { return reload() }
-        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { _ = self?.regroupNow() } }
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { _ = self.map { $0.regroupNow($0.manager.listedRows) } } }
         regroup = work
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.regroupDelay, execute: work)
     }
@@ -473,7 +474,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
 
     /// Bots came or went, or what they are doing changed.
     private func botsChanged() {
-        if regroupNow() { return }
+        let listed = manager.listedRows
+        if regroupNow(listed) { return }
         let rooms = manager.bots.bots.map(\.id) + manager.bots.channels.map(\.id)
         guard manager.stateList != nil || node(.botsHeader).children.map(\.kind) == rooms.map(Kind.room) else { return reload() }
         rebuildWaiting()
@@ -482,7 +484,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             (rv as? SidebarRowView)?.tone = tone(n)
             configure((rv as? SidebarRowView)?.cellView, for: n, animated: true)
         }
-        refreshChrome(animated: true)
+        refreshChrome(listed, animated: true)
     }
 
     /// Nodes and job icon ids of rows gone for good (closed out of the list, forgotten, jobs ended).
@@ -753,8 +755,9 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
 
     /// Status path (§4.4): reconfigure the visible cell, its row view and folder ancestors in place.
     private func reloadStatus(_ id: UUID) {
-        if regroupNow() { return }
-        guard let n = nodes[.session(id)] else { return refreshChrome(animated: true) }
+        let rows = manager.listedRows
+        if regroupNow(rows) { return }
+        guard let n = nodes[.session(id)] else { return refreshChrome(rows, animated: true) }
         if manager.status(id)?.activity == .needsInput { waiting.insert(.session(id)) } else { waiting.remove(.session(id)) }
         let row = outline.row(forItem: n)
         if row >= 0 {
@@ -773,7 +776,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             }
             parent = parentOf[f.kind]
         }
-        refreshChrome(animated: true)
+        refreshChrome(rows, animated: true)
     }
 
     /// Opens the folders (or section) around session `id`, selects its row and scrolls it into the middle.
@@ -1104,8 +1107,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
 
     // MARK: Chrome: statusline, edge chips, fades
 
-    private func refreshChrome(animated: Bool) {
-        let counts = Dictionary(manager.listedRows.map { ($0.state, 1) }, uniquingKeysWith: +), chosen = manager.shownStates
+    private func refreshChrome(_ rows: [SessionManager.ListedRow], animated: Bool) {
+        let counts = Dictionary(rows.map { ($0.state, 1) }, uniquingKeysWith: +), chosen = manager.shownStates
         filterBar.update(counts, chosen: chosen, animated: animated)
         // One session needs no choice.
         let height = counts.values.reduce(0, +) > 1 || !chosen.isEmpty ? SidebarFilterBar.height : 0

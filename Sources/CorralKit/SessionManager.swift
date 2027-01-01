@@ -1928,6 +1928,8 @@ final class SessionManager: TerminalActionHandler {
 
     /// Background agents not already shown as an attached session.
     var unattachedBackground: [BackgroundAgent] {
+        // Asked with every status change.
+        guard !background.isEmpty else { return [] }
         let attached = Set(live.keys.compactMap { workspace.sessions[$0]?.bgJobId })
         return background.filter { !attached.contains($0.id) && !endingJobs.contains($0.id) && $0.activity != .exited }
     }

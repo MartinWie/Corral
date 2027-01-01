@@ -178,6 +178,17 @@ struct PerformanceTests {
         budget("status update p95 ms", p95(samples), below: 0.3)
     }
 
+    /// The list narrowed to working sessions: a change that moves no row doesn't cost a second look at all of them.
+    @Test func statusUpdatesAreCheapInTheNarrowedList() {
+        let (f, w) = makeApp(sessions: 400)
+        defer { f.cleanup() }
+        _ = w
+        f.manager.setShownStates([.working])
+        let ids = f.manager.workspace.openSessionsInOrder
+        let samples = (0..<400).map { i in cpu { f.manager.apply(.terminalTitle("Title \(i)"), to: ids[i]) } }
+        budget("status update p95 CPU ms (narrowed list, 400 sessions)", p95(samples), below: 0.9)
+    }
+
     @Test func sidebarFullReloadScales() {
         let (f, w) = makeApp(sessions: 200, folders: 20, closed: 40)
         defer { f.cleanup() }
