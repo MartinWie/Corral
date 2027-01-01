@@ -30,8 +30,8 @@ public struct LiveStatus: Equatable, Sendable {
     public init() {}
 
     /// Shows what the session did before a restart.
-    public mutating func restore(_ activity: Activity) {
-        phase = Phase(activity)
+    public mutating func restore(_ activity: Activity, detail: String? = nil) {
+        phase = Phase(activity, detail: detail)
         restored = phase
     }
 

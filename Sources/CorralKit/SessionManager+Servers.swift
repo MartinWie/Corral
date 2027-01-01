@@ -625,13 +625,16 @@ extension SessionManager {
         let ls = spawn(record, input: input, resuming: resuming, attachOnly: attach)
         // What it showed when Corral quit (finished, failed, waiting), until it does something new.
         if resuming, let last = record.lastActivity, (attach ? Self.keptAttached : Self.keptResumed).contains(last) {
-            ls.status.restore(last)
+            ls.status.restore(last, detail: record.lastDetail)
             ls.status.unread = record.lastUnread == true
+            if attach, record.lastHeld == true { holdAgain(id) }
         }
         // Used once: a crash later must not bring back this quit's state (a clean quit saves anew).
         if record.lastActivity != nil || record.lastUnread != nil {
             workspace.sessions[id]?.lastActivity = nil
             workspace.sessions[id]?.lastUnread = nil
+            workspace.sessions[id]?.lastDetail = nil
+            workspace.sessions[id]?.lastHeld = nil
             scheduleSave()
         }
         // Into the window now (hidden, at its real size): replaying at a default size would redraw

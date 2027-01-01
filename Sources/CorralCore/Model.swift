@@ -169,7 +169,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case legacyAgent = "agent", extendedAgent
         case id, customName, agentName, promptTitle, autoTitle, cwd, agentSessionId, agentCwd, bgJobId, model, extra, env
-        case parent, spawned, unreported, lastActivity, lastUnread, serverHosted, host, hostInstance, agentRunning
+        case parent, spawned, unreported, lastActivity, lastUnread, lastDetail, lastHeld, serverHosted, host, hostInstance, agentRunning
         case createdAt, lastActiveAt, closedAt, lastFolder, app, resume, bot, fromBot
     }
     public var agentSessionId: String?
@@ -197,6 +197,10 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     /// shown again after the restart until the session does something new.
     public var lastActivity: Activity?
     public var lastUnread: Bool?
+    /// What it asked then.
+    public var lastDetail: String?
+    /// It was done but for commands it left running.
+    public var lastHeld: Bool?
     /// Runs in the session server (`corral-server`), not in the app: survives Corral quitting, and the
     /// next launch attaches to it instead of resuming.
     public var serverHosted: Bool?
