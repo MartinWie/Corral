@@ -1,7 +1,9 @@
 # Sourced by ios-e2e.sh and ios-demo.sh: throwaway "machines" for the iPhone app, each an sshd run as this
 # user on 127.0.0.1:<port> with its own host key and authorized_keys, forcing a sandboxed corral-server
 # stdio (temp HOME, support folder and socket under $T). Nothing in ~/.ssh or the real server is touched.
-# Needs T (a mktemp -d folder, removed by sandbox_cleanup) and SERVER (a corral-server binary).
+# Needs T (a mktemp -d folder, removed by sandbox_cleanup), SERVER (a corral-server binary) and SIM (the simulator,
+# shut down by sandbox_cleanup unless it was running before).
+SIMS_BEFORE=$(xcrun simctl list devices booted)
 
 # sandbox_start DIR PORT PUBKEY[:ARGS]...: ARGS are added to `stdio` for that key (e.g. " --approve-only"), or, as
 # "chats --phone ID", stand in its place.
@@ -55,6 +57,7 @@ sandbox_fingerprint() { ssh-keygen -l -E sha256 -f "$1/host.pub" | awk '{print $
 # Only what was started under $T: its sshds, servers and their sessions.
 sandbox_cleanup() {
     : "${T:?}"
+    grep -qF "    $SIM (" <<< "$SIMS_BEFORE" || xcrun simctl shutdown "$SIM" 2>/dev/null || true
     local pid
     for pid in "$T"/*/sshd.pid; do [[ -f $pid ]] && kill "$(cat "$pid")" 2>/dev/null; done
     pkill -f "$T/" 2>/dev/null || true
