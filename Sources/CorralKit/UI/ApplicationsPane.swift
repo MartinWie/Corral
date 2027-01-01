@@ -27,15 +27,9 @@ final class ApplicationsPane: NSObject {
         iconsSwitch.setAccessibilityLabel("Show icons in the sidebar")
         page.addSection(nil, SettingsList([SettingsRow(title: "Show icons in the sidebar", accessory: iconsSwitch)]))
         page.addSection("Applications", list)
-        for (b, action) in [(addButton, #selector(addClicked(_:))), (restoreButton, #selector(restoreClicked(_:)))] {
-            b.target = self
-            b.action = action
-            b.setContentHuggingPriority(.required, for: .horizontal)
-        }
-        let buttons = NSStackView(views: [restoreButton, addButton])
-        buttons.orientation = .horizontal
-        buttons.spacing = 8
-        buttons.setHuggingPriority(.required, for: .horizontal)
+        addButton.wire(self, #selector(addClicked(_:)))
+        restoreButton.wire(self, #selector(restoreClicked(_:)))
+        let buttons = SettingsRow.controls([restoreButton, addButton])
         page.addSection(nil, SettingsList([SettingsRow(title: "Add a terminal program", accessory: buttons)]))
         refresh()
     }
@@ -61,11 +55,8 @@ final class ApplicationsPane: NSObject {
     }
 
     private func resumeRow(_ program: String, index: Int) -> SettingsRow {
-        let remove = GhostButton(symbol: "minus.circle", size: 12, frame: NSRect(x: 0, y: 0, width: 20, height: 20),
-                                 target: self, action: #selector(removeResumeClicked(_:)))
-        remove.surface = .card
+        let remove = GhostButton.remove(self, #selector(removeResumeClicked(_:)))
         remove.tag = index
-        remove.toolTip = "Remove"
         remove.setAccessibilityLabel("Stop starting \(program) again")
         let icon = NSImageView(image: AppIcons.image("symbol:arrow.clockwise", size: 20) ?? NSImage())
         icon.translatesAutoresizingMaskIntoConstraints = false
@@ -87,16 +78,10 @@ final class ApplicationsPane: NSObject {
         let edit = QuietButton(title: "Edit", target: self, action: #selector(editClicked(_:)))
         edit.tag = app.tag
         edit.setAccessibilityLabel("Edit \(app.name)")
-        let remove = GhostButton(symbol: "minus.circle", size: 12, frame: NSRect(x: 0, y: 0, width: 20, height: 20),
-                                 target: self, action: #selector(removeClicked(_:)))
-        remove.surface = .card
+        let remove = GhostButton.remove(self, #selector(removeClicked(_:)))
         remove.tag = app.tag
-        remove.toolTip = "Remove"
         remove.setAccessibilityLabel("Remove \(app.name)")
-        let accessory = NSStackView(views: [edit, remove])
-        accessory.orientation = .horizontal
-        accessory.spacing = 8
-        accessory.setHuggingPriority(.required, for: .horizontal)
+        let accessory = SettingsRow.controls([edit, remove])
         let caption = app.agent.map { "Starts \($0.displayName) and shows its status" } ?? app.command
         return SettingsRow(title: app.name, caption: caption, leading: icon, accessory: accessory)
     }

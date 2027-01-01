@@ -75,15 +75,9 @@ final class BotsPane: NSObject {
             SettingsRow(title: "Your picture", caption: "It appears next to your messages in chats.", leading: pictureView, accessory: choose),
         ]))
         page.addSection("Bots and channels", list)
-        for (b, action) in [(newBotButton, #selector(newBot(_:))), (newChannelButton, #selector(newChannel(_:)))] {
-            b.target = self
-            b.action = action
-            b.setContentHuggingPriority(.required, for: .horizontal)
-        }
-        let buttons = NSStackView(views: [newChannelButton, newBotButton])
-        buttons.orientation = .horizontal
-        buttons.spacing = 8
-        buttons.setHuggingPriority(.required, for: .horizontal)
+        newBotButton.wire(self, #selector(newBot(_:)))
+        newChannelButton.wire(self, #selector(newChannel(_:)))
+        let buttons = SettingsRow.controls([newChannelButton, newBotButton])
         page.addSection(nil, SettingsList([SettingsRow(title: "Add a bot or a channel", accessory: buttons)]))
         bots.observe { [weak self] in self?.refresh() }
         refresh()
@@ -140,10 +134,8 @@ final class BotsPane: NSObject {
         place.action = #selector(placeChanged(_:))
         place.setAccessibilityLabel("\(item.title) runs on")
         place.widthAnchor.constraint(equalToConstant: 150).isActive = true
-        let both = NSStackView(views: [place, edit])
-        both.spacing = 8
-        for v in [place, edit] { v.setContentHuggingPriority(.required, for: .horizontal) }
-        both.setHuggingPriority(.required, for: .horizontal)
+        place.setContentHuggingPriority(.required, for: .horizontal)
+        let both = SettingsRow.controls([place, edit])
         return SettingsRow(title: item.title, caption: item.caption, leading: Self.icon(image), accessory: both)
     }
 
