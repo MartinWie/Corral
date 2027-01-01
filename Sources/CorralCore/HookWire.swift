@@ -48,6 +48,7 @@ public enum HookWire {
         }
         if agent == .claude || agent == .codex { e.transcriptPath = str(payload["transcript_path"]) }
         if agent == .claude {
+            e.subagent = str(payload["agent_id"])
             // "API Error: Rate limit reached", else the error kind ("rate_limit").
             if name == "StopFailure", e.message == nil {
                 e.message = (str(payload["last_assistant_message"]) ?? str(payload["error_details"]) ?? str(payload["error"]))

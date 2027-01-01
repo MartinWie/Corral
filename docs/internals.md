@@ -543,7 +543,9 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   conversation with their title (`recoverSessionIds`).
 - Hooks of another agent that the session's agent started (`codex exec` from Claude) don't count: `NestedAgents` looks
   up the process's ancestors once per pid. An open permission prompt ends when its own tool call finishes
-  (`Prompt.call`; PostToolUseFailure when it fails), not when a parallel one does; `LiveStatus.turn` tells an interrupt check that a new turn began.
+  (`Prompt.call`; PostToolUseFailure when it fails), not when a parallel one does. A denied call has no hook of its own
+  (nobody answered and Claude denied it, another hook did): PostToolBatch ends it, once all calls of that answer have a
+  result, if it comes from the agent that asked (`Prompt.subagent`). `LiveStatus.turn` tells an interrupt check that a new turn began.
 - A state.json that can't be read isn't a new install (`WorkspaceStore.read`): unreadable, nothing is saved over it;
   damaged, it is kept as a backup. Either way no running server session is ended as an orphan, and an alert says so.
 - Closing a host session while its host is away is kept in `Workspace.hostCloses` until the host answered.

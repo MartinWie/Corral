@@ -4,9 +4,11 @@ import Testing
 
 /// What may end an open permission prompt, and whose hooks count.
 struct PromptAndNestingTests {
-    private func hook(_ name: String, tool: String? = nil, input: [String: Any] = [:], agent: AgentKind = .claude, pid: Int? = nil) throws -> HookEvent {
+    private func hook(_ name: String, tool: String? = nil, input: [String: Any] = [:], agent: AgentKind = .claude, pid: Int? = nil,
+                      subagent: String? = nil) throws -> HookEvent {
         var payload: [String: Any] = ["hook_event_name": name, "session_id": "s"]
         if let tool { payload["tool_name"] = tool; payload["tool_input"] = input }
+        payload["agent_id"] = subagent
         var o: [String: Any] = ["surface": UUID().uuidString, "agent": agent.rawValue, "event": name, "payload": payload]
         o["pid"] = pid
         return try #require(HookWire.decode(line: JSONSerialization.data(withJSONObject: o))).event
@@ -41,6 +43,42 @@ struct PromptAndNestingTests {
         StatusReducer.reduce(&s, .userSubmitted, focused: true)
         apply(&s, try hook("PostToolUse", tool: "Read"))
         #expect(s.activity == .working)
+    }
+
+    /// Denied by Claude itself or by a hook: nothing but the end of its batch says so.
+    @Test func aDeniedCallsBatchEndsThePrompt() throws {
+        var s = LiveStatus()
+        apply(&s, try hook("UserPromptSubmit"))
+        apply(&s, try hook("PermissionRequest", tool: "Bash", input: ["command": "x"]))
+        apply(&s, try hook("PostToolUse", tool: "Bash", input: ["command": "ls"]))
+        #expect(s.activity == .needsInput)
+        apply(&s, try hook("PostToolBatch"))
+        #expect(s.activity == .working && s.prompt == nil && !s.unread)
+        // It says nothing else: not after an interrupt, nor about a notice whose call isn't known.
+        s.phase = .idle
+        apply(&s, try hook("PostToolBatch"))
+        #expect(s.activity == .idle)
+        s.phase = .needsInput(Prompt(.permission, "Needs input"))
+        apply(&s, try hook("PostToolBatch"))
+        #expect(s.activity == .needsInput)
+    }
+
+    /// A background subagent asks while the main agent, or another one, goes on.
+    @Test func anotherAgentsBatchKeepsThePrompt() throws {
+        for asker in [nil, "a1"] {
+            var s = LiveStatus()
+            apply(&s, try hook("PermissionRequest", tool: "Bash", input: ["command": "x"], subagent: asker))
+            let prompt = s.prompt
+            for other in [nil, "a1", "a2"] where other != asker {
+                apply(&s, try hook("PostToolBatch", subagent: other))
+                #expect(s.prompt == prompt, "\(asker ?? "main") \(other ?? "main")")
+            }
+            // Too big to come along: whose it is isn't known.
+            apply(&s, HookEvent(agent: .claude, event: "PostToolBatch"))
+            #expect(s.prompt == prompt)
+            apply(&s, try hook("PostToolBatch", subagent: asker))
+            #expect(s.activity == .working)
+        }
     }
 
     /// A question comes back with its answers in the input.

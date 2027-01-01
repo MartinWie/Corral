@@ -134,14 +134,17 @@ public struct Prompt: Equatable, Sendable {
     /// Which call it is about (`HookEvent.call`): another tool or subagent finishing meanwhile doesn't
     /// answer it.
     public var call: String?
+    /// The Claude subagent that asks (`HookEvent.subagent`); nil: the session's own agent.
+    public var subagent: String?
 
     public static let trustText = "Trust this folder?"
 
-    public init(_ kind: Kind, _ text: String?, id: UUID? = nil, call: String? = nil) {
+    public init(_ kind: Kind, _ text: String?, id: UUID? = nil, call: String? = nil, subagent: String? = nil) {
         self.kind = kind
         self.text = text
         self.id = id
         self.call = call
+        self.subagent = subagent
     }
 }
 
@@ -204,6 +207,8 @@ public struct HookEvent: Codable, Equatable, Sendable {
     /// The agent process that ran the hook (corral-hook's nearest ancestor that isn't a shell).
     public var agentPid: Int32?
     public var isSubSession: Bool
+    /// Claude: the subagent the hook is about; nil for the session's own agent.
+    public var subagent: String?
     /// Agent exit status (`CorralAgentExit`, sent by the direct launch script).
     public var exitCode: Int?
     /// `ProgramResume.event`: the command a program reported (nil: it cleared it).
@@ -407,6 +412,12 @@ public enum StatusReducer {
             guard let prompt = s.prompt, prompt.call == nil || e.call == nil || prompt.call == e.call else { break }
             s.phase = .busy
             s.unread = false
+        // All calls of one answer have a result, denied ones too (those get no hook of their own). Only the
+        // agent that asked: others go on while a subagent's prompt is up. Without its payload it could be any.
+        case (.claude, "PostToolBatch"):
+            guard e.sessionId != nil, let prompt = s.prompt, prompt.call != nil, prompt.subagent == e.subagent else { break }
+            s.phase = .busy
+            s.unread = false
         case (.claude, "UserPromptSubmit"), (.claude, "PostToolUse"), (.codex, "UserPromptSubmit"), (.codex, "PostToolUse"):
             if e.event == "UserPromptSubmit" { s.turn &+= 1 }
             s.phase = .busy
@@ -418,7 +429,7 @@ public enum StatusReducer {
         case (.claude, "PermissionRequest"):
             let asks = askingTools.contains(e.tool ?? "")
             block(&s, Prompt(asks ? .input : .permission, e.message ?? "Permission needed",
-                             id: !asks && e.tool != nil ? UUID() : nil, call: e.call), focused: focused)
+                             id: !asks && e.tool != nil ? UUID() : nil, call: e.call, subagent: e.subagent), focused: focused)
         case (.claude, "Notification"):
             switch e.notificationType ?? "" {
             case "idle_prompt":
