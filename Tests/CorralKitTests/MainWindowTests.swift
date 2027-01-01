@@ -454,7 +454,7 @@ struct MainWindowTests {
         #expect(a.displayedCount == "2")
         #expect(a.countText.string as? String == "2")
         #expect(a.accessibilityValue() as? String == "2 waiting")
-        #expect(a.count == f.manager.activityCounts.needsInput)
+        #expect(a.count == f.manager.listedRows.count { $0.state == .needsYou })
         #expect(a.count == f.manager.needsInputCount, "same source as the Dock badge")
 
         // Status events rewrite the native title only when it changes.
@@ -477,7 +477,7 @@ struct MainWindowTests {
 
         // Background agents waiting count too.
         f.manager.applyBackground([BackgroundAgent(id: "j1", sessionId: "s", name: "Job", cwd: "/", state: "blocked", needs: "go")])
-        #expect(a.count == f.manager.activityCounts.needsInput)
+        #expect(a.count == f.manager.listedRows.count { $0.state == .needsYou })
 
         f.manager.applyBackground([])
         for id in ids { f.manager.close(id) }

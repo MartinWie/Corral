@@ -310,33 +310,40 @@ struct ViewTests {
     }
 
     @Test func chromeComponents() {
-        let bar = SidebarStatusBar(frame: NSRect(x: 0, y: 0, width: 260, height: 32))
-        bar.update(.init(needsInput: 2, working: 0, doneUnread: 0, error: 1, total: 9), animated: false)
-        #expect(bar.buttons[.needsInput]?.isHidden == false)
-        #expect(bar.buttons[.working]?.isHidden == true)
-        #expect(bar.buttons[.error]?.countLabel.stringValue == "1")
-        #expect(bar.totalLabel.isHidden)
-        bar.update(.init(needsInput: 3, working: 1, doneUnread: 0, error: 0, total: 9), animated: true)
-        #expect(bar.buttons[.needsInput]?.count == 3)
-        bar.update(.init(total: 1), animated: true)
-        #expect(!bar.totalLabel.isHidden)
-        #expect(bar.totalLabel.stringValue == "1 session")
-        var hits: [SidebarStatusBar.Segment] = []
-        bar.onSegment = { hits.append($0) }
-        bar.segmentClicked(bar.buttons[.done]!)
-        #expect(hits == [.done])
-        for seg in SidebarStatusBar.Segment.allCases {
-            #expect(SidebarStatusBar.glyphImage(seg, color: SidebarStatusBar.color(for: seg), scale: 2) != nil)
-            #expect(!SidebarStatusBar.tooltip(seg).isEmpty)
-            let b = bar.buttons[seg]!
-            b.setCount(2)
-            #expect(b.intrinsicContentSize.height == 20)
-            b.applyTheme()
-            b.updateLayer()
+        let bar = SidebarFilterBar(frame: NSRect(x: 0, y: 0, width: 260, height: 30))
+        bar.update([.needsYou: 2, .error: 1, .idle: 6], chosen: [], animated: false)
+        bar.layoutSubtreeIfNeeded()
+        #expect(bar.all.isOn && bar.all.label.stringValue == "All 9")
+        #expect(bar.chip(.needsYou).label.stringValue == "2" && !bar.chip(.needsYou).isHidden && bar.chip(.working).isHidden)
+        #expect(bar.chip(.needsYou).accessibilityLabel() == "Needs You, 2")
+        var chosen: [Set<ListState>] = []
+        bar.onChange = { chosen.append($0) }
+        bar.clicked(bar.chip(.error))
+        bar.update([.needsYou: 2, .idle: 6], chosen: [.error], animated: true)
+        #expect(bar.chip(.error).label.stringValue == "Error 0" && !bar.chip(.error).isHidden && !bar.all.isOn, "a chosen one stays")
+        bar.clicked(bar.chip(.needsYou))
+        bar.clicked(bar.chip(.error))
+        bar.clicked(bar.all)
+        #expect(chosen == [[.error], [.error, .needsYou], [], []])
+        for c in [bar.all] + bar.chips {
+            c.applyTheme()
+            c.updateLayer()
+            #expect(c.intrinsicContentSize.height == 22 && c.toolTip?.isEmpty == false)
         }
-        bar.applyTheme()
-        bar.layout()
-        bar.updateLayer()
+        // All of them fit, by name or not; a narrow sidebar drops the last, never a chosen one.
+        let many: [ListState: Int] = [.needsYou: 2, .working: 3, .done: 1, .idle: 12]
+        func inView(_ width: CGFloat) -> [ListState] {
+            bar.frame.size.width = width
+            bar.layoutSubtreeIfNeeded()
+            return bar.chips.filter { $0.superview != nil && !$0.isHidden && $0.frame.width > 0 }.compactMap(\.listState)
+        }
+        bar.update(many, chosen: [.working], animated: false)
+        #expect(inView(260) == [.needsYou, .working, .done, .idle], "\(bar.chips.map(\.frame))")
+        #expect(inView(200).contains(.working) && !inView(200).contains(.idle))
+        let bottom = SidebarBottomBar(frame: NSRect(x: 0, y: 0, width: 260, height: 32))
+        bottom.applyTheme()
+        bottom.layout()
+        bottom.updateLayer()
 
         let chip = AttentionEdgeChip(direction: .down)
         var clicks = 0
@@ -388,11 +395,9 @@ struct ViewTests {
         f.setExpanded(false, animated: true)
         #expect(!f.disclosure.chevron.expanded)
 
-        let bar = SidebarStatusBar(frame: NSRect(x: 0, y: 0, width: 260, height: 32))
-        bar.update(.init(needsInput: 1, working: 1, total: 2), animated: true)
-        bar.update(.init(needsInput: 2, working: 3, total: 5), animated: true)
-        bar.update(.init(needsInput: 1, working: 3, total: 5), animated: true)
-        #expect(bar.buttons[.needsInput]?.count == 1)
+        let bar = SidebarFilterBar(frame: NSRect(x: 0, y: 0, width: 260, height: 30))
+        for n in [1, 2, 1] { bar.update([.needsYou: n, .working: n], chosen: [], animated: true) }
+        #expect(bar.chip(.needsYou).count == 1)
 
         let chip = AttentionEdgeChip(direction: .up)
         chip.update(count: 1, animated: true)
@@ -419,7 +424,7 @@ struct ViewTests {
         #expect(c.reopenButton.layer?.animation(forKey: "sidebar.fade") != nil)
         #expect(SidebarFX.canAnimate(c))
 
-        let seg = bar.buttons[.working]!
+        let seg = bar.chip(.needsYou)
         #expect(seg.hitTest(NSPoint(x: seg.frame.midX, y: seg.frame.midY)) === seg)
         seg.updateTrackingAreas()
         let ev = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
@@ -511,18 +516,18 @@ struct ViewTests {
         }
     }
 
-    @Test func statuslineGlyphsCutTheirMarkInBarColor() {
+    @Test func chipGlyphsCutTheirMarkInBarColor() {
         defer { Theme.update(background: nil, foreground: nil, windowTheme: nil) }
-        for seg in SidebarStatusBar.Segment.allCases {
-            let color = SidebarStatusBar.color(for: seg)
-            let a = SidebarStatusBar.glyphImage(seg, color: color, scale: 2)
+        for seg in ListState.allCases {
+            let color = StateChip.color(seg)
+            let a = StateChip.glyphImage(seg, color: color, scale: 2)
             #expect(a != nil)
-            #expect(SidebarStatusBar.glyphImage(seg, color: color, scale: 2) === a, "cached")
+            #expect(StateChip.glyphImage(seg, color: color, scale: 2) === a, "cached")
         }
         // The inner mark follows the bar color, so a theme change re-renders.
-        let before = SidebarStatusBar.glyphImage(.done, color: SidebarStatusBar.color(for: .done), scale: 2)
+        let before = StateChip.glyphImage(.done, color: StateChip.color(.done), scale: 2)
         Theme.update(background: RGB(hex: 0xFDF6E3).color, foreground: RGB(hex: 0x657B83).color, windowTheme: nil)
-        let after = SidebarStatusBar.glyphImage(.done, color: SidebarStatusBar.color(for: .done), scale: 2)
+        let after = StateChip.glyphImage(.done, color: StateChip.color(.done), scale: 2)
         #expect(after != nil && after !== before)
     }
 

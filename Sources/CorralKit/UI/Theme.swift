@@ -299,6 +299,7 @@ enum Fonts {
     static let compactStrong = NSFont.systemFont(ofSize: 12, weight: .semibold)
     static let badge = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .bold)
     static let statusline = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+    static let chip = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
     static let keycap = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .medium)
     static let query = NSFont.systemFont(ofSize: 18, weight: .regular)
     static let hitTitle = NSFont.systemFont(ofSize: 13, weight: .semibold)

@@ -20,217 +20,107 @@ private func renderImage(size: NSSize, scale: CGFloat, _ draw: (NSRect) -> Void)
     return rep.cgImage
 }
 
-// MARK: - Bottom bar statusline (§3.11)
+// MARK: - State chips (the list's filter)
 
-/// One clickable statusline segment: [glyph 9] n. The glyph is its own layer so it can bump (M18).
-final class StatusSegmentButton: NSButton {
-    let glyph = NSView(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
-    let countLabel = NSTextField(labelWithString: "")
-    let segment: SidebarStatusBar.Segment
+/// One chip: a glyph and how many; chosen ones (and All) by name.
+final class StateChip: NSButton {
+    /// nil: All.
+    let listState: ListState?
+    let glyph = NSView()
+    let label = NSTextField(labelWithString: "")
     private(set) var count = 0
+    private(set) var isOn = false
     private var hovered = false
     private var tracking: NSTrackingArea?
+    private static let height: CGFloat = 22, pad: CGFloat = 7, glyphSize: CGFloat = 10, gap: CGFloat = 3
 
-    init(segment: SidebarStatusBar.Segment) {
-        self.segment = segment
-        super.init(frame: NSRect(x: 0, y: 0, width: 30, height: 20))
+    init(_ state: ListState?) {
+        listState = state
+        super.init(frame: NSRect(x: 0, y: 0, width: 36, height: Self.height))
         title = ""
         isBordered = false
         setButtonType(.momentaryChange)
+        refusesFirstResponder = true
         wantsLayer = true
-        layer?.cornerRadius = 5
+        layer?.cornerRadius = Self.height / 2
         layer?.cornerCurve = .continuous
         translatesAutoresizingMaskIntoConstraints = false
         glyph.wantsLayer = true
         glyph.layer?.contentsGravity = .center
         glyph.layer?.actions = SidebarFX.quietActions
-        glyph.translatesAutoresizingMaskIntoConstraints = false
-        countLabel.font = Fonts.statusline
-        countLabel.translatesAutoresizingMaskIntoConstraints = false
+        label.wantsLayer = true
         addSubview(glyph)
-        addSubview(countLabel)
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 20),
-            glyph.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
-            glyph.centerYAnchor.constraint(equalTo: centerYAnchor),
-            glyph.widthAnchor.constraint(equalToConstant: 10),
-            glyph.heightAnchor.constraint(equalToConstant: 10),
-            countLabel.leadingAnchor.constraint(equalTo: glyph.trailingAnchor, constant: 3),
-            countLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
-            countLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
+        addSubview(label)
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    private var showsGlyph: Bool { listState != nil && !isOn }
+
+    private var textWidth: CGFloat { ceil(label.attributedStringValue.size().width) }
+
     override var intrinsicContentSize: NSSize {
-        NSSize(width: 5 + 10 + 3 + countLabel.intrinsicContentSize.width + 5, height: 20)
+        NSSize(width: ceil(Self.pad * 2 + (showsGlyph ? Self.glyphSize + Self.gap : 0) + textWidth), height: Self.height)
     }
 
-    /// Clicks anywhere on the segment go to the button, never to the label.
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        frame.contains(point) && !isHidden ? self : nil
+    override func layout() {
+        super.layout()
+        // A text field insets its text by 2 pt on each side.
+        let size = NSSize(width: textWidth + 4, height: label.intrinsicContentSize.height)
+        glyph.frame = NSRect(x: Self.pad, y: (bounds.height - Self.glyphSize) / 2, width: Self.glyphSize, height: Self.glyphSize)
+        label.frame = NSRect(x: Self.pad - 2 + (showsGlyph ? Self.glyphSize + Self.gap : 0), y: (bounds.height - size.height) / 2,
+                             width: size.width, height: size.height)
     }
 
-    func setCount(_ n: Int) {
-        count = n
-        let s = "\(n)"
-        if countLabel.stringValue != s { countLabel.stringValue = s }
-        invalidateIntrinsicContentSize()
-        let noun: String
-        switch segment {
-        case .needsInput: noun = "waiting for input"
-        case .working: noun = "working"
-        case .done: noun = "done, unread"
-        case .error: noun = n == 1 ? "error" : "errors"
-        }
-        setAccessibilityLabel("\(n) \(noun)")
+    override func hitTest(_ point: NSPoint) -> NSView? { frame.contains(point) && !isHidden ? self : nil }
+
+    func update(count n: Int, on: Bool, animated: Bool) {
+        let before = count
+        guard n != count || on != isOn || label.stringValue.isEmpty else { return }
+        (count, isOn) = (n, on)
+        applyTheme()
+        let name = listState?.title ?? "All"
+        toolTip = name
+        setAccessibilityLabel("\(name), \(n)")
+        setAccessibilityValue(on ? "Chosen" : "")
+        guard animated, n != before, SidebarFX.canAnimate(self) else { return }
+        if let l = label.layer { SidebarFX.push(l, up: n > before) }
+        if listState == .needsYou, n > before, Motion.full, let g = glyph.layer { SidebarFX.bump(g, peak: 1.3) }
     }
 
     func applyTheme() {
-        let color = SidebarStatusBar.color(for: segment)
-        countLabel.textColor = color
+        let r = Theme.ramp(.chrome), tint = Self.color(listState), strong = isOn || calls
+        let text = NSMutableAttributedString()
+        if isOn || listState == nil {
+            text.append(NSAttributedString(string: (listState?.title ?? "All") + " ", attributes: [.font: Fonts.chip, .foregroundColor: strong ? tint : r.secondary]))
+        }
+        text.append(NSAttributedString(string: "\(count)", attributes: [.font: Fonts.chip, .foregroundColor: strong ? tint : r.tertiary]))
+        label.attributedStringValue = text
         let scale = window?.backingScaleFactor ?? 2
         Motion.quiet {
-            glyph.layer?.contents = SidebarStatusBar.glyphImage(segment, color: color, scale: scale)
+            glyph.isHidden = !showsGlyph
+            glyph.layer?.contents = listState.flatMap { Self.glyphImage($0, color: tint, scale: scale) }
             glyph.layer?.contentsScale = scale
         }
+        invalidateIntrinsicContentSize()
+        needsLayout = true
         needsDisplay = true
     }
 
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        applyTheme()
-    }
+    /// Something waits for the user: in its color also while not chosen.
+    private var calls: Bool { listState == .needsYou && count > 0 }
 
-    override var wantsUpdateLayer: Bool { true }
-
-    override func updateLayer() {
-        let r = Theme.ramp(.chrome)
-        layer?.backgroundColor = isHighlighted ? r.pressed.cgColor : (hovered ? r.hover.cgColor : nil)
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        tracking = trackHover(tracking)
-    }
-
-    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
-}
-
-/// 32 pt bar under the list: per-state counts on the left (click = next in that state), New Folder right.
-final class SidebarStatusBar: NSView {
-    enum Segment: Int, CaseIterable { case needsInput, working, done, error }
-
-    struct Counts: Equatable {
-        var needsInput = 0, working = 0, doneUnread = 0, error = 0, total = 0
-
-        func value(_ s: Segment) -> Int {
-            switch s {
-            case .needsInput: return needsInput
-            case .working: return working
-            case .done: return doneUnread
-            case .error: return error
-            }
-        }
-    }
-
-    let segmentStack = NSStackView()
-    private(set) var buttons: [Segment: StatusSegmentButton] = [:]
-    /// Shown when every count is zero: "N sessions".
-    let totalLabel = NSTextField(labelWithString: "")
-    let newFolderButton = GhostButton(symbol: "folder.badge.plus", size: 13, frame: NSRect(x: 0, y: 0, width: 24, height: 24),
-                                      target: nil, action: #selector(MainWindowController.newFolder(_:)))
-    /// The applications menu (Settings › Applications).
-    let appsButton = GhostButton(symbol: "square.grid.2x2", size: 12, frame: NSRect(x: 0, y: 0, width: 24, height: 24),
-                                 target: nil, action: #selector(MainWindowController.showApplicationsMenu(_:)))
-    /// Opens the keyboard-shortcuts sheet (also ⌘/).
-    let shortcutsButton = GhostButton(symbol: "keyboard", size: 12, frame: NSRect(x: 0, y: 0, width: 22, height: 22),
-                                      target: nil, action: #selector(MainWindowController.showShortcuts(_:)))
-    private let hairline = SidebarFX.ownedLayer()
-    private(set) var counts: Counts?
-    var onSegment: ((Segment) -> Void)?
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
-        layer?.addSublayer(hairline)
-        segmentStack.orientation = .horizontal
-        segmentStack.spacing = 0
-        segmentStack.alignment = .centerY
-        segmentStack.translatesAutoresizingMaskIntoConstraints = false
-        segmentStack.setHuggingPriority(.required, for: .horizontal)
-        for seg in Segment.allCases {
-            let b = StatusSegmentButton(segment: seg)
-            b.target = self
-            b.action = #selector(segmentClicked(_:))
-            b.isHidden = true
-            buttons[seg] = b
-            segmentStack.addArrangedSubview(b)
-        }
-        totalLabel.font = Fonts.statusline
-        totalLabel.translatesAutoresizingMaskIntoConstraints = false
-        segmentStack.addArrangedSubview(totalLabel)
-        segmentStack.setCustomSpacing(5, after: buttons[.error]!)
-        newFolderButton.setAccessibilityLabel("New Folder")
-        appsButton.setAccessibilityLabel("Applications")
-        appsButton.toolTip = "Applications"
-        appsButton.refusesFirstResponder = true
-        shortcutsButton.setAccessibilityLabel("Keyboard Shortcuts")
-        refreshTooltips()
-        addSubview(segmentStack)
-        addSubview(shortcutsButton)
-        addSubview(newFolderButton)
-        addSubview(appsButton)
-        NSLayoutConstraint.activate([
-            // 10 pt padding: segments carry 5 pt of their own.
-            segmentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
-            segmentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            shortcutsButton.leadingAnchor.constraint(equalTo: segmentStack.trailingAnchor, constant: 2),
-            shortcutsButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            shortcutsButton.trailingAnchor.constraint(lessThanOrEqualTo: appsButton.leadingAnchor, constant: -6),
-            appsButton.trailingAnchor.constraint(equalTo: newFolderButton.leadingAnchor, constant: -2),
-            appsButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            newFolderButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
-            newFolderButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged), name: .corralThemeDidChange, object: nil)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    deinit { NotificationCenter.default.removeObserver(self) }
-
-    @objc private func themeChanged() { MainActor.assumeIsolated { applyTheme() } }
-
-    /// Tooltips name the menu's current shortcuts.
-    func refreshTooltips() {
-        newFolderButton.toolTip = KeyHint.string(for: #selector(MainWindowController.newFolder(_:))).map { "New Folder (\($0))" }
-            ?? "New Folder"
-        shortcutsButton.toolTip = KeyHint.string(for: #selector(MainWindowController.showShortcuts(_:)))
-            .map { "Keyboard Shortcuts (\($0))" } ?? "Keyboard Shortcuts"
-        for (seg, b) in buttons { b.toolTip = Self.tooltip(seg) }
-    }
-
-    static func tooltip(_ s: Segment) -> String {
-        switch s {
-        case .needsInput:
-            return KeyHint.string(for: #selector(MainWindowController.nextAttention(_:))).map { "Next needing input (\($0))" }
-                ?? "Next needing input"
-        case .working: return "Next working session"
-        case .done: return "Next finished session"
-        case .error: return "Next session with an error"
-        }
-    }
-
-    static func color(for s: Segment) -> NSColor {
-        let p = Theme.tokens.status
-        switch s {
-        case .needsInput: return p.needsInput.text
-        case .working: return p.working.text
-        case .done: return p.done.text
-        case .error: return p.error.text
+    static func color(_ s: ListState?) -> NSColor {
+        let t = Theme.tokens
+        return switch s {
+        case nil: Theme.ramp(.chrome).primary
+        case .needsYou: t.status.needsInput.text
+        case .working: t.status.working.text
+        case .done: t.status.done.text
+        case .error: t.status.error.text
+        case .idle: Theme.ramp(.chrome).tertiary
         }
     }
 
@@ -238,14 +128,16 @@ final class SidebarStatusBar: NSView {
 
     /// Cached 9 pt glyphs; the working arc is drawn (ring track + 110° arc), the rest are filled symbols
     /// in palette mode [inner mark, shape] so the ?, ✓ and ! read as cut-outs in the bar color.
-    static func glyphImage(_ s: Segment, color: NSColor, scale: CGFloat) -> CGImage? {
+    static func glyphImage(_ s: ListState, color: NSColor, scale: CGFloat) -> CGImage? {
         let ink = Theme.tokens.chrome
         let key = "\(s.rawValue)-\(RGB(color).hex)-\(RGB(ink).hex)-\(scale)"
         if let hit = glyphs[key] { return hit }
-        let img: CGImage?
-        switch s {
+        func symbol(_ name: String, _ colors: [NSColor]) -> CGImage? {
+            GlyphCache.cgImage(name, size: 9, weight: .semibold, colors: colors, scale: scale)
+        }
+        let img: CGImage? = switch s {
         case .working:
-            img = renderImage(size: NSSize(width: 9, height: 9), scale: scale) { r in
+            renderImage(size: NSSize(width: 9, height: 9), scale: scale) { r in
                 let ring = NSBezierPath(ovalIn: r.insetBy(dx: 1, dy: 1))
                 ring.lineWidth = 1.5
                 color.withAlphaComponent(0.3).setStroke()
@@ -258,56 +150,146 @@ final class SidebarStatusBar: NSView {
                 color.setStroke()
                 arc.stroke()
             }
-        case .needsInput:
-            img = GlyphCache.cgImage("questionmark.bubble.fill", size: 9, weight: .semibold, colors: [ink, color], scale: scale)
-        case .done:
-            img = GlyphCache.cgImage("checkmark.circle.fill", size: 9, weight: .semibold, colors: [ink, color], scale: scale)
-        case .error:
-            img = GlyphCache.cgImage("exclamationmark.triangle.fill", size: 9, weight: .semibold, colors: [ink, color],
-                                     scale: scale)
+        case .needsYou: symbol("questionmark.bubble.fill", [ink, color])
+        case .done: symbol("checkmark.circle.fill", [ink, color])
+        case .error: symbol("exclamationmark.triangle.fill", [ink, color])
+        case .idle: symbol("moon.zzz.fill", [color, color])
         }
         if glyphs.count > 64 { glyphs.removeAll() }
         glyphs[key] = img
         return img
     }
 
-    /// Shows only non-zero segments; animates count changes (M18) when `animated`.
-    func update(_ c: Counts, animated: Bool) {
-        let old = counts
-        guard c != old else { return }
-        counts = c
-        let anim = animated && SidebarFX.canAnimate(self)
-        for seg in Segment.allCases {
-            guard let b = buttons[seg] else { continue }
-            let n = c.value(seg)
-            let prev = old?.value(seg) ?? 0
-            if b.isHidden != (n == 0) { b.isHidden = n == 0 }
-            guard n != b.count || old == nil else { continue }
-            b.setCount(n)
-            guard anim, n > 0, let layer = b.countLabel.layer else { continue }
-            if prev > 0 { SidebarFX.push(layer, up: n > prev) }
-            if seg == .needsInput, n > prev, Motion.full, let g = b.glyph.layer { SidebarFX.bump(g, peak: 1.3) }
-        }
-        let quiet = Segment.allCases.allSatisfy { c.value($0) == 0 }
-        totalLabel.isHidden = !quiet
-        let total = c.total == 1 ? "1 session" : "\(c.total) sessions"
-        if totalLabel.stringValue != total { totalLabel.stringValue = total }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyTheme()
     }
-
-    func applyTheme() {
-        buttons.values.forEach { $0.applyTheme() }
-        totalLabel.textColor = Theme.ramp(.chrome).quaternary
-        needsDisplay = true
-    }
-
-    @objc func segmentClicked(_ sender: StatusSegmentButton) { onSegment?(sender.segment) }
 
     override var wantsUpdateLayer: Bool { true }
 
     override func updateLayer() {
-        Motion.quiet { hairline.backgroundColor = Theme.ramp(.chrome).hairline.cgColor }
-        totalLabel.textColor = Theme.ramp(.chrome).quaternary
+        let r = Theme.ramp(.chrome), tint = Self.color(listState)
+        let rest = isOn ? tint.withAlphaComponent(0.18) : (calls ? tint.withAlphaComponent(0.1) : r.hover)
+        layer?.backgroundColor = (isHighlighted || (hovered && !isOn) ? r.pressed : rest).cgColor
+        layer?.borderWidth = isOn || calls ? 1 : 0
+        layer?.borderColor = tint.withAlphaComponent(0.45).cgColor
     }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        tracking = trackHover(tracking)
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+}
+
+/// Above the list: All, then the states with sessions in them. A click adds or takes one away. A narrow sidebar drops the
+/// quiet ones from the end, never a chosen one.
+final class SidebarFilterBar: NSView {
+    static let height: CGFloat = 30
+    let all = StateChip(nil)
+    let chips = ListState.allCases.map { StateChip($0) }
+    var onChange: ((Set<ListState>) -> Void)?
+    private(set) var chosen: Set<ListState> = []
+    private let stack = NSStackView()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        stack.orientation = .horizontal
+        stack.spacing = 4
+        stack.alignment = .centerY
+        stack.distribution = .gravityAreas
+        stack.setClippingResistancePriority(.defaultLow, for: .horizontal)
+        stack.setHuggingPriority(.defaultLow, for: .horizontal)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        for c in [all] + chips {
+            c.target = self
+            c.action = #selector(clicked(_:))
+            stack.addView(c, in: .leading)
+        }
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Show sessions by state")
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func chip(_ s: ListState) -> StateChip { chips.first { $0.listState == s }! }
+
+    func update(_ counts: [ListState: Int], chosen: Set<ListState>, animated: Bool) {
+        self.chosen = chosen
+        all.update(count: counts.values.reduce(0, +), on: chosen.isEmpty, animated: animated)
+        for (i, c) in chips.enumerated() {
+            guard let s = c.listState else { continue }
+            let n = counts[s, default: 0], on = chosen.contains(s)
+            c.update(count: n, on: on, animated: animated)
+            // Also hides it: `isHidden` set by hand would come back with the next priority.
+            let priority: NSStackView.VisibilityPriority = on ? .mustHold : (n == 0 ? .notVisible : .init(900 - Float(i) * 100))
+            if stack.visibilityPriority(for: c) != priority { stack.setVisibilityPriority(priority, for: c) }
+        }
+    }
+
+    func applyTheme() { ([all] + chips).forEach { $0.applyTheme() } }
+
+    @objc func clicked(_ sender: StateChip) { onChange?(sender.listState.map { chosen.symmetricDifference([$0]) } ?? []) }
+}
+
+// MARK: - Bottom bar
+
+/// 32 pt bar under the list: shortcuts on the left, applications and New Folder right.
+final class SidebarBottomBar: NSView {
+    let newFolderButton = GhostButton(symbol: "folder.badge.plus", size: 13, frame: NSRect(x: 0, y: 0, width: 24, height: 24),
+                                      target: nil, action: #selector(MainWindowController.newFolder(_:)))
+    /// The applications menu (Settings › Applications).
+    let appsButton = GhostButton(symbol: "square.grid.2x2", size: 12, frame: NSRect(x: 0, y: 0, width: 24, height: 24),
+                                 target: nil, action: #selector(MainWindowController.showApplicationsMenu(_:)))
+    /// Opens the keyboard-shortcuts sheet (also ⌘/).
+    let shortcutsButton = GhostButton(symbol: "keyboard", size: 12, frame: NSRect(x: 0, y: 0, width: 22, height: 22),
+                                      target: nil, action: #selector(MainWindowController.showShortcuts(_:)))
+    private let hairline = SidebarFX.ownedLayer()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.addSublayer(hairline)
+        newFolderButton.setAccessibilityLabel("New Folder")
+        appsButton.setAccessibilityLabel("Applications")
+        appsButton.toolTip = "Applications"
+        appsButton.refusesFirstResponder = true
+        shortcutsButton.setAccessibilityLabel("Keyboard Shortcuts")
+        refreshTooltips()
+        for v in [shortcutsButton, newFolderButton, appsButton] { addSubview(v) }
+        NSLayoutConstraint.activate([
+            shortcutsButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            shortcutsButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            appsButton.trailingAnchor.constraint(equalTo: newFolderButton.leadingAnchor, constant: -2),
+            appsButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            newFolderButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
+            newFolderButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// Tooltips name the menu's current shortcuts.
+    func refreshTooltips() {
+        newFolderButton.toolTip = KeyHint.string(for: #selector(MainWindowController.newFolder(_:))).map { "New Folder (\($0))" }
+            ?? "New Folder"
+        shortcutsButton.toolTip = KeyHint.string(for: #selector(MainWindowController.showShortcuts(_:)))
+            .map { "Keyboard Shortcuts (\($0))" } ?? "Keyboard Shortcuts"
+    }
+
+    func applyTheme() { needsDisplay = true }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() { Motion.quiet { hairline.backgroundColor = Theme.ramp(.chrome).hairline.cgColor } }
 
     override func layout() {
         super.layout()

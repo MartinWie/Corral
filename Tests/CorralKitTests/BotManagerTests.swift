@@ -275,7 +275,7 @@ extension Fixture {
     @Test func tidyingEndsByItself() async throws {
         defer { f.cleanup() }
         let b = try bot("Scout"), place = BotPlace(room: b.id)
-        (bots.idleClose, bots.compactStart) = (0.05, 0.05)
+        (bots.idleClose, bots.compactStart) = (0.05, 0.5)
         bots.post("one", in: place)
         try await answer(b, place, "first")
         let id = try #require(bots.seats(place).first?.session)
