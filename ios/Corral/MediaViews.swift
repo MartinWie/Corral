@@ -128,7 +128,6 @@ struct MediaViewer: View {
     @State private var files: [MediaFile]
     @Binding var current: String?
     @State private var selection: String
-    @Environment(\.dismiss) private var dismiss
     @State private var urls: [String: URL] = [:]
 
     init(store: MediaStore, files: [MediaFile], start: MediaFile, current: Binding<String?>) {
@@ -141,36 +140,69 @@ struct MediaViewer: View {
     private var file: MediaFile? { files.first { $0.id == selection } }
 
     var body: some View {
-        NavigationStack {
-            MediaPager(ids: files.map(\.id), selection: $selection, close: { dismiss() }) { id in
-                if let f = files.first(where: { $0.id == id }) {
-                    MediaPage(store: store, file: f, isCurrent: id == selection) { urls[id] = $0 }
-                }
-            }
-            .background(Color.black.ignoresSafeArea())
-            .navigationTitle(file?.name ?? "")
-            .navigationSubtitle(file.map { $0.date.formatted(.relative(presentation: .named)) } ?? "")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close", systemImage: "xmark", role: .close) { dismiss() }
-                        .tint(Color.primary)
-                }
-                if let url = urls[selection] {
-                    ToolbarItem(placement: .primaryAction) {
-                        ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
-                            .tint(Color.primary)
-                    }
-                }
+        FullScreenPages(ids: files.map(\.id), selection: $selection, title: file?.name ?? "",
+                        subtitle: file.map { $0.date.formatted(.relative(presentation: .named)) } ?? "", share: urls[selection]) { id in
+            if let f = files.first(where: { $0.id == id }) {
+                MediaPage(store: store, file: f, isCurrent: id == selection) { urls[id] = $0 }
             }
         }
-        .environment(\.colorScheme, .dark)
-        .accessibilityAction(.escape) { dismiss() }
         .onAppear { current = selection }
         .onChange(of: selection) { _, now in current = now }
         .onDisappear {
             VideoAudio.end()
             current = nil
+        }
+    }
+}
+
+/// What every full screen image or video is shown in: pages on black that close with a swipe, Close and Share.
+struct FullScreenPages<Page: View>: View {
+    let ids: [String]
+    @Binding var selection: String
+    var title = ""
+    var subtitle = ""
+    /// Once it is there.
+    let share: URL?
+    @ViewBuilder let page: (String) -> Page
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            MediaPager(ids: ids, selection: $selection, close: { dismiss() }, page: page)
+                .background(Color.black.ignoresSafeArea())
+                .navigationTitle(title)
+                .navigationSubtitle(subtitle)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close", systemImage: "xmark", role: .close) { dismiss() }
+                            .tint(Color.primary)
+                    }
+                    if let share {
+                        ToolbarItem(placement: .primaryAction) {
+                            ShareLink(item: share) { Label("Share", systemImage: "square.and.arrow.up") }
+                                .tint(Color.primary)
+                        }
+                    }
+                }
+        }
+        .environment(\.colorScheme, .dark)
+        .accessibilityAction(.escape) { dismiss() }
+    }
+}
+
+/// Instead of a page's image or video.
+struct CantOpen: View {
+    let error: String
+    let retry: () -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Can’t Open", systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(error)
+        } actions: {
+            Button("Try Again", action: retry)
         }
     }
 }
@@ -196,12 +228,11 @@ private final class KeepOpen: UIPanGestureRecognizer, UIGestureRecognizerDelegat
 }
 
 /// The zoom transition closes a viewer on a swipe straight down only. This pan takes the others a thumb makes, upwards and
-/// slanted: what it is on follows the finger, then the viewer closes or it goes back.
-final class SwipeAway: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
-    /// Nil while a drag means something else.
-    private let close: () -> (() -> Void)?
+/// slanted: the page follows the finger, then the viewer closes or it goes back.
+private final class SwipeAway: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
+    private let close: () -> Void
 
-    init(_ close: @escaping () -> (() -> Void)?) {
+    init(_ close: @escaping () -> Void) {
         self.close = close
         super.init(target: nil, action: nil)
         maximumNumberOfTouches = 1
@@ -211,7 +242,7 @@ final class SwipeAway: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
 
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         let v = velocity(in: view?.superview)
-        return close() != nil && abs(v.y) > abs(v.x) && (v.y < 0 || abs(v.x) > v.y * 0.2)
+        return abs(v.y) > abs(v.x) && (v.y < 0 || abs(v.x) > v.y * 0.2)
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
@@ -224,7 +255,7 @@ final class SwipeAway: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
         let by = translation(in: view.superview), v = velocity(in: view.superview)
         switch state {
         case .changed: view.transform = CGAffineTransform(translationX: by.x, y: by.y)
-        case .ended where abs(by.y + v.y * 0.15) > 90 && by.y * v.y >= 0: close()?()
+        case .ended where abs(by.y + v.y * 0.15) > 90 && by.y * v.y >= 0: close()
         case .ended, .cancelled, .failed:
             UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0) { view.transform = .identity }
         default: break
@@ -252,7 +283,7 @@ private struct MediaPager<Page: View>: UIViewControllerRepresentable {
         pager.view.addGestureRecognizer(KeepOpen { [weak c = context.coordinator] v in
             abs(v.x) > abs(v.y) && (v.x < 0 || c?.parent.selection != c?.parent.ids.first)
         })
-        pager.view.addGestureRecognizer(SwipeAway { [weak c = context.coordinator] in c?.parent.close })
+        pager.view.addGestureRecognizer(SwipeAway { [weak c = context.coordinator] in c?.parent.close() })
         pager.setViewControllers([context.coordinator.host(selection)], direction: .forward, animated: false)
         return pager
     }
@@ -339,13 +370,7 @@ private struct MediaPage: View {
                         .accessibilityAddTraits(.isImage)
                 }
             } else if let error {
-                ContentUnavailableView {
-                    Label("Can’t Open", systemImage: "exclamationmark.triangle")
-                } description: {
-                    Text(error)
-                } actions: {
-                    Button("Try Again") { attempt += 1 }
-                }
+                CantOpen(error: error) { attempt += 1 }
             } else if let p = store.progress[file.id] {
                 ProgressView(value: p) { Text(file.size.formatted(.byteCount(style: .file))) }
                     .frame(maxWidth: 200)
@@ -429,14 +454,9 @@ private enum VideoAudio {
 /// (rotation) starts over. Decoded off the main thread, at most `MediaStore.maxPixels` on a side.
 struct ZoomableImage: UIViewRepresentable {
     let url: URL
-    /// For a viewer of its own; a pager has its own swipe.
-    var close: (() -> Void)?
 
     func makeUIView(context: Context) -> ZoomView {
         let view = ZoomView()
-        if let close {
-            view.addGestureRecognizer(SwipeAway { [weak view] in view.map { $0.zoomScale > 1.001 } ?? true ? nil : close })
-        }
         let url = url
         view.loading = Task { [weak view] in
             let image = await MediaStore.downsample(url, to: MediaStore.maxPixels)
