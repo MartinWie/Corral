@@ -229,16 +229,16 @@ final class Fixture {
         manager.mirrors.enabled = false
     }
 
+    func cleanup() {
+        manager.prepareForTermination()
+        try? FileManager.default.removeItem(at: dir)
+    }
+
     /// Quits, and starts again with what was saved.
     func relaunch() {
         manager.prepareForTermination()
         makeManager()
         manager.start()
-    }
-
-    func cleanup() {
-        manager.prepareForTermination()
-        try? FileManager.default.removeItem(at: dir)
     }
 
     var selected: UUID? { manager.workspace.selected }
