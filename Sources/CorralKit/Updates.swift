@@ -33,20 +33,24 @@ public enum UpdateText {
     }
 
     /// The appcast's notes cover every release, each under a "Corral 1.2.3" line (newest first):
-    /// only the ones newer than `installed` stay, laid out by `styled`. Nil keeps the text as it is
-    /// (no headings found, or nothing newer).
+    /// only the ones newer than `installed` stay, or the newest when none is (a test build of the same version), laid
+    /// out by `styled`. Nil keeps the text as it is (no versions found).
     public static func releaseNotes(_ text: NSAttributedString, since installed: String) -> NSAttributedString? {
         let lines = text.string.components(separatedBy: .newlines)
         var keep: [String] = []
-        var inNewer = false, found = false
+        var inNewer = false, found = false, newest: [String] = []
+        var section: [String] = []
         let mine = versionParts(installed)
         for line in lines {
             if line.hasPrefix(headingPrefix), let v = versionParts(String(line.dropFirst(headingPrefix.count))) {
-                found = true
                 inNewer = mine.map { $0.lexicographicallyPrecedes(v) } ?? false
+                if found, newest.isEmpty { newest = section }
+                (found, section) = (true, [])
             }
+            if found { section.append(line) }
             if inNewer { keep.append(line) }
         }
+        if keep.isEmpty { keep = newest.isEmpty ? section : newest }
         guard found, keep.contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else { return nil }
         let font = text.length > 0 ? text.attribute(.font, at: 0, effectiveRange: nil) as? NSFont : nil
         return styled(keep, font: font ?? .systemFont(ofSize: NSFont.systemFontSize))
@@ -69,6 +73,10 @@ public enum UpdateText {
                 p.paragraphSpacingBefore = out.length == 0 ? 0 : 18
                 p.paragraphSpacing = 6
                 f = heading
+            } else if isHeading(line) {
+                p.paragraphSpacingBefore = 10
+                p.paragraphSpacing = 4
+                f = .systemFont(ofSize: font.pointSize, weight: .semibold)
             } else if line.hasPrefix("• ") || line.hasPrefix("- ") {
                 body = "•\t" + line.dropFirst(2)
                 p.tabStops = [NSTextTab(textAlignment: .left, location: indent)]
@@ -92,6 +100,11 @@ public enum UpdateText {
     }
 
     static let headingPrefix = "Corral "
+
+    /// "Bots" above its points: no point itself, and no sentence.
+    static func isHeading(_ line: String) -> Bool {
+        !line.hasPrefix("• ") && !line.hasPrefix("- ") && !(line.last.map { ".!?:;,".contains($0) } ?? true)
+    }
 
     /// [0, 2, 8] for "0.2.8"; nil for anything else.
     static func versionParts(_ s: String) -> [Int]? {

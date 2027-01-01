@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Publishes VERSION as a GitHub release: a notarized DMG for first installs, a zip that installed copies
 # update to (Sparkle, after asking), and appcast.xml.
-#   scripts/release.sh          notes from release-notes/<version>.md (Markdown: "- " lines and paragraphs)
+#   scripts/release.sh          notes from release-notes/<version>.md (Markdown: "- " lines, "## " headings and paragraphs)
 #   CORRAL_SKIP_TESTS=1 ...     when the suite just ran on this commit
 #   CORRAL_SKIP_PERF=1 ...      skips the performance gate (budgets + real-app bench vs the last release)
 #   CORRAL_DIST=dir ...         build into dir instead of dist/ (e.g. while dist/Corral.app runs)
@@ -150,8 +150,9 @@ for v in (v for v in versions if parts(v) <= parts(version)):
     lines = [f"Corral {v}"]
     for line in open(os.path.join(os.path.dirname(notes), f"{v}.md"), encoding="utf-8").read().splitlines():
         line = line.strip()
-        if line and not line.startswith("#"):
-            lines.append("• " + line[2:] if line.startswith("- ") else line)
+        # A heading is a line without a full stop (UpdateText.isHeading): older copies show it as it is.
+        if line:
+            lines.append("• " + line[2:] if line.startswith("- ") else line.lstrip("#").strip())
     sections.append("\n".join(lines))
 body = "\n\n".join(sections).replace("]]>", "]] >")
 url = f"https://github.com/{repo}/releases/download/v{version}/Corral-{version}.zip"
