@@ -41,8 +41,6 @@ struct SearchResult: Identifiable {
         updated = (e["updated"] as? Double).map(Date.init(timeIntervalSince1970:))
         snippet = e["snippet"] as? String
     }
-
-    var agentName: String { agent.isEmpty || agent == "shell" ? "Shell" : Agents.name(agent) }
 }
 
 enum Agents {
@@ -199,7 +197,7 @@ private struct ResultRow: View {
                     if result.place == "open" {
                         Circle().fill(Theme.done).frame(width: 6, height: 6)
                     }
-                    Text(([machine, result.agentName, result.place == "open" ? "Open" : "Closed"] as [String?]).compactMap { $0 }.joined(separator: " · "))
+                    Text(([machine, Agents.name(result.agent), result.place == "open" ? "Open" : "Closed"] as [String?]).compactMap { $0 }.joined(separator: " · "))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

@@ -10,7 +10,7 @@ public struct PairedPhone: Codable, Equatable, Sendable {
         case approve
         /// A client like any other: type, start and close sessions.
         case full
-        /// Only the chats in `shared`, for someone else (`corral-server chats`): this Mac only, never a server.
+        /// Only the chats in `shared`, for someone else (`corral-server chats`).
         case chats
     }
 
@@ -294,12 +294,9 @@ public enum SSHHostKeys {
             let parts = text.split(whereSeparator: \.isWhitespace)
             guard parts.count >= 2 else { return nil }
             let key = parts[0] + " " + parts[1]
-            return fingerprint(String(key)) == nil ? nil : String(key)
+            return SSHFingerprint.of(String(key)) == nil ? nil : String(key)
         }
     }
-
-    /// OpenSSH's "SHA256:…" for "type base64 [comment]" (`SSHFingerprint`).
-    public static func fingerprint(_ key: String) -> String? { SSHFingerprint.of(key) }
 }
 
 extension RemoteHost {
@@ -332,7 +329,7 @@ extension RemoteHost {
             guard let out = try? ChildProcess.run("/usr/bin/ssh-keygen", ["-F", lookup, "-f", file], timeout: 5) else { continue }
             for line in String(decoding: out.out, as: UTF8.self).split(separator: "\n") where !line.hasPrefix("#") {
                 let parts = line.split(separator: " ")
-                if parts.count >= 3, let f = SSHHostKeys.fingerprint(parts[1] + " " + parts[2]) { known.insert(f) }
+                if parts.count >= 3, let f = SSHFingerprint.of(parts[1] + " " + parts[2]) { known.insert(f) }
             }
         }
         return (address, fields["user"], port, known)

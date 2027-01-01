@@ -1,4 +1,5 @@
 import AVFoundation
+import CorralWire
 import CryptoKit
 import Foundation
 import ImageIO
@@ -73,8 +74,8 @@ final class MediaStore {
         var cancelled: Bool { gone > 0 && gone >= waiters }
     }
     @ObservationIgnored private var fetches: [String: Fetch] = [:]
-    /// One part in flight: they share the connection with the terminals.
-    @ObservationIgnored private var busy = false
+    /// Parts in flight, two at most: they share the connection with the terminals.
+    @ObservationIgnored private var flying = 0
     @ObservationIgnored private var queue: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private var urgentQueue: [CheckedContinuation<Void, Never>] = []
 
@@ -197,24 +198,23 @@ final class MediaStore {
             show(nil)
             if !done { Task.detached { try? FileManager.default.removeItem(at: part) } }
         }
-        var offset: Int64 = 0
-        show(0)
-        while offset < f.size {
-            try Task.checkCancellation()
+        let parts = ReadAhead { [weak self] offset -> (data: String, size: Int64, modified: Double) in
+            guard let self else { throw CancellationError() }
             await enter(urgent: fetches[f.id].map { $0.token == token && $0.urgent } ?? false)
             // Waited behind other parts: maybe nobody wants this one any more.
             if Task.isCancelled {
                 leave()
                 throw CancellationError()
             }
-            let r: (data: String, size: Int64, modified: Double)
-            do {
-                r = try await remote.mediaPart(session, path: f.path, offset: offset)
-                leave()
-            } catch {
-                leave()
-                throw error
-            }
+            defer { leave() }
+            return try await remote.mediaPart(session, path: f.path, offset: offset)
+        }
+        defer { parts.stop() }
+        var offset: Int64 = 0
+        show(0)
+        while offset < f.size {
+            try Task.checkCancellation()
+            let r = try await parts.part(at: offset, of: f.size)
             // Changed while it was fetched: the list is stale.
             guard r.size == f.size, r.modified == f.modified else {
                 Task { await refresh() }
@@ -231,8 +231,8 @@ final class MediaStore {
     }
 
     private func enter(urgent: Bool) async {
-        if !busy {
-            busy = true
+        if flying < 2 {
+            flying += 1
             return
         }
         await withCheckedContinuation { c in
@@ -246,7 +246,7 @@ final class MediaStore {
         } else if !queue.isEmpty {
             queue.removeFirst().resume()
         } else {
-            busy = false
+            flying -= 1
         }
     }
 
@@ -257,14 +257,17 @@ final class MediaStore {
 
     private static func versionFolder(_ f: MediaFile) -> String { pathFolder(f) + "/" + String(Int64(f.modified * 1000)) }
 
-    /// The version's folder and an empty part file (a 0-byte file is done at once).
-    @concurrent private static func prepare(_ part: URL) async throws {
+    /// Not to be opened while the iPhone is locked; what is open then can be read on.
+    nonisolated static let protection = FileProtectionType.completeUnlessOpen
+
+    /// The part file, empty, and its folder (a 0-byte file is done at once).
+    @concurrent static func prepare(_ part: URL) async throws {
         try FileManager.default.createDirectory(at: part.deletingLastPathComponent(), withIntermediateDirectories: true)
-        guard FileManager.default.createFile(atPath: part.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+        guard FileManager.default.createFile(atPath: part.path, contents: nil, attributes: [.protectionKey: protection]) else { throw CocoaError(.fileWriteUnknown) }
     }
 
     /// Off the main actor: decoding and writing a part.
-    @concurrent private static func append(_ base64: String, to part: URL, at offset: Int64) async throws -> Int {
+    @concurrent static func append(_ base64: String, to part: URL, at offset: Int64) async throws -> Int {
         guard let data = Data(base64Encoded: base64) else { throw MediaError.unreadable }
         let out = try FileHandle(forWritingTo: part)
         defer { try? out.close() }
@@ -273,12 +276,12 @@ final class MediaStore {
         return data.count
     }
 
-    @concurrent private static func finish(_ part: URL, as target: URL) async throws {
+    @concurrent static func finish(_ part: URL, as target: URL) async throws {
         try? FileManager.default.removeItem(at: target)
         try FileManager.default.moveItem(at: part, to: target)
     }
 
-    @concurrent private static func decode(_ base64: String) async -> UIImage? {
+    @concurrent static func decode(_ base64: String) async -> UIImage? {
         Data(base64Encoded: base64).flatMap { UIImage(data: $0) }?.preparingForDisplay()
     }
 
@@ -309,5 +312,29 @@ final class MediaStore {
             case .unreadable: "The server sent something unreadable."
             }
         }
+    }
+}
+
+/// A file's parts, one after another, the next one on its way meanwhile: with one per round trip the line stood idle.
+final class ReadAhead<Part: Sendable> {
+    private let ask: (Int64) async throws -> Part
+    private var next: (offset: Int64, task: Task<Part, Error>)?
+
+    init(_ ask: @escaping (Int64) async throws -> Part) { self.ask = ask }
+
+    func part(at offset: Int64, of size: Int64) async throws -> Part {
+        let now: Task<Part, Error>
+        if let next, next.offset == offset { now = next.task } else {
+            stop()
+            now = Task { [ask] in try await ask(offset) }
+        }
+        let after = offset + Int64(AttachedFile.maxPart)
+        next = after < size ? (after, Task { [ask] in try await ask(after) }) : nil
+        return try await withTaskCancellationHandler { try await now.value } onCancel: { now.cancel() }
+    }
+
+    func stop() {
+        next?.task.cancel()
+        next = nil
     }
 }

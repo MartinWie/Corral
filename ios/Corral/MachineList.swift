@@ -203,7 +203,6 @@ enum SessionFilter: String, CaseIterable, Identifiable {
     static func of(_ s: SessionStatus) -> SessionFilter {
         if s.needsUser { return .needsYou }
         switch s.activity {
-        case "needsInput": return .needsYou
         case "working": return .working
         case "done": return .done
         case "error": return .error

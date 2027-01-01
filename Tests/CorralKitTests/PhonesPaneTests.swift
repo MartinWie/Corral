@@ -142,7 +142,7 @@ struct PhonesPaneTests {
         let mac = try #require(info?.machines.first)
         #expect(info?.phone == phone.id && mac.id == PairingInfo.Machine.thisMac && mac.port == 22)
         #expect(mac.addresses == ["100.70.1.2"])
-        #expect(mac.hostKeys == f.env.sshHostKeys().compactMap(SSHHostKeys.fingerprint) && mac.hostKeys.count == 1)
+        #expect(mac.hostKeys == f.env.sshHostKeys().compactMap(SSHFingerprint.of) && mac.hostKeys.count == 1)
         phone.lan = true
         info = nil
         f.manager.pairingInfo(for: phone) { info = $0 }

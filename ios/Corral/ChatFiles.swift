@@ -37,7 +37,7 @@ final class ChatFiles {
     func preview(_ file: ChatFile, room: UUID, from mac: Remote?) async -> UIImage? {
         if let hit = previews.object(forKey: file.id as NSString) { return hit }
         guard file.size != nil, let r = try? await mac?.app(["cmd": "bot-file", "room": room.uuidString, "file": file.id, "pixels": 720], timeout: .seconds(30)),
-              let png = r["png"] as? String, let image = await Self.image(png) else { return nil }
+              let png = r["png"] as? String, let image = await MediaStore.decode(png) else { return nil }
         previews.setObject(image, forKey: file.id as NSString)
         return image
     }
@@ -63,64 +63,60 @@ final class ChatFiles {
     func stop(_ file: ChatFile) { fetches[file.id]?.cancel() }
 
     private func fetch(_ file: ChatFile, _ room: UUID, _ mac: Remote?) async throws -> URL {
-        let folder = MediaStore.folder.appending(path: "chats").appending(path: file.id, directoryHint: .isDirectory), target = folder.appending(path: file.name)
-        if FileManager.default.fileExists(atPath: target.path) { return target }
+        let folder = Self.chats.appending(path: file.id, directoryHint: .isDirectory), target = folder.appending(path: file.name)
+        if FileManager.default.fileExists(atPath: target.path) {
+            // Opened last, for `trim`.
+            try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: target.path)
+            return target
+        }
         guard let mac else { throw WireClient.Closed() }
         let part = folder.appending(path: ".part")
         var isDone = false
         defer { if !isDone { try? FileManager.default.removeItem(at: folder) } }
-        try await Self.begin(folder, part)
-        var offset: Int64 = 0, size: Int64 = 1
+        try await MediaStore.prepare(part)
+        let parts = ReadAhead { try await mac.app(["cmd": "bot-file", "room": room.uuidString, "file": file.id, "offset": $0], timeout: .seconds(60)) }
+        defer { parts.stop() }
+        var offset: Int64 = 0, size = max(1, file.size ?? 1)
         progress[file.id] = 0
         while offset < size {
             try Task.checkCancellation()
-            let r = try await mac.app(["cmd": "bot-file", "room": room.uuidString, "file": file.id, "offset": offset], timeout: .seconds(60))
+            let r = try await parts.part(at: offset, of: size)
             guard let data = r["data"] as? String, let all = (r["size"] as? NSNumber)?.int64Value, all > 0, all <= AttachedFile.maxSize else { throw WireClient.ServerError(message: "That file can’t be read.") }
-            let n = try await Self.append(data, to: part)
+            let n = try await MediaStore.append(data, to: part, at: offset)
             guard n > 0 else { throw WireClient.ServerError(message: "That file can’t be read.") }
             offset += Int64(n)
             size = all
             progress[file.id] = Double(offset) / Double(size)
         }
-        try await Self.finish(part, target)
+        try await MediaStore.finish(part, as: target)
         isDone = true
         await Self.trim(folder)
         return target
     }
 
+    nonisolated private static let chats = MediaStore.folder.appending(path: "chats", directoryHint: .isDirectory)
     nonisolated static let kept: Int64 = 500 << 20
+    /// Another app may still be taking one that was shared with it.
+    nonisolated static let spare: TimeInterval = 600
 
-    /// The app may live for days: the files opened longest ago go, never the one just fetched into `new`.
-    @concurrent static func trim(_ new: URL, to most: Int64 = kept) async {
+    /// The app may live for days: what was opened more than `spare` ago goes, and the oldest past `most`. Never the one just
+    /// fetched into `new`, or else the one opened last: it may be on screen.
+    @concurrent static func trim(_ new: URL? = nil, to most: Int64 = kept, now: Date = .now) async {
         let fm = FileManager.default, keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
-        let folders = (try? fm.contentsOfDirectory(at: new.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? []
+        let folders = (try? fm.contentsOfDirectory(at: new?.deletingLastPathComponent() ?? chats, includingPropertiesForKeys: nil)) ?? []
         var all = folders.map { folder -> (url: URL, date: Date, size: Int64) in
             let files = ((try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))) ?? []).compactMap { try? $0.resourceValues(forKeys: keys) }
             return (folder, files.compactMap(\.contentModificationDate).max() ?? .now, files.reduce(0) { $0 + Int64($1.fileSize ?? 0) })
         }.sorted { $0.date < $1.date }
         var size = all.reduce(0) { $0 + $1.size }
-        while size > most, let oldest = all.first {
+        let last = (new ?? all.last?.url)?.lastPathComponent
+        while let oldest = all.first, size > most || now.timeIntervalSince(oldest.date) > spare {
             all.removeFirst()
-            guard oldest.url.lastPathComponent != new.lastPathComponent else { continue }
+            guard oldest.url.lastPathComponent != last else { continue }
             try? fm.removeItem(at: oldest.url)
             size -= oldest.size
         }
     }
-
-    @concurrent private static func image(_ base64: String) async -> UIImage? { Data(base64Encoded: base64).flatMap(UIImage.init(data:))?.preparingForDisplay() }
-    @concurrent private static func begin(_ folder: URL, _ part: URL) async throws {
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try Data().write(to: part)
-    }
-    @concurrent private static func append(_ base64: String, to part: URL) async throws -> Int {
-        guard let data = Data(base64Encoded: base64) else { return 0 }
-        let h = try FileHandle(forWritingTo: part)
-        defer { try? h.close() }
-        try h.seekToEnd()
-        try h.write(contentsOf: data)
-        return data.count
-    }
-    @concurrent private static func finish(_ part: URL, _ target: URL) async throws { try FileManager.default.moveItem(at: part, to: target) }
 }
 
 /// The files of one message: images and videos as pictures, others by name. A tap opens them.

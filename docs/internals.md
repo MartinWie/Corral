@@ -1024,7 +1024,9 @@ question counts only sessions that end with the app (`endsWithApp`).
 - Unsent messages (`Drafts`, `drafts.json`, the newest 100) belong to the app, not to the session's screen: one that
   couldn't go out comes back to its field even after the user left. They go with their machine; pairing it again keeps them.
   iOS may start the app before the iPhone is unlocked: what can't be read then (`isLocked`) is read later, never written over.
-- Files from bots are kept on the phone up to 500 MB, the oldest go first (`ChatFiles.trim`).
+- Files from bots are kept on the phone for 10 minutes after they were opened, up to 500 MB, the one opened last longer
+  (`ChatFiles.trim`, after each fetch and when the app goes to the background; the rest at the next start). They, a session's
+  media and opened images can't be opened while the iPhone is locked (`MediaStore.protection`).
 - Dictation fills the message field, never sends. It runs on the iPhone (`SpeechModel`: `SpeechTranscriber`, on iPhones or
   for languages without it `DictationTranscriber`; a language's model is downloaded once), in the language chosen in
   Settings (else the iPhone's own). Words go in at the caret (`DictatedText`): only the sentence being spoken
@@ -1061,7 +1063,7 @@ question counts only sessions that end with the app (`endsWithApp`).
   invalidated after that and in the background.
 - Media details: walks run on their own queue, a second list of a folder still being walked is refused, answers are
   reused for 2 s; built products like `.app` are skipped everywhere. The phone (`MediaStore`, `MediaGrid`,
-  `MediaViewer`) refreshes the list on reconnect and each status change (no polling), fetches one part at a time (60 s
+  `MediaViewer`) refreshes the list on reconnect and each status change (no polling), fetches two parts at a time (`ReadAhead`, 60 s
   timeout each, decoded and written off the main actor into its own part file), cancels a fetch nobody waits for,
   keeps files in a temp folder emptied at launch and when the session screen goes (renamed first, deleted in the
   background); bigger files wait for a tap; requests that time out fail alone (`closesLink: false`); the toolbar dot
