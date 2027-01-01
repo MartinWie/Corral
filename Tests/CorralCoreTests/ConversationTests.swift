@@ -146,6 +146,10 @@ struct ConversationTests {
         let byPath = try #require(Conversation.locate(agent: "claude", path: file.path, id: nil, roots: roots))
         #expect(byPath.parts == ["-repo", id + ".jsonl"])
         #expect(Conversation.locate(agent: "claude", path: nil, id: id, roots: roots) == byPath, "found by id")
+        // Resumed in another folder: its hooks name a file there, which Claude hasn't written (yet).
+        let there = roots.claude + "/-elsewhere/\(id).jsonl"
+        #expect(Conversation.locate(agent: "claude", path: there, id: id, roots: roots) == byPath)
+        #expect(Conversation.locate(agent: "claude", path: there, id: UUID().uuidString, roots: roots)?.path == there)
         #expect(Conversation.locate(agent: "claude", path: "/etc/passwd.jsonl", id: nil, roots: roots) == nil)
         #expect(Conversation.locate(agent: "claude", path: roots.claude + "/../x/a.jsonl", id: nil, roots: roots) == nil)
         #expect(Conversation.locate(agent: "pi", path: nil, id: roots.claude + "/-repo/\(id).jsonl", roots: roots) == nil)

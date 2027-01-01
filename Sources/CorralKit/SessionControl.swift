@@ -361,9 +361,9 @@ extension SessionManager {
         return control.waiters.contains { watches($0, id) && takes($0, token.state) }
     }
 
-    /// The session's Claude transcript: where its hooks said, else found by conversation id.
+    /// The session's Claude transcript: where its hooks said, once Claude wrote it there, else found by conversation id.
     func transcriptPath(_ id: UUID) -> String? {
-        if let path = control.transcripts[id] { return path }
+        if let path = control.transcripts[id], FileManager.default.fileExists(atPath: path) { return path }
         guard let r = workspace.sessions[id], r.host == nil, r.agent == .claude, let sid = r.agentSessionId else { return nil }
         return Self.claudeTranscript(sid, dir: r.agentCwd ?? r.cwd, root: env.roots.claudeProjects)
     }
