@@ -94,7 +94,7 @@ extension SessionManager {
 
     /// Watches end with the connection: asked again on the next one.
     func recheckHolds(on host: UUID) {
-        for (id, hold) in backgroundHolds where !hold.remote.isEmpty && workspace.sessions[id]?.host == host { backgroundExited(id) }
+        for id in backgroundHolds.keys where workspace.sessions[id]?.host == host { backgroundExited(id) }
     }
 
     /// When a server session's pane ends, the session may still run there: its client was dropped, or
@@ -627,7 +627,7 @@ extension SessionManager {
         if resuming, let last = record.lastActivity, (attach ? Self.keptAttached : Self.keptResumed).contains(last) {
             ls.status.restore(last, detail: record.lastDetail)
             ls.status.unread = record.lastUnread == true
-            if attach, record.lastHeld == true { holdAgain(id) }
+            if attach || record.host != nil, record.lastHeld == true { holdAgain(id) }
         }
         // Used once: a crash later must not bring back this quit's state (a clean quit saves anew).
         if record.lastActivity != nil || record.lastUnread != nil {

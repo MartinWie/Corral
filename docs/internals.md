@@ -538,7 +538,8 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   (`SessionRecord.lastActivity`/`lastUnread`; not needsInput, its prompt is gone after a resume); app start
   `restore` puts them back once (`LiveStatus.restore`) and the resume's SessionStart keeps them; any later hook
   ends it. Reopening from Closed doesn't use them. A session attached to also keeps what it asked (`lastDetail`, without an id:
-  answered in its terminal, as an iPhone may have answered meanwhile) and a turn end held for background commands (`lastHeld`, `holdAgain`).
+  answered in its terminal, as an iPhone may have answered meanwhile) and a turn end held for background commands (`lastHeld`, `holdAgain`);
+  on a server it shows as done until the server's first answer names the commands still running (`recheckHolds`).
 - Claude session ids: restoring or reopening one whose conversation was never written starts fresh under the same
   id (`relaunch`). At start the index opens before restoring, and id-less Claude records take the id of the only
   conversation with their title (`recoverSessionIds`).

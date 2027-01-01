@@ -1049,7 +1049,10 @@ final class SessionManager: TerminalActionHandler {
         // them after a restart, so a held end counts as done (`lastHeld`: attached to, it is held anew).
         var kept = Self.keptResumed, activity = s.activity
         workspace.sessions[id]?.lastHeld = nil
-        if workspace.sessions[id]?.serverHosted == true {
+        if workspace.sessions[id]?.host != nil, live[id]?.run.hold != nil {
+            activity = .done
+            workspace.sessions[id]?.lastHeld = true
+        } else if workspace.sessions[id]?.serverHosted == true {
             if live[id]?.run.hold != nil {
                 activity = .done
                 workspace.sessions[id]?.lastHeld = true
@@ -1804,10 +1807,11 @@ final class SessionManager: TerminalActionHandler {
         }
     }
 
-    /// Attached to after a restart: still held, unless its commands ended meanwhile.
+    /// After a restart: still held, unless its commands ended meanwhile. One on a server shows it once that says so
+    /// (asked now, or as it connects: `recheckHolds`).
     func holdAgain(_ id: UUID) {
         guard let ls = live[id] else { return }
-        ls.status.phase = .working(.background)
+        if workspace.sessions[id]?.host == nil { ls.status.phase = .working(.background) }
         ls.run.hold = BackgroundHold(end: HookEvent(agent: .claude, event: "Stop"), .running(watches: [], remote: []))
         backgroundExited(id)
     }
