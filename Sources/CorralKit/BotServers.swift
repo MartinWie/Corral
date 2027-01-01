@@ -86,6 +86,12 @@ final class BotServers {
     /// What the server did in a bot's session is known: before that, a message could land in the middle of a turn there.
     func isReady(_ host: UUID) -> Bool { heard.contains(host) || manager.hosts.state(host).info?.features.contains(BotWire.feature) != true }
 
+    /// It knows every bot that runs there, so they answer without this Mac.
+    func isSetUp(_ host: UUID) -> Bool {
+        guard case .idle(let sent?)? = links[host] else { return false }
+        return Set(sent.orders.map(\.bot.id)) == Set(bots.bots.filter { $0.host == host }.map(\.id))
+    }
+
     /// Removed from Corral: its triggers go, or they would go off there for good.
     func removed(_ host: UUID) { request(host, "forget") { _ in } }
 

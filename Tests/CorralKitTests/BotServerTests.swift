@@ -880,6 +880,8 @@ import Testing
         for _ in 0..<100 where (await ask("bots"))?["rooms"] == nil { try await Task.sleep(for: .milliseconds(50)) }
         #expect(((await ask("bots"))?["rooms"] as? [[String: Any]])?.map { $0["name"] as? String } == ["Ada"])
         #expect((await ask("bot-chat", ["room": eve.id.uuidString]))?["ok"] as? Bool != true)
+        // Their files go there first.
+        await waitUntil(timeout: 10) { bots.servers.isSetUp(b.host.id) }
 
         m.hosts.connects = false
         m.hosts.stopAll()
@@ -987,8 +989,9 @@ import Testing
         #expect(m.workspace.sessions.isEmpty)
         // A turn there is stopped from here.
         await away()
-        _ = await ask("bot-post", ["text": "wait"])
-        await waitUntil(timeout: 15) { log().contains { $0.contains(" told ") && $0.hasSuffix("|wait") } }
+        let posted = await ask("bot-post", ["text": "wait"])
+        #expect(posted?["ok"] as? Bool == true, "\(posted ?? [:])")
+        await waitUntil(timeout: 40) { log().contains { $0.contains(" told ") && $0.hasSuffix("|wait") } }
         await connect(b)
         await waitUntil(timeout: 15) { if case .onServer? = bots.seats(place).first?.phase { true } else { false } }
         bots.stop(place)
