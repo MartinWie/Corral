@@ -757,6 +757,29 @@ struct ObserveTests {
         #expect(board.piReviewDue(pi) == nil && board.piConfirmation(pi) == unseen && board.entry(pi)?["prompt"] == nil)
     }
 
+    /// Two agents ask: the phone sees the one the terminal shows, then the other, each with its own request.
+    @Test func thePhoneSeesTheNextPromptOnceTheFirstIsAnswered() throws {
+        let board = StatusBoard(), id = UUID()
+        board.open(id)
+        func ask(_ agent: String, _ tool: String, _ input: String) {
+            var e = HookEvent(agent: .claude, event: "PermissionRequest", sessionId: "own")
+            (e.tool, e.toolInput, e.subagent) = (tool, input, agent)
+            board.apply(.hook(e), to: id)
+        }
+        func shown(_ key: String) -> String? { board.entry(id)?[key] as? String }
+        ask("a1", "Bash", "first")
+        let first = (shown("prompt"), shown("promptGeneration"))
+        ask("a2", "Bash", "second")
+        ask("a3", "AskUserQuestion", "third")
+        #expect(first.0 != nil && shown("prompt") == first.0 && shown("promptGeneration") == first.1 && shown("input") == "first")
+        _ = board.takeChanged()
+        board.typed(Data("1".utf8), into: id)
+        #expect(shown("input") == "second" && shown("prompt") != nil && shown("prompt") != first.0 && shown("promptGeneration") != first.1)
+        #expect(board.takeChanged() == [id])
+        board.typed(Data("1".utf8), into: id)
+        #expect(board.question(id)?.json == "third" && shown("prompt") == nil)
+    }
+
     /// Keys that answer a prompt: Return, a menu digit, Esc also in the kitty protocol's form; a paste
     /// with a newline and Ctrl-C don't.
     @Test func typedKeysAnswerPrompts() {

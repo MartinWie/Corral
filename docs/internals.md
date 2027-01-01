@@ -545,7 +545,14 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
   up the process's ancestors once per pid. An open permission prompt ends when its own tool call finishes
   (`Prompt.call`; PostToolUseFailure when it fails), not when a parallel one does. A denied call has no hook of its own
   (nobody answered and Claude denied it, another hook did): PostToolBatch ends it, once all calls of that answer have a
-  result, if it comes from the agent that asked (`Prompt.subagent`). `LiveStatus.turn` tells an interrupt check that a new turn began.
+  result, if it comes from the agent that asked (`Prompt.subagent`).
+- Several Claude agents can ask at once. Claude shows one prompt at a time, the first first, and so does Corral: the
+  others wait in `Phase.needsInput(_, then:)`, each with its own request, and come up once those before them are
+  answered. A background subagent's prompt outlives the main agent's turn (Stop, or a turn Claude starts when another
+  subagent ends). It ends with its answer, or when Claude says the subagent is gone: `TaskStop`, the task notice in
+  UserPromptSubmit, or Stop's `background_tasks` no longer listing it; no hook reports the stop itself. Of one agent
+  only the newest prompt is kept (two web fetches in one answer can ask together).
+- `LiveStatus.turn` tells an interrupt check that a new turn began.
 - A state.json that can't be read isn't a new install (`WorkspaceStore.read`): unreadable, nothing is saved over it;
   damaged, it is kept as a backup. Either way no running server session is ended as an orphan, and an alert says so.
 - Closing a host session while its host is away is kept in `Workspace.hostCloses` until the host answered.

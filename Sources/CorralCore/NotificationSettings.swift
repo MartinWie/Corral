@@ -89,6 +89,8 @@ extension NotificationKind {
         case .needsInput where after.prompt?.id != nil && after.prompt?.id != before.prompt?.id:
             // Another permission prompt before Corral saw the last one answered.
             self = .permission
+        case .needsInput where after.prompt.map(before.waiting.contains) == true:
+            self = .question
         case .done where after.agent == .shell && before.activity != .done,
              .error where after.agent == .shell && before.activity != .error:
             // A plain shell reaches done / error only through a command that ran for a while.
