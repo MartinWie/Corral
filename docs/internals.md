@@ -1058,7 +1058,7 @@ question counts only sessions that end with the app (`endsWithApp`).
   invalidated after that and in the background.
 - Media details: walks run on their own queue, a second list of a folder still being walked is refused, answers are
   reused for 2 s; built products like `.app` are skipped everywhere. The phone (`MediaStore`, `MediaGrid`,
-  `MediaViewer`) refreshes the list on reconnect and each status change (no polling), fetches one part at a time (60 s
+  `MediaViewer`) refreshes the list on reconnect and each status change (no polling), fetches two parts at a time (`ReadAhead`, 60 s
   timeout each, decoded and written off the main actor into its own part file), cancels a fetch nobody waits for,
   keeps files in a temp folder emptied at launch and when the session screen goes (renamed first, deleted in the
   background); bigger files wait for a tap; requests that time out fail alone (`closesLink: false`); the toolbar dot
