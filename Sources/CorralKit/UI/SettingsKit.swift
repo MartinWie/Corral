@@ -145,7 +145,6 @@ final class SettingsHairline: NSView {
 final class SettingsRow: NSView {
     let titleLabel = NSTextField(labelWithString: "")
     let captionLabel = NSTextField(wrappingLabelWithString: "")
-    let leading: NSView?
     let accessory: NSView?
     var surface: Surface = .card { didSet { applyColors() } }
     static let padding: CGFloat = 14
@@ -162,7 +161,6 @@ final class SettingsRow: NSView {
     init(title: String, caption: String? = nil, leading: NSView? = nil, accessory: NSView? = nil, titleWidth: CGFloat? = nil) {
         // A caption under a fixed title column would wrap by its own text (the layout loop below).
         precondition(titleWidth == nil || (caption ?? "").isEmpty, "SettingsRow: no caption with a fixed title column")
-        self.leading = leading
         self.accessory = accessory
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false

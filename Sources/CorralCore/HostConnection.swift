@@ -20,8 +20,6 @@ public final class HostConnection: @unchecked Sendable {
     public var onHook: ((HookWire.Message, Bool) -> Void)?
     /// Pushes that answer no request (exited, gone).
     public var onPush: (([String: Any]) -> Void)?
-    /// Where the panes of the host's sessions attach (`corral-server attach --socket`).
-    public var relayPath: String? { relay?.path }
 
     private let queue: DispatchQueue
     /// Everything for the main queue, in order.

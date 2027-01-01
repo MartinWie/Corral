@@ -197,7 +197,6 @@ public struct HostInfo: Equatable, Sendable {
     /// `os` as people say it ("macOS", "Linux"); nil for others.
     public var osName: String? { ["darwin": "macOS", "linux": "Linux"][os] }
     public var home: String
-    public var shell: String
     public var sessions: Int
     public var memory: Double
     /// The Corral build and version it came with, when known.
@@ -225,7 +224,6 @@ public struct HostInfo: Equatable, Sendable {
         self.instance = instance
         os = m["os"] as? String ?? ""
         home = m["home"] as? String ?? ""
-        shell = m["shell"] as? String ?? ""
         sessions = m["sessions"] as? Int ?? 0
         memory = m["memory"] as? Double ?? 0
         build = m["build"] as? Int

@@ -819,11 +819,9 @@ final class TileKeyCap: NSView {
 
 /// Sunken rounded tile holding a glyph (or another view, e.g. a status icon).
 final class PageTileView: NSView {
-    let side: CGFloat
     let glyph = NSImageView()
 
     init(side: CGFloat) {
-        self.side = side
         super.init(frame: NSRect(x: 0, y: 0, width: side, height: side))
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay

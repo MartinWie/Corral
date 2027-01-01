@@ -535,7 +535,6 @@ public enum CorralPaths {
     /// The session server (`corral-server`), when sessions run outside the app.
     public static var server: URL { support.appendingPathComponent("server.sock") }
     public static var index: URL { support.appendingPathComponent("index.sqlite") }
-    public static var scrollback: URL { support.appendingPathComponent("scrollback", isDirectory: true) }
 }
 
 /// What `corral spawn` does with what could get around an agent's permission prompts.

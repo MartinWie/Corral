@@ -137,7 +137,6 @@ public final class ControlServer {
     static let maxBacklog = 1 << 20
     static let stallLimit: TimeInterval = 2
 
-    public var path: String { listener.path }
     private let listener: UnixListener
     private let queue = DispatchQueue(label: "corral.control")
     private let handler: ([String: Any], Connection) -> Void

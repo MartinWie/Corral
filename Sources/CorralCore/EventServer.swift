@@ -3,7 +3,6 @@ import Foundation
 /// Unix domain socket that receives newline-delimited JSON from agent hooks.
 /// Event-driven via DispatchSource; each client writes one or more lines and closes.
 public final class EventServer {
-    public var path: String { listener.path }
     private let listener: UnixListener
     /// Serial: hook events must reach the reducer in the order they were sent (PostToolUse → Stop).
     private let queue = DispatchQueue(label: "corral.events")

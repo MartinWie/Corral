@@ -755,7 +755,6 @@ final class SkillsPane: NSObject {
 /// One skill: name, a tag for where it's from and a line under it, a switch per agent; clicking opens its
 /// details below. Built again when its details change shape; switches and the line update in place.
 final class SkillRow: NSView {
-    let name: String
     let titleLabel = NSTextField(labelWithString: "")
     let subtitleLabel = NSTextField(labelWithString: "")
     let chevron = NSImageView()
@@ -769,7 +768,6 @@ final class SkillRow: NSView {
     static let chevronWidth: CGFloat = 22
 
     init(name: String, tag: String, tagColor: NSColor?, cells: [NSView], expanded: Bool) {
-        self.name = name
         self.cells = cells
         self.expanded = expanded
         super.init(frame: .zero)

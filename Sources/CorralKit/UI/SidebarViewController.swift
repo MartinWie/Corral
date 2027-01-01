@@ -1080,8 +1080,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         set { UserDefaults.standard.set(newValue, forKey: "sidebar.closed.collapsedDevices") }
     }
 
-    private func reuse<T: NSTableCellView>(_ type: T.Type, _ ov: NSOutlineView, id: String? = nil) -> T {
-        let ident = NSUserInterfaceItemIdentifier(id ?? String(describing: type))
+    private func reuse<T: NSTableCellView>(_ type: T.Type, _ ov: NSOutlineView) -> T {
+        let ident = NSUserInterfaceItemIdentifier(String(describing: type))
         if let v = ov.makeView(withIdentifier: ident, owner: self) as? T { return v }
         let v = T(frame: .zero)
         v.identifier = ident

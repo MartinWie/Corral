@@ -11,7 +11,7 @@ enum Motion {
     private(set) static var reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     static var full: Bool { enabled && !reduced }
 
-    static let micro = 0.08, fast = 0.12, base = 0.18, slow = 0.26
+    static let micro = 0.08, fast = 0.12, base = 0.18
     static let std = CAMediaTimingFunction(controlPoints: 0.2, 0, 0, 1)
     static let out = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
     static let exit = CAMediaTimingFunction(controlPoints: 0.4, 0, 1, 1)
