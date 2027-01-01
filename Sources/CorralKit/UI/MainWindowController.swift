@@ -24,13 +24,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
     private var appearanceObservation: NSKeyValueObservation?
 
     static let sidebarWidth = (min: CGFloat(220), default: CGFloat(260), max: CGFloat(420))
-    static let splitAutosaveName = "CorralSplit"
+    /// Tests that rely on saved frames use names of their own.
+    static var autosavePrefix = "Corral"
+    static var splitAutosaveName: String { autosavePrefix + "Split" }
     /// The split view saves its subviews' frames by position, so each side keeps its own: the left
     /// layout's frames on a right sidebar would give the card the sidebar's width.
     static func splitAutosaveName(sidebarOnRight: Bool) -> String {
         sidebarOnRight ? splitAutosaveName + "Right" : splitAutosaveName
     }
-    static let frameAutosaveName = "CorralMain"
+    static var frameAutosaveName: String { autosavePrefix + "Main" }
 
     init(manager: SessionManager) {
         self.manager = manager

@@ -881,10 +881,6 @@ struct SidebarTests {
     }
 
     @Test func headerClicksAndChevronsToggle() throws {
-        let defaults = UserDefaults.standard
-        let saved = defaults.object(forKey: "sidebar.closed.expanded")
-        defer { defaults.set(saved, forKey: "sidebar.closed.expanded") }
-        defaults.set(false, forKey: "sidebar.closed.expanded")
         let (f, s, w) = makeWindowed()
         defer { f.cleanup() }
         let folder = f.manager.newFolder(name: "F")
@@ -897,11 +893,11 @@ struct SidebarTests {
         s.handleClick(row: row(s, .closedHeader))
         settle(w)  // without animation a toggle rebuilds the rows; cells come with the next layout
         #expect(s.outline.isItemExpanded(header))
-        #expect(defaults.bool(forKey: "sidebar.closed.expanded"))
+        #expect(f.env.sidebarDefaults.bool(forKey: "sidebar.closed.expanded"))
         #expect(cell(s, .closedHeader, as: SectionHeaderView.self)?.chevron.expanded == true)
         s.handleClick(row: row(s, .closedHeader))
         #expect(!s.outline.isItemExpanded(header))
-        #expect(!defaults.bool(forKey: "sidebar.closed.expanded"))
+        #expect(!f.env.sidebarDefaults.bool(forKey: "sidebar.closed.expanded"))
         // Clicks on other rows never toggle; headers are never selected.
         s.handleClick(row: row(s, .folder(folder)))
         s.handleClick(row: -1)
@@ -1088,12 +1084,9 @@ struct SidebarTests {
     }
 
     @Test func edgeChipsCountRowsHiddenInCollapsedParents() {
-        let defaults = UserDefaults.standard
-        let saved = defaults.object(forKey: "sidebar.background.collapsed")
-        defer { defaults.set(saved, forKey: "sidebar.background.collapsed") }
-        defaults.set(true, forKey: "sidebar.background.collapsed")
         let (f, s, w) = makeWindowed(height: 260)
         defer { f.cleanup() }
+        f.env.sidebarDefaults.set(true, forKey: "sidebar.background.collapsed")
         f.effects.active = false
         var ids: [UUID] = []
         for _ in 0..<12 {
@@ -1415,10 +1408,6 @@ struct SidebarTests {
     @Test(.ownsGlobals) func animatedPathsRunHeadless() throws {
         SidebarFX.forceAnimations = true
         defer { SidebarFX.forceAnimations = false }
-        let defaults = UserDefaults.standard
-        let saved = defaults.object(forKey: "sidebar.closed.expanded")
-        defer { defaults.set(saved, forKey: "sidebar.closed.expanded") }
-        defaults.set(false, forKey: "sidebar.closed.expanded")
         let (f, s, w) = makeWindowed(height: 320)
         defer { f.cleanup() }
         s.planner = { Self.naivePlan(old: $0, new: $1) }

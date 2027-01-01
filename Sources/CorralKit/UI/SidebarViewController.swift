@@ -725,17 +725,17 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
                 set(n, manager.workspace.folders[id]?.expanded ?? true)
                 expand(n.children, changed: &changed)
             case .botsHeader:
-                if !UserDefaults.standard.bool(forKey: "sidebar.bots.collapsed") { set(n, true) }
+                if !manager.env.sidebarDefaults.bool(forKey: "sidebar.bots.collapsed") { set(n, true) }
             case .backgroundHeader:
-                if !UserDefaults.standard.bool(forKey: "sidebar.background.collapsed") { set(n, true) }
+                if !manager.env.sidebarDefaults.bool(forKey: "sidebar.background.collapsed") { set(n, true) }
             case .closedHeader:
-                if UserDefaults.standard.bool(forKey: "sidebar.closed.expanded") { set(n, true) }
+                if manager.env.sidebarDefaults.bool(forKey: "sidebar.closed.expanded") { set(n, true) }
                 expand(n.children, changed: &changed)
             case .device(let d):
                 set(n, !manager.workspace.settings.collapsedDevices.contains(Workspace.deviceKey(d)))
                 expand(n.children, changed: &changed)
             case .closedDevice(let d):
-                set(n, !Self.closedCollapsed.contains(Workspace.deviceKey(d)))
+                set(n, !closedCollapsed.contains(Workspace.deviceKey(d)))
             case .states: set(n, true)
             default: break
             }
@@ -1075,9 +1075,9 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     /// Devices folded inside Closed (this Mac's state, like Closed's own).
-    static var closedCollapsed: [String] {
-        get { UserDefaults.standard.stringArray(forKey: "sidebar.closed.collapsedDevices") ?? [] }
-        set { UserDefaults.standard.set(newValue, forKey: "sidebar.closed.collapsedDevices") }
+    var closedCollapsed: [String] {
+        get { manager.env.sidebarDefaults.stringArray(forKey: "sidebar.closed.collapsedDevices") ?? [] }
+        set { manager.env.sidebarDefaults.set(newValue, forKey: "sidebar.closed.collapsedDevices") }
     }
 
     private func reuse<T: NSTableCellView>(_ type: T.Type, _ ov: NSOutlineView, id: String? = nil) -> T {
@@ -1449,13 +1449,13 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         guard let n = notification.userInfo?["NSObject"] as? SidebarNode else { return }
         switch n.kind {
         case .folder(let id): manager.setExpanded(id, expanded)
-        case .closedHeader: UserDefaults.standard.set(expanded, forKey: "sidebar.closed.expanded")
-        case .botsHeader: UserDefaults.standard.set(!expanded, forKey: "sidebar.bots.collapsed")
-        case .backgroundHeader: UserDefaults.standard.set(!expanded, forKey: "sidebar.background.collapsed")
+        case .closedHeader: manager.env.sidebarDefaults.set(expanded, forKey: "sidebar.closed.expanded")
+        case .botsHeader: manager.env.sidebarDefaults.set(!expanded, forKey: "sidebar.bots.collapsed")
+        case .backgroundHeader: manager.env.sidebarDefaults.set(!expanded, forKey: "sidebar.background.collapsed")
         case .device(let d): manager.setDeviceCollapsed(d, !expanded)
         case .closedDevice(let d):
             let key = Workspace.deviceKey(d)
-            var list = Self.closedCollapsed.filter { $0 != key }
+            var list = closedCollapsed.filter { $0 != key }
             if !expanded { list.append(key) }
             // Only devices still listed (a removed server's while it has closed sessions): keys don't pile up.
             let listed = node(.closedHeader).children.compactMap { (n: SidebarNode) -> String? in
@@ -1463,7 +1463,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
                 return nil
             }
             let known = Set((manager.workspace.devices ?? []).map(Workspace.deviceKey) + listed)
-            Self.closedCollapsed = list.filter(known.contains)
+            closedCollapsed = list.filter(known.contains)
         default: break
         }
         let row = outline.row(forItem: n)

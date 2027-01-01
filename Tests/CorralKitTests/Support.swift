@@ -25,7 +25,9 @@ final class FakeTerminal: TerminalSurface {
         self.launch = launch
     }
 
-    func screenText() -> String { text }
+    /// How often the screen was looked at.
+    private(set) var reads = 0
+    func screenText() -> String { reads += 1; return text }
 
     /// What `perform(binding:)` answers (Ghostty refuses unknown or malformed actions).
     var bindingResult = true
@@ -166,6 +168,8 @@ final class Fixture {
                                                  piExtensionDir: dir.appendingPathComponent("pi-ext")))
         let fx = effects
         env.openURL = { fx.opened.append($0) }
+        // Its own: the shared ones are another test process's too.
+        env.sidebarDefaults = UserDefaults(suiteName: dir.appendingPathComponent("sidebar").path)!
         // Nothing of this Mac's sshd or network.
         env.sshHostKeys = { [] }
         env.localAddresses = { ([], []) }
