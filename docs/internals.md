@@ -994,7 +994,7 @@ question counts only sessions that end with the app (`endsWithApp`).
   turning it off there pairs again with a new key (`publicPoint(next:)`), which replaces the old one once the Mac's code is saved (`adopt`).
 - Terminal: attaches ask for `viewport` (no scrollback, 1 MB backlog); libghostty-vt runs on its own queue
   (`VTEngine`), handing the main actor changed rows (`Frame`) at most every 33 ms under load; key encoding there too.
-  Rows carry a generation; grids clamped to 1000x500. Agent sessions show as their conversation (Raw Terminal View
+  Rows carry a generation, and an id that goes along when they scroll (`VTEngine.place`): only new lines are drawn; grids clamped to 1000x500. Agent sessions show as their conversation (Raw Terminal View
   setting for the terminal), reloaded on status changes, a few times in the seconds after (agents write their last message
   after reporting done), and every 2 s while working. A shell's earlier output (`text` with `history`, 3000 lines) shows as
   plain text above the live rows, as of the last drag up from the end.

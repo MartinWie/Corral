@@ -14,11 +14,15 @@ final class TerminalScreen {
     nonisolated static let maxCols: UInt16 = 1000, maxRows: UInt16 = 500
 
     /// A row and its generation: views compare the number, not the text.
-    nonisolated struct Row: Equatable, Sendable {
+    nonisolated struct Row: Equatable, Identifiable, Sendable {
         var text = AttributedString()
         var gen = 0
+        /// Each once in a grid. A row that scrolls keeps its own, so its view moves and isn't drawn again.
+        var id: Int
         static func == (a: Row, b: Row) -> Bool { a.gen == b.gen }
     }
+
+    nonisolated static func blank(_ rows: UInt16) -> [Row] { (0..<Int(rows)).map { Row(id: $0) } }
 
     private(set) var cols: UInt16
     private(set) var rows: UInt16
@@ -45,7 +49,7 @@ final class TerminalScreen {
         self.cols = cols
         self.rows = rows
         self.engine = engine
-        grid = Array(repeating: Row(), count: Int(rows))
+        grid = Self.blank(rows)
         background = Color(dark ? Scheme.darkBackground : Scheme.lightBackground)
         // Set before any work reaches the queue. In order (main queue FIFO); the engine draws again
         // only after a frame was taken, so a busy main thread gets fewer frames, not a backlog.
@@ -106,8 +110,7 @@ final class TerminalScreen {
         var next = grid
         if next.count != Int(frame.rows) {
             rows = frame.rows
-            next = Array(next.prefix(Int(frame.rows)))
-            next += Array(repeating: Row(), count: Int(frame.rows) - next.count)
+            next = Self.blank(rows)
         }
         for (y, row) in frame.changed where y < next.count { next[y] = row }
         if next.count != grid.count || !frame.changed.isEmpty { grid = next }
@@ -140,7 +143,8 @@ nonisolated private final class VTEngine: @unchecked Sendable {
     private let vt: Handles
     private var cols: UInt16
     private var rows: UInt16
-    private var texts: [AttributedString]
+    /// What the main actor has, and what each row was made from.
+    private var grid: [(runs: [Run], row: TerminalScreen.Row)]
     private var showsCursor = false
     private var visible = true
     private var drawQueued = false
@@ -156,7 +160,7 @@ nonisolated private final class VTEngine: @unchecked Sendable {
         self.vt = vt
         self.cols = cols
         self.rows = rows
-        texts = Array(repeating: AttributedString(), count: Int(rows))
+        grid = TerminalScreen.blank(rows).map { ([], $0) }
     }
 
     func feed(_ data: Data) {
@@ -235,8 +239,7 @@ nonisolated private final class VTEngine: @unchecked Sendable {
                   ghostty_terminal_resize(vt.terminal, cols, rows, 1, 1) == GHOSTTY_SUCCESS else { return }
             self.cols = cols
             self.rows = rows
-            texts = Array(texts.prefix(Int(rows)))
-            texts += Array(repeating: AttributedString(), count: Int(rows) - texts.count)
+            grid = TerminalScreen.blank(rows).map { ([], $0) }
             resized = true
             redrawAll()
         }
@@ -337,8 +340,8 @@ nonisolated private final class VTEngine: @unchecked Sendable {
 
         var iterator = vt.rowIterator
         ghostty_render_state_get(vt.state, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &iterator)
-        var y = 0
-        while ghostty_render_state_row_iterator_next(iterator), y < texts.count {
+        var y = 0, changed: [(y: Int, runs: [Run])] = []
+        while ghostty_render_state_row_iterator_next(iterator), y < grid.count {
             defer { y += 1 }
             var rowDirty = false
             ghostty_render_state_row_get(iterator, GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY, &rowDirty)
@@ -346,11 +349,9 @@ nonisolated private final class VTEngine: @unchecked Sendable {
             var cells = vt.cells
             ghostty_render_state_row_get(iterator, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cells)
             let new = line(cells, colors: colors, cursor: cursor?.y == y ? cursor?.x : nil)
-            if new != texts[y] {
-                texts[y] = new
-                frame.changed.append((y, TerminalScreen.Row(text: new, gen: Self.gen.wrappingAdd(1, ordering: .relaxed).newValue)))
-            }
+            if new != grid[y].runs { changed.append((y, new)) }
         }
+        frame.changed = place(changed)
         ghostty_render_state_clean(vt.state)
         guard !frame.changed.isEmpty || frame.background != nil || resized, let deliver else { return }
         resized = false
@@ -358,21 +359,35 @@ nonisolated private final class VTEngine: @unchecked Sendable {
         deliver(frame)
     }
 
-    private struct Look: Equatable {
+    /// What scrolled takes its row along; the new ones take those left over.
+    private func place(_ changed: [(y: Int, runs: [Run])]) -> [(Int, TerminalScreen.Row)] {
+        var left = Dictionary(uniqueKeysWithValues: changed.map { (grid[$0.y].row.id, grid[$0.y].row) })
+        let known = Dictionary(changed.map { (grid[$0.y].runs, grid[$0.y].row.id) }) { a, _ in a }
+        let moved = changed.map { c in known[c.runs].flatMap { left.removeValue(forKey: $0) } }
+        var ids = left.keys.makeIterator()
+        return zip(changed, moved).map { c, row in
+            let row = row ?? TerminalScreen.Row(text: Self.text(c.runs), gen: Self.gen.wrappingAdd(1, ordering: .relaxed).newValue, id: ids.next()!)
+            grid[c.y] = (c.runs, row)
+            return (c.y, row)
+        }
+    }
+
+    private struct Run: Hashable {
+        var text: String
+        var look: Look
+    }
+
+    private struct Look: Hashable {
         var fg: GhosttyColorRgb
         var bg: GhosttyColorRgb?
         var bold = false, italic = false, underline = false, strike = false, faint = false
     }
 
-    /// One row, cut into runs of the same look.
-    private func line(_ cells: GhosttyRenderStateRowCells?, colors: GhosttyRenderStateColors, cursor: Int?) -> AttributedString {
+    private static func text(_ runs: [Run]) -> AttributedString {
         var out = AttributedString()
-        var run = ""
-        var runLook: Look?
-        var codepoints = [UInt32](repeating: 0, count: 16)
-        func flush() {
-            guard let look = runLook, !run.isEmpty else { return }
-            var part = AttributedString(run)
+        for run in runs {
+            let look = run.look
+            var part = AttributedString(run.text)
             part.foregroundColor = Color(look.fg).opacity(look.faint ? 0.6 : 1)
             if let bg = look.bg { part.backgroundColor = Color(bg) }
             // Intents keep the view's font size; a font here would replace it.
@@ -383,6 +398,19 @@ nonisolated private final class VTEngine: @unchecked Sendable {
             if look.underline { part.underlineStyle = .single }
             if look.strike { part.strikethroughStyle = .single }
             out += part
+        }
+        return out
+    }
+
+    /// One row, cut into runs of the same look.
+    private func line(_ cells: GhosttyRenderStateRowCells?, colors: GhosttyRenderStateColors, cursor: Int?) -> [Run] {
+        var out: [Run] = []
+        var run = ""
+        var runLook: Look?
+        var codepoints = [UInt32](repeating: 0, count: 16)
+        func flush() {
+            guard let look = runLook, !run.isEmpty else { return }
+            out.append(Run(text: run, look: look))
             run = ""
         }
         var x = -1
@@ -493,8 +521,9 @@ nonisolated enum Scheme {
     }
 }
 
-nonisolated extension GhosttyColorRgb: @retroactive Equatable {
+nonisolated extension GhosttyColorRgb: @retroactive Hashable {
     public static func == (a: GhosttyColorRgb, b: GhosttyColorRgb) -> Bool { a.r == b.r && a.g == b.g && a.b == b.b }
+    public func hash(into h: inout Hasher) { h.combine(UInt32(r) << 16 | UInt32(g) << 8 | UInt32(b)) }
 }
 
 nonisolated extension Color {

@@ -583,9 +583,7 @@ private struct Rows: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(screen.grid.indices, id: \.self) { i in
-                RowText(row: screen.grid[i]).equatable()
-            }
+            ForEach(screen.grid) { RowText(row: $0).equatable() }
         }
         // One element for VoiceOver, built only while it runs.
         .accessibilityElement(children: .ignore)
