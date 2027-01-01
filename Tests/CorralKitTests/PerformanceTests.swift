@@ -47,6 +47,14 @@ struct PerformanceTests {
         return (f, w)
     }
 
+    /// `corral output` of a session with a long scrollback, on the main thread.
+    @Test func tailOfALongScrollback() {
+        let screen = (0..<50_000).map { "line \($0) of some build output with a few words in it: ok   " }.joined(separator: "\n") + "\n\n\n"
+        let xs = (0..<9).map { _ in cpu { _ = SessionManager.tail(screen, lines: 40) } }.sorted()
+        print("PERF   corral output: min \(String(format: "%.3f", xs[0])), max \(String(format: "%.3f", xs[8])), n 9")
+        budget("corral output, 40 of 50,000 lines, CPU ms", xs[4], below: 2)
+    }
+
     @Test func benchRunnerEndToEndWithFakeTerminals() async throws {
         let f = Fixture()
         defer { f.cleanup() }

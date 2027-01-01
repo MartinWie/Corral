@@ -1276,10 +1276,20 @@ extension SessionManager {
         return true
     }
 
-    /// The last `lines` lines of a screen, without the empty ones below the content.
+    /// The last `lines` lines of a screen, without the empty ones below the content. Read from the end: a
+    /// scrollback can be huge.
     static func tail(_ screen: String, lines: Int) -> String {
-        var all = screen.components(separatedBy: "\n").map { $0.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }
-        while all.last?.isEmpty == true { all.removeLast() }
-        return all.suffix(max(1, lines)).joined(separator: "\n")
+        func trimmed(_ line: Substring) -> Substring {
+            var line = line
+            while line.unicodeScalars.last?.properties.isWhitespace == true { line.unicodeScalars.removeLast() }
+            return line
+        }
+        var rest = trimmed(screen[...]), found: [Substring] = []
+        while found.count < max(1, lines), let end = rest.unicodeScalars.lastIndex(of: "\n") {
+            found.append(trimmed(rest[rest.unicodeScalars.index(after: end)...]))
+            rest = rest[..<end]
+        }
+        if found.count < max(1, lines) { found.append(trimmed(rest)) }
+        return found.reversed().joined(separator: "\n")
     }
 }
