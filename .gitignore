@@ -1,5 +1,6 @@
 .build/
 dist/
+tmp/
 vendor
 *.xcodeproj
 .DS_Store
