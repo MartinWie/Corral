@@ -165,12 +165,33 @@ struct MediaViewer: View {
             }
         }
         .environment(\.colorScheme, .dark)
+        .accessibilityAction(.escape) { dismiss() }
         .onAppear { current = selection }
         .onChange(of: selection) { _, now in current = now }
         .onDisappear {
             VideoAudio.end()
             current = nil
         }
+    }
+}
+
+/// The zoom transition closes a viewer on any swipe nothing in it takes. This pan takes those that mean something
+/// else (`takes`, by velocity): recognizers around its view wait for it, a pager's scrolling doesn't.
+private final class KeepOpen: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
+    private let takes: (CGPoint) -> Bool
+
+    init(_ takes: @escaping (CGPoint) -> Bool) {
+        self.takes = takes
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delegate = self
+    }
+
+    func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool { takes(velocity(in: view)) }
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        guard let view, let around = other.view else { return false }
+        return !around.isDescendant(of: view) && !(around is UIScrollView)
     }
 }
 
@@ -188,7 +209,11 @@ private struct MediaPager<Page: View>: UIViewControllerRepresentable {
         pager.dataSource = context.coordinator
         pager.delegate = context.coordinator
         pager.view.backgroundColor = .clear
-        context.coordinator.keepOpen(pager.view)
+        // A swipe to the right the pager doesn't take would close the viewer, also when it only has no page there
+        // yet (a quick second swipe). Only the first page's may.
+        pager.view.addGestureRecognizer(KeepOpen { [weak c = context.coordinator] v in
+            abs(v.x) > abs(v.y) && (v.x < 0 || c?.parent.selection != c?.parent.ids.first)
+        })
         pager.setViewControllers([context.coordinator.host(selection)], direction: .forward, animated: false)
         return pager
     }
@@ -213,7 +238,7 @@ private struct MediaPager<Page: View>: UIViewControllerRepresentable {
         required init?(coder: NSCoder) { fatalError("not used") }
     }
 
-    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
         var parent: MediaPager
         /// The page shown and its neighbours.
         private(set) var hosts: [String: Host] = [:]
@@ -225,28 +250,6 @@ private struct MediaPager<Page: View>: UIViewControllerRepresentable {
             let h = Host(id, parent.page(id))
             hosts[id] = h
             return h
-        }
-
-        /// The zoom transition closes the viewer on a swipe to the right the pager doesn't take, also when it only
-        /// has no page there yet (a quick second swipe). Only the first page's may: this pan takes the others.
-        func keepOpen(_ view: UIView) {
-            let pan = UIPanGestureRecognizer()
-            pan.cancelsTouchesInView = false
-            pan.delegate = self
-            view.addGestureRecognizer(pan)
-        }
-
-        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-            guard let v = (g as? UIPanGestureRecognizer)?.velocity(in: g.view) else { return true }
-            return abs(v.x) > abs(v.y) && (v.x < 0 || parent.selection != parent.ids.first)
-        }
-
-        func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
-
-        /// Those around the pager wait for it.
-        func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-            guard let pager = g.view, let view = other.view else { return false }
-            return !view.isDescendant(of: pager)
         }
 
         private func neighbour(_ of: UIViewController, _ step: Int) -> UIViewController? {
@@ -428,6 +431,8 @@ struct ZoomableImage: UIViewRepresentable {
             let tap = UITapGestureRecognizer(target: self, action: #selector(doubleTap(_:)))
             tap.numberOfTapsRequired = 2
             addGestureRecognizer(tap)
+            // Zoomed in, a drag moves the image, past its edge too.
+            addGestureRecognizer(KeepOpen { [weak self] _ in (self?.zoomScale ?? 1) > 1.001 })
         }
 
         required init?(coder: NSCoder) { fatalError("not used") }

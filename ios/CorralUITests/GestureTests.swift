@@ -122,6 +122,102 @@ final class GestureTests: XCTestCase {
         XCTAssertLessThan(earliest, 560, "no page before the first one")
     }
 
+    /// The same in the two other places: a session's images and videos, and what a bot sent (Quick Look).
+    @MainActor func testAnImageElsewhereClosesWithASwipe() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
+            throw XCTSkip("no demo environment")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        app.launch()
+        func opensAndCloses(_ tile: XCUIElement, _ what: String) {
+            XCTAssertTrue(tile.waitForExistence(timeout: 15), what)
+            Thread.sleep(forTimeInterval: 1)
+            let place = tile.frame
+            tile.tap()
+            Thread.sleep(forTimeInterval: 2.5)
+            XCTAssertFalse(tile.isHittable, what + " isn't open")
+            if let dir = env["CORRAL_SHOTS"] {
+                try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("5-\(what).png"))
+            }
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)))
+            Thread.sleep(forTimeInterval: 1.5)
+            XCTAssertTrue(tile.isHittable, what + " is still open")
+            XCTAssertEqual(tile.frame.minY, place.minY, accuracy: 1, what)
+        }
+        let scout = app.descendants(matching: .any)["bot-Scout"].firstMatch
+        XCTAssertTrue(scout.waitForExistence(timeout: 20))
+        scout.tap()
+        opensAndCloses(app.buttons["chatFile-login-after.png"], "bot-image")
+        app.navigationBars.buttons.firstMatch.tap()
+        row("Dark mode for settings", in: app).tap()
+        XCTAssertTrue(app.buttons["media"].waitForExistence(timeout: 10))
+        app.buttons["media"].tap()
+        opensAndCloses(app.buttons["media-settings-dark.png"], "media-image")
+        opensAndCloses(app.buttons["media-settings-switch.mp4"], "media-video")
+    }
+
+    /// An opened image closes with a swipe down, as Photos does, and the chat is where it was. Zoomed in, a drag only moves it.
+    @MainActor func testAnImageClosesWithASwipe() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
+            throw XCTSkip("no demo environment")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        app.launch()
+        func shot(_ name: String) {
+            guard let dir = env["CORRAL_SHOTS"] else { return }
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+        }
+        func drag(_ from: CGFloat, _ to: CGFloat, hold: TimeInterval = 0) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)), withVelocity: .default, thenHoldForDuration: hold)
+            Thread.sleep(forTimeInterval: 1)
+        }
+        row("Dark mode for settings", in: app).tap()
+        let image = app.buttons.matching(identifier: "chat-image").firstMatch, share = app.buttons["Share"]
+        XCTAssertTrue(app.textViews["Message"].waitForExistence(timeout: 15))
+        // Somewhere in the middle of the chat: not its end, where it would be put anyway.
+        for _ in 0..<6 where !(image.exists && image.isHittable && image.frame.minY > 150) { app.swipeDown(velocity: .slow) }
+        Thread.sleep(forTimeInterval: 1.5)
+        let place = image.frame
+        shot("5-chat-before")
+        func open() {
+            image.tap()
+            XCTAssertTrue(share.waitForExistence(timeout: 10))
+            Thread.sleep(forTimeInterval: 1)
+        }
+        func isBack(_ how: String) {
+            XCTAssertTrue(share.waitForNonExistence(timeout: 3), how)
+            Thread.sleep(forTimeInterval: 0.5)
+            XCTAssertEqual(image.frame.minY, place.minY, accuracy: 1, how)
+        }
+        open()
+        shot("5-image-open")
+        drag(0.45, 0.8)
+        isBack("swiped down")
+        shot("5-chat-after")
+        open()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
+        Thread.sleep(forTimeInterval: 1)
+        shot("5-image-zoomed")
+        // Past the image's top edge too.
+        for _ in 0..<4 { drag(0.3, 0.8) }
+        XCTAssertTrue(share.exists, "zoomed in, a drag moves the image")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
+        Thread.sleep(forTimeInterval: 1)
+        drag(0.45, 0.8)
+        isBack("swiped down after zooming")
+        open()
+        app.buttons["Close"].tap()
+        isBack("closed")
+    }
+
     /// Pictures, steps, lists and what still waits for the agent; a message shows as soon as it is sent.
     @MainActor func testAConversationShowsItAll() throws {
         let env = ProcessInfo.processInfo.environment
