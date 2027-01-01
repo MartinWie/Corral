@@ -391,20 +391,27 @@ import Testing
     /// One that reads late still gets every line, and an answer also after it said all it has to say.
     @Test func aSlowReaderGetsEverything() async throws {
         let path = path(), big = String(repeating: "y", count: 400_000)
+        final class Box: @unchecked Sendable { var answered = false }
+        let box = Box()
         let server = ControlServer(path: path) { _, connection in
             for i in 0..<300 { connection.push(["n": i, "line": String(repeating: "x", count: 1000)]) }
             connection.reply(["text": big])
+            box.answered = true
         }
         try server.start()
         defer { server.stop() }
         let fd = try #require(UnixSocket.connect(path))
         defer { close(fd) }
         #expect(UnixSocket.write(Data("{}\n".utf8), to: fd))
-        try await Task.sleep(for: .milliseconds(300))
-        shutdown(fd, Int32(SHUT_WR))
-        try await Task.sleep(for: .milliseconds(300))
+        // On a thread of its own: started late with the others' tasks, it would count as one that never reads.
         let all = await withCheckedContinuation { (done: CheckedContinuation<Data, Never>) in
-            DispatchQueue.global().async { done.resume(returning: FileHandle(fileDescriptor: fd).readDataToEndOfFile()) }
+            Thread.detachNewThread {
+                // One that goes before its answer is gone.
+                while !box.answered { usleep(1000) }
+                shutdown(fd, Int32(SHUT_WR))
+                usleep(100_000)
+                done.resume(returning: FileHandle(fileDescriptor: fd).readDataToEndOfFile())
+            }
         }
         let lines = all.split(separator: 0x0A).compactMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         #expect(lines.compactMap { $0["n"] as? Int } == Array(0..<300))
