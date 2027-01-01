@@ -103,7 +103,7 @@ struct ChatImageViewer: View {
     var body: some View {
         NavigationStack {
             Group {
-                if let url { ZoomableImage(url: url).accessibilityElement().accessibilityLabel("Image").accessibilityAddTraits(.isImage) } else if let error {
+                if let url { ZoomableImage(url: url, close: { dismiss() }).accessibilityElement().accessibilityLabel("Image").accessibilityAddTraits(.isImage) } else if let error {
                     ContentUnavailableView {
                         Label("Can’t Open", systemImage: "exclamationmark.triangle")
                     } description: {

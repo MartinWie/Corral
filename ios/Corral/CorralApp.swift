@@ -256,18 +256,20 @@ final class AppModel {
     }
 }
 
-/// The app switcher's snapshot shows no terminal. Not over Face ID's own sheet (the app is inactive then
-/// too), but always once in the background, even if Face ID was still up. Comes at once, fades away.
+/// With Face ID required, the app switcher's snapshot shows no terminal. Not over Face ID's own sheet (the app is inactive
+/// then too), but always once in the background, even if Face ID was still up. Comes at once, fades away.
 private struct PrivacyCover: View {
     let phase: ScenePhase
 
-    private var covered: Bool { phase == .background || (phase == .inactive && !PhoneIdentity.Prompt.shared.showing) }
+    private var covered: Bool {
+        phase != .active && PhoneIdentity.asks && (phase == .background || !PhoneIdentity.Prompt.shared.showing)
+    }
 
     var body: some View {
         ZStack {
             if covered {
                 Rectangle().fill(.regularMaterial).ignoresSafeArea()
-                    .overlay { Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(.secondary) }
+                    .overlay { Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(.secondary).accessibilityIdentifier("privacyCover") }
                     .transition(.asymmetric(insertion: .identity, removal: .opacity))
             }
         }

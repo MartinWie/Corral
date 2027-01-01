@@ -142,7 +142,7 @@ struct MediaViewer: View {
 
     var body: some View {
         NavigationStack {
-            MediaPager(ids: files.map(\.id), selection: $selection) { id in
+            MediaPager(ids: files.map(\.id), selection: $selection, close: { dismiss() }) { id in
                 if let f = files.first(where: { $0.id == id }) {
                     MediaPage(store: store, file: f, isCurrent: id == selection) { urls[id] = $0 }
                 }
@@ -195,11 +195,49 @@ private final class KeepOpen: UIPanGestureRecognizer, UIGestureRecognizerDelegat
     }
 }
 
+/// The zoom transition closes a viewer on a swipe straight down only. This pan takes the others a thumb makes, upwards and
+/// slanted: what it is on follows the finger, then the viewer closes or it goes back.
+final class SwipeAway: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
+    /// Nil while a drag means something else.
+    private let close: () -> (() -> Void)?
+
+    init(_ close: @escaping () -> (() -> Void)?) {
+        self.close = close
+        super.init(target: nil, action: nil)
+        maximumNumberOfTouches = 1
+        delegate = self
+        addTarget(self, action: #selector(moved))
+    }
+
+    func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        let v = velocity(in: view?.superview)
+        return close() != nil && abs(v.y) > abs(v.x) && (v.y < 0 || abs(v.x) > v.y * 0.2)
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        guard let view, let around = other.view else { return false }
+        return !around.isDescendant(of: view) && !(around is UIScrollView)
+    }
+
+    @objc private func moved() {
+        guard let view else { return }
+        let by = translation(in: view.superview), v = velocity(in: view.superview)
+        switch state {
+        case .changed: view.transform = CGAffineTransform(translationX: by.x, y: by.y)
+        case .ended where abs(by.y + v.y * 0.15) > 90 && by.y * v.y >= 0: close()?()
+        case .ended, .cancelled, .failed:
+            UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0) { view.transform = .identity }
+        default: break
+        }
+    }
+}
+
 /// One page at a time, swiped sideways. UIKit's: SwiftUI's paging TabView stopped between two pages when
 /// something changed under a swipe (the title does with every page).
 private struct MediaPager<Page: View>: UIViewControllerRepresentable {
     let ids: [String]
     @Binding var selection: String
+    let close: () -> Void
     @ViewBuilder let page: (String) -> Page
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -214,6 +252,7 @@ private struct MediaPager<Page: View>: UIViewControllerRepresentable {
         pager.view.addGestureRecognizer(KeepOpen { [weak c = context.coordinator] v in
             abs(v.x) > abs(v.y) && (v.x < 0 || c?.parent.selection != c?.parent.ids.first)
         })
+        pager.view.addGestureRecognizer(SwipeAway { [weak c = context.coordinator] in c?.parent.close })
         pager.setViewControllers([context.coordinator.host(selection)], direction: .forward, animated: false)
         return pager
     }
@@ -390,9 +429,14 @@ private enum VideoAudio {
 /// (rotation) starts over. Decoded off the main thread, at most `MediaStore.maxPixels` on a side.
 struct ZoomableImage: UIViewRepresentable {
     let url: URL
+    /// For a viewer of its own; a pager has its own swipe.
+    var close: (() -> Void)?
 
     func makeUIView(context: Context) -> ZoomView {
         let view = ZoomView()
+        if let close {
+            view.addGestureRecognizer(SwipeAway { [weak view] in view.map { $0.zoomScale > 1.001 } ?? true ? nil : close })
+        }
         let url = url
         view.loading = Task { [weak view] in
             let image = await MediaStore.downsample(url, to: MediaStore.maxPixels)
@@ -457,6 +501,11 @@ struct ZoomableImage: UIViewRepresentable {
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
 
         func scrollViewDidZoom(_ scrollView: UIScrollView) { center() }
+
+        /// Fingers that hardly pinched: it looks as before, so a swipe has to close it as before.
+        func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+            if scale > 1, scale < 1.08 { setZoomScale(1, animated: true) }
+        }
 
         private func center() {
             let x = max(0, (bounds.width - contentSize.width) / 2), y = max(0, (bounds.height - contentSize.height) / 2)

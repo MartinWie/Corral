@@ -7,7 +7,7 @@ final class BotMessageRow: NSView {
     let message: BotMessage
     let replies: Int
     let picture: NSImage?
-    let body = NSTextField(wrappingLabelWithString: "")
+    let body = BotBody(wrappingLabelWithString: "")
     let name = NSTextField(labelWithString: "")
     private let time = NSTextField(labelWithString: "")
     /// "3 replies", or "Reply in thread" while the pointer is over the row; nil where threads don't open.
