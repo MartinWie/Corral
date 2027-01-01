@@ -1928,6 +1928,7 @@ final class BotManager {
             }
             edit(seat.bot, seat.place) { $0.phase = .idle; $0.queue = [] }
             notice("Interrupted when Corral quit. Send it again to go on.", in: seat.place, bot: seat.bot)
+            store.change { $0.unread[seat.place.room.uuidString, default: 0] += 1 }
         }
         triggers.start()
         inbox.start()

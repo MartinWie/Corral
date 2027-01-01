@@ -1046,13 +1046,21 @@ final class SessionManager: TerminalActionHandler {
         // A session the server keeps running is attached to again with its work or prompt still there;
         // a resumed one only shows how it ended (its question or permission prompt is gone).
         // Only what hooks keep current: progress-only agents and a held turn end have nothing to end
-        // them after a restart (the hold lives here), so a held end counts as done.
+        // them after a restart, so a held end counts as done (`lastHeld`: attached to, it is held anew).
         var kept = Self.keptResumed, activity = s.activity
-        if workspace.sessions[id]?.serverHosted == true {
-            if live[id]?.run.hold != nil { activity = .done } else if s.hooksSeen { kept = Self.keptAttached }
+        workspace.sessions[id]?.lastHeld = nil
+        if workspace.sessions[id]?.host != nil, live[id]?.run.hold != nil {
+            activity = .done
+            workspace.sessions[id]?.lastHeld = true
+        } else if workspace.sessions[id]?.serverHosted == true {
+            if live[id]?.run.hold != nil {
+                activity = .done
+                workspace.sessions[id]?.lastHeld = true
+            } else if s.hooksSeen { kept = Self.keptAttached }
         }
         workspace.sessions[id]?.lastActivity = s.agent != .shell && kept.contains(activity) ? activity : nil
         workspace.sessions[id]?.lastUnread = s.unread ? true : nil
+        workspace.sessions[id]?.lastDetail = activity == .needsInput ? s.detail : nil
     }
 
     // MARK: Session lifecycle
@@ -1797,6 +1805,15 @@ final class SessionManager: TerminalActionHandler {
                 self.apply(.hook(ending.end), to: id)
             }
         }
+    }
+
+    /// After a restart: still held, unless its commands ended meanwhile. One on a server shows it once that says so
+    /// (asked now, or as it connects: `recheckHolds`).
+    func holdAgain(_ id: UUID) {
+        guard let ls = live[id] else { return }
+        if workspace.sessions[id]?.host == nil { ls.status.phase = .working(.background) }
+        ls.run.hold = BackgroundHold(end: HookEvent(agent: .claude, event: "Stop"), .running(watches: [], remote: []))
+        backgroundExited(id)
     }
 
     func detectForeground(_ id: UUID) {

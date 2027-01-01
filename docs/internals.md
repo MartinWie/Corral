@@ -537,7 +537,9 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
 - Restart keeps what sessions showed: `prepareForTermination` saves done/error and unread
   (`SessionRecord.lastActivity`/`lastUnread`; not needsInput, its prompt is gone after a resume); app start
   `restore` puts them back once (`LiveStatus.restore`) and the resume's SessionStart keeps them; any later hook
-  ends it. Reopening from Closed doesn't use them.
+  ends it. Reopening from Closed doesn't use them. A session attached to also keeps what it asked (`lastDetail`, without an id:
+  answered in its terminal, as an iPhone may have answered meanwhile) and a turn end held for background commands (`lastHeld`, `holdAgain`);
+  on a server it shows as done until the server's first answer names the commands still running (`recheckHolds`).
 - Claude session ids: restoring or reopening one whose conversation was never written starts fresh under the same
   id (`relaunch`). At start the index opens before restoring, and id-less Claude records take the id of the only
   conversation with their title (`recoverSessionIds`).
@@ -709,6 +711,8 @@ this Mac or on a server, and need Corral running to pass messages on.
   the Mac's `pull`, the Mac at `adopt` (`BotLinks.reload`). A Mac that comes back in the middle shows the turn and its
   question, and stops or answers it there (`BotServers.steer`: `stop`, `answer`). Its triggers still go off on the Mac.
   A turn the Mac began goes on in the agent's old process until ssh there notices that the Mac left: the server doesn't know of it.
+- A restart of Corral: unread counts and seats are in `bots.json`; what the seats' sessions showed comes back with their records
+  (`rememberState`). A turn lost with it counts as unread.
 - A turn (`BotSeat.phase`) starts when the agent's hooks count a new one (`LiveStatus.turn`), not at "working" alone:
   answering the trust question reads as working before the agent is up, and Claude goes on by itself when a background
   command ends. So bots need the status hooks and say so when they're missing; one not started after `startNotice` is said

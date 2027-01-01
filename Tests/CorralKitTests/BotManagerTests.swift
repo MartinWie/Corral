@@ -174,6 +174,81 @@ extension Fixture {
         #expect(texts(place) == ["one", "first", "two", "second"])
     }
 
+    /// What bots on this Mac were at when Corral quit, and what wasn't read, is there again after the start.
+    @Test(arguments: ["answered", "asking", "waiting for a job", "interrupted"]) func aRestartKeepsWhatBotsWereAt(_ state: String) async throws {
+        let server = ServerModeTests.FakeServer(), shells = Mutex<[pid_t]>([99_999])
+        let f = ServerModeTests().fixture(server) {
+            $0.backgroundShells = { _ in state == "waiting for a job" ? shells.withLock { $0 } : [] }
+            $0.watchExit = { _, _ in NSObject() }
+            $0.backgroundGrace = 0.01
+        }
+        defer { f.cleanup() }
+        _ = try? Integrations.installClaude(settingsURL: f.env.integrationPaths.claudeSettings)
+        f.manager.refreshIntegrations()
+        let b = Bot(name: "Scout"), place = BotPlace(room: b.id)
+        try f.manager.bots.save(b, soul: "x")
+        f.manager.bots.post("one", in: place)
+        let id = try #require(f.manager.bots.seats(place).first?.session)
+        f.manager.launchReady(id)
+        func hook(_ event: String, _ text: String? = nil) {
+            var e = HookEvent(agent: .claude, event: event)
+            (e.sessionId, e.lastMessage) = (f.manager.workspace.sessions[id]?.agentSessionId, text)
+            if event == "PermissionRequest" { (e.tool, e.message) = ("Bash", "Bash: ls") }
+            f.manager.handleHook(HookWire.Message(surface: id, event: e))
+        }
+        func work() -> BotManager.Work? { f.manager.bots.seats(place).first.flatMap { f.manager.bots.work($0) } }
+        func said() -> [String] { f.manager.bots.messages(place).map(\.text) }
+        hook("UserPromptSubmit")
+        switch state {
+        case "answered", "waiting for a job": hook("Stop", "answer")
+        case "asking": hook("PermissionRequest")
+        default: break
+        }
+        if state != "interrupted" { server.alive = [id] }
+        let before = (unread: f.manager.bots.unread(b.id), activity: f.manager.bots.activity(b.id))
+        f.manager.prepareForTermination()
+        f.makeManager()
+        f.manager.start()
+        await settle()
+        switch state {
+        case "answered": #expect(before.unread == 1 && f.manager.bots.unread(b.id) == 1 && f.manager.bots.activity(b.id) == .idle)
+        case "asking": #expect(before.activity == .needsInput && f.manager.bots.activity(b.id) == .needsInput && work() == .asking("Bash: ls"))
+        case "interrupted": #expect(before.unread == 0 && f.manager.bots.unread(b.id) == 1 && said().count == 2, "its question got no answer: news")
+        default:
+            #expect(before.activity == .background && f.manager.bots.activity(b.id) == .background && f.manager.bots.unread(b.id) == 1)
+            // The job ends, and the agent has more to say.
+            shells.withLock { $0 = [] }
+            hook("PostToolUse")
+            hook("Stop", "the job is done")
+            await waitUntil { said().count == 3 }
+            #expect(said() == ["one", "answer", "the job is done"] && f.manager.bots.unread(b.id) == 2 && work() == nil)
+        }
+    }
+
+    /// The commands a turn left ended while Corral was closed: the turn's end applies.
+    @Test func aHeldEndAppliesAfterARestart() async throws {
+        let server = ServerModeTests.FakeServer(), shells = Mutex<[pid_t]>([99_999])
+        let f = ServerModeTests().fixture(server) {
+            $0.backgroundShells = { _ in shells.withLock { $0 } }
+            $0.watchExit = { _, _ in NSObject() }
+            $0.backgroundGrace = 0.01
+        }
+        defer { f.cleanup() }
+        f.manager.newSession(agent: .claude, cwd: f.dir.path)
+        let id = try #require(f.selected)
+        f.manager.launchReady(id)
+        for e in ["UserPromptSubmit", "Stop"] { f.manager.handleHook(HookWire.Message(surface: id, event: HookEvent(agent: .claude, event: e))) }
+        #expect(f.manager.live[id]?.status.inBackground == true)
+        server.alive = [id]
+        f.manager.prepareForTermination()
+        shells.withLock { $0 = [] }
+        f.makeManager()
+        f.manager.start()
+        #expect(f.manager.live[id]?.status.inBackground == true)
+        await waitUntil { f.manager.live[id]?.status.activity == .done }
+        #expect(f.manager.live[id]?.status.activity == .done && f.manager.backgroundHolds.isEmpty && f.manager.workspace.sessions[id]?.lastHeld == nil)
+    }
+
     /// The user opened its terminal meanwhile: nothing more is typed there.
     @Test func tidyingLeavesAnOpenTerminalAlone() async throws {
         defer { f.cleanup() }
