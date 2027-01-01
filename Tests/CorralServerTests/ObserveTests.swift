@@ -467,6 +467,9 @@ struct ObserveTests {
         #expect((reply["messages"] as? [[String: Any]])?.first?["text"] as? String == "Fix it" && reply["agent"] as? String == "claude")
         let again = phone.waitReply(phone.request(["t": "conversation", "session": id.uuidString, "since": reply["size"] as Any]))
         #expect(again?["unchanged"] as? Bool == true)
+        // The first look after opening: a byte less brings the messages of an unchanged file too.
+        let size = try #require(reply["size"] as? Int), opened = phone.waitReply(phone.request(["t": "conversation", "session": id.uuidString, "since": size - 1]))
+        #expect((opened?["messages"] as? [Any])?.count == 1 && opened?["size"] as? Int == size)
         // An image of the conversation, and what still waits: full access only for the first.
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg=="
         let h = try FileHandle(forWritingTo: file)

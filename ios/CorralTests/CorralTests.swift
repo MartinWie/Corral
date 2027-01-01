@@ -406,12 +406,30 @@ struct ModelTests {
         log.take(page(0..<3, size: 3, file: "b"))
         #expect(shown(log) == [0, 1, 2] && !log.hasEarlier)
         // What opens next time: the last whole lines, with the rest still to load.
-        #expect(gap.tail() == gap)
+        #expect(gap.tail().messages == gap.messages && gap.tail().earliest == gap.earliest)
         let tail = gap.tail(4)
         #expect(shown(tail) == [56, 57, 58, 59] && tail.earliest == 56 && tail.size == gap.size && tail.hasEarlier)
         // One that can't go further back ends it.
         gap.prepend(ConversationPage(messages: [], size: 60, start: 50, file: "a"), before: 50)
         #expect(!gap.hasEarlier)
+    }
+
+    /// A message that got lost comes back when the conversation is opened again, also when nothing new was written.
+    @Test func reopeningBringsBackALostMessage() {
+        func page(_ at: [Int64], size: Int64) -> ConversationPage {
+            ConversationPage(messages: at.map { ChatMessage(id: "@\($0)", role: "user", text: "\($0)", date: nil, at: $0, asked: nil) }, size: size, start: at[0], file: "a")
+        }
+        var log = ConversationLog()
+        #expect(log.known == (nil, nil))
+        log.take(page([0, 1, 3], size: 4))
+        #expect(log.known == (4, "a"))
+        var reopened = log.tail()
+        #expect(reopened.known == (3, nil))
+        // An answer without messages repairs nothing: the next look asks like the first.
+        reopened.take(ConversationPage(size: 4, file: "a"))
+        #expect(reopened.known == (3, nil))
+        reopened.take(page([1, 2, 3], size: 4))
+        #expect(reopened.messages?.map(\.at) == [0, 1, 2, 3] && reopened.known == (4, "a"))
     }
 
     /// Runs of steps fold, a pause shows its time, and what the agent hasn't read comes last.
