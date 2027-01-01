@@ -394,6 +394,11 @@ struct ModelTests {
         // A look that reached further back (long tool output): the next page before ends there.
         first.take(page(10..<72, size: 72))
         #expect(shown(first) == Array(10..<72) && first.earliest == 10)
+        // Only what is new: nothing but tool output, then a message after it.
+        first.take(ConversationPage(messages: [], size: 80, start: 72, file: "a"))
+        #expect(shown(first) == Array(10..<72) && first.size == 80 && first.earliest == 10)
+        first.take(ConversationPage(messages: page(82..<84, size: 84).messages, size: 84, start: 80, file: "a"))
+        #expect(shown(first) == Array(10..<72) + [82, 83] && first.earliest == 10)
         // A gap, or another conversation, starts over.
         var gap = log
         gap.take(page(50..<60, size: 60))

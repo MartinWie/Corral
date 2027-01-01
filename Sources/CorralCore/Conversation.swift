@@ -31,6 +31,8 @@ public enum Conversation {
         var callId: String?
         /// Where its line starts in the transcript: the phone merges pages by it.
         public var at: Int64?
+        /// Where the last line that made or changed it ends (not sent).
+        var end: Int64 = 0
 
         public init(role: String, text: String, title: String? = nil, ts: Double? = nil, asked: [Asked]? = nil) {
             self.role = role
@@ -187,8 +189,9 @@ public enum Conversation {
         public var queued: [Message] = []
     }
 
-    /// The last messages before `end`, stepping back over windows without any. `since`: the size the phone has.
-    public static func read(agent: String, _ place: Place, before: Int64? = nil, since: Int64? = nil,
+    /// The last messages before `end`, stepping back over windows without any. `since`: the size the phone has; `newOnly`:
+    /// without those it then has too (`start`: what it keeps ends there).
+    public static func read(agent: String, _ place: Place, before: Int64? = nil, since: Int64? = nil, newOnly: Bool = false,
                             window: Int = Conversation.window) -> Page? {
         if before == nil, let since, Self.size(place) == since { return Page(messages: nil, start: 0, size: since) }
         var queue: [Queue] = []
@@ -217,6 +220,12 @@ public enum Conversation {
         }
         found.page.size = size
         if before == nil { found.page.queued = Queue.left(queue) }
+        // Not when the file was written anew, or more came than a page holds: the phone starts over then.
+        if newOnly, let since, since <= size, found.page.start <= since, let all = found.page.messages {
+            let first = all.first { $0.end >= since }?.at ?? since
+            found.page.messages = all.filter { ($0.at ?? 0) >= first }
+            found.page.start = min(first, since)
+        }
         return found.page
     }
 
@@ -252,7 +261,7 @@ public enum Conversation {
         var questions: [String: Int] = [:]
         for line in data.lineSlices() {
             guard let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { continue }
-            let ts = timestamp(o["timestamp"])
+            let ts = timestamp(o["timestamp"]), end = base + Int64(line.endIndex - data.startIndex)
             var found: [Message]
             switch agent {
             case "claude":
@@ -260,7 +269,10 @@ public enum Conversation {
                     queue.append(q)
                     continue
                 }
-                if answer(o, into: &out, questions: questions) { continue }
+                if let i = answer(o, into: &out, questions: questions) {
+                    out[i].end = end
+                    continue
+                }
                 found = claude(o, ts)
             case "codex": found = codex(o, ts)
             case "pi": found = pi(o, ts)
@@ -276,7 +288,7 @@ public enum Conversation {
             let at = base + Int64(line.startIndex - data.startIndex)
             for var m in found {
                 if let id = m.callId { questions[id] = out.count }
-                m.at = at
+                (m.at, m.end) = (at, end)
                 out.append(m)
             }
         }
@@ -487,16 +499,16 @@ public enum Conversation {
     }
 
     /// A Claude line answering an asked question (`toolUseResult.answers`, by question text): the
-    /// answers go onto that question. True when the line was that.
-    private static func answer(_ o: [String: Any], into out: inout [Message], questions: [String: Int]) -> Bool {
+    /// answers go onto that question, whose place is returned. nil: the line was something else.
+    private static func answer(_ o: [String: Any], into out: inout [Message], questions: [String: Int]) -> Int? {
         guard let result = o["toolUseResult"] as? [String: Any], let answers = result["answers"] as? [String: Any],
               let blocks = (o["message"] as? [String: Any])?["content"] as? [[String: Any]],
               let id = blocks.lazy.compactMap({ $0["tool_use_id"] as? String }).first, let i = questions[id],
-              out.indices.contains(i) else { return false }
+              out.indices.contains(i) else { return nil }
         for (n, a) in (out[i].asked ?? []).enumerated() {
             out[i].asked?[n].answer = answers[a.question].map { "\($0)" }
         }
-        return true
+        return i
     }
 
     private static func codex(_ o: [String: Any], _ ts: Double?) -> [Message] {

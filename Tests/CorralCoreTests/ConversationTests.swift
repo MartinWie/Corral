@@ -96,6 +96,50 @@ struct ConversationTests {
         #expect(long.count < 160 && long.count > 100 && long.last?.text.hasPrefix("399 ") == true)
     }
 
+    /// A phone that says what it has gets only what is new, and has the same in the end as one that reads it all.
+    @Test func newsHoldOnlyWhatIsNew() throws {
+        let (dir, place) = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("t.jsonl")
+        func say(_ s: String) -> [String: Any] { ["type": "assistant", "message": ["content": [["type": "text", "text": s], ["type": "tool_use", "name": "Bash", "input": ["command": s]]]]] }
+        let asks: [String: Any] = ["type": "assistant", "message": ["content": [["type": "tool_use", "id": "q", "name": "AskUserQuestion", "input": ["questions": [["question": "Which?"]]]]]]]
+        let answer: [String: Any] = ["type": "user", "toolUseResult": ["answers": ["Which?": "This"]], "message": ["content": [["type": "tool_result", "tool_use_id": "q"]]]]
+        let quiet: [String: Any] = ["type": "x", "v": "output"]
+        var data = lines((0..<20).map { say("\($0)") })
+        try data.write(to: file)
+        var has = try #require(Conversation.read(agent: "claude", place)), sent: [Int] = []
+        func look() throws {
+            try data.write(to: file)
+            let news = try #require(Conversation.read(agent: "claude", place, since: has.size, newOnly: true)), all = try #require(Conversation.read(agent: "claude", place))
+            guard let new = news.messages else { return sent.append(0) }
+            sent.append(new.count)
+            // As the phone puts them together.
+            #expect(news.start <= has.size)
+            has = .init(messages: has.messages!.filter { $0.at! < news.start } + new, start: 0, size: news.size)
+            #expect(has.messages == all.messages)
+        }
+        for next in [[say("new")], [quiet], [quiet, say("after output")], [asks], [say("meanwhile")], [answer], []] {
+            data += lines(next)
+            try look()
+        }
+        #expect(sent == [2, 0, 2, 1, 2, 3, 0])
+        // Looked at in the middle of a line, and before its line break.
+        let whole = lines([say("cut")])
+        data += whole.prefix(30)
+        try look()
+        data += whole.dropFirst(30).dropLast()
+        try look()
+        data += whole.suffix(1) + lines([say("next")])
+        try look()
+        #expect(sent.suffix(3) == [0, 2, 4])
+        // More than a page, or a file written anew: as before.
+        data += lines((0..<100).map { say("\($0)") })
+        try data.write(to: file)
+        let many = try #require(Conversation.read(agent: "claude", place, since: has.size, newOnly: true))
+        #expect(many.messages?.count == Conversation.maxNews && many.start > has.size)
+        #expect(Conversation.read(agent: "claude", place, since: Int64(data.count) + 5, newOnly: true)?.messages?.count == Conversation.maxNews)
+    }
+
     /// A line longer than the window (an image in a tool result) doesn't end the history.
     @Test func pagesStepOverLongLines() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("conv-\(UUID().uuidString)").resolvingSymlinksInPath()

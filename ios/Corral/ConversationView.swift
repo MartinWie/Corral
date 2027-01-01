@@ -90,9 +90,11 @@ struct ConversationLog: Equatable {
 }
 
 extension Remote {
-    func conversation(_ session: UUID, since: Int64? = nil, before: Int64? = nil) async throws -> ConversationPage {
+    /// `since`: the size of `file` at the last look; what it held then may be left out.
+    func conversation(_ session: UUID, since: Int64? = nil, file: String? = nil, before: Int64? = nil) async throws -> ConversationPage {
         var fields: [String: Any] = ["session": session.uuidString]
         if let since { fields["since"] = since }
+        fields["file"] = file
         if let before { fields["before"] = before }
         let r = try await request("conversation", fields)
         var page = ConversationPage(size: (r["size"] as? NSNumber)?.int64Value, start: (r["start"] as? NSNumber)?.int64Value,
@@ -225,7 +227,7 @@ struct ConversationView: View {
     private func load() async {
         guard remote.state == .ready else { return }
         do {
-            let r = try await remote.conversation(session, since: log.file == nil ? nil : log.size)
+            let r = try await remote.conversation(session, since: log.file == nil ? nil : log.size, file: log.file)
             failure = nil
             note = r.note
             var next = log
