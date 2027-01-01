@@ -336,7 +336,9 @@ when Corral isn't running it starts it with `open -g`.
   client that leaves cancels its waiter); the CLI tells "off" from "unreachable" by reading `settings.control` in
   state.json. `wait`'s exit status maps the state (`CorralCLI.exitStatus`); a waiter with `final` takes only ends;
   `controlWatched` keeps user notifications back for events a waiter takes; `events` listeners
-  (`ControlState.subscribers`) get every change through `controlPublish` (`Connection.push`). Auto-close
+  (`ControlState.subscribers`) get every change through `controlPublish` (`Connection.push`). What a client doesn't read yet waits with its
+  connection, never on the shared queue; it is dropped after 2 s without reading anything (`stallLimit`) or past 1 MB of
+  events (`maxBacklog`). Auto-close
   (`scheduleTidy`, one timer per finished spawned session, cancelled by any status change) and quiet notifications
   apply to `SessionRecord.spawned` only. Model tiers: `AppSettings.models` / `model(for:named:)`. `corral stats`
   counts a response's usage once per `message.id` (Claude writes a line per content block).

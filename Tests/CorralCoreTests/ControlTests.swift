@@ -343,6 +343,117 @@ import Testing
         #expect(box.got.count == 1)
     }
 
+    /// Whether `condition` holds within 10 s.
+    private func comes(_ condition: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(10)
+        while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+        return condition()
+    }
+
+    /// A listener that never reads: others are answered at once, and it is dropped before much piles up for it.
+    @Test func aListenerThatNeverReadsHoldsUpNobody() async throws {
+        let path = path()
+        final class Box: @unchecked Sendable { var closed = 0; var listener: ControlServer.Connection? }
+        let box = Box()
+        let server = ControlServer(path: path) { request, connection in
+            guard request["cmd"] as? String == "events" else { return connection.reply(["ok": true]) }
+            box.listener = connection
+            connection.onClose = { box.closed += 1 }
+        }
+        try server.start()
+        defer { server.stop() }
+        func listen() async throws -> Int32 {
+            box.listener = nil
+            let fd = try #require(UnixSocket.connect(path))
+            #expect(UnixSocket.write(Data("{\"cmd\":\"events\"}\n".utf8), to: fd))
+            #expect(await comes { box.listener != nil })
+            return fd
+        }
+        let line = String(repeating: "x", count: 1000)
+        let stalled = try await listen()
+        defer { close(stalled) }
+        // More than a socket takes, less than is kept for one.
+        for _ in 0..<500 { box.listener?.push(["line": line]) }
+        let asked = Date()
+        #expect(try await ask(["cmd": "list"], path).get()["ok"] as? Bool == true)
+        #expect(Date().timeIntervalSince(asked) < ControlServer.stallLimit / 2)
+        #expect(box.closed == 0)
+        #expect(await comes { box.closed == 1 }, "dropped once it took nothing for that long")
+        // So much that it isn't kept until then.
+        let flooded = try await listen()
+        defer { close(flooded) }
+        let started = Date()
+        for _ in 0..<(2 * ControlServer.maxBacklog / 1000) { box.listener?.push(["line": line]) }
+        #expect(await comes { box.closed == 2 })
+        #expect(Date().timeIntervalSince(started) < ControlServer.stallLimit)
+    }
+
+    /// One that reads late still gets every line, and an answer also after it said all it has to say.
+    @Test func aSlowReaderGetsEverything() async throws {
+        let path = path(), big = String(repeating: "y", count: 400_000)
+        final class Box: @unchecked Sendable { var answered = false }
+        let box = Box()
+        let server = ControlServer(path: path) { _, connection in
+            for i in 0..<300 { connection.push(["n": i, "line": String(repeating: "x", count: 1000)]) }
+            connection.reply(["text": big])
+            box.answered = true
+        }
+        try server.start()
+        defer { server.stop() }
+        let fd = try #require(UnixSocket.connect(path))
+        defer { close(fd) }
+        #expect(UnixSocket.write(Data("{}\n".utf8), to: fd))
+        // On a thread of its own: started late with the others' tasks, it would count as one that never reads.
+        let all = await withCheckedContinuation { (done: CheckedContinuation<Data, Never>) in
+            Thread.detachNewThread {
+                // One that goes before its answer is gone.
+                while !box.answered { usleep(1000) }
+                shutdown(fd, Int32(SHUT_WR))
+                usleep(100_000)
+                done.resume(returning: FileHandle(fileDescriptor: fd).readDataToEndOfFile())
+            }
+        }
+        let lines = all.split(separator: 0x0A).compactMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        #expect(lines.compactMap { $0["n"] as? Int } == Array(0..<300))
+        #expect(lines.count == 301 && lines.last?["text"] as? String == big)
+    }
+
+    /// A signal in the middle of a blocking write doesn't end it.
+    @Test func aWriteGoesOnAfterASignal() async throws {
+        var pair: [Int32] = [0, 0]
+        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+        let (out, into) = (pair[0], pair[1])
+        defer { close(out); close(into) }
+        var limit = timeval(tv_sec: 5, tv_usec: 0)
+        setsockopt(into, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+        var action = sigaction(), before = sigaction()
+        action.__sigaction_u.__sa_handler = { _ in }
+        #expect(sigaction(SIGUSR2, &action, &before) == 0)
+        defer { sigaction(SIGUSR2, &before, nil) }
+        final class Box: @unchecked Sendable { var thread: pthread_t?; var written: Bool? }
+        let box = Box(), data = Data(repeating: 7, count: 300_000)
+        Thread.detachNewThread {
+            // Inherited from a dispatch worker, which blocks them.
+            var none = sigset_t()
+            sigemptyset(&none)
+            pthread_sigmask(SIG_SETMASK, &none, nil)
+            box.thread = pthread_self()
+            box.written = UnixSocket.write(data, to: out)
+        }
+        #expect(await comes { box.thread != nil })
+        // Nobody reads yet: it waits, and each signal interrupts it.
+        for _ in 0..<5 {
+            try await Task.sleep(for: .milliseconds(20))
+            if box.written == nil, let thread = box.thread { pthread_kill(thread, SIGUSR2) }
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(box.written == nil)
+        var got = 0, buf = [UInt8](repeating: 0, count: 65536)
+        while got < data.count, case let n = read(into, &buf, buf.count), n > 0 { got += n }
+        #expect(got == data.count)
+        #expect(await comes { box.written == true })
+    }
+
     @Test func aClientThatLeavesIsNoticed() async throws {
         let path = path()
         final class Box: @unchecked Sendable { var closed = 0; var held: [ControlServer.Connection] = [] }
