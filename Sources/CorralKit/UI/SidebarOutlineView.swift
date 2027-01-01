@@ -1,7 +1,7 @@
 import AppKit
 import CorralCore
 
-/// Cells that follow their row's hover, selection and loop state (spec §3.4).
+/// Cells that follow their row's hover, selection and loop state.
 protocol SidebarCell: AnyObject {
     func setHovered(_ hovered: Bool, animated: Bool)
     /// Row selection or window key state changed (halo suppression, name emphasis).
@@ -215,7 +215,7 @@ final class SidebarOutlineView: NSOutlineView {
 
     static func cellX(level: Int) -> CGFloat { margin + margin * CGFloat(level) }
 
-    /// Children of section headers sit at the header's level (§2.8).
+    /// Children of section headers sit at the header's level.
     func effectiveLevel(_ row: Int) -> Int {
         let level = self.level(forRow: row)
         if let n = item(atRow: row) as? SidebarNode, n.kind.isPreview { return max(0, level - 1) }
@@ -344,7 +344,7 @@ final class SidebarOutlineView: NSOutlineView {
         windowObservers.forEach { NotificationCenter.default.removeObserver($0) }
     }
 
-    /// Focus or key change: recolor instantly (no animation per §4.2).
+    /// Focus or key change: recolor instantly (no animation).
     func refreshRowStates() {
         enumerateAvailableRowViews { rv, _ in (rv as? SidebarRowView)?.refreshInstantly() }
     }
@@ -355,7 +355,7 @@ final class SidebarRowView: NSTableRowView {
     enum Kind { case session, folder, header, compact }
     enum Tone { case plain, attention }
 
-    /// Fill precedence (§3.4), first match wins.
+    /// Fill precedence, first match wins.
     enum FillState: Equatable {
         case none, header, dropTarget, attentionSelected, attention, selectedFocused, selectedKey, selectedInactive,
              companion, hovered
@@ -534,7 +534,7 @@ final class SidebarRowView: NSTableRowView {
         let gutterWasShown = gutter.backgroundColor.map { $0.alpha > 0 } ?? false
         SidebarFX.color(gutter, "backgroundColor", to: look.gutter?.cgColor, duration: gutterDuration)
         if animate, cause == .tone, tone == .attention, look.gutter != nil, !gutterWasShown, Motion.full {
-            // M12: the gutter grows from its center (snappy spring).
+            // The gutter grows from its center (snappy spring).
             gutter.add(Motion.spring("transform.scale.y", from: 0, to: 1), forKey: "sidebar.grow")
         }
 
@@ -549,7 +549,7 @@ final class SidebarRowView: NSTableRowView {
         cause = .snap
     }
 
-    /// M6 arrival tint: accent α 0.18 fading out over the resting fill.
+    /// Arrival tint: accent α 0.18 fading out over the resting fill.
     func flashArrival() {
         guard SidebarFX.canAnimate(self) else { return }
         let to = fill.backgroundColor ?? Theme.tokens.accent.withAlphaComponent(0).cgColor

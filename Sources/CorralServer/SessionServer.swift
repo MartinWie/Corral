@@ -761,8 +761,8 @@ public final class SessionServer {
             let (agent, conversationId, path) = conversation(session)
             let image = (m["t"] as? String == "conversation-image" ? m["at"] as? NSNumber : nil)?.int64Value, n = m["n"] as? Int ?? 0, side = m["pixels"] as? Int
             if m["t"] as? String != "conversation", image == nil || agent == "opencode" { return fail("No image there.") }
-            // `before`: an earlier page, ending where the phone's first message starts. `file`: what `since` is the size of; a phone
-            // that says so keeps what it has (older ones may replace it) and gets only what is new.
+            // `before`: an earlier page, ending where the phone's first message starts. `since`: the size of `file` at the
+            // phone's last look; it keeps what it has of that one and gets only what is new.
             let had = m["file"] as? String
             let since = (m["since"] as? NSNumber)?.int64Value, before = (m["before"] as? NSNumber)?.int64Value
             let started = s.started.timeIntervalSince1970

@@ -1,7 +1,7 @@
 import AppKit
 import CorralCore
 
-/// Card content when no terminal is shown (spec §3.13): the empty state, the closed-session preview
+/// Card content when no terminal is shown: the empty state, the closed-session preview
 /// and the background-agent preview. Clear background (the card shows the terminal background),
 /// `cardAppearance`, every color from the card ramp.
 final class PlaceholderView: NSView {
@@ -516,7 +516,7 @@ final class PlaceholderView: NSView {
         (0..<gridKeys.count).filter { !grid.row(at: $0).isHidden }.map { (gridKeys[$0].stringValue, gridValues[$0].stringValue) }
     }
 
-    // MARK: Entrance (M2)
+    // MARK: Entrance
 
     /// Content fades in and rises 8 pt; empty-state tiles stagger. Presentation only.
     func playEntrance() {
@@ -550,8 +550,8 @@ private extension NSLayoutConstraint {
 
 // MARK: - Action tile
 
-/// Empty-state shortcut (spec §3.13): sunken tile with an agent glyph, a title and the real keycap.
-/// Hover lifts it (fill, border, float shadow; M29); a click sends the menu action up the responder chain.
+/// Empty-state shortcut: sunken tile with an agent glyph, a title and the real keycap.
+/// Hover lifts it (fill, border, float shadow); a click sends the menu action up the responder chain.
 final class ActionTile: NSView {
     static let size = NSSize(width: 200, height: 56)
     static let radius: CGFloat = 10

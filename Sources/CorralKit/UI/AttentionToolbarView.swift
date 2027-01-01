@@ -1,11 +1,11 @@
 import AppKit
 
 extension Fonts {
-    /// Toolbar attention count (§3.1): `badge` at 11 pt.
+    /// Toolbar attention count: `badge` at 11 pt.
     static let toolbarBadge = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .bold)
 }
 
-/// Toolbar "next needing input" control (§3.1, M19). Always 56×24, so the toolbar never relayouts.
+/// Toolbar "next needing input" control. Always 56×24, so the toolbar never relayouts.
 /// - 0 waiting: outline bubble in `quaternary`, disabled.
 /// - n waiting: an owned amber capsule (h 22, centered) with a filled bubble and the count in `onAmber`.
 ///   The bubble's "?" is knocked out, so it shows the capsule fill (hover and press tints included).
@@ -57,7 +57,7 @@ final class AttentionToolbarView: NSButton {
             heightAnchor.constraint(equalToConstant: Self.size.height),
         ])
         for l in [capsule, fillGlyph, countText, idleGlyph] { l.actions = Self.noActions }
-        capsule.masksToBounds = true // clips the count push (M19); one small layer, never a row or the terminal
+        capsule.masksToBounds = true // clips the count push; one small layer, never a row or the terminal
         capsule.opacity = 0
         fillGlyph.contentsGravity = .resizeAspect
         idleGlyph.contentsGravity = .resizeAspect
@@ -92,7 +92,7 @@ final class AttentionToolbarView: NSButton {
         applyCount(n, animate: animated && !loopsPaused && Motion.shouldAnimate(self))
     }
 
-    /// Sets the final model state in `quiet`, then (optionally) adds M19 one-shots from presentation values.
+    /// Sets the final model state in `quiet`, then (optionally) adds the one-shots from presentation values.
     func applyCount(_ n: Int, animate: Bool) {
         let n = max(0, n)
         let old = count

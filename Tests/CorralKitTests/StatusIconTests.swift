@@ -448,25 +448,25 @@ struct StatusIconTests {
                 step(v, to: StatusVisual(activity: a, unread: unread, agent: agent))
             }
             v.update(activity: .idle, unread: false, agent: .claude)
-            // M10: ring fades in, stage scales up; L1 starts.
+            // Ring fades in, stage scales up; L1 starts.
             go(.working)
             #expect(keys(v.stage).contains("pop"))
             #expect(keys(v.track).contains("in") && keys(v.arc).contains("in"))
             #expect(keys(v.glyph).contains("out"), "idle glyph fades out")
             #expect(keys(v.arc).contains(StatusIconView.spinKey))
             #expect(v.outgoing == [v.glyph])
-            // M11: arc out, disc pops, check draws on.
+            // Arc out, disc pops, check draws on.
             go(.done, unread: true)
             #expect(keys(v.arc).contains("out") && keys(v.track).contains("out"))
             #expect(keys(v.disc).isSuperset(of: ["pop", "in"]))
             #expect(keys(v.check).contains("draw"))
             #expect(!keys(v.arc).contains(StatusIconView.spinKey))
             #expect(v.check.strokeEnd == 1, "model is final")
-            // M15: disc settles into the quiet check.
+            // Disc settles into the quiet check.
             go(.done)
             #expect(keys(v.disc).isSuperset(of: ["shrink", "out"]))
             #expect(keys(v.glyph).contains("in"))
-            // M12: pop + one burst; L2 waits for the next period boundary after the burst.
+            // Pop + one burst; L2 waits for the next period boundary after the burst.
             go(.needsInput)
             #expect(keys(v.stage).contains("pop"))
             #expect(keys(v.halo).contains("burst"))
@@ -479,13 +479,13 @@ struct StatusIconTests {
                 let phase = begin.truncatingRemainder(dividingBy: StatusIconView.pingPeriod)
                 #expect(phase < 0.001 || StatusIconView.pingPeriod - phase < 0.001, "phase-synced start")
             }
-            // M14 + M13: pop and shake; the halo fades out.
+            // Pop and shake; the halo fades out.
             go(.error)
             #expect(keys(v.stage).contains("pop"))
             #expect(keys(v.glyph).contains("shake"))
             #expect(keys(v.halo).contains("out"))
             #expect(!keys(v.halo).contains(StatusIconView.pingKey))
-            // M16: calm states crossfade.
+            // Calm states crossfade.
             go(.exited)
             #expect(keys(v.stage).contains(kCATransition))
             go(.idle, agent: .pi)
@@ -648,7 +648,7 @@ struct StatusIconTests {
     }
 
     @Test func sizeFollowsRank() {
-        // §1.3: needs input 16 > error 14 > disc = ring 12 > calm 9–11, at every row slot.
+        // Needs input 16 > error 14 > disc = ring 12 > calm 9–11, at every row slot.
         for slot: CGFloat in [16, 14] {
             let k = slot / 16
             let bubble = ink(.needsInput, slot: slot).width, triangle = ink(.error, slot: slot).width
@@ -703,7 +703,7 @@ struct StatusIconSnapshotTests {
         return l
     }
 
-    /// Row pill as the sidebar draws it (§3.4 fill precedence), with the amber gutter on attention rows.
+    /// Row pill as the sidebar draws it (same fill precedence), with the amber gutter on attention rows.
     static func pill(_ bg: Background, in root: NSView, frame: NSRect, rowH: CGFloat) -> NSView {
         let t = Theme.tokens
         let pill = Flipped(frame: frame)

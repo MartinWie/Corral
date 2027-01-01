@@ -101,7 +101,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     private var closedCounts: [UUID?: Int] = [:]
     private var clockTimer: Timer?
 
-    /// Structural diff planner (§4.4); tests substitute fake plans.
+    /// Structural diff planner; tests substitute fake plans.
     var planner: (Snapshot, Snapshot) -> SidebarDiff.Plan<Kind> = { SidebarDiff.plan(old: $0, new: $1) }
     /// Rows that need input (sessions and background agents), for the edge chips.
     private(set) var waiting: Set<Kind> = []
@@ -283,7 +283,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         setBannerVisible(!missing.isEmpty, animated: animated && SidebarFX.canAnimate(view))
     }
 
-    /// M30: fade, then one layout jump (no constraint animation).
+    /// Fade, then one layout jump (no constraint animation).
     private func setBannerVisible(_ show: Bool, animated: Bool) {
         guard show != bannerWanted else { return }
         bannerWanted = show
@@ -640,11 +640,11 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.settleDelay, execute: work)
     }
 
-    /// Reloads when rows or row views are out of step with the model. Also run when Corral comes back
-    /// to the front and when the displays wake.
     /// Swapped in tests: the real mouse would make them depend on whoever uses the Mac meanwhile.
     var mouseIsDown: () -> Bool = { NSEvent.pressedMouseButtons != 0 }
 
+    /// Reloads when rows or row views are out of step with the model. Also run when Corral comes back
+    /// to the front and when the displays wake.
     @objc func healIfNeeded() {
         let rows = rowsMatchModel(), views = rowViewsInPlace()
         guard loaded, !(rows && views) else { return }
@@ -1389,7 +1389,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         }
     }
 
-    /// User toggle (M9): animated expand/collapse; `restoreExpansion` never animates.
+    /// User toggle: animated expand/collapse; `restoreExpansion` never animates.
     func toggle(_ n: SidebarNode, animated: Bool) {
         let expand = !outline.isItemExpanded(n)
         if animated, Motion.full, SidebarFX.canAnimate(outline) {

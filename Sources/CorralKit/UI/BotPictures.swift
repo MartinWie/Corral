@@ -29,13 +29,13 @@ enum BotPictures {
         return parts.count == 2 ? "\(parts[1].capitalized), \(parts[0])" : name.capitalized
     }
 
-    /// Its own, or the creature it has until it gets one: always the same.
     /// A creature none of them has, for a new one.
     static func free(_ bots: [Bot]) -> String? {
         let taken = Set(bots.compactMap(\.picture))
         return shipped.first { !taken.contains($0) }
     }
 
+    /// Its own, or the creature it has until it gets one: always the same.
     static func picture(_ bot: Bot) -> String { bot.picture ?? standIn(bot.id) }
 
     private static func standIn(_ id: UUID) -> String {

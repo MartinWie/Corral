@@ -1,7 +1,7 @@
 import AppKit
 
 /// Scrollback search (⌘F) floating at the card's top-trailing corner, driving Ghostty's search
-/// bindings (spec §3.14). Drawn, not a material: elevated card fill, strong hairline, float shadow.
+/// bindings. Drawn, not a material: elevated card fill, strong hairline, float shadow.
 /// Overlays the terminal and never resizes it.
 final class FindBar: NSView, NSTextFieldDelegate {
     static let height: CGFloat = 32
@@ -135,7 +135,7 @@ final class FindBar: NSView, NSTextFieldDelegate {
         l.masksToBounds = false   // after the radius, which turns masking on; masking would clip the shadow
         l.borderWidth = 1
         l.borderColor = t.ramp(.card).hairlineStrong.cgColor
-        // `float` elevation (§2.9).
+        // `float` elevation.
         l.shadowColor = NSColor.black.cgColor
         l.shadowOpacity = Float(t.isCardDark ? 0.30 : 0.12)
         l.shadowRadius = 10
@@ -153,7 +153,7 @@ final class FindBar: NSView, NSTextFieldDelegate {
         Motion.quiet { layer?.shadowPath = path }
     }
 
-    // MARK: Show / hide (M22, M23)
+    // MARK: Show / hide
 
     /// Unhides the bar, focuses the field and searches for `needle` (or the text still in the field).
     func show(needle: String?) {
@@ -164,12 +164,12 @@ final class FindBar: NSView, NSTextFieldDelegate {
         if !field.stringValue.isEmpty { onChange?(field.stringValue) }
     }
 
-    /// M22: fade in and drop 6 pt into place; overlays the terminal, never pushes it.
+    /// Fade in and drop 6 pt into place; overlays the terminal, never pushes it.
     func reveal() {
         generation += 1
         let wasHidden = isHidden || !isPresented
         isPresented = true
-        // Interrupting an M23 fade-out continues from where it is instead of dipping to 0.
+        // Interrupting a fade-out continues from where it is instead of dipping to 0.
         let fadingOut = !isHidden && layer?.animation(forKey: "find.out") != nil
         let from: Float? = fadingOut ? (layer?.presentation()?.opacity ?? 0) : nil
         layer?.removeAnimation(forKey: "find.out")
@@ -187,7 +187,7 @@ final class FindBar: NSView, NSTextFieldDelegate {
         }
     }
 
-    /// M23: fade out, then hide and clear. Idempotent; a later `reveal()` cancels a pending hide.
+    /// Fade out, then hide and clear. Idempotent; a later `reveal()` cancels a pending hide.
     func dismiss() {
         guard isPresented || (!isHidden && layer?.animation(forKey: "find.out") == nil) else { return }
         isPresented = false
@@ -242,7 +242,7 @@ final class FindBar: NSView, NSTextFieldDelegate {
         nextButton.isEnabled = total != 0
     }
 
-    /// M24: horizontal shake when Enter finds nothing (Reduce Motion: none, the count is already red).
+    /// Horizontal shake when Enter finds nothing (Reduce Motion: none, the count is already red).
     func shake() {
         guard Motion.full, Motion.shouldAnimate(self) else { return }
         addShakeAnimation()

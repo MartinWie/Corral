@@ -629,7 +629,7 @@ struct LaunchTests {
 
     @Test(.ownsGlobals) func coverEntranceIsTheSharedPageEntrance() throws {
         #expect(Motion.pageEntrance(full: true) == (rise: -8, duration: 0.22))
-        // Reduce Motion: opacity only, 0.15 s (M2).
+        // Reduce Motion: opacity only, 0.15 s.
         #expect(Motion.pageEntrance(full: false) == (rise: 0, duration: 0.15))
         let saved = Motion.enabled
         Motion.enabled = true

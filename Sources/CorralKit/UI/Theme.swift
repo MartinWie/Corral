@@ -151,7 +151,7 @@ struct ThemeTokens: Equatable {
         let F = foreground.map(RGB.init) ?? (ColorMath.lightness(B) < 0.6 ? defaultForeground : RGB(hex: 0x1D1D1F))
         let cardDark = ColorMath.lightness(B) < 0.6
 
-        // Chrome source S/Fs per window-theme (§2.2).
+        // Chrome source S/Fs per window-theme.
         let mode = (windowTheme ?? "auto").lowercased()
         let pseudoDark = (RGB(hex: 0x232325), RGB(hex: 0xDCDCDC))
         let pseudoLight = (RGB(hex: 0xFFFFFF), RGB(hex: 0x1D1D1F))
@@ -204,7 +204,7 @@ struct ThemeTokens: Equatable {
             .elevated: ramp(surface: elevatedC, fg: Fs, dark: chromeDark),
         ]
 
-        // Status colors (§2.5), resolved by chrome darkness.
+        // Status colors, resolved by chrome darkness.
         let d = chromeDark
         func shift(_ c: RGB) -> RGB {
             ic ? ColorMath.withLightness(c, ColorMath.lightness(c) + (d ? 0.06 : -0.06)) : c
@@ -228,7 +228,7 @@ struct ThemeTokens: Equatable {
             washSelected: ColorMath.over(amberFill, chromeC, d ? 0.22 : 0.20).color,
             washBorder: ColorMath.over(amberFill, chromeC, d ? 0.35 : 0.40).color)
 
-        // Accent (§2.6): clamped, and never mistaken for a status hue.
+        // Accent: clamped, and never mistaken for a status hue.
         var acc = RGB(accent)
         let L = ColorMath.lightness(acc)
         acc = ColorMath.withLightness(acc, d ? min(max(L, 0.68), 0.80) : min(max(L, 0.48), 0.60))

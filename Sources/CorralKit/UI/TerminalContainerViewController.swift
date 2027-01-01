@@ -1,7 +1,7 @@
 import AppKit
 import CorralCore
 
-/// Right side (spec §3.2): the chrome surface with the floating terminal card. The card stacks all
+/// Right side: the chrome surface with the floating terminal card. The card stacks all
 /// live terminals (only the selected one visible), the scrollback find bar, and the placeholder
 /// pages for closed sessions, background agents and the empty state.
 final class TerminalContainerViewController: NSViewController {
@@ -334,7 +334,7 @@ final class TerminalContainerViewController: NSViewController {
         }
     }
 
-    /// M1: the incoming terminal dissolves in (presentation only; its model opacity stays 1).
+    /// The incoming terminal dissolves in (presentation only; its model opacity stays 1).
     /// Never crossfades two live surfaces: the outgoing one is already hidden.
     func fadeIn(_ terminal: NSView) {
         terminal.layer?.add(Motion.basic("opacity", from: 0, to: 1, duration: 0.10, timing: Motion.out), forKey: "switch.fade")
@@ -549,20 +549,20 @@ final class TerminalContainerViewController: NSViewController {
         }
     }
 
-    /// Fills the placeholder; M2 entrance only when it replaces a terminal or changes page kind.
+    /// Fills the placeholder; the page enters only when it replaces a terminal or changes page kind.
     private func presentPlaceholder(_ page: PlaceholderView.Page, _ fill: () -> Void) {
         let changed = placeholder.isHidden || placeholder.page != page
         let entering = Self.placeholderEnters(hidden: placeholder.isHidden, current: placeholder.page, next: page)
-        // Any page change counts as a switch for the 150 ms key-repeat throttle (shared with M1).
+        // Any page change counts as a switch for the 150 ms key-repeat throttle (shared with switching terminals).
         let allowed = changed && Motion.switchFadeAllowed()
         fill()
         placeholder.isHidden = false
         if entering, allowed { placeholder.playEntrance() }
     }
 
-    /// M2 scope (§4.2: terminal ↔ placeholder): the placeholder appears, or switches between the
+    /// When the page's entrance plays: the placeholder appears, or switches between the
     /// empty state and a preview. Moving between previews (arrowing through closed or background
-    /// rows) refreshes in place, so keyboard scrubbing stays instant (principle 4).
+    /// rows) refreshes in place, so keyboard scrubbing stays instant.
     static func placeholderEnters(hidden: Bool, current: PlaceholderView.Page?, next: PlaceholderView.Page) -> Bool {
         guard !hidden, let current else { return true }
         return (current == .empty) != (next == .empty)

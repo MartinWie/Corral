@@ -1,7 +1,7 @@
 import AppKit
 import CorralCore
 
-/// Floating terminal card (spec §3.2): terminal background, rounded continuous corners, 1 px edge
+/// Floating terminal card: terminal background, rounded continuous corners, 1 px edge
 /// and a soft shadow. Never masks: terminal layers inside it are not clipped or rounded (the
 /// 4 pt inset keeps them clear of the corners and the border).
 final class CardView: NSView {

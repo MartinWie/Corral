@@ -1,6 +1,6 @@
 import Foundation
 
-/// Plans animated outline updates from the old and new child lists (spec §4.4).
+/// Plans animated outline updates from the old and new child lists.
 ///
 /// Returns ops for removes and inserts of distinct keys (any parents, the items a parent keeps
 /// stay in order) or for a single move. Everything else reloads: reorders, a move together with

@@ -22,7 +22,7 @@ extension NSAttributedString.Key {
 
 /// ⌘K: full-text search over every Claude/OpenCode/PI transcript and closed shell scrollback.
 /// Enter focuses an open session, reopens a closed one, or resumes the transcript in a new session.
-/// Only present/dismiss (M25/M26) and the scope glide (M27) animate; typing, results and ↑↓ never do (M28).
+/// Only present/dismiss and the scope glide animate; typing, results and ↑↓ never do.
 final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate,
     NSWindowDelegate {
     static let size = NSSize(width: 680, height: 460)
@@ -181,7 +181,7 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
             searchGlyph.centerYAnchor.constraint(equalTo: surface.topAnchor, constant: header),
             searchGlyph.widthAnchor.constraint(equalToConstant: 20),
             searchGlyph.heightAnchor.constraint(equalToConstant: 20),
-            // 6 + the glyph frame's 2.5 pt padding + the field's text inset ≈ the 10 pt gap of §3.15.
+            // 6 + the glyph frame's 2.5 pt padding + the field's text inset ≈ a 10 pt gap.
             field.leadingAnchor.constraint(equalTo: searchGlyph.trailingAnchor, constant: 6),
             field.centerYAnchor.constraint(equalTo: surface.topAnchor, constant: header),
             field.trailingAnchor.constraint(equalTo: clearButton.leadingAnchor, constant: -8),
@@ -264,7 +264,7 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
         refreshShadow()
     }
 
-    /// Caret and selection in the hue-guarded accent: the raw system accent may be amber (principle 2).
+    /// Caret and selection in the hue-guarded accent: the raw system accent may be amber, the color for needs input.
     func styleFieldEditor() {
         guard let editor = window?.fieldEditor(false, for: field) as? NSTextView else { return }
         let t = Theme.tokens
@@ -318,7 +318,7 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
         table.scrollRowToVisible(0)
     }
 
-    /// M25: window alpha (0.14 out) plus a presentation-only scale/drop of the surface; the first rows
+    /// Present: window alpha (0.14 out) plus a presentation-only scale/drop of the surface; the first rows
     /// stagger in when the first results land. Reduce Motion: alpha only, 0.10.
     func animateIn(fresh: Bool) {
         guard let panel = window else { return }
@@ -373,7 +373,7 @@ final class SearchPanelController: NSWindowController, NSTextFieldDelegate, NSTa
         staggerRows()
     }
 
-    /// M26: alpha → 0 (0.10 exit), then orderOut, unless the panel was presented again meanwhile.
+    /// Dismiss: alpha → 0 (0.10 exit), then orderOut, unless the panel was presented again meanwhile.
     func dismiss(animated: Bool) {
         guard let panel = window else { return }
         // Already hidden by app deactivation (hidesOnDeactivate): order out so reactivation keeps it down.

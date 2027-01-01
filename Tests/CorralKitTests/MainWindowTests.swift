@@ -551,7 +551,7 @@ struct MainWindowTests {
         #expect(a.countText.foregroundColor == Theme.tokens.status.needsInput.onFill.cgColor)
     }
 
-    @Test(.ownsGlobals) func attentionAnimationsFollowM19() {
+    @Test(.ownsGlobals) func attentionCountAnimates() {
         withMotion(reduced: false) {
             let a = AttentionToolbarView()
             // 0 → n: capsule pop + fade in, outline glyph fades out.

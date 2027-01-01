@@ -850,7 +850,7 @@ struct SearchPanelTests {
         #expect(row?.fill.animation(forKey: "hover") == nil)
         row?.prepareForReuse()
         #expect(row?.hovered == false && row?.layer?.animation(forKey: "present.rise") == nil)
-        // Scope glide (M27): spring on the owned indicator, model already at the target.
+        // Scope glide: spring on the owned indicator, model already at the target.
         p.filter.select(2, animated: true)
         #expect(p.filter.indicator.animation(forKey: "glide.position") != nil)
         #expect(p.filter.indicator.frame == p.filter.chipFrame(2))

@@ -9,7 +9,7 @@ let settingsNoActions: [String: CAAction] = [
     "bounds": NSNull(), "position": NSNull(), "hidden": NSNull(),
 ]
 
-/// Window content: the chrome color drawn as a layer, so it shows in `cacheDisplay` and crossfades with M31.
+/// Window content: the chrome color drawn as a layer, so it shows in `cacheDisplay` and crossfades with a theme change.
 final class SettingsRootView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
