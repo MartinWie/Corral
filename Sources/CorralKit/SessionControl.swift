@@ -1,10 +1,10 @@
 import AppKit
 import CorralCore
 
-/// Per-session facts the `corral` command reports that the status doesn't carry, and who waits for what.
 /// Set when a `corral` client leaves before its request was answered.
 final class LeftFlag { var gone = false }
 
+/// Per-session facts the `corral` command reports that the status doesn't carry, and who waits for what.
 final class ControlState {
     /// What `corral wait` already reported for a session: each event goes out once.
     struct Token: Equatable {
@@ -204,9 +204,6 @@ extension SessionManager {
         setUnreported(nil, for: id)
     }
 
-    /// A session may act on (approve, type into, close) the sessions it started, and theirs. Commands
-    /// from outside any session (the user's scripts) and, when the user allows it, every session may
-    /// act on all. The caller comes from the environment: a guard rail against mix-ups, not a lock.
     /// A bot's session, or one started from there.
     func isBots(_ id: UUID) -> Bool {
         var current: UUID? = id, seen: Set<UUID> = []
@@ -217,6 +214,9 @@ extension SessionManager {
         return false
     }
 
+    /// A session may act on (approve, type into, close) the sessions it started, and theirs. Commands
+    /// from outside any session (the user's scripts) and, when the user allows it, every session may
+    /// act on all. The caller comes from the environment: a guard rail against mix-ups, not a lock.
     func mayAct(_ caller: UUID?, on target: UUID) -> Bool {
         guard let caller, !workspace.settings.controlAll else { return true }
         return descends(target, from: caller)
@@ -404,9 +404,9 @@ extension SessionManager {
 
     /// Answers through `reply`, at once or (wait) later. Returns what to run when the client leaves
     /// before it was answered.
-    @discardableResult
     /// `origin`: a `corral` on that server asked (relayed by its server): it sees and steers only that
     /// server's sessions, and what it starts runs there.
+    @discardableResult
     func handleControl(_ request: [String: Any], from origin: UUID? = nil, push: (([String: Any]) -> Void)? = nil,
                        reply: @escaping ([String: Any]) -> Void) -> (() -> Void)? {
         func fail(_ message: String) -> (() -> Void)? {

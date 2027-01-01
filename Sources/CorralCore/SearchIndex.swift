@@ -617,8 +617,6 @@ public final class SearchIndex {
         }
     }
 
-    /// Call on `readQueue`. Without a query: the latest messages, so the preview still shows what
-    /// the session was about.
     /// `claudeSessionSync` on the read queue (a few rows: fine to wait for at startup).
     public func claudeSession(titled title: String) -> (sessionId: String, cwd: String)? {
         (try? readQueue.sync { try claudeSessionSync(titled: title) }) ?? nil
@@ -635,6 +633,8 @@ public final class SearchIndex {
         return found[0]
     }
 
+    /// Call on `readQueue`. Without a query: the latest messages, so the preview still shows what
+    /// the session was about.
     public func detailSync(key: String, query: String, limit: Int = 40) throws -> SearchDetail {
         guard let db = readDB else { return SearchDetail() }
         var d = SearchDetail()
