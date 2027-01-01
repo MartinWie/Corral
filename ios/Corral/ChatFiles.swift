@@ -63,8 +63,12 @@ final class ChatFiles {
     func stop(_ file: ChatFile) { fetches[file.id]?.cancel() }
 
     private func fetch(_ file: ChatFile, _ room: UUID, _ mac: Remote?) async throws -> URL {
-        let folder = MediaStore.folder.appending(path: "chats").appending(path: file.id, directoryHint: .isDirectory), target = folder.appending(path: file.name)
-        if FileManager.default.fileExists(atPath: target.path) { return target }
+        let folder = Self.chats.appending(path: file.id, directoryHint: .isDirectory), target = folder.appending(path: file.name)
+        if FileManager.default.fileExists(atPath: target.path) {
+            // Opened last, for `trim`.
+            try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: target.path)
+            return target
+        }
         guard let mac else { throw WireClient.Closed() }
         let part = folder.appending(path: ".part")
         var isDone = false
@@ -88,20 +92,25 @@ final class ChatFiles {
         return target
     }
 
+    nonisolated private static let chats = MediaStore.folder.appending(path: "chats", directoryHint: .isDirectory)
     nonisolated static let kept: Int64 = 500 << 20
+    /// Another app may still be taking one that was shared with it.
+    nonisolated static let spare: TimeInterval = 600
 
-    /// The app may live for days: the files opened longest ago go, never the one just fetched into `new`.
-    @concurrent static func trim(_ new: URL, to most: Int64 = kept) async {
+    /// The app may live for days: what was opened more than `spare` ago goes, and the oldest past `most`. Never the one just
+    /// fetched into `new`, or else the one opened last: it may be on screen.
+    @concurrent static func trim(_ new: URL? = nil, to most: Int64 = kept, now: Date = .now) async {
         let fm = FileManager.default, keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
-        let folders = (try? fm.contentsOfDirectory(at: new.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? []
+        let folders = (try? fm.contentsOfDirectory(at: new?.deletingLastPathComponent() ?? chats, includingPropertiesForKeys: nil)) ?? []
         var all = folders.map { folder -> (url: URL, date: Date, size: Int64) in
             let files = ((try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))) ?? []).compactMap { try? $0.resourceValues(forKeys: keys) }
             return (folder, files.compactMap(\.contentModificationDate).max() ?? .now, files.reduce(0) { $0 + Int64($1.fileSize ?? 0) })
         }.sorted { $0.date < $1.date }
         var size = all.reduce(0) { $0 + $1.size }
-        while size > most, let oldest = all.first {
+        let last = (new ?? all.last?.url)?.lastPathComponent
+        while let oldest = all.first, size > most || now.timeIntervalSince(oldest.date) > spare {
             all.removeFirst()
-            guard oldest.url.lastPathComponent != new.lastPathComponent else { continue }
+            guard oldest.url.lastPathComponent != last else { continue }
             try? fm.removeItem(at: oldest.url)
             size -= oldest.size
         }

@@ -257,10 +257,13 @@ final class MediaStore {
 
     private static func versionFolder(_ f: MediaFile) -> String { pathFolder(f) + "/" + String(Int64(f.modified * 1000)) }
 
+    /// Not to be opened while the iPhone is locked; what is open then can be read on.
+    nonisolated static let protection = FileProtectionType.completeUnlessOpen
+
     /// The part file, empty, and its folder (a 0-byte file is done at once).
     @concurrent static func prepare(_ part: URL) async throws {
         try FileManager.default.createDirectory(at: part.deletingLastPathComponent(), withIntermediateDirectories: true)
-        guard FileManager.default.createFile(atPath: part.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+        guard FileManager.default.createFile(atPath: part.path, contents: nil, attributes: [.protectionKey: protection]) else { throw CocoaError(.fileWriteUnknown) }
     }
 
     /// Off the main actor: decoding and writing a part.
