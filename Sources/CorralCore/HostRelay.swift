@@ -270,11 +270,7 @@ final class HostRelay {
         }
 
         func start() {
-            let r = DispatchSource.makeReadSource(fileDescriptor: socket.fd, queue: queue)
-            r.setEventHandler { [weak self] in self?.readAvailable() }
-            socket.watch(r)
-            r.resume()
-            readSource = r
+            readSource = socket.onReadable(queue) { [weak self] in self?.readAvailable() }
         }
 
         func forget(_ session: UUID) {
@@ -337,11 +333,7 @@ final class HostRelay {
                 if n < 0, errno == EINTR { continue }
                 if n < 0, errno == EAGAIN {
                     guard writeSource == nil else { return }
-                    let w = DispatchSource.makeWriteSource(fileDescriptor: socket.fd, queue: queue)
-                    w.setEventHandler { [weak self] in self?.flush() }
-                    socket.watch(w)
-                    w.resume()
-                    writeSource = w
+                    writeSource = socket.onWritable(queue) { [weak self] in self?.flush() }
                     return
                 }
                 return close()

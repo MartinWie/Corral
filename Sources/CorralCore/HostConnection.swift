@@ -235,16 +235,8 @@ public final class HostConnection: @unchecked Sendable {
         stderr = Data()
         outgoing = Data(); outSent = 0
         verdict = nil
-        let out = DispatchSource.makeReadSource(fileDescriptor: output!.fd, queue: queue)
-        out.setEventHandler { [weak self] in self?.readOutput() }
-        output!.watch(out)
-        out.resume()
-        readSource = out
-        let err = DispatchSource.makeReadSource(fileDescriptor: errors!.fd, queue: queue)
-        err.setEventHandler { [weak self] in self?.readErrors() }
-        errors!.watch(err)
-        err.resume()
-        errorSource = err
+        readSource = output!.onReadable(queue) { [weak self] in self?.readOutput() }
+        errorSource = errors!.onReadable(queue) { [weak self] in self?.readErrors() }
         let wait = DispatchWorkItem { [weak self] in
             guard let self, !self.connected else { return }
             self.fail(.offline("No answer from the host"))
@@ -470,11 +462,7 @@ public final class HostConnection: @unchecked Sendable {
             if n < 0, errno == EINTR { continue }
             if n < 0, errno == EAGAIN {
                 guard writeSource == nil else { return }
-                let w = DispatchSource.makeWriteSource(fileDescriptor: fd, queue: queue)
-                w.setEventHandler { [weak self] in self?.flush() }
-                input?.watch(w)
-                w.resume()
-                writeSource = w
+                writeSource = input?.onWritable(queue) { [weak self] in self?.flush() }
                 return
             }
             // Broken pipe: the process is ending; `ended` follows.

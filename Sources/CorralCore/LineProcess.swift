@@ -48,11 +48,7 @@ final class LineProcess: @unchecked Sendable {
         queue.sync {
             for (fd, read) in [(output, { self.readLines() }), (errors, { self.readErrors() })] as [(SourceFD, () -> Void)] {
                 _ = fcntl(fd.fd, F_SETFL, fcntl(fd.fd, F_GETFL) | O_NONBLOCK)
-                let s = DispatchSource.makeReadSource(fileDescriptor: fd.fd, queue: queue)
-                s.setEventHandler(handler: read)
-                fd.watch(s)
-                sources.append(s)
-                s.resume()
+                sources.append(fd.onReadable(queue, read))
             }
             exit = ExitWatch(pid: pid, queue: queue) { self.finish() }
         }
