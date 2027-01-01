@@ -1,18 +1,20 @@
 # What Corral can do
 
-Every feature, grouped by what you want to do, and where to find it. New here? Start with the [README](../README.md).
+Every feature from A to Z, and where to find it. New here? Start with the [README](../README.md).
 
-- [Run agents side by side](#run-agents-side-by-side)
-- [See which session needs you](#see-which-session-needs-you)
-- [Keep sessions and get them back](#keep-sessions-and-get-them-back)
-- [Find a conversation](#find-a-conversation)
-- [Run agents on servers](#run-agents-on-servers)
-- [Chat with bots](#chat-with-bots)
-- [Wake bots with triggers](#wake-bots-with-triggers)
-- [Use your iPhone](#use-your-iphone)
-- [Command line](#command-line)
-- [Change settings](#change-settings)
+- [Agent orchestration](#agent-orchestration)
+- [Bots](#bots)
+- [Full-text search](#full-text-search)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [Mobile support](#mobile-support)
 - [Privacy and security](#privacy-and-security)
+- [Servers](#servers)
+- [Session restore](#session-restore)
+- [Sessions side by side](#sessions-side-by-side)
+- [Settings](#settings)
+- [Skills](#skills)
+- [Status and notifications](#status-and-notifications)
+- [Triggers](#triggers)
 
 Some words used here:
 
@@ -23,167 +25,7 @@ Some words used here:
 
 The shortcuts are the ones Corral comes with. You can change them in **Settings › Shortcuts**.
 
-## Run agents side by side
-
-- **Start an agent.** ⌃⌘C starts Claude Code, ⌃⌘X Codex, ⌃⌘O OpenCode, ⌃⌘P PI and ⌘T a shell. They are in the **Session**
-  menu too. Corral asks for a folder unless the agent or the sidebar folder has one.
-- **Run anything by name.** ⌘R finds agents, servers, applications, open sessions and menu commands as you type.
-- **A real terminal.** Each session is a [Ghostty](https://ghostty.org) terminal with your login shell, your Ghostty
-  settings and your theme. Settings for Corral alone are in **Settings › Terminal**.
-- **Two sessions on one card.** Drag a session from the sidebar onto the terminal, or choose **Show Side by Side** in its
-  context menu. **Show Separately** undoes it.
-- **Split a terminal.** ⌘D adds a shell to the right, ⇧⌘D one below. ⌥⌘ with an arrow key moves between them, ⌃⌘ with an
-  arrow key moves the divider.
-- **Folders.** ⇧⌘N makes a folder. Drag sessions into it. Right-click a folder to give it a default directory.
-- **Start folder and model per agent.** Set them in **Settings › Agents**, also which model stands for easy, medium and hard
-  tasks.
-- **Applications.** Start programs like Vim, Neovim or your own from the sidebar's **Applications** button or the **Session**
-  menu. Add them in **Settings › Applications**, with an icon and a shortcut.
-- **Search the terminal.** ⌘F searches what a shell printed. While an agent runs, use ⌘K instead.
-
-## See which session needs you
-
-- **Status in the sidebar.** Each session shows if it works, waits for you, is done or had an error. Folders count the
-  sessions in them that wait.
-- **Exact status.** Install the status hooks in **Settings › Agents** or from the sidebar. They are small commands that an
-  agent runs to tell Corral what it does. Without them, Corral can only guess from the terminal. In Codex, approve them with
-  `/hooks`.
-- **Jump to the next one.** ⌘I goes to the next session that waits for you.
-- **Notifications.** Get one for permission requests, questions, finished work, errors and long terminal commands. For Claude
-  Code you can allow or deny in the notification. Choose them in **Settings › Notifications**.
-- **Menu bar.** Corral's icon shows how many sessions need you. Its menu lists them and answers Claude Code's permission
-  requests. Turn it off in **Settings › General**.
-- **Keep the Mac awake.** It can stay awake while agents work, and the display too. This is off until you turn it on in
-  **Settings › General**.
-- **Claude Code background jobs.** Jobs started with `claude --bg` are listed in the sidebar. You can attach to one or end it.
-
-## Keep sessions and get them back
-
-- **Sessions outlive the app.** They keep running when Corral quits, updates or crashes, if your login shell is zsh. To end
-  them when you quit, hold ⌥ in the **Corral** menu and choose **Quit and End Background Sessions…**. If you never want
-  this, turn off **Run sessions in the background** in **Settings › Sessions**.
-- **Back after a restart.** Open sessions return, and agents continue their conversation. The bot chat you had open opens again
-  too.
-- **Undo a close.** ⇧⌘T brings back the session you closed last. An agent on this Mac keeps running for 5 minutes after you
-  close it. You can change the time in **Settings › Sessions**.
-- **Closed sessions.** The **Closed** list in the sidebar keeps them. Reopen one with its conversation, or limit the list in
-  **Settings › Sessions**. Conversations you had outside Corral are listed there too.
-- **Blocked folders.** If macOS blocks a folder, its agents wait until you allow access. Then they continue.
-
-## Find a conversation
-
-- **Search everything.** ⌘K searches the conversations of all four agents, also those from outside Corral. It also finds
-  closed shells by their last output. Good matches from the last days come first.
-- **Look inside.** Press → on a result to see its folder, dates and every match.
-- **Go on with it.** Press ↩ to show, reopen or resume it. In the details you can also continue it in another agent. That starts a
-  new session, which is told what the old one was about.
-- **Servers too.** Corral copies the Claude Code and PI conversations of your servers to this Mac, so you can search them
-  while a server is offline. Set a size limit in **Settings › Sessions**.
-
-## Run agents on servers
-
-- **Add a server.** Open **Settings › Servers** and enter a host from your SSH settings, `user@host` or a computer in your
-  Tailscale network. It needs 64-bit Linux (ARM or Intel), or a Mac with Apple silicon. Corral asks before it installs its
-  server part there.
-- **Sessions keep running there.** They go on when the connection drops or the Mac is off. Corral shows them again once it is
-  connected. Some Linux servers stop programs when you log out. Corral tells you and offers **Keep Running**.
-- **One sidebar.** Each server has its own group. Choose where the shortcuts start an agent in **Settings › Shortcuts**.
-- **Skills.** A skill teaches an agent a task. **Settings › Skills** installs skills for each agent, on this Mac and on your
-  servers, from GitHub or a link. You can turn each one on or off.
-- **Copy files and use ports.** `corral cp` and `corral forward` use Corral's connection to a server. See
-  [Command line](#copy-files-and-forward-ports).
-
-## Chat with bots
-
-A bot is an agent you chat with. It needs the status hooks of its agent.
-
-- **Make one.** Press ⇧⌘B and click **New Bot**. Once you have a bot, right-click **Bots** in the sidebar or open **Settings ›
-  Bots** to make more. A bot runs on Claude Code, Codex, OpenCode or PI, on this Mac or on a server.
-- **Soul and memory.** The soul is a text that says who the bot is and what it does. In the memory it writes down what it
-  learns. You can read and change both. You also decide if the bot may change its soul.
-- **Access.** With **Full access**, the default, a bot runs commands and edits files without asking you. With **Ask first**, it
-  asks in the chat. PI can't ask, so PI bots always have full access. Set it for all bots in **Settings › Bots**, or for one
-  in its own settings.
-- **Channels and threads.** Put several bots in a channel and mention one with `@Name`. Bots can hand work to each other the
-  same way. Reply in a thread to keep a topic together.
-- **Files.** Paste, drop or attach files. Bots can send pictures, videos and documents back.
-- **See what it does.** The button at the top right of a chat switches to the bot's terminal.
-- **Let a bot write first.** It can then message you while it still works. Turn it on in **Settings › Bots**. It needs the
-  [`corral` command](#command-line).
-- **Move a bot.** You can move it to another computer in **Settings › Bots**. Its soul and memory go along. With Claude Code and
-  PI its conversations do too.
-- **Connect Hermes or OpenClaw.** If one already runs on this Mac or a server, also in Docker, you can chat with it in Corral.
-  It keeps its own soul, memory and tools. Choose it when you click **New Bot**.
-
-## Wake bots with triggers
-
-A trigger sends a bot a prompt without you. Add them on the **Triggers** page of the bot's settings. A trigger goes off:
-
-- at an interval, for example every 30 minutes,
-- at a time of day, on the weekdays you choose,
-- when a file or folder changes,
-- when the output of a command changes, or
-- when a script calls it with `corral trigger`.
-
-With **Only post when there is something to say**, checks that find nothing stay silent. Triggers of a bot on this Mac work
-while Corral is open. Triggers of a bot on a server also work while the Mac is off. Triggers of a connected Hermes or OpenClaw
-always need Corral open on the Mac.
-
-## Use your iPhone
-
-- **Sessions.** See all sessions on your Mac and servers, and filter them by state. Agents show as a chat, shells as a
-  terminal. You can write, answer prompts, and start, search and close sessions.
-- **Bots.** Chat with your bots and channels. If the Mac is off, you can still chat with the bots on your servers. Channels
-  need the Mac.
-- **Photos, videos and documents.** Send them with a message, and open what an agent or a bot made. Swipe down to close an
-  image.
-- **Dictate.** Speak a message instead of typing it. It is never sent by itself.
-- **Share from other apps.** Choose **Corral** in the share sheet to send links, text, photos or files to a bot or channel.
-- **App icon and Face ID.** Choose an icon and turn on **Require Face ID** in the app's settings.
-
-### Get the iPhone app
-
-There is no public download. You can build the app yourself. You need Xcode, [xcodegen](https://github.com/yonaskolb/XcodeGen),
-an Apple developer account and an iPhone with iOS 26 or later.
-
-1. Run these in the repo:
-
-   ```sh
-   scripts/build-ghostty.sh   # once: Ghostty and its build tool
-   scripts/build-ios-vt.sh    # the terminal for the iPhone
-   scripts/ios-project.sh     # makes ios/Corral.xcodeproj
-   ```
-
-2. Enter your team ID in `ios/Local.xcconfig`.
-3. Apple gives each app ID to one developer only. Replace `dev.corral` with a prefix of your own everywhere in
-   `ios/project.yml`. Then run `scripts/ios-project.sh` again.
-4. Open the project in Xcode and run it on your iPhone. On the Home Screen it is called **Corral Mobile**.
-
-### Pair it
-
-Your iPhone connects over SSH, directly to your Mac and servers.
-
-- **What must be on.** To reach the Mac, turn on **Remote Login** in System Settings › General › Sharing. Both devices need
-  Tailscale or the same local network. The local network has to be allowed for each iPhone when you pair it.
-- **How it works.** Tap **Pair with a Mac** on the iPhone and click **Pair iPhone…** in **Settings › Mobile** on the Mac. The Mac
-  scans the iPhone's code. Compare the six words on both. Then the iPhone scans the Mac's code. Your servers come along.
-- **What it may do.** **Full access** can do everything you can. **Approve only** can watch, search and answer prompts. You can
-  also give a key an end date.
-- **Share chats with someone else.** With **Only some chats…**, another person's iPhone sees the chats you pick, from then on. It
-  sees no sessions and no terminals. Only you answer permission requests.
-- **Servers.** Where iPhones may connect from is set for each server in **Settings › Servers**, with **Edit**. The default is
-  Tailscale only.
-
-### Notifications on the iPhone
-
-They tell you that an agent needs you or a bot wrote, while you are away from the Mac. Your servers can send them while the
-Mac sleeps.
-
-They are off by default and need a relay, a small server that hands them to Apple. Corral doesn't run one for you.
-[Run your own](../relay/README.md), then enter its address in **Settings › Notifications** and turn on **Notifications** in
-the iPhone app. Neither the relay nor Apple can read the texts.
-
-## Command line
+## Agent orchestration
 
 `corral` starts and steers sessions, for agents and for your scripts. `corral help` lists all commands.
 
@@ -202,18 +44,20 @@ corral events --json           # every change as a line
 corral hosts                   # servers and their state
 ```
 
-- **Wait for a result.** `corral spawn --wait --done …` ends when the agent does. Its exit status says how: 0 is done, 3 done
-  but reported as failed, 12 an error, 13 closed. `corral help` lists the others.
-- **Models.** `easy`, `medium` and `high` are the models you chose in **Settings › Agents**. You can also name a model.
-- **Who may do what.** A session can steer only the sessions it started. Your own scripts can steer all. Change this with
-  **Let sessions control every session**.
-- **Permission prompts stay.** Started agents ask as usual. Whatever could get around that, like `--command` and `--env`, is off.
-  **Requests that skip permission prompts** allows it, or asks you each time.
-- **Applications and places.** `corral spawn --app Neovim --beside --target ID` starts an application next to that session.
+- **Applications and places.** `corral spawn --app Neovim --beside --target ID` starts an application next to that
+  session.
 - **Folders.** `corral folder` sorts sessions into sidebar folders. What a session starts goes into a folder below it.
+- **Models.** `easy`, `medium` and `high` are the models you chose in **Settings › Agents**. You can also name a
+  model.
+- **Permission prompts stay.** Started agents ask as usual. Whatever could get around that, like `--command` and
+  `--env`, is off. **Requests that skip permission prompts** allows it, or asks you each time.
 - **Tidy up.** Corral can close started sessions when they are done, and notify you less about them.
-- **Token use.** With **Measure token use** on, `corral stats` shows the tokens of Claude Code sessions and where some were
-  wasted.
+- **Token use.** With **Measure token use** on, `corral stats` shows the tokens of Claude Code sessions and where some
+  were wasted.
+- **Wait for a result.** `corral spawn --wait --done …` ends when the agent does. Its exit status says how: 0 is done,
+  3 done but reported as failed, 12 an error, 13 closed. `corral help` lists the others.
+- **Who may do what.** A session can steer only the sessions it started. Your own scripts can steer all. Change this
+  with **Let sessions control every session**.
 
 All of these settings are in **Settings › Agents**.
 
@@ -245,16 +89,178 @@ corral forward box 5432:15432   # Mac 127.0.0.1:15432 → server 127.0.0.1:5432
 - `cp` copies one file and never replaces an existing one.
 - `forward` runs until you press Ctrl-C. Other users of the same Mac can use the port too while it runs.
 
-## Change settings
+## Bots
+
+A bot is an agent you chat with. It needs the status hooks of its agent.
+
+- **Access.** With **Full access**, the default, a bot runs commands and edits files without asking you. With **Ask
+  first**, it asks in the chat. PI can't ask, so PI bots always have full access. Set it for all bots in **Settings ›
+  Bots**, or for one in its own settings.
+- **Channels and threads.** Put several bots in a channel and mention one with `@Name`. Bots can hand work to each
+  other the same way. Reply in a thread to keep a topic together.
+- **Files.** Paste, drop or attach files. Bots can send pictures, videos and documents back.
+- **Hermes and OpenClaw.** If one already runs on this Mac or a server, also in Docker, you can chat with it in
+  Corral. It keeps its own soul, memory and tools. Choose it when you click **New Bot**.
+- **Let a bot write first.** It can then message you while it still works. Turn it on in **Settings › Bots**. It needs
+  the [`corral` command](#agent-orchestration).
+- **Move a bot.** You can move it to another computer in **Settings › Bots**. Its soul and memory go along. With
+  Claude Code and PI its conversations do too.
+- **New bot.** Press ⇧⌘B and click **New Bot**. Once you have a bot, right-click **Bots** in the sidebar or open
+  **Settings › Bots** to make more. A bot runs on Claude Code, Codex, OpenCode or PI, on this Mac or on a server.
+- **Soul and memory.** The soul is a text that says who the bot is and what it does. In the memory it writes down what
+  it learns. You can read and change both. You also decide if the bot may change its soul.
+- **Terminal of a bot.** The button at the top right of a chat switches to the bot's terminal.
+
+## Full-text search
+
+- **All conversations.** ⌘K searches the conversations of all four agents, also those from outside Corral. It also
+  finds closed shells by their last output. Good matches from the last days come first.
+- **Details of a result.** Press → on a result to see its folder, dates and every match.
+- **Resume from a result.** Press ↩ to show, reopen or resume it. In the details you can also continue it in another
+  agent. That starts a new session, which is told what the old one was about.
+- **Servers, also offline.** Corral copies the Claude Code and PI conversations of your servers to this Mac, so you
+  can search them while a server is offline. Set a size limit in **Settings › Sessions**.
+
+## Keyboard shortcuts
+
+| Keys | Action |
+|---|---|
+| ⌘/ | All shortcuts. Change them in **Settings › Shortcuts** |
+| ⌘1 … ⌘8, ⌘9 | Go to that session, the last session |
+| ⌘D | Split the terminal |
+| ⌘I | Next session waiting for you |
+| ⌘K | Search all sessions and conversations |
+| ⌘R | Run an agent, application or menu command by name |
+| ⌘T | New shell |
+| ⌘W | Close the session |
+
+## Mobile support
+
+The iPhone app shows your sessions and bots, and lets you answer them.
+
+- **App icon and Face ID.** Choose an icon and turn on **Require Face ID** in the app's settings.
+- **Bots.** Chat with your bots and channels. If the Mac is off, you can still chat with the bots on your servers.
+  Channels need the Mac.
+- **Dictation.** Speak a message instead of typing it. It is never sent by itself.
+- **Photos, videos and documents.** Send them with a message, and open what an agent or a bot made. Swipe down to
+  close an image.
+- **Sessions.** See all sessions on your Mac and servers, and filter them by state. Agents show as a chat, shells as a
+  terminal. You can write, answer prompts, and start, search and close sessions.
+- **Share from other apps.** Choose **Corral** in the share sheet to send links, text, photos or files to a bot or
+  channel.
+
+### Get the iPhone app
+
+There is no public download. You can build the app yourself. You need Xcode, [xcodegen](https://github.com/yonaskolb/XcodeGen),
+an Apple developer account and an iPhone with iOS 26 or later.
+
+1. Run these in the repo:
+
+   ```sh
+   scripts/build-ghostty.sh   # once: Ghostty and its build tool
+   scripts/build-ios-vt.sh    # the terminal for the iPhone
+   scripts/ios-project.sh     # makes ios/Corral.xcodeproj
+   ```
+
+2. Enter your team ID in `ios/Local.xcconfig`.
+3. Apple gives each app ID to one developer only. Replace `dev.corral` with a prefix of your own everywhere in
+   `ios/project.yml`. Then run `scripts/ios-project.sh` again.
+4. Open the project in Xcode and run it on your iPhone. On the Home Screen it is called **Corral Mobile**.
+
+### Pair it
+
+Your iPhone connects over SSH, directly to your Mac and servers.
+
+- **What must be on.** To reach the Mac, turn on **Remote Login** in System Settings › General › Sharing. Both devices
+  need Tailscale or the same local network. The local network has to be allowed for each iPhone when you pair it.
+- **How it works.** Tap **Pair with a Mac** on the iPhone and click **Pair iPhone…** in **Settings › Mobile** on the
+  Mac. The Mac scans the iPhone's code. Compare the six words on both. Then the iPhone scans the Mac's code. Your
+  servers come along.
+- **What it may do.** **Full access** can do everything you can. **Approve only** can watch, search and answer
+  prompts. You can also give a key an end date.
+- **Share chats with someone else.** With **Only some chats…**, another person's iPhone sees the chats you pick, from
+  then on. It sees no sessions and no terminals. Only you answer permission requests.
+- **Servers.** Where iPhones may connect from is set for each server in **Settings › Servers**, with **Edit**. The
+  default is Tailscale only.
+
+### Notifications on the iPhone
+
+They tell you that an agent needs you or a bot wrote, while you are away from the Mac. Your servers can send them while the
+Mac sleeps.
+
+They are off by default and need a relay, a small server that hands them to Apple. Corral doesn't run one for you.
+[Run your own](../relay/README.md), then enter its address in **Settings › Notifications** and turn on **Notifications** in
+the iPhone app. Neither the relay nor Apple can read the texts.
+
+## Privacy and security
+
+- **No account, no analytics.** Your settings, bots and search index stay on your Mac. Your agents still talk to their
+  own providers.
+- **What Corral connects to:**
+  - GitHub, once a day, to check for updates. It asks before it installs one. Turn the check off in **Settings › General**.
+  - GitHub, when you install or update Corral on a Linux server.
+  - The sources you add in **Settings › Skills**, to check them for updates.
+  - Your servers, over SSH, and the relay you enter for iPhone notifications.
+- **Agents keep their permission prompts** in sessions. Bots are different: with **Full access**, they don't ask.
+- **The `corral` command is off** until you turn it on. Then every program that runs as you can use it.
+- **iPhones** use an SSH key that can't leave the iPhone. It opens only Corral, not a normal shell login. To end its
+  access, remove the iPhone in **Settings › Mobile**.
+- **Passwords of servers** are kept in your Keychain, if you use passwords instead of keys.
+
+## Servers
+
+- **Add a server.** Open **Settings › Servers** and enter a host from your SSH settings, `user@host` or a computer in
+  your Tailscale network. It needs 64-bit Linux (ARM or Intel), or a Mac with Apple silicon. Corral asks before it
+  installs its server part there.
+- **Copy files and use ports.** `corral cp` and `corral forward` use Corral's connection to a server. See [Agent
+  orchestration](#copy-files-and-forward-ports).
+- **One sidebar.** Each server has its own group. Choose where the shortcuts start an agent in **Settings ›
+  Shortcuts**.
+- **Sessions keep running there.** They go on when the connection drops or the Mac is off. Corral shows them again
+  once it is connected. Some Linux servers stop programs when you log out. Corral tells you and offers **Keep
+  Running**.
+
+## Session restore
+
+- **Back after a restart.** Open sessions return, and agents continue their conversation. The bot chat you had open
+  opens again too.
+- **Blocked folders.** If macOS blocks a folder, its agents wait until you allow access. Then they continue.
+- **Closed sessions.** The **Closed** list in the sidebar keeps them. Reopen one with its conversation, or limit the
+  list in **Settings › Sessions**. Conversations you had outside Corral are listed there too.
+- **Sessions outlive the app.** They keep running when Corral quits, updates or crashes, if your login shell is zsh.
+  To end them when you quit, hold ⌥ in the **Corral** menu and choose **Quit and End Background Sessions…**. If you
+  never want this, turn off **Run sessions in the background** in **Settings › Sessions**.
+- **Undo a close.** ⇧⌘T brings back the session you closed last. An agent on this Mac keeps running for 5 minutes
+  after you close it. You can change the time in **Settings › Sessions**.
+
+## Sessions side by side
+
+- **Agents.** ⌃⌘C starts Claude Code, ⌃⌘X Codex, ⌃⌘O OpenCode, ⌃⌘P PI and ⌘T a shell. They are in the **Session** menu
+  too. Corral asks for a folder unless the agent or the sidebar folder has one.
+- **Applications.** Start programs like Vim, Neovim or your own from the sidebar's **Applications** button or the
+  **Session** menu. Add them in **Settings › Applications**, with an icon and a shortcut.
+- **Folders.** ⇧⌘N makes a folder. Drag sessions into it. Right-click a folder to give it a default directory.
+- **Run anything by name.** ⌘R finds agents, servers, applications, open sessions and menu commands as you type.
+- **Search in the terminal.** ⌘F searches what a shell printed. While an agent runs, use ⌘K instead.
+- **Split terminal.** ⌘D adds a shell to the right, ⇧⌘D one below. ⌥⌘ with an arrow key moves between them, ⌃⌘ with an
+  arrow key moves the divider.
+- **Start folder and model per agent.** Set them in **Settings › Agents**, also which model stands for easy, medium
+  and hard tasks.
+- **Terminal.** Each session is a [Ghostty](https://ghostty.org) terminal with your login shell, your Ghostty settings
+  and your theme. Settings for Corral alone are in **Settings › Terminal**.
+- **Two sessions on one card.** Drag a session from the sidebar onto the terminal, or choose **Show Side by Side** in
+  its context menu. **Show Separately** undoes it.
+
+## Settings
 
 Press ⌘, to open Settings. ⌘F searches all pages.
 
 | Page | What you set there |
 |---|---|
-| General | Keep awake, app icon, sidebar side, menu bar icon, updates, diagnostics |
 | Agents | Status hooks, the Corral skill, start folders, models, command line |
 | Applications | Programs to start from Corral |
 | Bots | Access, name and picture, where new bots run, all bots and channels |
+| General | Keep awake, app icon, sidebar side, menu bar icon, updates, diagnostics |
 | Mobile | iPhones and what they may do |
 | Notifications | Events, sounds, iPhone notifications |
 | Servers | Other computers, and where iPhones may reach them from |
@@ -263,17 +269,38 @@ Press ⌘, to open Settings. ⌘F searches all pages.
 | Skills | Skills per agent and computer, and where they come from |
 | Terminal | Ghostty settings, login shell |
 
-## Privacy and security
+## Skills
 
-- **No account, no analytics.** Your settings, bots and search index stay on your Mac. Your agents still talk to their own
-  providers.
-- **What Corral connects to:**
-  - GitHub, once a day, to check for updates. It asks before it installs one. Turn the check off in **Settings › General**.
-  - GitHub, when you install or update Corral on a Linux server.
-  - The sources you add in **Settings › Skills**, to check them for updates.
-  - Your servers, over SSH, and the relay you enter for iPhone notifications.
-- **Agents keep their permission prompts** in sessions. Bots are different: with **Full access**, they don't ask.
-- **The `corral` command is off** until you turn it on. Then every program that runs as you can use it.
-- **iPhones** use an SSH key that can't leave the iPhone. It opens only Corral, not a normal shell login. To end its access,
-  remove the iPhone in **Settings › Mobile**.
-- **Passwords of servers** are kept in your Keychain, if you use passwords instead of keys.
+A skill teaches an agent a task. **Settings › Skills** installs skills for each agent, on this Mac and on your servers,
+from GitHub or a link. You can turn each one on or off.
+
+## Status and notifications
+
+- **Claude Code background jobs.** Jobs started with `claude --bg` are listed in the sidebar. You can attach to one or
+  end it.
+- **Exact status.** Install the status hooks in **Settings › Agents** or from the sidebar. They are small commands
+  that an agent runs to tell Corral what it does. Without them, Corral can only guess from the terminal. In Codex,
+  approve them with `/hooks`.
+- **Keep the Mac awake.** It can stay awake while agents work, and the display too. This is off until you turn it on
+  in **Settings › General**.
+- **Menu bar.** Corral's icon shows how many sessions need you. Its menu lists them and answers Claude Code's
+  permission requests. Turn it off in **Settings › General**.
+- **Next session that needs you.** ⌘I goes to the next session that waits for you.
+- **Notifications.** Get one for permission requests, questions, finished work, errors and long terminal commands. For
+  Claude Code you can allow or deny in the notification. Choose them in **Settings › Notifications**.
+- **Status in the sidebar.** Each session shows if it works, waits for you, is done or had an error. Folders count the
+  sessions in them that wait.
+
+## Triggers
+
+A trigger sends a bot a prompt without you. Add them on the **Triggers** page of the bot's settings. A trigger goes off:
+
+- at an interval, for example every 30 minutes,
+- at a time of day, on the weekdays you choose,
+- when a file or folder changes,
+- when the output of a command changes, or
+- when a script calls it with `corral trigger`.
+
+With **Only post when there is something to say**, checks that find nothing stay silent. Triggers of a bot on this Mac work
+while Corral is open. Triggers of a bot on a server also work while the Mac is off. Triggers of a connected Hermes or OpenClaw
+always need Corral open on the Mac.
