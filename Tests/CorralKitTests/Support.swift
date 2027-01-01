@@ -229,6 +229,16 @@ final class Fixture {
         manager.mirrors.enabled = false
     }
 
+    /// With a main window and one launched Claude session in it.
+    static func withWindow() -> (Fixture, MainWindowController, UUID) {
+        let f = Fixture()
+        let w = MainWindowController(manager: f.manager)
+        f.manager.newSession(agent: .claude, cwd: f.dir.path)
+        let id = f.selected!
+        f.manager.launchReady(id)
+        return (f, w, id)
+    }
+
     func cleanup() {
         manager.prepareForTermination()
         try? FileManager.default.removeItem(at: dir)

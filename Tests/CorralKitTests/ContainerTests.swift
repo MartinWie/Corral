@@ -886,7 +886,7 @@ struct ContainerTests {
                 if let item = w.split.splitViewItems.first, item.isCollapsed { item.isCollapsed = false }
                 let c = w.container
                 @MainActor func shot(_ tag: String) {
-                    Self.render(window.contentView!.superview ?? window.contentView!, to: out.appendingPathComponent("card-\(tag)-\(name).png"))
+                    SnapshotTests.render(window.contentView!.superview ?? window.contentView!, to: out.appendingPathComponent("card-\(tag)-\(name).png"))
                 }
                 c.showSelected(focus: false)
                 c.placeholder.tiles[1].setHovered(true)
@@ -962,25 +962,17 @@ struct ContainerTests {
                 f.manager.select(nil)
                 nc.showSelected(focus: false)
                 nc.placeholder.refreshHints()
-                Self.render(nc.view, to: out.appendingPathComponent("card-empty-narrow-\(name).png"))
+                SnapshotTests.render(nc.view, to: out.appendingPathComponent("card-empty-narrow-\(name).png"))
                 nc.placeholder.isHidden = true
                 nc.findBar.reveal()
                 nc.findBar.field.stringValue = "consumer lag"
                 nc.findBar.total = 3
-                Self.render(nc.view, to: out.appendingPathComponent("card-find-narrow-\(name).png"))
+                SnapshotTests.render(nc.view, to: out.appendingPathComponent("card-find-narrow-\(name).png"))
                 nc.findBar.dismiss()
                 f.manager.select(launching)
                 nc.showSelected(focus: false)
-                Self.render(nc.view, to: out.appendingPathComponent("card-launch-narrow-\(name).png"))
+                SnapshotTests.render(nc.view, to: out.appendingPathComponent("card-launch-narrow-\(name).png"))
             }
         }
-    }
-
-    static func render(_ view: NSView, to url: URL) {
-        view.layoutSubtreeIfNeeded()
-        view.displayIfNeeded()
-        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
-        view.cacheDisplay(in: view.bounds, to: rep)
-        try? rep.representation(using: .png, properties: [:])?.write(to: url)
     }
 }

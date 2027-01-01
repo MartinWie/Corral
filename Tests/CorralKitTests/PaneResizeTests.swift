@@ -6,15 +6,6 @@ import Testing
 /// Move Divider Left / Right / Up / Down (⌃⌘ arrows) from the focused terminal.
 @MainActor
 struct PaneResizeTests {
-    func setup() -> (Fixture, MainWindowController, UUID) {
-        let f = Fixture()
-        let w = MainWindowController(manager: f.manager)
-        f.manager.newSession(agent: .claude, cwd: f.dir.path)
-        let id = f.selected!
-        f.manager.launchReady(id)
-        return (f, w, id)
-    }
-
     /// The split view directly holding `t`'s cell, and the length of its first side. The window is laid
     /// out first: a pending layout pass would rescale the dividers after a press.
     func split(of t: TerminalSurface) throws -> (NSSplitView, () -> CGFloat) {
@@ -24,7 +15,7 @@ struct PaneResizeTests {
     }
 
     @Test func theDividerGoesWhereTheArrowPointsFromEitherSide() throws {
-        let (f, w, id) = setup()
+        let (f, w, id) = Fixture.withWindow()
         defer { f.cleanup() }
         let m = f.manager!
         w.splitRight(nil)
@@ -46,7 +37,7 @@ struct PaneResizeTests {
     }
 
     @Test func aNestedPaneResizesInBothDirections() throws {
-        let (f, w, id) = setup()
+        let (f, w, id) = Fixture.withWindow()
         defer { f.cleanup() }
         w.splitRight(nil)
         w.splitDown(nil)
@@ -70,7 +61,7 @@ struct PaneResizeTests {
     }
 
     @Test func aPaneDraggedBelowTheMinimumIsNotPushedBack() throws {
-        let (f, w, id) = setup()
+        let (f, w, id) = Fixture.withWindow()
         defer { f.cleanup() }
         w.splitRight(nil)
         let (s, first) = try split(of: try #require(f.manager.focusedTerminal(id)))
@@ -82,7 +73,7 @@ struct PaneResizeTests {
     }
 
     @Test func aCardWithoutSplitsIgnoresTheKeys() throws {
-        let (f, w, id) = setup()
+        let (f, w, id) = Fixture.withWindow()
         defer { f.cleanup() }
         #expect(!w.container.moveDivider(.right))
         #expect(!(f.manager.live[id]!.terminal.view.superview is PaneCell))
