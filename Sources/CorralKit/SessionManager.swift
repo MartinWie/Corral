@@ -495,7 +495,9 @@ final class SessionManager: TerminalActionHandler {
     func observe(_ fn: @escaping (ManagerChange) -> Void) { observers.append(fn) }
     func emit(_ c: ManagerChange) {
         switch c {
-        case .status, .background, .structure, .settings: updateKeepAwake()
+        case .status(let id): updateKeepAwake(sign: live[id].map(isWorking) == true)
+        case .background: updateKeepAwake(sign: background.contains { $0.activity == .working })
+        case .structure, .settings: updateKeepAwake()
         default: break
         }
         switch c {
@@ -532,7 +534,7 @@ final class SessionManager: TerminalActionHandler {
     }
 
     /// A connected agent has no session whose status would tell.
-    func botsChanged() { if workspace.settings.keepAwake { updateKeepAwake() } }
+    func botsChanged() { if workspace.settings.keepAwake { updateKeepAwake(sign: bots.talking > 0) } }
 
     /// Working sessions plus working background jobs (a job attached to a counted session once).
     var workingAgents: Int {
@@ -729,8 +731,9 @@ final class SessionManager: TerminalActionHandler {
     func setKeepDisplayOn(_ on: Bool) { update(\.keepDisplayOn, on) }
 
     /// Holds the assertion while the setting is on and some agent works. Event-driven: runs on every
-    /// status, background, structure and settings change, never on a timer.
-    private func updateKeepAwake() {
+    /// status, background, structure and settings change, never on a timer. `sign`: from something at work. Only
+    /// that pushes the timeout out, or an idle session's news would hold it for one left at "working".
+    private func updateKeepAwake(sign: Bool = false) {
         guard workspace.settings.keepAwake || awakeAssertion != nil else { return }
         let want = workspace.settings.keepAwake && !terminating && hasWorkingAgent
         let display = workspace.settings.keepDisplayOn
@@ -742,7 +745,7 @@ final class SessionManager: TerminalActionHandler {
         }
         guard want else { return }
         if let id = awakeAssertion {
-            guard now - awakeArmedAt >= Self.keepAwakeRearm else { return }
+            guard sign, now - awakeArmedAt >= Self.keepAwakeRearm else { return }
             awakeArmedAt = now
             // Gone (timed out after a quiet stretch): work is back, take a new one.
             if !env.power.rearm(id, Self.keepAwakeTimeout) {
@@ -1593,7 +1596,7 @@ final class SessionManager: TerminalActionHandler {
         let before = ls.status
         StatusReducer.reduce(&ls.status, signal, focused: isFocused(id))
         // A hook is a sign of life even when the status stays "working" (tool after tool in a long turn).
-        if case .hook = signal, workspace.settings.keepAwake { updateKeepAwake() }
+        if case .hook = signal, workspace.settings.keepAwake { updateKeepAwake(sign: isWorking(ls)) }
         guard ls.status != before else { return }
         controlStatusChanged(id, before: before, after: ls.status)
         syncRecord(id, from: ls.status)
