@@ -691,11 +691,19 @@ final class GestureTests: XCTestCase {
             guard let dir = env["CORRAL_SHOTS"] else { return }
             try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
         }
+        /// Every state in view without scrolling.
+        func fits() {
+            let end = app.buttons["filter-menu"].frame.minX
+            for id in ["all", "needsYou", "working", "done", "idle"] { XCTAssertLessThanOrEqual(app.buttons["filter-" + id].frame.maxX, end, id) }
+        }
         let working = app.buttons["filter-working"], login = app.staticTexts["Fix login redirect"], dark = app.staticTexts["Dark mode for settings"]
         XCTAssertTrue(working.waitForExistence(timeout: 20) && login.waitForExistence(timeout: 10))
         shot("list-all")
         working.tap()
-        XCTAssertTrue(dark.waitForExistence(timeout: 5) && login.waitForNonExistence(timeout: 5))
+        // What needs the user stays in every state.
+        let notes = app.staticTexts["Release notes 0.4"]
+        XCTAssertTrue(notes.waitForNonExistence(timeout: 5) && dark.exists && login.exists)
+        fits()
         shot("list-working")
         // A second state adds to it, a second tap takes one away.
         let needsYou = app.buttons["filter-needsYou"], all = app.buttons["filter-all"]
@@ -710,5 +718,16 @@ final class GestureTests: XCTestCase {
         XCTAssertTrue(dark.waitForNonExistence(timeout: 5) && login.exists)
         all.tap()
         XCTAssertTrue(app.descendants(matching: .any)["bot-Scout"].firstMatch.waitForExistence(timeout: 5) && login.exists && all.isSelected && !needsYou.isSelected)
+        let menu = app.buttons["filter-menu"], scout = app.descendants(matching: .any)["bot-Scout"].firstMatch
+        fits()
+        menu.tap()
+        let bots = app.buttons["Show Bots"]
+        XCTAssertTrue(bots.waitForExistence(timeout: 5))
+        shot("list-menu")
+        bots.tap()
+        XCTAssertTrue(scout.waitForNonExistence(timeout: 5))
+        menu.tap()
+        bots.tap()
+        XCTAssertTrue(scout.waitForExistence(timeout: 5))
     }
 }

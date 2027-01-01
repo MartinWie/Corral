@@ -28,9 +28,7 @@ struct MachineList: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
-            if !filter.isEmpty {
-                filtered
-            } else {
+            // Whatever the filter: a question must not go unseen.
             if !waiting.isEmpty {
                 Section {
                     ForEach(waiting, id: \.link) { item in
@@ -40,6 +38,9 @@ struct MachineList: View {
                     Text("Needs You").font(.headline).foregroundStyle(Color.primary).textCase(nil)
                 }
             }
+            if !filter.isEmpty {
+                filtered(waiting: !waiting.isEmpty)
+            } else {
             if !rooms.isEmpty { bots(rooms) }
             ForEach(model.remotes) { remote in
                 MachineSection(remote: remote) { sheet = MachineSheet(remote: remote, page: $0) }
@@ -145,12 +146,14 @@ extension MachineList {
     static let botsFold = "bots"
 
     /// The sessions in the chosen states, by machine, without their folders.
-    @ViewBuilder private var filtered: some View {
-        let found = model.remotes.map { r in (remote: r, sessions: listed(r).filter { filter.contains(.of($0)) }.sorted(by: SessionStatus.order)) }
+    /// Below those that need the user (`waiting`: there are any).
+    @ViewBuilder private func filtered(waiting: Bool) -> some View {
+        let chosen = filter.subtracting([.needsYou])
+        let found = model.remotes.map { r in (remote: r, sessions: listed(r).filter { chosen.contains(.of($0)) }.sorted(by: SessionStatus.order)) }
             .filter { !$0.sessions.isEmpty }
-        let chats = rooms.filter { $0.state.map(filter.contains) == true }
+        let chats = rooms.filter { r in r.state.map { $0 == .needsYou || chosen.contains($0) } == true }
         if !chats.isEmpty { bots(chats) }
-        if found.isEmpty, chats.isEmpty {
+        if found.isEmpty, !chats.contains(where: { $0.state != .needsYou }), !chosen.isEmpty || (chats.isEmpty && !waiting) {
             Text(filter.count == 1 ? filter.first!.empty : "No sessions in these states").foregroundStyle(.secondary)
         }
         ForEach(found, id: \.remote.id) { item in
@@ -194,6 +197,17 @@ enum SessionFilter: String, CaseIterable, Identifiable {
         }
     }
 
+    /// As on the rows (`SessionStatus.symbol`).
+    var symbol: String {
+        switch self {
+        case .needsYou: "text.bubble.fill"
+        case .working: "ellipsis"
+        case .done: "checkmark"
+        case .error: "exclamationmark"
+        case .idle: "moon.zzz.fill"
+        }
+    }
+
     var tint: Color {
         switch self {
         case .needsYou: Theme.attention
@@ -225,7 +239,8 @@ enum SessionFilter: String, CaseIterable, Identifiable {
     }
 }
 
-/// All, and the states there are sessions in, with how many; chosen ones stay when they empty. Then whether bots show.
+/// All, and the states there are sessions in: a symbol and how many, the chosen ones by name (they stay when they
+/// empty). What needs the user stands out. The menu has what isn't a state: whether bots show.
 struct FilterBar: View {
     @Binding var filter: Set<SessionFilter>
     @Binding var showsBots: Bool
@@ -234,38 +249,56 @@ struct FilterBar: View {
     let total: Int
 
     var body: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-                chip("All", id: "all", count: total, tint: Theme.accent, on: filter.isEmpty) { filter = [] }
-                ForEach(SessionFilter.allCases.filter { filter.contains($0) || counts[$0, default: 0] > 0 }) { f in
-                    chip(f.title, id: f.rawValue, count: counts[f, default: 0], tint: f.tint, on: filter.contains(f)) {
-                        filter = SessionFilter.toggled(f, in: filter)
+        HStack(spacing: 4) {
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    chip("All", id: "all", count: total, tint: Theme.accent, on: filter.isEmpty) { filter = [] }
+                    ForEach(SessionFilter.allCases.filter { filter.contains($0) || counts[$0, default: 0] > 0 }) { f in
+                        let count = counts[f, default: 0]
+                        chip(f.title, symbol: f.symbol, id: f.rawValue, count: count, tint: f.tint, on: filter.contains(f),
+                             calls: f == .needsYou && count > 0) {
+                            filter = SessionFilter.toggled(f, in: filter)
+                        }
                     }
                 }
-                if bots > 0 {
-                    Divider().frame(height: 20)
-                    chip("Bots", id: "bots", count: bots, tint: Theme.accent, on: showsBots) { showsBots.toggle() }
+            }
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .clipShape(.capsule)
+            if bots > 0 {
+                Menu {
+                    Toggle("Show Bots", systemImage: "person.2", isOn: $showsBots.animation(.snappy))
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(showsBots ? Color.secondary : Theme.accent)
+                        .frame(width: 32, height: 36)
+                        .contentShape(.rect)
                 }
+                .accessibilityLabel("List Options")
+                .accessibilityValue(showsBots ? "" : "Bots hidden")
+                .accessibilityIdentifier("filter-menu")
             }
         }
-        .scrollIndicators(.hidden)
-        .scrollClipDisabled()
     }
 
-    private func chip(_ title: String, id: String, count: Int, tint: Color, on: Bool,
+    /// `calls`: in its color also while not chosen.
+    private func chip(_ title: String, symbol: String? = nil, id: String, count: Int, tint: Color, on: Bool, calls: Bool = false,
                       _ tap: @escaping () -> Void) -> some View {
         Button {
             withAnimation(.snappy, tap)
         } label: {
             HStack(spacing: 6) {
-                Text(title).fontWeight(.medium)
-                Text("\(count)").monospacedDigit().foregroundStyle(on ? tint : Color.secondary)
+                if let symbol, !on { Image(systemName: symbol).font(.footnote.weight(.semibold)).foregroundStyle(tint) }
+                if on || symbol == nil { Text(title).fontWeight(.medium).fixedSize() }
+                Text("\(count)").monospacedDigit().foregroundStyle(on || calls ? tint : Color.secondary)
             }
             .font(.subheadline)
             .foregroundStyle(on ? tint : Color.primary)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 11)
             .frame(minHeight: 36)
             .background(on ? tint.opacity(0.18) : Color(.secondarySystemGroupedBackground), in: .capsule)
+            .overlay { if calls || on { Capsule().strokeBorder(tint.opacity(0.45)) } }
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)

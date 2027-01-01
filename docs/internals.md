@@ -1029,8 +1029,8 @@ question counts only sessions that end with the app (`endsWithApp`).
   top. Rows are hosted apart from the navigation stack: no `NavigationLink` in them. `CORRAL_LIVE=testALiveChatHoldsStill scripts/ios-demo.sh` swipes through a
   chat that grows meanwhile, `CORRAL_LIVE=testAPhotoGoesAlong` picks a photo; `MessageScrollTests` compares every frame.
 - List filters (`SessionFilter`): each session is in one state, and several can be chosen (none is All), kept in UserDefaults (`shownStates`); a filtered list
-  is flat, by machine, without folders. Rows open with the plain push: the zoom transition hides its source row until
-  well after going back. The Bots chip behind them shows or hides the bots (`showsBots`, kept); one without a session that
+  is flat, by machine, without folders, and begins with what needs the user, whatever is chosen. Rows open with the plain push: the zoom transition hides its source row until
+  well after going back. The menu behind them shows or hides the bots (`showsBots`, kept); one without a session that
   asks something shows all the same.
 - Bots (`BotsModel`, `BotChatView`): the Mac app answers `bots` and `bot-…` requests (`SessionManager+PhoneBots`) through its
   own connection only (full access, or shared chats), never a server's relay. While the Mac doesn't answer, a server
