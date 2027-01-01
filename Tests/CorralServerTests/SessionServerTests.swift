@@ -506,6 +506,38 @@ struct SessionServerTests {
         #expect(!requeued.isEmpty && requeued.last?.contains("Big19") == true)
     }
 
+    /// The app hears which session a `corral` runs in from the server, whatever the command names; from outside
+    /// them all, what it names.
+    @Test func aRequestNamesTheSessionItComesFrom() throws {
+        let binary = try #require(ServerBinary.path)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("caller-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let corral = dir.appendingPathComponent("corral").path
+        try FileManager.default.createSymbolicLink(atPath: corral, withDestinationPath: binary.path)
+        let path = NSTemporaryDirectory() + "cs-\(UInt32.random(in: 0...UInt32.max)).sock", control = ServerWire.controlPath(forSocket: path)
+        let s = SessionServer(path: path, controlPath: control)
+        try s.start()
+        defer { s.stop() }
+        let app = try TestClient(path: path)
+        _ = app.waitReply(app.request(["t": "subscribe"]))
+        func caller(after count: Int) -> UUID? {
+            #expect(app.until(timeout: 20) { _ in app.pushed("control").count > count })
+            let m = app.pushed("control").last
+            if let n = m?["control"] as? Int { app.send(ServerWire.json(["t": "controlReply", "control": n, "reply": ["ok": true, "sessions": []]])) }
+            return ((m?["request"] as? [String: Any])?["caller"] as? String).flatMap(UUID.init(uuidString:))
+        }
+        let other = UUID()
+        for (i, env) in [["CORRAL_SESSION": other.uuidString], [:]].enumerated() {
+            let answer = app.waitReply(app.request(["t": "spawn", "path": "/bin/sh", "args": ["-c", "\(shellQuote(corral)) list; sleep 30"], "cwd": "/",
+                                                    "env": env.merging(["PATH": "/usr/bin:/bin", "CORRAL_CONTROL": control]) { $1 }]))
+            let session = (answer?["session"] as? String).flatMap(UUID.init(uuidString:))
+            #expect(session != nil && caller(after: i) == session)
+        }
+        DispatchQueue.global().async { _ = ControlClient.request(["cmd": "list", "caller": other.uuidString], path: control, timeout: 5) }
+        #expect(caller(after: 2) == other)
+    }
+
     /// `corral` here goes to the subscribed app and its answers back (several for events); a client
     /// that leaves is reported to the app, an app that leaves ends what it had; no app: says so.
     @Test func corralRequestsReachTheApp() throws {

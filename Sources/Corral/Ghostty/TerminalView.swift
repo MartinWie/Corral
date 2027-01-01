@@ -140,6 +140,15 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
         return pid_t(truncatingIfNeeded: ghostty_surface_foreground_pid(surface))
     }
 
+    var device: Int? {
+        guard let surface else { return nil }
+        let name = ghostty_surface_tty_name(surface)
+        defer { ghostty_string_free(name) }
+        var st = stat()
+        guard let ptr = name.ptr, name.len > 0, stat(ptr, &st) == 0 else { return nil }
+        return Int(st.st_rdev)
+    }
+
     var needsConfirmQuit: Bool {
         guard let surface else { return false }
         return ghostty_surface_needs_confirm_quit(surface)

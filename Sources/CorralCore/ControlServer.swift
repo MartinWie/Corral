@@ -127,6 +127,9 @@ public final class ControlServer {
                 onClose = nil
             }
         }
+
+        /// The terminals the client runs under (`ProcessInspector.terminals`), as it asked: whose session it is.
+        public fileprivate(set) var terminals: [Int] = []
     }
 
     public static let maxRequest = 1 << 20
@@ -179,6 +182,8 @@ public final class ControlServer {
                 c.finish(closed: false)
                 return
             }
+            // While it waits for the answer: later its pid and fd may be another's.
+            c.terminals = Sys.peerPID(c.fd).map(ProcessInspector.terminals) ?? []
             DispatchQueue.main.async { handler(request, c) }
         }
         // A client that connects and never asks doesn't keep its connection.

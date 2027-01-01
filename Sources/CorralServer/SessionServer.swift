@@ -1125,7 +1125,10 @@ public final class SessionServer {
     // MARK: corral
 
     /// A `corral` request from this machine, for an app connected to it.
-    private func relay(_ request: [String: Any], _ connection: ControlServer.Connection, _ ticket: ControlTicket) {
+    private func relay(_ asked: [String: Any], _ connection: ControlServer.Connection, _ ticket: ControlTicket) {
+        var request = asked
+        // The session it comes from, whatever it names (the app's `named`).
+        if let id = session(under: connection.terminals) { request["caller"] = id.uuidString }
         // Its bots' triggers are here, also with no app connected.
         if request["cmd"] as? String == "trigger" {
             let bot = request["bot"] as? String ?? ""
@@ -1149,6 +1152,12 @@ public final class SessionServer {
         controls[n] = (connection, ObjectIdentifier(app))
         ticket.number = n
         app.send(ServerWire.json(["t": "control", "control": n, "request": request]))
+    }
+
+    private func session(under terminals: [Int]) -> UUID? {
+        guard !terminals.isEmpty else { return nil }
+        let here = Dictionary(sessions.values.compactMap { s in ProcessInspector.terminal(of: s.pid).map { ($0, s.id) } }) { a, _ in a }
+        return terminals.lazy.compactMap { here[$0] }.first
     }
 
     /// Its client left before the answer: the app stops working on it.

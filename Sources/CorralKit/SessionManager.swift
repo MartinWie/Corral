@@ -913,7 +913,12 @@ final class SessionManager: TerminalActionHandler {
         if let path = env.controlPath {
             controlServer = ControlServer(path: path) { [weak self] request, connection in
                 guard let self else { return connection.reply(["ok": false, "error": "Corral is quitting"]) }
-                connection.onClose = self.handleControl(request, push: { connection.push($0) }) { connection.reply($0) }
+                var gone = false
+                connection.onClose = { gone = true }
+                self.named(request, from: connection.terminals) { request in
+                    let cancel = self.handleControl(request, push: { connection.push($0) }) { connection.reply($0) }
+                    if gone { cancel?() } else { connection.onClose = cancel }
+                }
             }
             do { try controlServer?.start() } catch { Diag.log("Corral: control socket failed: \(error)") }
         }

@@ -10,6 +10,7 @@ final class FakeTerminal: TerminalSurface {
     final class FocusableView: NSView { override var acceptsFirstResponder: Bool { true } }
     let view: NSView = FocusableView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
     var foregroundPid: pid_t = 0
+    var device: Int?
     var needsConfirmQuit = false
     var onKeyDown: ((NSEvent) -> Void)?
     var onFocus: (() -> Void)?

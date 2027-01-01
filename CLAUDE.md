@@ -234,7 +234,8 @@ and printing in CorralCore (`CorralCLI`), the app's side in `SessionControl.swif
   paths or names of this Mac.
 - `wait` is event-driven (`controlCheck` after every status change, `controlClosed` before a close), each event
   reported once (`ControlState.delivered`); per-session extras live in `ControlState`, never in `LiveStatus`. The
-  caller is `CORRAL_SESSION` (unlike `CORRAL_SURFACE_ID`, not scrubbed from Claude's Bash tool).
+  caller is the session whose terminal the asking process runs under (`named`, `SessionServer.relay`), else
+  `CORRAL_SESSION` (unlike `CORRAL_SURFACE_ID`, not scrubbed from Claude's Bash tool).
 - `mayAct` limits approve/send/close/rename to the caller's descendants unless `controlAll`. Whatever could run code
   outside an agent's permission prompts (`--command`, `--env`, the user's own applications, agent arguments outside the
   `checkedOptions` allowlist) follows `unrestrictedSpawn` (`SpawnGate`): no denylist can be complete.

@@ -253,7 +253,6 @@ extension Notification.Name {
 }
 
 /// The current tokens; recomputed from the terminal factory and system settings.
-
 enum Theme {
     private(set) static var current = ThemeTokens.make(background: nil, foreground: nil, windowTheme: nil,
                                                        systemDark: true, increaseContrast: false,
@@ -324,7 +323,6 @@ enum Fonts {
 // MARK: - Glyph cache
 
 /// SF Symbol images rendered once per (symbol, size, weight, colors, scale).
-
 enum GlyphCache {
     private struct Key: Hashable {
         var name: String
@@ -408,7 +406,6 @@ enum GlyphCache {
 // MARK: - Shortcut hints
 
 /// Reads the real key equivalents from the main menu (users can customize them), so hints never go stale.
-
 enum KeyHint {
     /// `tag`: the item with that tag (Session 1… 9 share one action); nil takes the first.
     static func string(for action: Selector, tag: Int? = nil) -> String? {
