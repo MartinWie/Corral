@@ -46,10 +46,6 @@ enum SidebarDiff {
     /// (O(depth × n) each, no hashing); more build one reverse index per tree (one hash per listed
     /// key) and then cost O(depth) each. A list that both loses and gains items, and a plan that
     /// mixes removes with inserts, also hash the keys involved.
-    static func plan<Key: Hashable>(old: [Key?: [Key]], new: [Key?: [Key]]) -> Plan<Key> {
-        plan(old: old, new: new, scanLimit: scanLimit)
-    }
-
     /// The sidebar's key type, specialized here: generic calls from another module (tests) run
     /// unspecialized and several times slower.
     static func plan(old: [SidebarNode.Kind?: [SidebarNode.Kind]],
@@ -57,8 +53,8 @@ enum SidebarDiff {
         plan(old: old, new: new, scanLimit: scanLimit)
     }
 
-    /// `plan(old:new:)` with the lookup switch exposed so tests can pin both lookups to one result.
-    static func plan<Key: Hashable>(old: [Key?: [Key]], new: [Key?: [Key]], scanLimit: Int) -> Plan<Key> {
+    /// `scanLimit`: tests pin both lookups to one result with it.
+    static func plan<Key: Hashable>(old: [Key?: [Key]], new: [Key?: [Key]], scanLimit: Int = scanLimit) -> Plan<Key> {
         var changed: [Key?] = []
         for (parent, children) in new where children != (old[parent] ?? []) { changed.append(parent) }
         for (parent, children) in old where !children.isEmpty && new[parent] == nil { changed.append(parent) }

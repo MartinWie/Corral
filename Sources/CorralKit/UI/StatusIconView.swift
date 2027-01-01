@@ -677,25 +677,6 @@ final class StatusIconView: NSView {
         case .working, .doneUnread: return []
         }
     }
-
-    // MARK: Static helpers (other views)
-
-    static func agentSymbol(_ agent: AgentKind) -> String { GlyphCache.agentSymbol(agent) }
-
-    /// Symbol, themed color and accessibility label for a state, for views that draw a single image.
-    static func style(activity: Activity, unread: Bool, agent: AgentKind) -> (String, NSColor, String) {
-        let t = Theme.tokens
-        let r = t.ramp(.chrome)
-        let label = Look(StatusVisual(activity: activity, unread: unread, agent: agent)).label
-        switch activity {
-        case .needsInput: return ("questionmark.bubble.fill", t.status.needsInput.fill, label)
-        case .working: return ("circle.dashed", t.status.working.fill, label)
-        case .done: return unread ? ("checkmark.circle.fill", t.status.done.fill, label) : ("checkmark", r.tertiary, label)
-        case .error: return ("exclamationmark.triangle.fill", t.status.error.fill, label)
-        case .exited: return ("stop.circle", r.quaternary, label)
-        case .idle: return (agentSymbol(agent), r.tertiary, label)
-        }
-    }
 }
 
 /// Bitmaps for the icon: SF Symbols (from `GlyphCache`) fitted by their ink box and optically centered on a

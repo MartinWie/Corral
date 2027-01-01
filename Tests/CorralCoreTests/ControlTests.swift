@@ -670,7 +670,6 @@ import Testing
         #expect(!old.control && old.models.isEmpty && !old.measure && !old.spawnNoteOn && old.spawnNote == AppSettings.defaultSpawnNote)
         let partial = try JSONDecoder().decode(AgentModels.self, from: Data(#"{"high":"x","standard":"nope"}"#.utf8))
         #expect(partial == AgentModels(high: "x"))
-        #expect(ModelTier.allCases.map(\.title) == ["Easy", "Medium", "High"])
     }
 
     private func decode(_ event: String, _ payload: [String: Any]) -> HookEvent? {

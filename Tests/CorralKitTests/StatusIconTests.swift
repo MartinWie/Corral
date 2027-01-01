@@ -102,20 +102,6 @@ struct StatusIconTests {
         #expect(StatusIconView(frame: .zero).slot == 16)
     }
 
-    @Test func staticHelpersStayCompatible() {
-        for agent in AgentKind.allCases {
-            #expect(StatusIconView.agentSymbol(agent) == GlyphCache.agentSymbol(agent))
-        }
-        #expect(StatusIconView.style(activity: .needsInput, unread: false, agent: .claude).0 == "questionmark.bubble.fill")
-        #expect(StatusIconView.style(activity: .needsInput, unread: false, agent: .claude).1 == Theme.tokens.status.needsInput.fill)
-        #expect(StatusIconView.style(activity: .working, unread: false, agent: .claude).2 == "Working")
-        #expect(StatusIconView.style(activity: .done, unread: true, agent: .claude).2 == "Done, unread")
-        #expect(StatusIconView.style(activity: .done, unread: false, agent: .claude).0 == "checkmark")
-        #expect(StatusIconView.style(activity: .error, unread: false, agent: .claude).0 == "exclamationmark.triangle.fill")
-        #expect(StatusIconView.style(activity: .exited, unread: false, agent: .claude).2 == "Exited")
-        #expect(StatusIconView.style(activity: .idle, unread: false, agent: .pi).0 == GlyphCache.agentSymbol(.pi))
-    }
-
     // MARK: States
 
     @Test func everyStateRendersInEverySlot() {

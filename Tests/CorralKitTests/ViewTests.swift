@@ -7,15 +7,14 @@ import Testing
 struct ViewTests {
     @Test func rowViewsAndHelpers() {
         let r = SessionRowView(frame: .zero)
-        r.configure(title: "T", subtitle: "S", agent: .opencode, activity: .needsInput, unread: true, detailIsAlert: true)
+        r.configure(SessionRowModel(title: "T", subtitle: "S", agent: .opencode, activity: .needsInput, unread: true), session: nil, animated: false)
         #expect(r.icon.look == .needsInput)
-        #expect(r.subtitle.textColor == Theme.tokens.status.needsInput.text)
         let fr = FolderRowView(frame: .zero)
-        fr.configure(name: "F", needsInput: 0, hasDirectory: true)
+        fr.configure(FolderRowModel(name: "F", hasDirectory: true), animated: false)
         #expect(fr.badge.isHidden)
         #expect(fr.glyph.symbol == "folder.fill")
         let c = CompactRowView(frame: .zero)
-        c.configure(title: "x", trailing: "1m", activity: .done, unread: false, agent: .pi, dim: true)
+        c.configure(CompactRowModel(title: "x", trailing: "1m", activity: .done, unread: false, agent: .pi, style: .closed), session: nil, animated: false)
         #expect(c.trailing.stringValue == "1m")
         let now = Date()
         #expect(RelativeTime.short(since: now, now: now) == "now")
@@ -149,13 +148,13 @@ struct ViewTests {
         #expect(f.badge.halo.animation(forKey: "sidebar.l2") != nil || !Motion.full)
 
         // Expanded: no pips, no count, no pulse; the badge stays while anything waits.
-        f.setExpanded(true, animated: false)
+        m.expanded = true
+        f.configure(m, animated: false)
         #expect(f.pips.isHidden && f.countLabel.isHidden && !f.pulsing)
         #expect(f.disclosure.chevron.expanded)
         #expect(f.toolTip == nil)
         #expect(!f.badge.isHidden)
         m.needsInput = 3
-        m.expanded = true
         f.configure(m, animated: true)
         #expect(f.badge.stringValue == "3")
         m.needsInput = 0
@@ -168,7 +167,6 @@ struct ViewTests {
         #expect(f.title.textColor == Theme.ramp(.chrome).primary)
         f.prepareForReuse()
         #expect(f.badge.isHidden && f.model == nil)
-        f.setExpanded(false, animated: false)
         #expect(FolderRowModel(name: "x", hasDirectory: false, sessions: 1).summary == "1 session")
     }
 
@@ -392,7 +390,8 @@ struct ViewTests {
         m.needsInput = 4
         f.configure(m, animated: true)
         #expect(f.badge.layer?.animation(forKey: "sidebar.badge.out") == nil, "a new count cancels the exit")
-        f.setExpanded(false, animated: true)
+        m.expanded = false
+        f.configure(m, animated: true)
         #expect(!f.disclosure.chevron.expanded)
 
         let bar = SidebarFilterBar(frame: NSRect(x: 0, y: 0, width: 260, height: 30))

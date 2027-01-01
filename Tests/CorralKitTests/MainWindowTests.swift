@@ -101,7 +101,7 @@ struct MainWindowTests {
         f.manager.select(open)
         let s = w.sidebar
         s.outline.expandItem(s.node(.closedHeader))
-        let closed = f.manager.workspace.recentlyClosed(limit: 40).map(\.id)
+        let closed = f.manager.workspace.recentlyClosed(perDevice: 40).records.map(\.id)
         #expect(closed.count == 2)
         s.outline.selectRowIndexes([s.outline.row(forItem: s.node(.closed(closed[0])))], byExtendingSelection: false)
         #expect(w.container.placeholder.page == .closed(closed[0]))

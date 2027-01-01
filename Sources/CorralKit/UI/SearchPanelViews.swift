@@ -134,8 +134,7 @@ final class ClearButton: NSButton {
 
 // MARK: - Scope chips
 
-/// Capsule scope picker, API-compatible with the NSSegmentedControl it replaced (`selectedSegment`,
-/// target/action). One owned indicator layer glides between chips (M27); hover gets a `hover` plate.
+/// Capsule scope picker. One owned indicator layer glides between chips (M27); hover gets a `hover` plate.
 final class ScopeChips: NSControl {
     static let height: CGFloat = 22
     static let padding: CGFloat = 9
@@ -189,10 +188,6 @@ final class ScopeChips: NSControl {
         get { actionSelector }
         set { actionSelector = newValue }
     }
-
-    var segmentCount: Int { labels.count }
-
-    func label(forSegment i: Int) -> String? { labels.indices.contains(i) ? labels[i] : nil }
 
     var selectedSegment: Int {
         get { selected }
@@ -564,15 +559,6 @@ final class SearchHitCell: NSTableCellView {
 
     override var isFlipped: Bool { true }
 
-    /// Compatibility shim: "OPEN" / "CLOSED" / "" select the place tag.
-    func configure(_ hit: SearchHit, badge text: String) {
-        switch text.uppercased() {
-        case "OPEN": configure(hit, place: .open)
-        case "CLOSED": configure(hit, place: .closed)
-        default: configure(hit, place: .outside)
-        }
-    }
-
     func configure(_ hit: SearchHit, place: SearchPlace, now: Date = Date()) {
         let r = Theme.ramp(.elevated)
         self.place = place
@@ -700,16 +686,6 @@ final class SearchHitCell: NSTableCellView {
             SearchMarkup.append(s.text, to: out, base: base, strong: strong)
             return out
         }
-    }
-
-    /// All snippets as one string (lines joined by "\n"), styled as in the list.
-    static func highlight(_ snippets: [SearchSnippet]) -> NSAttributedString {
-        let out = NSMutableAttributedString()
-        for (i, line) in lines(snippets).enumerated() {
-            if i > 0 { out.append(NSAttributedString(string: "\n")) }
-            out.append(line)
-        }
-        return out
     }
 }
 

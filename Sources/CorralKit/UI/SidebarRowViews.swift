@@ -256,14 +256,6 @@ final class SessionRowView: NSTableCellView, SidebarCell {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Unanimated convenience (tests, previews).
-    func configure(title text: String, subtitle sub: String, agent: AgentKind, activity: Activity,
-                   unread: Bool, detailIsAlert: Bool) {
-        configure(SessionRowModel(title: text, subtitle: sub, agent: agent, activity: activity, unread: unread, since: nil),
-                  session: nil, animated: false)
-        if detailIsAlert { subtitle.setIfChanged(color: Theme.tokens.status.needsInput.text) }
-    }
-
     func configure(_ m: SessionRowModel, session id: UUID?, animated: Bool) {
         let t = Theme.tokens
         let r = t.ramp(.chrome)
@@ -514,11 +506,6 @@ final class FolderRowView: NSTableCellView, SidebarCell {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Unanimated convenience (tests).
-    func configure(name: String, needsInput: Int, hasDirectory: Bool) {
-        configure(FolderRowModel(name: name, hasDirectory: hasDirectory, needsInput: needsInput), animated: false)
-    }
-
     func configure(_ m: FolderRowModel, animated: Bool) {
         let t = Theme.tokens
         let r = t.ramp(.chrome)
@@ -646,12 +633,6 @@ final class FolderRowView: NSTableCellView, SidebarCell {
         g.fillMode = .forwards
         g.isRemovedOnCompletion = false
         return g
-    }
-
-    func setExpanded(_ expanded: Bool, animated: Bool) {
-        guard var m = model else { return }
-        m.expanded = expanded
-        configure(m, animated: animated)
     }
 
     func setHovered(_ h: Bool, animated: Bool) {
@@ -936,12 +917,6 @@ final class CompactRowView: NSTableCellView, SidebarCell {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    /// Unanimated convenience (tests).
-    func configure(title text: String, trailing t: String, activity: Activity, unread: Bool, agent: AgentKind, dim: Bool) {
-        configure(CompactRowModel(title: text, trailing: t, activity: activity, unread: unread, agent: agent,
-                                  style: dim ? .closed : .background), session: nil, animated: false)
-    }
 
     func configure(_ m: CompactRowModel, session id: UUID?, animated: Bool) {
         let t = Theme.tokens
