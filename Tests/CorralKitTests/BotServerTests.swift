@@ -21,12 +21,13 @@ import Testing
         }
     }
 
-    func box(hooks: Bool = true, notifies: Bool = false) throws -> Box {
+    func box(hooks: Bool = true, notifies: Bool = false, grace: TimeInterval = BackgroundHold.grace) throws -> Box {
         let binary = try #require(HostRestartTests.server)
         let socket = NSTemporaryDirectory() + "cbs-\(UInt32.random(in: 0...UInt32.max)).sock"
         let f = Fixture.withHooks {
             $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server"
             $0.notifications = notifies
+            $0.backgroundGrace = grace
         }
         let home = f.dir.appendingPathComponent("box", isDirectory: true)
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".claude"), withIntermediateDirectories: true)
@@ -628,6 +629,47 @@ import Testing
     }
 
     /// The bots' triggers go off there, also while this Mac is away; what came of it is in the chat once it is back.
+    /// Its agent left a command running there when Corral quit: the server's first answer says whether it still runs.
+    @Test(arguments: [true, false]) func aRestartKeepsTheJobItWaitsFor(stillRuns: Bool) async throws {
+        let b = try box(grace: 0.05)
+        defer { b.stop() }
+        await connect(b)
+        try b.bots.save(Bot(name: "Ada", host: b.host.id), soul: "x")
+        let ada = b.bots.bots[0], place = BotPlace(room: ada.id)
+        b.bots.post("hi", in: place)
+        await waitUntil(timeout: 15) { b.bots.seats(place).first?.session != nil }
+        let id = try #require(b.bots.seats(place).first?.session)
+        // The pane is fake: what would run in it, a "Claude" with a command in the background until `end` is there.
+        let end = b.home.appendingPathComponent("end")
+        let job = "while [ ! -e \(shellQuote(end.path)) ]; do sleep 0.05; done; : /shell-snapshots/snapshot-1", agent = b.home.appendingPathComponent("agent.sh")
+        try Data("sh -c \(shellQuote(job)) & wait; sleep 60\n".utf8).write(to: agent)
+        let started = ServerClient.request(["t": "spawn", "session": id.uuidString, "path": "/bin/sh", "args": [agent.path],
+                                            "env": ["PATH": "/usr/bin:/bin"], "cwd": "/"], path: b.socket)
+        #expect(started?["t"] as? String == "spawned")
+        await waitUntil { (ServerClient.request(["t": "foreground", "session": id.uuidString, "background": true], path: b.socket)?["background"] as? [Int])?.count == 1 }
+        b.f.manager.launchReady(id)
+        hook(b.f.manager, id, "UserPromptSubmit")
+        hook(b.f.manager, id, "Stop", text: "hello")
+        await waitUntil { b.bots.activity(ada.id) == .background }
+        #expect(b.bots.activity(ada.id) == .background)
+
+        b.f.manager.prepareForTermination()
+        if !stillRuns { FileManager.default.createFile(atPath: end.path, contents: nil) }
+        b.f.makeManager()
+        b.f.manager.start()
+        await waitUntil { b.f.manager.live[id] != nil }
+        #expect(b.bots.activity(ada.id) == .idle && b.f.manager.live[id]?.status.activity == .done)
+        await connect(b)
+        if stillRuns {
+            await waitUntil { b.bots.activity(ada.id) == .background }
+            #expect(b.bots.activity(ada.id) == .background, "no hook came")
+            FileManager.default.createFile(atPath: end.path, contents: nil)
+        }
+        await waitUntil { b.f.manager.backgroundHolds.isEmpty }
+        #expect(b.f.manager.backgroundHolds.isEmpty && b.bots.activity(ada.id) == .idle && b.f.manager.live[id]?.status.activity == .done)
+        #expect(b.bots.messages(place).map(\.text) == ["hi", "hello"])
+    }
+
     @Test func itsTriggersGoOffWithoutThisMac() async throws {
         BotServers.delay = 0.05
         BotServers.retry = 0.2
