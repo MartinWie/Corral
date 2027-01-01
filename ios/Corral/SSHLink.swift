@@ -49,36 +49,81 @@ nonisolated final class SSHLink: @unchecked Sendable {
         self.unread = unread
     }
 
+    /// An address is alone for this long; then the next one is tried beside it. A dead one takes its whole timeout.
+    static let headStart: Duration = .milliseconds(500)
+
+    private enum Step: Sendable {
+        case link(Int, SSHLink), failed(Int, Error)
+        case waited(Int)
+    }
+
     /// Tries the user's `own` addresses in order, then the Mac's (Tailscale ones first, then its name on the local network).
-    /// `report` answers whether the link is still wanted: no further address is tried once it isn't.
+    /// The first to answer is taken. `report` answers whether the link is still wanted: no further address is tried once it isn't.
     static func open(to machine: PairingInfo.Machine, own: [String] = [], key: NIOSSHPrivateKey,
                      report: @escaping @MainActor (String, AddressTry) -> Bool = { _, _ in true }) async throws -> SSHLink {
         guard !machine.hostKeys.isEmpty else { throw LinkError.noPinnedKeys }
-        var last: Error = LinkError.unreachable("no address")
-        for address in own + machine.addresses(besides: own) {
-            guard await report(address, .trying) else { throw CancellationError() }
-            do {
-                let link = try await open(address: address, machine: machine, key: key)
-                _ = await report(address, .connected)
-                return link
-            } catch let e as LinkError {
-                _ = await report(address, .failed(e.short))
-                // Another machine may go by that name here, or be where the user's own address leads.
-                guard own.contains(address) || machine.isMac && isLocalName(address) else { throw e }
-                // The right machine, at an address the Mac lists: another one gets the same answer.
-                if case .refused = e, !isLocalName(address), machine.addresses.contains(where: { $0.lowercased() == address.lowercased() }) { throw e }
-                last = e
-            } catch {
-                _ = await report(address, .failed(LinkError.unreachable("").short))
-                last = error
-            }
+        let addresses = own + machine.addresses(besides: own)
+        /// Another machine may go by that name here, or be where the user's own address leads.
+        func isFinal(_ e: LinkError, at address: String) -> Bool {
+            guard own.contains(address) || machine.isMac && isLocalName(address) else { return true }
+            // The right machine, at an address the Mac lists: another one gets the same answer.
+            guard case .refused = e, !isLocalName(address) else { return false }
+            return machine.addresses.contains { $0.lowercased() == address.lowercased() }
         }
-        throw (last as? LinkError) ?? LinkError.unreachable(last.localizedDescription)
+        return try await withThrowingTaskGroup(of: Step.self) { group in
+            defer { group.cancelAll() }
+            /// `end`: behind the last one that counts; a final answer holds once those before it failed too.
+            var next = 0, end = addresses.count, failures: [Int: Error] = [:]
+            func tryNext(after i: Int) async throws {
+                try Task.checkCancellation()
+                guard next == i + 1, next < end else { return }
+                let n = next, address = addresses[n]
+                next += 1
+                guard await report(address, .trying) else { throw CancellationError() }
+                group.addTask {
+                    do { return .link(n, try await open(address: address, machine: machine, key: key)) } catch { return .failed(n, error) }
+                }
+                group.addTask {
+                    try? await Task.sleep(for: headStart)
+                    return .waited(n)
+                }
+            }
+            try await tryNext(after: -1)
+            while failures.count < end, let step = try await group.next() {
+                switch step {
+                case .link(let i, let link):
+                    guard i < end else { continue }
+                    _ = await report(addresses[i], .connected)
+                    return link
+                case .waited(let i): try await tryNext(after: i)
+                case .failed(let i, let error):
+                    guard i < end else { continue }
+                    let refusal = error as? LinkError
+                    _ = await report(addresses[i], .failed((refusal ?? .unreachable("")).short))
+                    failures[i] = error
+                    if let refusal, isFinal(refusal, at: addresses[i]) {
+                        end = i + 1
+                        failures = failures.filter { $0.key < end }
+                    }
+                    try await tryNext(after: i)
+                }
+            }
+            let last = failures[end - 1] ?? LinkError.unreachable("no address")
+            throw (last as? LinkError) ?? LinkError.unreachable(last.localizedDescription)
+        }
     }
 
     static func isLocalName(_ address: String) -> Bool { address.lowercased().hasSuffix(".local") }
 
+    /// Ends with its task, at any point.
     private static func open(address: String, machine: PairingInfo.Machine, key: NIOSSHPrivateKey) async throws -> SSHLink {
+        let dial = Dial()
+        return try await withTaskCancellationHandler {
+            try await open(address: address, machine: machine, key: key, dial: dial)
+        } onCancel: { dial.cancel() }
+    }
+
+    private static func open(address: String, machine: PairingInfo.Machine, key: NIOSSHPrivateKey, dial: Dial) async throws -> SSHLink {
         let pins = PinnedHostKeys(fingerprints: Set(machine.hostKeys))
         let auth = KeyAuth(user: machine.user, key: key)
         // The Mac lists its addresses after its name; a server saved by such a name has only that.
@@ -92,7 +137,8 @@ nonisolated final class SSHLink: @unchecked Sendable {
                 (parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options)?.version = .v4
             }
             .channelInitializer { channel in
-                channel.eventLoop.makeCompletedFuture {
+                dial.began(channel)
+                return channel.eventLoop.makeCompletedFuture {
                     try channel.pipeline.syncOperations.addHandlers(NIOSSHHandler(
                         role: .client(.init(userAuthDelegate: auth, serverAuthDelegate: pins)),
                         allocator: channel.allocator, inboundChildChannelInitializer: nil), CloseOnError())
@@ -213,6 +259,27 @@ nonisolated private final class KeyAuth: NIOSSHClientUserAuthenticationDelegate,
         }
         offered = true
         nextChallengePromise.succeed(.init(username: user, serviceName: "", offer: .privateKey(.init(privateKey: key))))
+    }
+}
+
+/// A connection being made, to end it from outside.
+nonisolated private final class Dial: Sendable {
+    private let state = Mutex<(channel: Channel?, isOver: Bool)>((nil, false))
+
+    func began(_ channel: Channel) {
+        let isOver = state.withLock { s in
+            s.channel = channel
+            return s.isOver
+        }
+        if isOver { channel.close(promise: nil) }
+    }
+
+    func cancel() {
+        let channel = state.withLock { s in
+            s.isOver = true
+            return s.channel
+        }
+        channel?.close(promise: nil)
     }
 }
 

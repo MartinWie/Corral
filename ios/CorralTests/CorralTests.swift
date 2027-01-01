@@ -592,7 +592,7 @@ struct LinkTests {
         }
         client.close()
         #expect(tried == ["corral-nor-this.local", "127.0.0.1"])
-        #expect(result == ["corral-nor-this.local": .failed("No answer"), "127.0.0.1": .connected])
+        #expect(result["corral-nor-this.local"] != .connected && result["127.0.0.1"] == .connected)
         tried = []
         let second = WireClient()
         try await second.connect(to: machine, key: try Self.key()) {
@@ -601,6 +601,76 @@ struct LinkTests {
         }
         second.close()
         #expect(tried == ["corral-nobody-has-this.local", "127.0.0.1"])
+    }
+
+    /// Takes no connection and refuses none, as an address behind a VPN that is off: listening on ::1, its queue full.
+    final class DeadAddress {
+        static let address = "::1"
+        private var fds: [Int32] = []
+        init(port: Int) throws {
+            var a = sockaddr_in6()
+            a.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+            a.sin6_family = sa_family_t(AF_INET6)
+            a.sin6_port = in_port_t(port).bigEndian
+            a.sin6_addr = in6addr_loopback
+            func with(_ fd: Int32, _ call: (Int32, UnsafePointer<sockaddr>, socklen_t) -> Int32) -> Int32 {
+                withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { call(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) } }
+            }
+            let listener = socket(AF_INET6, SOCK_STREAM, 0)
+            fds.append(listener)
+            var on: Int32 = 1
+            setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &on, socklen_t(MemoryLayout<Int32>.size))
+            try #require(with(listener, bind) == 0 && listen(listener, 1) == 0)
+            for _ in 0..<8 {
+                let fd = socket(AF_INET6, SOCK_STREAM, 0)
+                fds.append(fd)
+                _ = fcntl(fd, F_SETFL, O_NONBLOCK)
+                _ = with(fd, connect)
+            }
+        }
+        deinit { for fd in fds { close(fd) } }
+    }
+
+    /// Tailscale is off: its address takes its whole timeout, the one after it is there meanwhile.
+    @Test(.enabled(if: configured)) func aDeadAddressHoldsNobodyUp() async throws {
+        var machine = Self.machine()
+        let dead = try DeadAddress(port: machine.port)
+        defer { withExtendedLifetime(dead) {} }
+        machine.addresses = [DeadAddress.address, "127.0.0.1"]
+        let client = WireClient(), key = try Self.key()
+        var tries: [String: AddressTry] = [:]
+        let took = try await ContinuousClock().measure {
+            try await client.connect(to: machine, key: key) {
+                tries[$0] = $1
+                return true
+            }
+        }
+        client.close()
+        #expect(took < .seconds(3), "\(took)")
+        #expect(tries["127.0.0.1"] == .connected && tries[DeadAddress.address] != .connected)
+
+        // A refusal ends it once the one before failed too, and cancelling doesn't wait for anything.
+        tries = [:]
+        let stranger = NIOSSHPrivateKey(p256Key: P256.Signing.PrivateKey())
+        do {
+            _ = try await SSHLink.open(to: machine, key: stranger) {
+                tries[$0] = $1
+                return true
+            }
+            Issue.record("A strange key got in")
+        } catch {
+            guard case SSHLink.LinkError.refused = error else { throw error }
+        }
+        #expect(tries == [DeadAddress.address: .failed("No answer"), "127.0.0.1": .failed("Refused")])
+        machine.addresses = [DeadAddress.address]
+        let only = machine, connecting = Task { try await SSHLink.open(to: only, key: stranger) }
+        try await Task.sleep(for: .milliseconds(200))
+        let ended = await ContinuousClock().measure {
+            connecting.cancel()
+            _ = await connecting.result
+        }
+        #expect(ended < .seconds(1), "\(ended)")
+        await #expect(throws: CancellationError.self) { _ = try await connecting.value }
     }
 
     /// A key the Mac took out is said so, not hidden by the addresses after it; a newer connect ends an older one.
