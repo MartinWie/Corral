@@ -1152,7 +1152,8 @@ x86_64 (rebuilt even with `CORRAL_SKIP_TESTS=1`) → `LiveHostTests` when `CORRA
 `dist/Corral-<version>.dSYM`, leak scan before signing) → `security-check.sh <app>` (entitlements, hardened runtime,
 prompt-only https updates with our key, app size, both Linux archives and pins) → perf gate → notarize + staple →
 zip via `ditto --noextattr` → DMG (signed, notarized, stapled) → `sign_update --account corral` → `dist/appcast.xml`
-(one item; its plain-text description holds every `release-notes/*.md`, newest first) → `gh release create
+(one item; its plain-text description holds every `release-notes/*.md`, newest first; the app shows those since the installed version, or only the
+newest when none is newer, and a line that is no point and no sentence as a heading) → `gh release create
 v<VERSION>` with DMG, zip, appcast and both Linux tarballs. Feed: `releases/latest/download/appcast.xml`.
 Updates: `SUAllowsAutomaticUpdates` false, daily checks; the update window shows every release since the installed
 one through `standardUserDriverWillShowReleaseNotesText` → `UpdateText.releaseNotes` (HTML notes skip it).

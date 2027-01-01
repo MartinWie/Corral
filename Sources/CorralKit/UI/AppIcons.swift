@@ -69,7 +69,9 @@ enum AppIcons {
     /// What applications can pick; bots' marks have theirs too (`BotMark`).
     static let builtins = ["claude", "pi", "opencode", "vim", "nvim", "grok"]
     /// One color: drawn in the tint, or a template image without one.
-    private static let monochrome: Set = ["opencode", "grok", "hermes"]
+    private static let monochrome: Set = ["opencode", "grok"]
+    /// Black with holes, unreadable on a dark or colored background: on a white tile of its own.
+    private static let tiled: Set = ["hermes"]
     private static var sources: [String: NSImage] = [:]
 
     /// The projects' own logos (see THIRD_PARTY_NOTICES), fit into `size`.
@@ -85,6 +87,12 @@ enum AppIcons {
             let ctx = NSGraphicsContext.current?.cgContext
             // Its own layer: the recoloring must not reach what's drawn behind it.
             ctx?.beginTransparencyLayer(auxiliaryInfo: nil)
+            if tiled.contains(name) {
+                let tile = NSBezierPath(roundedRect: r, xRadius: r.width * 0.24, yRadius: r.width * 0.24)
+                NSColor.white.setFill()
+                tile.fill()
+                tile.addClip()
+            }
             src.draw(in: NSRect(x: (r.width - w) / 2, y: (r.height - h) / 2, width: w, height: h))
             if mono, let tint {
                 tint.set()
