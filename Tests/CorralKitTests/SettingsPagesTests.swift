@@ -386,6 +386,31 @@ struct SettingsPagesTests {
         m.prepareForTermination()
     }
 
+    /// A session left at "working" (a dev server it started, a turn nobody ended): what idle sessions do
+    /// meanwhile isn't work, so the Mac may sleep once the timeout is over.
+    @Test func idleSessionsDontHoldTheMacAwakeForAStaleOne() throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let m = f.manager!
+        m.setKeepAwake(true)
+        m.newSession(agent: .shell, cwd: f.dir.path)
+        let shell = try #require(f.selected)
+        m.newSession(agent: .claude, cwd: f.dir.path)
+        let stale = try #require(f.selected)
+        m.apply(.hook(HookEvent(agent: .claude, event: "UserPromptSubmit")), to: stale)
+        #expect(m.isKeepingAwake)
+        for i in 0..<20 {
+            f.effects.uptime += 30 * 60
+            m.apply(.terminalTitle("step \(i)"), to: shell)
+            m.newFolder(name: "Folder \(i)")
+        }
+        #expect(f.effects.awakeRearmed.isEmpty && f.effects.awake.count == 1)
+        // Work again: pushed out, or taken anew once it lapsed.
+        m.apply(.hook(HookEvent(agent: .claude, event: "PostToolUse")), to: stale)
+        #expect(f.effects.awakeRearmed == [1])
+        m.prepareForTermination()
+    }
+
     @Test func failedAssertionIsRetriedOnlyAfterAWhile() throws {
         var tries = 0
         let f = Fixture { $0.power = PowerAssertion(acquire: { _, _, _ in tries += 1; return nil }, rearm: { _, _ in false }, release: { _ in }) }
