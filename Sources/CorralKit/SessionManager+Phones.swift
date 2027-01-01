@@ -373,7 +373,7 @@ extension SessionManager {
 
     /// The same for several phones, each server resolved once.
     func pairingInfos(for phones: [PairedPhone], _ done: @escaping ([UUID: PairingInfo]) -> Void) {
-        let keys = env.sshHostKeys().compactMap(SSHHostKeys.fingerprint)
+        let keys = env.sshHostKeys().compactMap(SSHFingerprint.of)
         let addresses = env.localAddresses()
         let wanted = Set(phones.flatMap(\.installed))
         let servers: [(RemoteHost, HostInfo)] = workspace.settings.hosts.compactMap { host in
@@ -390,7 +390,7 @@ extension SessionManager {
                 let user = r.user ?? host.user ?? (info.home as NSString).lastPathComponent
                 // Only keys this Mac's own ssh checked (known_hosts): what the server reports alone could
                 // come from someone in between. A server reached without one is left out of the code.
-                let keys = info.hostKeys.compactMap(SSHHostKeys.fingerprint).filter(r.known.contains)
+                let keys = info.hostKeys.compactMap(SSHFingerprint.of).filter(r.known.contains)
                 guard !keys.isEmpty else { return nil }
                 // Only what its line lets in: over Tailscale only, its own address isn't the phone's way there.
                 var addresses = info.tailnet

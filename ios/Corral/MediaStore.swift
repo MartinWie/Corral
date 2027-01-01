@@ -257,14 +257,14 @@ final class MediaStore {
 
     private static func versionFolder(_ f: MediaFile) -> String { pathFolder(f) + "/" + String(Int64(f.modified * 1000)) }
 
-    /// The version's folder and an empty part file (a 0-byte file is done at once).
-    @concurrent private static func prepare(_ part: URL) async throws {
+    /// The part file, empty, and its folder (a 0-byte file is done at once).
+    @concurrent static func prepare(_ part: URL) async throws {
         try FileManager.default.createDirectory(at: part.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard FileManager.default.createFile(atPath: part.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
     }
 
     /// Off the main actor: decoding and writing a part.
-    @concurrent private static func append(_ base64: String, to part: URL, at offset: Int64) async throws -> Int {
+    @concurrent static func append(_ base64: String, to part: URL, at offset: Int64) async throws -> Int {
         guard let data = Data(base64Encoded: base64) else { throw MediaError.unreadable }
         let out = try FileHandle(forWritingTo: part)
         defer { try? out.close() }
@@ -273,12 +273,12 @@ final class MediaStore {
         return data.count
     }
 
-    @concurrent private static func finish(_ part: URL, as target: URL) async throws {
+    @concurrent static func finish(_ part: URL, as target: URL) async throws {
         try? FileManager.default.removeItem(at: target)
         try FileManager.default.moveItem(at: part, to: target)
     }
 
-    @concurrent private static func decode(_ base64: String) async -> UIImage? {
+    @concurrent static func decode(_ base64: String) async -> UIImage? {
         Data(base64Encoded: base64).flatMap { UIImage(data: $0) }?.preparingForDisplay()
     }
 

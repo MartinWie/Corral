@@ -208,11 +208,11 @@ struct PhonePairingTests {
             try p.run()
             p.waitUntilExit()
             let printed = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: " ")[1]
-            #expect(SSHHostKeys.fingerprint(key) == String(printed))
+            #expect(SSHFingerprint.of(key) == String(printed))
         }
-        #expect(SSHHostKeys.fingerprint("ssh-ed25519 AAAAC3NzaC1yc2E=") == nil)
+        #expect(SSHFingerprint.of("ssh-ed25519 AAAAC3NzaC1yc2E=") == nil)
         let info = PairingInfo(phone: UUID(), machines: [.init(id: PairingInfo.Machine.thisMac, name: "Mac", user: "me", port: 22,
-                                                               addresses: ["100.101.102.103"], hostKeys: keys.compactMap(SSHHostKeys.fingerprint))])
+                                                               addresses: ["100.101.102.103"], hostKeys: keys.compactMap(SSHFingerprint.of))])
         #expect(PairingInfo(qr: info.qr) == info && info.qr.count < 1000)
         #expect(HostInfo(hello: ["instance": "i", "hostKeys": keys + ["junk"]])?.hostKeys == keys)
     }

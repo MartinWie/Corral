@@ -37,7 +37,7 @@ final class ChatFiles {
     func preview(_ file: ChatFile, room: UUID, from mac: Remote?) async -> UIImage? {
         if let hit = previews.object(forKey: file.id as NSString) { return hit }
         guard file.size != nil, let r = try? await mac?.app(["cmd": "bot-file", "room": room.uuidString, "file": file.id, "pixels": 720], timeout: .seconds(30)),
-              let png = r["png"] as? String, let image = await Self.image(png) else { return nil }
+              let png = r["png"] as? String, let image = await MediaStore.decode(png) else { return nil }
         previews.setObject(image, forKey: file.id as NSString)
         return image
     }
@@ -69,20 +69,20 @@ final class ChatFiles {
         let part = folder.appending(path: ".part")
         var isDone = false
         defer { if !isDone { try? FileManager.default.removeItem(at: folder) } }
-        try await Self.begin(folder, part)
+        try await MediaStore.prepare(part)
         var offset: Int64 = 0, size: Int64 = 1
         progress[file.id] = 0
         while offset < size {
             try Task.checkCancellation()
             let r = try await mac.app(["cmd": "bot-file", "room": room.uuidString, "file": file.id, "offset": offset], timeout: .seconds(60))
             guard let data = r["data"] as? String, let all = (r["size"] as? NSNumber)?.int64Value, all > 0, all <= AttachedFile.maxSize else { throw WireClient.ServerError(message: "That file can’t be read.") }
-            let n = try await Self.append(data, to: part)
+            let n = try await MediaStore.append(data, to: part, at: offset)
             guard n > 0 else { throw WireClient.ServerError(message: "That file can’t be read.") }
             offset += Int64(n)
             size = all
             progress[file.id] = Double(offset) / Double(size)
         }
-        try await Self.finish(part, target)
+        try await MediaStore.finish(part, as: target)
         isDone = true
         await Self.trim(folder)
         return target
@@ -106,21 +106,6 @@ final class ChatFiles {
             size -= oldest.size
         }
     }
-
-    @concurrent private static func image(_ base64: String) async -> UIImage? { Data(base64Encoded: base64).flatMap(UIImage.init(data:))?.preparingForDisplay() }
-    @concurrent private static func begin(_ folder: URL, _ part: URL) async throws {
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try Data().write(to: part)
-    }
-    @concurrent private static func append(_ base64: String, to part: URL) async throws -> Int {
-        guard let data = Data(base64Encoded: base64) else { return 0 }
-        let h = try FileHandle(forWritingTo: part)
-        defer { try? h.close() }
-        try h.seekToEnd()
-        try h.write(contentsOf: data)
-        return data.count
-    }
-    @concurrent private static func finish(_ part: URL, _ target: URL) async throws { try FileManager.default.moveItem(at: part, to: target) }
 }
 
 /// The files of one message: images and videos as pictures, others by name. A tap opens them.
