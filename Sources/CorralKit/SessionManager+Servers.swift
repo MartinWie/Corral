@@ -915,7 +915,7 @@ extension SessionManager {
         }
         let byUse = latest.sorted { $0.value > $1.value }.map(\.key)
         var seen = Set<String>(), out: [String] = []
-        if let host {
+        if host != nil {
             for path in byUse where seen.insert(path).inserted && out.count < limit { out.append(path) }
             return out
         }
@@ -1232,7 +1232,7 @@ extension SessionManager {
                 unnamed[k] = min(unnamed[k] ?? r.createdAt, r.createdAt)
             }
             var found: [SessionRecord] = [], waiting: [Double] = [], blocked: [String] = []
-            for (hit, at) in rows where !known.contains(hit.matchingTranscriptKey) && !hit.sessionId.isEmpty {
+            for (hit, _) in rows where !known.contains(hit.matchingTranscriptKey) && !hit.sessionId.isEmpty {
                 let last = hit.updated ?? quiet
                 guard last <= quiet else { continue }
                 // Maybe that session's: held and looked at again on every look, or it would never come.

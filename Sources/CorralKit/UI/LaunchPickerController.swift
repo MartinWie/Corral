@@ -208,7 +208,6 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
     /// Where should a new `agent` session start: recent folders (the shown session's first), a typed path, or Choose Folder….
     func askFolder(over parent: NSWindow?, _ ask: FolderAsk, recent: [String], query: String = "") {
         guard let panel = window else { return }
-        let agent = ask.agent
         setFolderMode(ask)
         self.agent = nil
         runner = false
