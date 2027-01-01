@@ -567,6 +567,21 @@ import Testing
         #expect(f.manager.control.results.count == 1)
     }
 
+    /// Read from the end, a screen gives what trimming each of its lines gave.
+    @Test func theTailIsTheLastLinesTrimmed() {
+        func expected(_ screen: String, _ lines: Int) -> String {
+            var all = screen.components(separatedBy: "\n").map { $0.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }
+            while all.last?.isEmpty == true { all.removeLast() }
+            return all.suffix(max(1, lines)).joined(separator: "\n")
+        }
+        let parts = ["a", "é", "👩‍👩‍👧", "x y", " ", "\t", "\n", "\n\n", "\r", "\r\n", "\u{a0}", "\u{200b}", "\u{2028}", "\u{301}"]
+        for _ in 0..<2000 {
+            let screen = (0..<Int.random(in: 0...12)).map { _ in parts.randomElement()! }.joined(), lines = Int.random(in: 0...5)
+            let tail = SessionManager.tail(screen, lines: lines)
+            #expect(Array(tail.unicodeScalars) == Array(expected(screen, lines).unicodeScalars), "\(screen.debugDescription), \(lines) lines")
+        }
+    }
+
     /// The control socket's path taken away (an old bench run unlinked it): becoming active binds it again.
     @Test func aLostControlSocketComesBackOnActivation() throws {
         let path = NSTemporaryDirectory() + "ctl-\(UInt32.random(in: 0...UInt32.max)).sock"
