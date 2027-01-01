@@ -85,32 +85,41 @@ public enum ShellEnvironment {
     /// Runs `shell` as an interactive login shell and returns `keys` from its environment, or nil
     /// (unknown shell, error, or slower than `timeout`). In a session of its own (no controlling
     /// terminal: an interactive zsh started from a terminal would stop on SIGTTOU), with none of
-    /// Corral's open files and a clean signal mask (daemons an rc file starts live on), stdio on
-    /// /dev/null, output to a file (a daemon would hold a pipe open); its process group is killed once
-    /// it is done or out of time.
+    /// Corral's open files and a clean signal mask (daemons an rc file starts live on), output on
+    /// /dev/null; its process group is killed once it is done or out of time.
     public static func probe(shell: String, timeout: TimeInterval,
                              environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: String]? {
-        let name = URL(fileURLWithPath: shell).lastPathComponent
-        let out = FileManager.default.temporaryDirectory.appendingPathComponent("corral-shell-env-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: out) }
-        // The path as a literal: an rc file may reset the positional parameters.
-        let quoted = "'" + out.path.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
-        let script: String
-        switch name {
-        case "zsh", "bash", "sh", "ksh", "dash": script = "/usr/bin/env -0 >| \(quoted)"
-        case "fish": script = "/usr/bin/env -0 > \(quoted)"
-        default: return nil
-        }
-        var env = environment
-        env["TERM"] = "dumb"
-        guard let pid = spawn(shell, ["-l", "-i", "-c", script], env) else { return nil }
-        guard let status = wait(pid, timeout: timeout), status == 0, let data = try? Data(contentsOf: out) else { return nil }
-        return parse(data)
+        report(shell: shell, timeout: timeout, environment: environment).map(parse)
     }
 
-    /// In a new session (an interactive zsh with a controlling tty stops on SIGTTOU), stdio on /dev/null.
-    private static func spawn(_ path: String, _ args: [String], _ env: [String: String]) -> pid_t? {
-        try? Spawn.run(path, args, env: env, newSession: true)
+    /// What the shell wrote: `keys` only, as NUL-separated `KEY=value`. Into an open file as its stdin: a pipe
+    /// would stay open with a daemon, rc files print to stdout, and umask and noclobber don't matter.
+    static func report(shell: String, timeout: TimeInterval, environment: [String: String]) -> Data? {
+        guard ["zsh", "bash", "sh", "ksh", "dash", "fish"].contains(URL(fileURLWithPath: shell).lastPathComponent),
+              let fd = privateFile() else { return nil }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var env = environment
+        env["TERM"] = "dumb"
+        // A plain `sh` writes them, so every login shell (fish too) gets the same line: no single quotes or double backslashes in it.
+        let write = keys.map { "if [ -n \"${\($0)+x}\" ]; then printf \"\($0)=%s\\0\" \"$\($0)\" || exit 1; fi;" }.joined(separator: " ")
+        guard let pid = spawn(shell, ["-l", "-i", "-c", "/bin/sh -c '\(write)' >&0"], env, stdin: fd),
+              wait(pid, timeout: timeout) == 0, (try? file.seek(toOffset: 0)) != nil,
+              let data = try? file.readToEnd(), !data.isEmpty else { return nil }
+        return data
+    }
+
+    /// An open file only the user can read, without a name: nothing stays behind however this process ends.
+    static func privateFile(in folder: URL = FileManager.default.temporaryDirectory) -> Int32? {
+        let path = folder.appendingPathComponent("corral-\(UUID().uuidString)").path
+        let fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return nil }
+        unlink(path)
+        return fd
+    }
+
+    /// In a new session (an interactive zsh with a controlling tty stops on SIGTTOU), output on /dev/null.
+    private static func spawn(_ path: String, _ args: [String], _ env: [String: String], stdin: Int32) -> pid_t? {
+        try? Spawn.run(path, args, env: env, stdio: (.fd(stdin), .null, .null), newSession: true)
     }
 
     /// The exit status, or nil when out of time (or killed by a signal). The shell leads its own process
@@ -137,7 +146,7 @@ public enum ShellEnvironment {
         return exited && status & 0x7F == 0 ? (status >> 8) & 0xFF : nil
     }
 
-    /// `env -0` output: NUL-separated `KEY=value`, only `keys` kept.
+    /// NUL-separated `KEY=value`, only `keys` kept.
     public static func parse(_ data: Data) -> [String: String] {
         var out: [String: String] = [:]
         for entry in data.split(separator: 0) {

@@ -59,6 +59,44 @@ struct ShellEnvironmentTests {
         #expect(values["PATH"]?.hasPrefix(home.path + "/bin:") == true)
     }
 
+    /// Only the variables Corral needs get written, whatever the rc files set.
+    @Test(arguments: ["/bin/sh", "/bin/zsh", "/bin/bash", "/bin/ksh", "/bin/dash"] + ["/opt/homebrew/bin/fish", "/usr/local/bin/fish"].filter(FileManager.default.isExecutableFile))
+    func onlyTheListedVariablesAreWritten(shell: String) throws {
+        let rc = "umask 777\nset -C\nexport CLAUDE_CONFIG_DIR='one\n two\n'\nexport SOME_TOKEN=private\nXDG_DATA_HOME=unexported\ncat >/dev/null\n"
+        let home = try tempHome([".profile": rc, ".zshrc": rc, ".bash_profile": rc])
+        defer { try? FileManager.default.removeItem(at: home) }
+        let fish = home.appendingPathComponent(".config/fish/config.fish")
+        try FileManager.default.createDirectory(at: fish.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "umask 777\nset -gx CLAUDE_CONFIG_DIR 'one\n two\n'\nset -gx SOME_TOKEN private\n".write(to: fish, atomically: true, encoding: .utf8)
+        let env = ["HOME": home.path, "ZDOTDIR": home.path, "PATH": "/usr/bin:/bin", "ENV": "", "OTHER": "private"]
+        let data = try #require(ShellEnvironment.report(shell: shell, timeout: 10, environment: env))
+        let names = data.split(separator: 0).map { String(decoding: $0.prefix { $0 != UInt8(ascii: "=") }, as: UTF8.self) }
+        #expect(names == ["PATH", "CLAUDE_CONFIG_DIR"] && !String(decoding: data, as: UTF8.self).contains("private"))
+        #expect(ShellEnvironment.parse(data)["CLAUDE_CONFIG_DIR"] == "one\n two\n")
+    }
+
+    /// Readable by the user alone whatever the umask, and without a name from the start.
+    @Test func whatTheShellWritesIsTheUsersAlone() throws {
+        let dir = try tempHome([:])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fd = try #require(ShellEnvironment.privateFile(in: dir))
+        defer { close(fd) }
+        var st = stat()
+        #expect(fstat(fd, &st) == 0 && st.st_mode & 0o777 == 0o600 && st.st_uid == getuid() && st.st_nlink == 0)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+    }
+
+    /// The shell finds just that file, as its stdin.
+    @Test func theShellWritesToAPrivateFile() throws {
+        let home = try tempHome([:])
+        defer { try? FileManager.default.removeItem(at: home) }
+        let script = home.appendingPathComponent("sh"), seen = home.appendingPathComponent("seen")
+        try "#!/bin/sh\n/usr/bin/stat -f '%Lp %l' <&0 > '\(seen.path)'\nexec /bin/sh \"$@\"\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        #expect(ShellEnvironment.probe(shell: script.path, timeout: 10, environment: ["HOME": home.path, "PATH": "/usr/bin:/bin"])?["PATH"] != nil)
+        #expect(try String(contentsOf: seen, encoding: .utf8) == "600 0\n")
+    }
+
     @Test func theShellGetsNoneOfCorralsOpenFiles() throws {
         let fd = open("/dev/null", O_RDONLY)  // no O_CLOEXEC: a child would inherit it
         defer { close(fd) }
