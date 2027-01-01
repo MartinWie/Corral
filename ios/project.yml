@@ -62,7 +62,8 @@ targets:
     info:
       path: Corral/Info.plist
       properties:
-        CFBundleDisplayName: Corral
+        # Two words: iOS's popup after an icon change leaves a gap when a short name wraps as a whole (German).
+        CFBundleDisplayName: Corral Mobile
         CorralPushGroup: $(AppIdentifierPrefix)dev.corral.push
         NSUserActivityTypes: [INSendMessageIntent]
         CFBundleShortVersionString: $(MARKETING_VERSION)
