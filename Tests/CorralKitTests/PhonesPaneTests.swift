@@ -267,4 +267,20 @@ struct PhonesPaneTests {
         pane.showRemoteLogin(true, passwords: false)
         #expect(!pane.acceptsPasswords && pane.keysOnly.isHidden && !pane.loginRow.caption.contains("password"))
     }
+
+    /// Held by the check, the page would go on the check's thread: views must go on the main one.
+    @Test func theLoginCheckDoesNotHoldThePage() {
+        let asked = DispatchSemaphore(value: 0), answer = DispatchSemaphore(value: 0)
+        let f = Fixture { $0.remoteLoginOn = { asked.signal(); answer.wait(); return false } }
+        defer { f.cleanup() }
+        weak var page: PhonesPane?
+        autoreleasepool {
+            let pane = PhonesPane(manager: f.manager)
+            page = pane
+            pane.checkRemoteLogin()
+            asked.wait()
+        }
+        #expect(page == nil)
+        answer.signal()
+    }
 }

@@ -619,7 +619,8 @@ import Testing
         let f = Fixture(start: true) { $0.controlPath = path }
         defer { f.cleanup() }
         f.manager.setControl(true)
-        func run(_ args: [String]) async -> (Int32, [String]) {
+        let cwd = f.dir.path
+        @Sendable func run(_ args: [String]) async -> (Int32, [String]) {
             await withCheckedContinuation { done in
                 DispatchQueue.global().async {
                     var io = CorralCLI.IO()
@@ -627,7 +628,7 @@ import Testing
                     io.out = { out.append($0) }
                     io.err = { out.append($0) }
                     io.env = [:]
-                    io.cwd = f.dir.path
+                    io.cwd = cwd
                     io.request = { ControlClient.request($0, path: path, timeout: $1) }
                     io.stream = { ControlClient.stream($0, path: path, each: $1) }
                     io.launchApp = { false }

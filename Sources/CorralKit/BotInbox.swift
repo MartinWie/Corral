@@ -83,11 +83,11 @@ final class BotInbox {
         active.insert(f.file)
         unpacking = f.file
         let store = store, timeout = timeout
-        Task { [weak self] in
+        Task { @MainActor [weak self] in
             let r = await run(timeout)
             // ssh's own failure, or no end to it: the server is away, not the file.
             if f.host != nil, r.data == nil, r.status == 255 || r.status < 0 {
-                return DispatchQueue.main.async { self?.again(f) }
+                return self?.again(f)
             }
             let result: Result<Void, Error> = await withCheckedContinuation { done in
                 Self.queue.async {
@@ -104,7 +104,7 @@ final class BotInbox {
                     })
                 }
             }
-            DispatchQueue.main.async { self?.end(f, result) }
+            self?.end(f, result)
         }
     }
 
@@ -153,10 +153,10 @@ final class BotInbox {
                 return self.end(f, .failure(BotFiles.Refusal("it changed while it was sent")))
             }
             let store = self.store
-            Self.queue.async {
+            Self.queue.async { [weak self] in
                 if version == nil { store.startOver(file) }
                 let r = store.reply(["file": file.id, "name": file.name, "size": size, "offset": offset, "data": data])
-                DispatchQueue.main.async { [weak self] in
+                DispatchQueue.main.async {
                     guard let self else { return }
                     if r["path"] != nil { return self.end(f, .success(())) }
                     // Behind `offset`: an earlier try got further, perhaps with another version.

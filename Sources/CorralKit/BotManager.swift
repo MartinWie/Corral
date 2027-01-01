@@ -1336,9 +1336,9 @@ final class BotManager {
         if let from, !isSaved(from) { return done(.refused) }
         /// The files here, off the main thread.
         func here<T: Sendable>(_ work: @escaping @Sendable () throws -> T?, _ then: @escaping (T?) -> Void) {
-            Self.copying.async {
+            Self.copying.async { [weak self] in
                 let result = Result { try work() }
-                DispatchQueue.main.async { [weak self] in
+                DispatchQueue.main.async {
                     guard let self, self.isAsking(bot.id, ask) else { return }
                     if case .success(let r) = result { then(r) } else { done(.refused) }
                 }

@@ -881,7 +881,7 @@ struct MainWindowTests {
         let f = Fixture()
         defer { f.cleanup() }
         f.manager.setSidebarOnRight(true)
-        try withoutSavedRightSplit { key in
+        withoutSavedRightSplit { key in
             let fresh = MainWindowController(manager: f.manager)
             if let item = fresh.sidebarItem, item.isCollapsed { fresh.setSidebarCollapsed(false, fade: false) }
             #expect(fresh.sidebarOnRight && fresh.container.sidebarOnRight)

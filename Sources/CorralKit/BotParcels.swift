@@ -81,12 +81,10 @@ final class BotParcels {
               let run = manager.bots.links.reader(script, on: spot.host) else { return .failed("“\(file.name)” couldn't be handed over.") }
         states[key] = .sending
         placing.insert(spot.host)
-        Task { [weak self] in
+        Task { @MainActor [weak self] in
             let r = await run(Self.placeLimit)
-            DispatchQueue.main.async {
-                self?.placing.remove(spot.host)
-                self?.end(key, r.status == 0 ? .there(inside) : .failed("“\(file.name)” couldn't be put into its container."))
-            }
+            self?.placing.remove(spot.host)
+            self?.end(key, r.status == 0 ? .there(inside) : .failed("“\(file.name)” couldn't be put into its container."))
         }
         return .sending
     }

@@ -160,10 +160,10 @@ final class PhonesPane: NSObject {
     /// Whether sshd answers here and how it lets people in, asked off the main thread (each time the page shows).
     func checkRemoteLogin() {
         let answers = manager.env.remoteLoginOn, methods = manager.env.sshLoginMethods
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let on = answers()
             let passwords = on && (methods().map(SSHLoginMethods.takesPasswords) ?? false)
-            DispatchQueue.main.async { [weak self] in self?.showRemoteLogin(on, passwords: passwords) }
+            DispatchQueue.main.async { self?.showRemoteLogin(on, passwords: passwords) }
         }
     }
 

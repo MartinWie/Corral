@@ -264,7 +264,7 @@ public final class SessionServer {
             do { try control.start() } catch { stop(); throw error }
             controlServer = control
         }
-        queue.async {
+        queue.async { [self] in
             self.desk.start()
             self.board.onChange = { [weak self] in self?.pushDesk.changed($0, $1, $2) }
             self.scheduleIdleCheck()
@@ -814,20 +814,16 @@ public final class SessionServer {
             let running = exportWaiters[session] != nil
             exportWaiters[session, default: []].append(send)
             guard !running else { return }
-            let home = self.home
             // As of its start: what changes meanwhile isn't in it.
             let asked = Date()
-            Task { [weak self] in
-                let messages = await Conversation.openCode(id: conversationId, home: home, environment: env)
-                self?.queue.async {
-                    guard let self else { return }
-                    let waiting = self.exportWaiters.removeValue(forKey: session) ?? []
-                    guard self.sessions[session] === s else { return waiting.forEach { $0(["error": "This session has ended."]) } }
-                    if let messages { self.board.exports[session] = (conversationId, asked, messages) }
-                    let reply: [String: Any] = messages.map { ["messages": $0.map(\.wire)] }
-                        ?? ["messages": [], "note": "OpenCode didn’t hand out this conversation."]
-                    waiting.forEach { $0(reply) }
-                }
+            exportOpenCode(conversationId, env) { [weak self] messages in
+                guard let self else { return }
+                let waiting = self.exportWaiters.removeValue(forKey: session) ?? []
+                guard self.sessions[session] === s else { return waiting.forEach { $0(["error": "This session has ended."]) } }
+                if let messages { self.board.exports[session] = (conversationId, asked, messages) }
+                let reply: [String: Any] = messages.map { ["messages": $0.map(\.wire)] }
+                    ?? ["messages": [], "note": "OpenCode didn’t hand out this conversation."]
+                waiting.forEach { $0(reply) }
             }
         case "transcripts", "read", "forget":
             let files = transcripts
@@ -1371,8 +1367,8 @@ public final class SessionServer {
         let (agent, id, path) = conversation(session)
         var env = agentEnvironment
         env["PATH"] = searchPath
-        let queue = queue, home = home
         guard agent == "opencode" else {
+            let queue = queue
             return conversationQueue.async {
                 let place = Conversation.locate(agent: agent, path: path, id: id, roots: .standard(env))
                 let text = Conversation.lastAnswer(place.flatMap { Conversation.read(agent: agent, $0)?.messages })
@@ -1380,9 +1376,15 @@ public final class SessionServer {
             }
         }
         guard let id else { return done(nil) }
+        exportOpenCode(id, env) { done(Conversation.lastAnswer($0)) }
+    }
+
+    /// OpenCode's messages, answered on `queue`.
+    private func exportOpenCode(_ id: String, _ env: [String: String], _ done: @escaping ([Conversation.Message]?) -> Void) {
+        let queue = queue, home = home
         Task {
-            let text = Conversation.lastAnswer(await Conversation.openCode(id: id, home: home, environment: env))
-            queue.async { done(text) }
+            let messages = await Conversation.openCode(id: id, home: home, environment: env)
+            queue.async { done(messages) }
         }
     }
 

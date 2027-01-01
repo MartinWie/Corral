@@ -8,7 +8,7 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct SettingsKeyboardTests {
-    final class Setup {
+    @MainActor final class Setup {
         let f = Fixture()
         let suite: String
         let w: SettingsWindowController
@@ -57,7 +57,7 @@ struct SettingsKeyboardTests {
         }
 
         /// Opens `pane` with the menu's section commands (⌘1…⌘8, ⌘9 the last, ⌘[ back from there).
-        @MainActor func open(_ pane: SettingsPane) {
+        func open(_ pane: SettingsPane) {
             guard let i = keys.visiblePanes.firstIndex(of: pane) else { return }
             command(i < 8 ? String(i + 1) : "9")
             while w.pane != pane, command("["), w.pane != keys.visiblePanes.first {}

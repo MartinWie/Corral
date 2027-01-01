@@ -225,9 +225,9 @@ public final class ACPClient {
         let turn = Turn(done: done), said: [String: Any] = ["type": "text", "text": text]
         turns[session] = turn
         guard !files.isEmpty else { return prompt([said], in: session) }
-        Self.preparing.async { [canSee, queue] in
+        Self.preparing.async { [weak self, canSee, queue] in
             let ready = AgentAttachments.prepare(files, images: canSee)
-            queue.async { [weak self] in
+            queue.async {
                 guard let self, self.turns[session]?.id == turn.id else { return }
                 if !ready.left.isEmpty { left(ready.left) }
                 self.prompt([said] + ready.blocks, in: session)

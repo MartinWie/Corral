@@ -9,7 +9,7 @@ import Testing
 @Suite(.serialized)
 struct ShortcutCustomizeTests {
     /// A store over the app's real menu, on throwaway defaults.
-    final class Setup {
+    @MainActor final class Setup {
         let name = scratchSuite("corral-shortcuts")
         let defaults: UserDefaults
         let app: AppDelegate
