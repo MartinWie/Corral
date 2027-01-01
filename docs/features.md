@@ -192,8 +192,9 @@ Your iPhone connects over SSH, directly to your Mac and servers.
   servers come along.
 - **What it may do.** **Full access** can do everything you can. **Approve only** can watch, search and answer
   prompts. You can also give a key an end date.
-- **Share chats with someone else.** With **Only some chats…**, another person's iPhone sees the chats you pick, from
-  then on. It sees no sessions and no terminals. Only you answer permission requests.
+- **Share bots with family and friends.** They chat with your bots in the Corral app on their own iPhone. Pair it with
+  **Only some chats…** and pick the chats. They see new messages there from then on, but no sessions and no terminals.
+  Permission requests stay with you. Bots on a server also answer them while your Mac is off.
 - **Servers.** Where iPhones may connect from is set for each server in **Settings › Servers**, with **Edit**. The
   default is Tailscale only.
 
@@ -238,7 +239,8 @@ the iPhone app. Neither the relay nor Apple can read the texts.
 
 - **Back after a restart.** Open sessions return, and agents continue their conversation. The bot chat you had open
   opens again too.
-- **Blocked folders.** If macOS blocks a folder, its agents wait until you allow access. Then they continue.
+- **Access to folders.** After an update, macOS may ask again whether Corral may open a folder such as Documents.
+  Agents there wait for your answer and then continue.
 - **Closed sessions.** The **Closed** list in the sidebar keeps them. Reopen one with its conversation, or limit the
   list in **Settings › Sessions**. Conversations you had outside Corral are listed there too.
 - **Sessions outlive the app.** They keep running when Corral quits, updates or crashes, if your login shell is zsh.
