@@ -6,12 +6,12 @@ struct MachineList: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var search = SearchModel()
-    /// The states shown; none chosen shows all.
-    @State private var filter: Set<SessionFilter> = []
+    @AppStorage("shownStates") private var shownStates = ""
     @AppStorage("showsBots") private var showsBots = true
 
     var body: some View {
         @Bindable var search = search
+        let filter = self.filter
         let searching = !search.query.trimmingCharacters(in: .whitespaces).isEmpty
         // Only what's known now: a machine out of reach may have been answered meanwhile.
         let waiting = model.remotes.filter { $0.state == .ready }
@@ -23,7 +23,7 @@ struct MachineList: View {
             } else {
             let states = model.remotes.flatMap { r in listed(r).map(SessionFilter.of) } + rooms.compactMap(\.state)
             if !model.onlyChats, states.count > 1 || !filter.isEmpty || !allRooms.isEmpty {
-                FilterBar(filter: $filter, showsBots: $showsBots, bots: allRooms.count, counts: Dictionary(states.map { ($0, 1) }, uniquingKeysWith: +), total: states.count)
+                FilterBar(filter: Binding { self.filter } set: { shownStates = SessionFilter.saved($0) }, showsBots: $showsBots, bots: allRooms.count, counts: Dictionary(states.map { ($0, 1) }, uniquingKeysWith: +), total: states.count)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
@@ -51,6 +51,8 @@ struct MachineList: View {
         .task(id: "\(search.query)\u{0}\(search.scope.rawValue)") { await search.run(model) }
         .listStyle(.insetGrouped)
         .listSectionSpacing(20)
+        // Close to the bar, which has no title.
+        .contentMargins(.top, 4, for: .scrollContent)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy, value: waiting.map { "\($0.session.id)\($0.session.asksPermission)" })
         .refreshable { await model.refresh() }
         // Here, not on a machine's header: that is gone once scrolled away.
@@ -98,6 +100,9 @@ private struct ConversationSearch: ViewModifier {
 }
 
 extension MachineList {
+    /// The states shown, as chosen last; none shows all. With shared chats only there is no bar to change them.
+    private var filter: Set<SessionFilter> { model.onlyChats ? [] : SessionFilter.chosen(shownStates) }
+
     /// Every Mac's chats, those with an unread answer or a question first.
     private var allRooms: [BotRoom] {
         let all = Set(model.remotes.map(\.machine.pairing)).sorted { $0.uuidString < $1.uuidString }.flatMap(model.bots.rooms)
@@ -198,6 +203,9 @@ enum SessionFilter: String, CaseIterable, Identifiable {
         case .idle: .secondary
         }
     }
+
+    static func saved(_ chosen: Set<SessionFilter>) -> String { allCases.filter(chosen.contains).map(\.rawValue).joined(separator: ",") }
+    static func chosen(_ saved: String) -> Set<SessionFilter> { Set(saved.split(separator: ",").compactMap { SessionFilter(rawValue: String($0)) }) }
 
     /// The state a session is in: one each.
     static func of(_ s: SessionStatus) -> SessionFilter {

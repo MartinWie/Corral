@@ -296,7 +296,9 @@ struct RootView: View {
                 }
             }
             .animation(.easeInOut(duration: 0.35), value: model.machines.all.isEmpty)
-            .navigationTitle(model.machines.all.isEmpty ? "" : "Corral")
+            // No title: the buttons share the bar with the list's top.
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if !model.machines.all.isEmpty {
                     ToolbarItem(placement: .topBarLeading) {

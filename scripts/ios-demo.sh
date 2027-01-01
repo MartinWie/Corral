@@ -5,7 +5,7 @@
 # Usage: scripts/ios-demo.sh [simulator name]
 # CORRAL_LIVE=<test>: no tour, only that one of GestureTests, in a chat that grows meanwhile (testALiveChatHoldsStill,
 # testAPhotoGoesAlong, testAConversationShowsItAll, testTheConnectionPage, testSharedChats: with a key that reaches only chats, and only the Mac),
-# or TourTests/<test>.
+# or TourTests/<test>. CORRAL_LOOK=dark: in dark mode.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SIM=${1:-iPhone 17}
@@ -66,7 +66,7 @@ export TEST_RUNNER_CORRAL_SHOTS=$OUT
 status=0
 only=CorralUITests looks="light dark" grow=""
 if [[ -n ${CORRAL_LIVE:-} ]]; then
-    only=CorralUITests/GestureTests/$CORRAL_LIVE looks=light
+    only=CorralUITests/GestureTests/$CORRAL_LIVE looks=${CORRAL_LOOK:-light}
     [[ $CORRAL_LIVE != */* ]] || only=CorralUITests/$CORRAL_LIVE
     export TEST_RUNNER_CORRAL_LIVE=1
 fi
