@@ -295,7 +295,7 @@ import Testing
         try Data("x".utf8).write(to: here)
         #expect(bots.tell("Watch\n![](~/clip.mov)", from: ada.id, in: place))
         let file = try #require(AttachedFile.split(bots.messages(place)[0].text).files.first)
-        await waitUntil(timeout: 1) { !bots.inbox.isWaiting }
+        try await Task.sleep(for: .seconds(1))
         #expect(bots.inbox.isComing(file) && BotStore(root: bots.store.root).state.incoming.map(\.file) == [file.id])
         await connect(b)
         await waitUntil(timeout: 15) { !bots.inbox.isWaiting }
@@ -946,7 +946,7 @@ import Testing
         // A turn there is stopped from here.
         await away()
         _ = await ask("bot-post", ["text": "wait"])
-        await waitUntil(timeout: 15) { log().contains { $0.hasSuffix("told wait") } }
+        await waitUntil(timeout: 15) { log().contains { $0.contains(" told ") && $0.hasSuffix("|wait") } }
         await connect(b)
         await waitUntil(timeout: 15) { if case .onServer? = bots.seats(place).first?.phase { true } else { false } }
         bots.stop(place)

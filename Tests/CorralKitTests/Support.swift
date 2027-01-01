@@ -241,11 +241,13 @@ final class Fixture {
 /// Runs the main queue until `condition` holds or `timeout` worth of 10 ms turns passed. Counted in turns,
 /// not wall time: another suite holding the main actor (a big autorelease pool draining) mustn't use it up.
 @MainActor
-func waitUntil(timeout: Double = 10, _ condition: () -> Bool) async {
+/// A condition that never holds fails the test.
+func waitUntil(timeout: Double = 10, sourceLocation: SourceLocation = #_sourceLocation, _ condition: () -> Bool) async {
     for _ in 0..<Int(timeout * 100) {
         if condition() { return }
         try? await Task.sleep(for: .milliseconds(10))
     }
+    if !condition() { Issue.record("This never came true", sourceLocation: sourceLocation) }
 }
 
 func keyEvent(_ keyCode: UInt16, chars: String, modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
