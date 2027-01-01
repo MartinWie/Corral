@@ -21,13 +21,6 @@ struct MachineList: View {
             if searching {
                 SearchResults(search: search)
             } else {
-            let states = model.remotes.flatMap { r in listed(r).map(SessionFilter.of) } + rooms.compactMap(\.state)
-            if !model.onlyChats, states.count > 1 || !filter.isEmpty || !allRooms.isEmpty {
-                FilterBar(filter: Binding { self.filter } set: { shownStates = SessionFilter.saved($0) }, showsBots: $showsBots, bots: allRooms.count, counts: Dictionary(states.map { ($0, 1) }, uniquingKeysWith: +), total: states.count)
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-            }
             // Whatever the filter: a question must not go unseen.
             if !waiting.isEmpty {
                 Section {
@@ -48,6 +41,8 @@ struct MachineList: View {
             }
             }
         }
+        // Not a row: scrolled, it would be under the bar's buttons.
+        .safeAreaBar(edge: .top, spacing: 0) { if !searching { filterBar } }
         .modifier(ConversationSearch(search: search, offered: !model.onlyChats))
         .task(id: "\(search.query)\u{0}\(search.scope.rawValue)") { await search.run(model) }
         .listStyle(.insetGrouped)
@@ -103,6 +98,16 @@ private struct ConversationSearch: ViewModifier {
 extension MachineList {
     /// The states shown, as chosen last; none shows all. With shared chats only there is no bar to change them.
     private var filter: Set<SessionFilter> { model.onlyChats ? [] : SessionFilter.chosen(shownStates) }
+
+    @ViewBuilder private var filterBar: some View {
+        let states = model.remotes.flatMap { r in listed(r).map(SessionFilter.of) } + rooms.compactMap(\.state)
+        if !model.onlyChats, states.count > 1 || !filter.isEmpty || !allRooms.isEmpty {
+            FilterBar(filter: Binding { filter } set: { shownStates = SessionFilter.saved($0) }, showsBots: $showsBots, bots: allRooms.count,
+                      counts: Dictionary(states.map { ($0, 1) }, uniquingKeysWith: +), total: states.count)
+                .scenePadding(.horizontal)
+                .padding(.vertical, 6)
+        }
+    }
 
     /// Every Mac's chats, those with an unread answer or a question first.
     private var allRooms: [BotRoom] {
@@ -239,8 +244,8 @@ enum SessionFilter: String, CaseIterable, Identifiable {
     }
 }
 
-/// All, and the states there are sessions in: a symbol and how many, the chosen ones by name (they stay when they
-/// empty). What needs the user stands out. The menu has what isn't a state: whether bots show.
+/// All, and the states there are sessions in, by name; where those don't fit, a symbol and how many, only the chosen ones
+/// by name. Chosen ones stay when they empty. What needs the user stands out. The menu has what isn't a state: whether bots show.
 struct FilterBar: View {
     @Binding var filter: Set<SessionFilter>
     @Binding var showsBots: Bool
@@ -250,21 +255,14 @@ struct FilterBar: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            ScrollView(.horizontal) {
-                HStack(spacing: 6) {
-                    chip("All", id: "all", count: total, tint: Theme.accent, on: filter.isEmpty) { filter = [] }
-                    ForEach(SessionFilter.allCases.filter { filter.contains($0) || counts[$0, default: 0] > 0 }) { f in
-                        let count = counts[f, default: 0]
-                        chip(f.title, symbol: f.symbol, id: f.rawValue, count: count, tint: f.tint, on: filter.contains(f),
-                             calls: f == .needsYou && count > 0) {
-                            filter = SessionFilter.toggled(f, in: filter)
-                        }
-                    }
-                }
+            ViewThatFits(in: .horizontal) {
+                chips(named: true)
+                ScrollView(.horizontal) { chips(named: false) }
+                    .scrollIndicators(.hidden)
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                    .clipShape(.capsule)
             }
-            .scrollIndicators(.hidden)
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            .clipShape(.capsule)
+            .frame(maxWidth: .infinity, alignment: .leading)
             if bots > 0 {
                 Menu {
                     Toggle("Show Bots", systemImage: "person.2", isOn: $showsBots.animation(.snappy))
@@ -282,16 +280,29 @@ struct FilterBar: View {
         }
     }
 
+    private func chips(named: Bool) -> some View {
+        HStack(spacing: 6) {
+            chip("All", named: true, id: "all", count: total, tint: Theme.accent, on: filter.isEmpty) { filter = [] }
+            ForEach(SessionFilter.allCases.filter { filter.contains($0) || counts[$0, default: 0] > 0 }) { f in
+                let count = counts[f, default: 0]
+                chip(f.title, symbol: f.symbol, named: named, id: f.rawValue, count: count, tint: f.tint, on: filter.contains(f),
+                     calls: f == .needsYou && count > 0) {
+                    filter = SessionFilter.toggled(f, in: filter)
+                }
+            }
+        }
+    }
+
     /// `calls`: in its color also while not chosen.
-    private func chip(_ title: String, symbol: String? = nil, id: String, count: Int, tint: Color, on: Bool, calls: Bool = false,
+    private func chip(_ title: String, symbol: String? = nil, named: Bool, id: String, count: Int, tint: Color, on: Bool, calls: Bool = false,
                       _ tap: @escaping () -> Void) -> some View {
         Button {
             withAnimation(.snappy, tap)
         } label: {
             HStack(spacing: 6) {
-                if let symbol, !on { Image(systemName: symbol).font(.footnote.weight(.semibold)).foregroundStyle(tint) }
-                if on || symbol == nil { Text(title).fontWeight(.medium).fixedSize() }
-                Text("\(count)").monospacedDigit().foregroundStyle(on || calls ? tint : Color.secondary)
+                if let symbol, named || !on { Image(systemName: symbol).font(.footnote.weight(.semibold)).foregroundStyle(tint) }
+                if on || named { Text(title).fontWeight(.medium).fixedSize() }
+                Text("\(count)").monospacedDigit().fixedSize().foregroundStyle(on || calls ? tint : Color.secondary)
             }
             .font(.subheadline)
             .foregroundStyle(on ? tint : Color.primary)

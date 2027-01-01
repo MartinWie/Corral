@@ -582,6 +582,15 @@ struct ModelTests {
         #expect(BotChat(["unchanged": true, "version": "a"]) == nil)
     }
 
+    @Test func aPreviewHasNoMarkdown() {
+        #expect(AgentText.line("**„Four Ways“**\n\nIt is `new`, see [here](https://a.b).") == "„Four Ways“ It is new, see here.")
+        #expect(AgentText.line("[a.png] [b c.pdf] ## Done\n\n- one\n- **two**\n\n---\n> ok") == "[a.png] [b c.pdf] Done one two ok")
+        #expect(AgentText.line("**Cut in the mid") == "Cut in the mid")
+        #expect(AgentText.line("| A | B |\n|---|---|\n| 1 | 2 |") == "A · B")
+        #expect(AgentText.line("[here](https://a.b) 2 * 3 * 4, snake_case_name") == "here 2 * 3 * 4, snake_case_name")
+        #expect(AgentText.line("[open") == "[open")
+    }
+
     @Test func everyAppIconIsThere() throws {
         let known = try #require((Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any])?["CFBundleAlternateIcons"] as? [String: Any])
         #expect(Set(known.keys) == Set(AppIconSection.icons.compactMap(\.name)))

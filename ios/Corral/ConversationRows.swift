@@ -277,6 +277,30 @@ struct AgentText: View {
         return c
     }()
 
+    /// A message as one line without its Markdown. Cut short by the server, it may have marks that never close.
+    static func line(_ message: String) -> String {
+        var rest = message[...], parts: [String] = []
+        // Its files come first, by name.
+        while rest.first == "[", let end = rest.firstIndex(of: "]"), !rest[end...].hasPrefix("](") {
+            parts.append(String(rest[...end]))
+            rest = rest[rest.index(after: end)...].drop(while: \.isWhitespace)
+        }
+        func plain(_ s: String) -> String {
+            let read = try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+            return (read.map { String($0.characters) } ?? s).replacing("**", with: "")
+        }
+        for block in MarkdownBlock.split(String(rest)) {
+            switch block {
+            case .prose(let t), .heading(_, let t), .quote(let t): parts.append(plain(t))
+            case .code(let t): parts.append(t)
+            case .list(let items): parts += items.map { plain($0.text) }
+            case .table(let t): parts.append(t.header.map(plain).joined(separator: " · "))
+            case .rule: break
+            }
+        }
+        return parts.joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
     static func markdown(_ text: String) -> AttributedString {
         if let known = parsed.object(forKey: text as NSString) { return known.text }
         let read = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)

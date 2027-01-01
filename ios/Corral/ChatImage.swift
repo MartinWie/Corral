@@ -85,13 +85,11 @@ struct ChatImage: View {
     }
 }
 
-/// One image full screen; pinch or double-tap zooms.
+/// One image of a chat full screen.
 struct ChatImageViewer: View {
     /// Fetched here and gone afterwards; nil: a file that is there already.
     private let source: ChatImage.Source?
-    @Environment(\.dismiss) private var dismiss
     @State private var url: URL?
-    @State private var error: String?
 
     init(source: ChatImage.Source) { self.source = source }
 
@@ -101,38 +99,28 @@ struct ChatImageViewer: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let url { ZoomableImage(url: url, close: { dismiss() }).accessibilityElement().accessibilityLabel("Image").accessibilityAddTraits(.isImage) } else if let error {
-                    ContentUnavailableView {
-                        Label("Can’t Open", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(error)
-                    } actions: {
-                        Button("Try Again") { Task { await load() } }
-                    }
-                } else {
-                    ProgressView()
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black.ignoresSafeArea())
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close", systemImage: "xmark", role: .close) { dismiss() }.tint(Color.primary)
-                }
-                if let url {
-                    ToolbarItem(placement: .primaryAction) {
-                        ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }.tint(Color.primary)
-                    }
-                }
+        FullScreenPages(ids: ["image"], selection: .constant("image"), share: url) { _ in ChatImagePage(source: source, url: $url) }
+            .onDisappear { if source != nil, let url { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) } }
+    }
+}
+
+private struct ChatImagePage: View {
+    let source: ChatImage.Source?
+    @Binding var url: URL?
+    @State private var error: String?
+
+    var body: some View {
+        Group {
+            if let url {
+                ZoomableImage(url: url).accessibilityElement().accessibilityLabel("Image").accessibilityAddTraits(.isImage)
+            } else if let error {
+                CantOpen(error: error) { Task { await load() } }
+            } else {
+                ProgressView()
             }
         }
-        .environment(\.colorScheme, .dark)
-        .accessibilityAction(.escape) { dismiss() }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { await load() }
-        .onDisappear { if source != nil, let url { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) } }
     }
 
     private func load() async {

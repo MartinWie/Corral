@@ -156,7 +156,8 @@ loads after it. ⌘/ (or the keyboard icon below the sidebar) shows every shortc
   controller gets them first, with the user's own keys (Settings › Shortcuts) on any keyboard layout.
   A recording shortcut field still gets every key first.
 - App icon (`DockIcon`, `AppSettings.appIcon`): set on the running app only. The bundle's icon is part of its signature, so the Finder and
-  a closed app keep the first one. On the iPhone they are alternate icons in the asset catalog (`AppIconSection`);
+  a closed app keep the first one. On the iPhone they are alternate icons in the asset catalog (`AppIconSection`), each with itself as its
+  dark version: iOS makes its own of a plain one, and OnlyCoral then looked like OnlyCoralBlack. iOS alone draws the note about a changed icon;
   those without the terminal are drawn from the art by `scripts/make-phone-icons.swift`. An icon a new version no longer has is back to the first one.
 - Dropdowns and fields (`Dropdown.swift`): `Dropdown`, `ChoiceField` (a list that can be typed in, as models are), `BoxField`,
   `BoxSearchField` and `BoxSecureField` share one box (`FieldBox`, 220 by 28) and its colours (`FieldColors`: the card's in Settings, the
@@ -1038,7 +1039,8 @@ question counts only sessions that end with the app (`endsWithApp`).
 - List filters (`SessionFilter`): each session is in one state, and several can be chosen (none is All), kept in UserDefaults (`shownStates`); a filtered list
   is flat, by machine, without folders, and begins with what needs the user, whatever is chosen. Rows open with the plain push: the zoom transition hides its source row until
   well after going back. The menu behind them shows or hides the bots (`showsBots`, kept); one without a session that
-  asks something shows all the same.
+  asks something shows all the same. `FilterBar` names every state where that fits, else only the chosen ones. It is pinned below the bar's buttons, as a row it
+  slid under them. A chat's last message shows without its Markdown (`AgentText.line`).
 - Bots (`BotsModel`, `BotChatView`): the Mac app answers `bots` and `bot-…` requests (`SessionManager+PhoneBots`) through its
   own connection only (full access, or shared chats), never a server's relay. While the Mac doesn't answer, a server
   answers for its own bots (`Remote.servesBots`, `BotsModel.door`); the chat then says so (`served`). The phone lists rooms instead of the bots' sessions (one
@@ -1096,7 +1098,7 @@ question counts only sessions that end with the app (`endsWithApp`).
   timeout each, decoded and written off the main actor into its own part file), cancels a fetch nobody waits for,
   keeps files in a temp folder emptied at launch and when the session screen goes (renamed first, deleted in the
   background); bigger files wait for a tap; requests that time out fail alone (`closesLink: false`); the toolbar dot
-  marks files newer than the last seen (`Remote.mediaSeen`). An image opened there, in a conversation or a bot's chat grows out of
+  marks files newer than the last seen (`Remote.mediaSeen`). An image opened there, in a conversation or a bot's chat shows in the one viewer (`FullScreenPages`), grows out of
   its place (`navigationTransition(.zoom)`) and a swipe puts it back: straight down is iOS's own gesture, upwards and slanted are `SwipeAway`. `KeepOpen` holds that gesture off where a drag means
   something else (zoomed in, another page). A bot's GIFs, videos and documents open in Quick Look.
 

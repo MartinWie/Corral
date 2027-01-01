@@ -269,6 +269,101 @@ final class GestureTests: XCTestCase {
         all(app.buttons["media-settings-switch.mp4"], "video", [ways[0], ways[3]])
     }
 
+    /// Another icon, as iOS confirms it.
+    func testAnotherIcon() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
+            throw XCTSkip("no demo environment")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        app.launch()
+        let settings = app.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 20))
+        settings.tap()
+        for (name, isDark) in [("Black", true), ("Coral without terminal", false), ("Coral", false)] {
+            let icon = app.buttons[name].firstMatch
+            XCTAssertTrue(icon.waitForExistence(timeout: 10), name)
+            // Left from a run that failed.
+            if icon.isSelected { continue }
+            icon.tap()
+            Thread.sleep(forTimeInterval: 3)
+            // No query finds iOS's note: its icon by its color, its button by its place.
+            let screen = XCUIScreen.main.screenshot()
+            if let dir = env["CORRAL_SHOTS"] {
+                try? screen.pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("7-icon-\(name).png"))
+            }
+            let image = try XCTUnwrap(screen.image.cgImage), side = 8
+            let spot = try XCTUnwrap(image.cropping(to: CGRect(x: image.width * 14 / 100, y: image.height * 455 / 1000, width: side, height: side)))
+            var pixels = [UInt8](repeating: 0, count: side * side * 4)
+            let context = CGContext(data: &pixels, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.draw(spot, in: CGRect(x: 0, y: 0, width: side, height: side))
+            XCTAssertEqual(pixels[0] < 90, isDark, "\(name): red is \(pixels[0])")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.577)).tap()
+            Thread.sleep(forTimeInterval: 1)
+            XCTAssertTrue(icon.isSelected, name)
+        }
+    }
+
+    /// The filters take every tap: after a chat, Settings, a search, a scroll and the background.
+    func testFiltersTakeEveryTap() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
+            throw XCTSkip("no demo environment")
+        }
+        continueAfterFailure = true
+        let app = XCUIApplication()
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        app.launch()
+        let working = app.buttons["filter-working"], all = app.buttons["filter-all"]
+        XCTAssertTrue(working.waitForExistence(timeout: 20))
+        func chosen(_ chip: XCUIElement) -> Bool {
+            for _ in 0..<10 where !chip.isSelected { Thread.sleep(forTimeInterval: 0.2) }
+            return chip.isSelected
+        }
+        func taps(_ after: String) {
+            XCTAssertTrue(working.waitForExistence(timeout: 5), after)
+            working.tap()
+            XCTAssertTrue(chosen(working), "working after \(after)")
+            all.tap()
+            XCTAssertTrue(chosen(all), "all after \(after)")
+        }
+        taps("start")
+        app.staticTexts["Fix login redirect"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 1.5)
+        app.navigationBars.buttons.firstMatch.tap()
+        taps("a chat")
+        app.buttons["Settings"].tap()
+        XCTAssertTrue(app.switches.firstMatch.waitForExistence(timeout: 5))
+        app.navigationBars["Settings"].buttons.firstMatch.tap()
+        taps("Settings")
+        let search = app.searchFields.firstMatch
+        search.tap()
+        search.typeText("login")
+        Thread.sleep(forTimeInterval: 1)
+        for name in ["Cancel", "close", "Close"] where app.buttons[name].firstMatch.isHittable { app.buttons[name].firstMatch.tap(); break }
+        taps("a search")
+        app.swipeUp()
+        app.swipeDown()
+        taps("a scroll")
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 2)
+        app.activate()
+        taps("the background")
+        // A little scrolled: not under the bar's buttons.
+        let at = { (y: CGFloat) in app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y)) }
+        at(0.7).press(forDuration: 0.1, thenDragTo: at(0.643), withVelocity: .slow, thenHoldForDuration: 0.5)
+        Thread.sleep(forTimeInterval: 1)
+        if let dir = env["CORRAL_SHOTS"] {
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("8-scrolled.png"))
+        }
+        XCTAssertGreaterThanOrEqual(all.frame.minY, app.buttons["Settings"].frame.maxY, "under the bar's buttons")
+        taps("a small scroll")
+    }
+
     /// The demo doesn't require Face ID: the app switcher shows the app as it was.
     @MainActor func testTheAppSwitcherShowsTheAppWithoutFaceID() throws {
         let env = ProcessInfo.processInfo.environment

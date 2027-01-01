@@ -476,7 +476,7 @@ struct BotRoomRow: View {
 
     private var subtitle: String {
         guard let last = room.last else { return room.about.isEmpty ? "No messages yet" : room.about }
-        let text = last.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let text = AgentText.line(last.text)
         return room.channel || last.name == "You" ? "\(last.name): \(text)" : text
     }
 }
