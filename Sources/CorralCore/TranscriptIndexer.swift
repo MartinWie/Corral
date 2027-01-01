@@ -14,7 +14,7 @@ enum TranscriptIndexer {
     static func indexClaude(db: SQLiteDB, root: URL, changed: [String]? = nil, chunkSize: Int = 4 << 20, host: UUID? = nil) throws {
         let fm = FileManager.default
         let files: [URL]
-        if let changed, !changed.isEmpty, let only = claudeTranscripts(in: changed, root: root) {
+        if let changed, !changed.isEmpty, let only = transcripts(in: changed, root: root) {
             files = only
         } else {
             guard let projects = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
@@ -28,19 +28,20 @@ enum TranscriptIndexer {
         }
     }
 
-    /// Transcripts (`<project>/<session>.jsonl`) among `paths`, deeper files dropped; nil when a
-    /// path is the root or a project folder (a batch FSEvents coalesced), which needs a full walk.
-    static func claudeTranscripts(in paths: [String], root: URL) -> [URL]? {
+    /// Transcripts (`<project>/<session>.jsonl`, `flat`: `<session>.jsonl`) among `paths`, deeper files
+    /// dropped; nil when a path is the root or a project folder (a batch FSEvents coalesced), which needs a full walk.
+    static func transcripts(in paths: [String], root: URL, flat: Bool = false) -> [URL]? {
+        let depth = flat ? 1 : 2
         let base = root.resolvingSymlinksInPath().path + "/"
         var files: Set<URL> = []
         for raw in paths {
             let url = URL(fileURLWithPath: raw).resolvingSymlinksInPath()
             guard url.path.hasPrefix(base) else { return nil }
             let parts = url.path.dropFirst(base.count).split(separator: "/")
-            if parts.count < 2 { return nil }
+            if parts.count < depth { return nil }
             // Under `root` as given: the index keys a transcript's read offset by this path.
-            if parts.count == 2, url.pathExtension == "jsonl" {
-                files.insert(root.appendingPathComponent(String(parts[0])).appendingPathComponent(String(parts[1])))
+            if parts.count == depth, url.pathExtension == "jsonl" {
+                files.insert(parts.reduce(root) { $0.appendingPathComponent(String($1)) })
             }
         }
         return files.sorted { $0.path < $1.path }
@@ -128,17 +129,26 @@ enum TranscriptIndexer {
     // MARK: PI (~/.pi/agent/sessions/<cwd>/<ts>_<id>.jsonl)
 
     /// `remoteRoot`: the host's folder these were copied from; the session is its file there.
-    static func indexPi(db: SQLiteDB, root: URL, flat: Bool = false, chunkSize: Int = 4 << 20, host: UUID? = nil, remoteRoot: String? = nil) throws {
+    /// `changed`: as for Claude.
+    static func indexPi(db: SQLiteDB, root: URL, flat: Bool = false, changed: [String]? = nil, chunkSize: Int = 4 << 20, host: UUID? = nil,
+                        remoteRoot: String? = nil) throws {
         let fm = FileManager.default
+        func index(_ file: URL, _ relative: String) throws {
+            guard file.pathExtension == "jsonl", (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return }
+            let path = remoteRoot.map { URL(fileURLWithPath: $0).appendingPathComponent(relative).path } ?? file.path
+            try autoreleasepool { try indexJSONL(db: db, file: file, agent: .pi, sessionId: path, chunkSize: chunkSize, host: host) }
+        }
+        if let changed, !changed.isEmpty, let only = transcripts(in: changed, root: root, flat: flat) {
+            for file in only { try index(file, file.lastPathComponent) }
+            return
+        }
         var dirs = flat ? [root] : (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         // Mirrors can contain either layout, including older copies after a configuration change.
         if remoteRoot != nil && !flat { dirs.append(root) }
         for dir in dirs {
             guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isRegularFileKey]) else { continue }
-            for file in files where file.pathExtension == "jsonl" && (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
-                let relative = dir == root ? file.lastPathComponent : dir.lastPathComponent + "/" + file.lastPathComponent
-                let path = remoteRoot.map { URL(fileURLWithPath: $0).appendingPathComponent(relative).path } ?? file.path
-                try autoreleasepool { try indexJSONL(db: db, file: file, agent: .pi, sessionId: path, chunkSize: chunkSize, host: host) }
+            for file in files {
+                try index(file, dir == root ? file.lastPathComponent : dir.lastPathComponent + "/" + file.lastPathComponent)
             }
         }
     }

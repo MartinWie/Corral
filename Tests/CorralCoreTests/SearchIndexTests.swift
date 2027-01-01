@@ -87,20 +87,48 @@ struct SearchIndexTests {
         let a = try writeClaude(f, sid: "a", lines: [line(["type": "user", "message": ["content": "alphaword"]])])
         let b = try writeClaude(f, sid: "b", lines: [line(["type": "user", "message": ["content": "betaword"]])])
         let root = f.roots.claudeProjects
-        #expect(TranscriptIndexer.claudeTranscripts(in: [a.path, a.path, root.appendingPathComponent("-repo/a/subagents/x.jsonl").path,
+        #expect(TranscriptIndexer.transcripts(in: [a.path, a.path, root.appendingPathComponent("-repo/a/subagents/x.jsonl").path,
                                                         root.appendingPathComponent("-repo/notes.txt").path], root: root) == [a])
-        #expect(TranscriptIndexer.claudeTranscripts(in: [a.path, root.appendingPathComponent("-repo").path], root: root) == nil)
-        #expect(TranscriptIndexer.claudeTranscripts(in: ["/elsewhere/x.jsonl"], root: root) == nil)
+        #expect(TranscriptIndexer.transcripts(in: [a.path, root.appendingPathComponent("-repo").path], root: root) == nil)
+        #expect(TranscriptIndexer.transcripts(in: ["/elsewhere/x.jsonl"], root: root) == nil)
         // FSEvents reports resolved paths; the walk's keys stay under the root as given.
         let link = f.dir.appendingPathComponent("link")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root)
-        #expect(TranscriptIndexer.claudeTranscripts(in: [a.resolvingSymlinksInPath().path], root: link)?.map(\.path)
+        #expect(TranscriptIndexer.transcripts(in: [a.resolvingSymlinksInPath().path], root: link)?.map(\.path)
                 == [link.appendingPathComponent("-repo/a.jsonl").path])
-        await withCheckedContinuation { c in f.index.refresh([.claude], roots: f.roots, claudeChanged: [a.path]) { c.resume() } }
+        await withCheckedContinuation { c in f.index.refresh([.claude], roots: f.roots, changed: [a.path]) { c.resume() } }
         #expect(try search(f, "alphaword").count == 1)
         #expect(try search(f, "betaword").isEmpty)
-        await withCheckedContinuation { c in f.index.refresh([.claude], roots: f.roots, claudeChanged: [b.deletingLastPathComponent().path]) { c.resume() } }
+        await withCheckedContinuation { c in f.index.refresh([.claude], roots: f.roots, changed: [b.deletingLastPathComponent().path]) { c.resume() } }
         #expect(try search(f, "betaword").count == 1)
+    }
+
+    /// The same for PI, whose sessions are keyed by their path, in a folder per project or all in one.
+    @Test(arguments: [false, true]) func changedPiSessionsAloneAreRead(flat: Bool) async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.dir) }
+        var roots = f.roots
+        roots.piFlat = flat
+        let folder = flat ? roots.piSessions : roots.piSessions.appendingPathComponent("--repo--")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func write(_ name: String, _ word: String) throws -> String {
+            let file = folder.appendingPathComponent(name + ".jsonl")
+            try (line(["type": "session", "id": name, "cwd": "/repo"]) + line(["type": "message", "message": ["role": "user", "content": word]]))
+                .write(to: file, atomically: true, encoding: .utf8)
+            return PiPaths.canonical(file.path)
+        }
+        func refresh(_ changed: [String]?) async {
+            await withCheckedContinuation { c in f.index.refresh([.pi], roots: roots, changed: changed) { c.resume() } }
+        }
+        let a = try write("a", "alphaword")
+        _ = try write("b", "betaword")
+        await refresh([a])
+        #expect(try search(f, "alphaword").map(\.key) == ["pi:" + a])
+        #expect(try search(f, "betaword").isEmpty)
+        // A folder event walks all, and finds the one read alone under the same key.
+        await refresh([PiPaths.canonical(folder.path)])
+        #expect(try search(f, "betaword").count == 1)
+        #expect(try search(f, "alphaword").map(\.key) == ["pi:" + a])
     }
 
     /// Continue in another agent: the index's record of a session, and the prompt the new agent gets.

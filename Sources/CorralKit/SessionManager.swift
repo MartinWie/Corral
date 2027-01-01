@@ -966,18 +966,15 @@ final class SessionManager: TerminalActionHandler {
         let roots = env.roots
         let ocDir = roots.opencodeDB.deletingLastPathComponent().path
         var wanted: [(String, ([String]) -> Void)] = [
-            (roots.claudeProjects.path, { [weak self] paths in self?.refreshIndex([.claude], claudeChanged: paths) }),
+            (roots.claudeProjects.path, { [weak self] paths in self?.refreshIndex([.claude], changed: paths) }),
             (ocDir, { [weak self] paths in
                 if Self.openCodeWrote(paths) { self?.refreshIndex([.opencode]) }
             }),
-            (roots.piSessions.path, { [weak self] _ in self?.refreshIndex([.pi]) }),
+            (roots.piSessions.path, { [weak self] paths in self?.refreshIndex([.pi], changed: paths) }),
             (env.jobsDir.path, { [weak self] paths in self?.backgroundChanged(paths) }),
         ]
         if let root = roots.codexSessions {
-            wanted.append((root.path, { [weak self] paths in
-                guard let self else { return }
-                self.index.refresh([.codex], roots: roots, codexChanged: paths)
-            }))
+            wanted.append((root.path, { [weak self] paths in self?.refreshIndex([.codex], changed: paths) }))
         }
         var added: Set<SearchIndex.Source> = []
         for (path, handler) in wanted where watchers[path] == nil {
@@ -1018,9 +1015,9 @@ final class SessionManager: TerminalActionHandler {
         paths.contains { ["opencode.db", "opencode.db-wal"].contains(($0 as NSString).lastPathComponent) }
     }
 
-    func refreshIndex(_ sources: Set<SearchIndex.Source>, claudeChanged: [String]? = nil,
+    func refreshIndex(_ sources: Set<SearchIndex.Source>, changed: [String]? = nil,
                       completion: (@Sendable () -> Void)? = nil) {
-        index.refresh(sources, roots: env.roots, claudeChanged: claudeChanged, completion: completion)
+        index.refresh(sources, roots: env.roots, changed: changed, completion: completion)
     }
 
     func prepareForTermination() {

@@ -73,8 +73,8 @@ public final class SearchIndex {
     var db: SQLiteDB?
     var readDB: SQLiteDB?
     public private(set) var lastError: String?
-    /// The last Claude pass failed: the next walks every transcript instead of only the changed ones.
-    private var claudeFailed = false
+    /// Sources whose last pass failed: their next walks every transcript instead of only the changed ones.
+    private var failed: Set<Source> = []
     /// Corral names given before their conversation was indexed, applied once it is. Writer queue.
     private var pendingNames: [String: String] = [:]
     static let maxPendingNames = 256
@@ -162,41 +162,34 @@ public final class SearchIndex {
     public enum Source: Sendable { case claude, opencode, pi, codex }
 
     /// Incrementally indexes the given sources (all by default).
-    /// `claudeChanged`: paths FSEvents reported under the Claude root (nil: walk every transcript).
+    /// `changed`: paths FSEvents reported under the root of the one source asked for (nil: walk every transcript).
     public func refresh(_ sources: Set<Source> = [.claude, .opencode, .pi, .codex], roots: Roots = .standard,
-                        claudeChanged: [String]? = nil, codexChanged: [String]? = nil, completion: (() -> Void)? = nil) {
+                        changed: [String]? = nil, completion: (() -> Void)? = nil) {
         queue.async { [weak self] in
             guard let self, let db = self.db else {
                 DispatchQueue.main.async { completion?() }
                 return
             }
             var errors: [String] = []
-            func independently(_ work: () throws -> Void) {
-                do { try work() } catch { errors.append(String(describing: error)) }
-            }
-            if sources.contains(.claude) {
+            func index(_ source: Source, _ work: ([String]?) throws -> Void) {
+                guard sources.contains(source) else { return }
                 do {
-                    try TranscriptIndexer.indexClaude(db: db, root: roots.claudeProjects, changed: self.claudeFailed ? nil : claudeChanged,
-                                                      chunkSize: self.chunkSize)
-                    self.claudeFailed = false
+                    try work(self.failed.contains(source) ? nil : changed)
+                    self.failed.remove(source)
                 } catch {
-                    self.claudeFailed = true
+                    self.failed.insert(source)
                     errors.append(String(describing: error))
                 }
             }
-            independently {
-                if sources.contains(.opencode) { try TranscriptIndexer.indexOpenCode(db: db, dbURL: roots.opencodeDB) }
+            index(.claude) { try TranscriptIndexer.indexClaude(db: db, root: roots.claudeProjects, changed: $0, chunkSize: self.chunkSize) }
+            index(.opencode) { _ in try TranscriptIndexer.indexOpenCode(db: db, dbURL: roots.opencodeDB) }
+            index(.codex) {
+                guard let root = roots.codexSessions else { return }
+                try TranscriptIndexer.indexCodex(db: db, root: root, changed: $0, chunkSize: self.chunkSize)
             }
-            independently {
-                if sources.contains(.codex), let root = roots.codexSessions {
-                    try TranscriptIndexer.indexCodex(db: db, root: root, changed: codexChanged, chunkSize: self.chunkSize)
-                }
-            }
-            independently {
-                if sources.contains(.pi) {
-                    let root = URL(fileURLWithPath: PiPaths.canonical(roots.piSessions.path))
-                    try TranscriptIndexer.indexPi(db: db, root: root, flat: roots.piFlat, chunkSize: self.chunkSize)
-                }
+            index(.pi) {
+                let root = URL(fileURLWithPath: PiPaths.canonical(roots.piSessions.path))
+                try TranscriptIndexer.indexPi(db: db, root: root, flat: roots.piFlat, changed: $0, chunkSize: self.chunkSize)
             }
             self.applyPendingNames(db)
             self.lastError = errors.isEmpty ? nil : errors.joined(separator: "; ")

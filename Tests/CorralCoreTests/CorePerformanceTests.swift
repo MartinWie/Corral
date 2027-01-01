@@ -42,8 +42,8 @@ struct CorePerformanceTests {
                                                                      piSessions: dir.appendingPathComponent("pi")))
     }
 
-    func refresh(_ s: Setup, _ sources: Set<SearchIndex.Source> = [.pi]) async {
-        await withCheckedContinuation { c in s.index.refresh(sources, roots: s.roots) { c.resume() } }
+    func refresh(_ s: Setup, _ sources: Set<SearchIndex.Source> = [.pi], changed: [String]? = nil) async {
+        await withCheckedContinuation { c in s.index.refresh(sources, roots: s.roots, changed: changed) { c.resume() } }
     }
 
     /// `files` PI sessions of `turns` turns, each with a 20 KB tool result (capped when indexed).
@@ -92,6 +92,11 @@ struct CorePerformanceTests {
         for i in 0..<256 { s.index.setCustomTitle(key: "claude:pending-\(i)", title: "Later \(i)") }
         let pending = await median()
         budget("index no-op pass ms (300 PI files)", noop, below: 20)
+        // A PI session at work: FSEvents names its file, the others aren't looked at.
+        let busy = s.roots.piSessions.appendingPathComponent("--repo0--/2026_p0.jsonl").path
+        var one: [Double] = []
+        for _ in 0..<9 { one.append(await measure { await refresh(s, changed: [busy]) }) }
+        budget("index pass ms, one of 300 PI files changed", spread("one PI file", one), below: 3)
         budget("index no-op pass ms (+256 early renames waiting)", pending, below: noop + 15)
     }
 
