@@ -774,14 +774,14 @@ public final class SessionServer {
             }
             guard agent == "opencode" else {
                 let key = [agent, path ?? "", conversationId ?? ""].joined(separator: "\u{0}")
-                let known = board.places[session].flatMap { $0.key == key ? $0.place : nil }
+                let found = board.places[session].flatMap { $0.key == key ? $0.place : nil }
                 // Something was said there (Claude writes the first message after its hook), or taken up again: no file
                 // then isn't an empty conversation.
                 let isBegun = status.map { $0.turn > ($0.activity == .working ? 1 : 0) } == true || board.resumed.contains(session)
                 return conversationQueue.async { [weak self] in
                     // Found elsewhere, until the file its hooks name is written.
-                    let kept = known.flatMap { k in k.path == path || path.map(FileManager.default.fileExists(atPath:)) != true ? k : nil }
-                    let place = kept ?? Conversation.locate(agent: agent, path: path, id: conversationId, roots: .standard(env))
+                    let known = found.flatMap { k in k.path == path || path.map(FileManager.default.fileExists(atPath:)) != true ? k : nil }
+                    let place = known ?? Conversation.locate(agent: agent, path: path, id: conversationId, roots: .standard(env))
                     if image == nil, isBegun, place?.isThere != true {
                         return send(["messages": [], "missing": true, "note": "Its transcript wasn’t found on this computer. The agent may have moved or deleted it. The terminal still shows the session."])
                     }
@@ -793,7 +793,7 @@ public final class SessionServer {
                         return later(["t": "conversation-image", "data": data.base64EncodedString()], bulk: true)
                     }
                     guard let place, let page = Conversation.read(agent: agent, place, before: before, since: since) else { return send(["messages": []]) }
-                    if kept == nil { self?.queue.async { if self?.sessions[session] === s { self?.board.places[session] = (key, place) } } }
+                    if known == nil { self?.queue.async { if self?.sessions[session] === s { self?.board.places[session] = (key, place) } } }
                     // `file`: a new conversation (Claude's /clear) starts the phone's list over.
                     let file = place.parts.last ?? ""
                     guard let messages = page.messages else { return send(["unchanged": true, "size": page.size, "file": file]) }
