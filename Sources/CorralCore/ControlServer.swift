@@ -4,53 +4,123 @@ import Foundation
 /// socket a reply may come much later (`corral wait`), so every client keeps its own connection.
 public final class ControlServer {
     /// One client. `reply` answers and closes; `onClose` runs (main queue) when the client leaves
-    /// before it was answered.
+    /// before it was answered. What it doesn't read yet waits here, so it holds up nobody else; one that
+    /// takes nothing for `stallLimit`, or lets more than `maxBacklog` of `push` pile up, is dropped.
     public final class Connection {
-        fileprivate let fd: Int32
-        fileprivate var source: DispatchSourceRead?
+        private enum State { case open, answered, closed }
+
+        private let socket: SourceFD
+        fileprivate var fd: Int32 { socket.fd }
+        private var source: DispatchSourceRead?
+        private var writeSource: DispatchSourceWrite?
         fileprivate var buffer = Data()
         fileprivate var requested = false
-        fileprivate var finished = false
-        fileprivate let queue: DispatchQueue
+        private var state = State.open
+        private var outgoing = Data()
+        /// How much of `outgoing` is written.
+        private var sent = 0
+        private var stall: DispatchWorkItem?
+        private let queue: DispatchQueue
         public var onClose: (() -> Void)?
 
         fileprivate init(fd: Int32, queue: DispatchQueue) {
-            self.fd = fd
+            socket = SourceFD(fd)
             self.queue = queue
+        }
+
+        fileprivate func start(_ readable: @escaping () -> Void) {
+            let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+            // The handler keeps the connection alive until it is cancelled.
+            src.setEventHandler(handler: readable)
+            socket.watch(src)
+            source = src
+            src.resume()
         }
 
         public func reply(_ object: [String: Any]) {
             queue.async { [self] in
-                guard !finished else { return }
-                if var data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) {
-                    data.append(0x0A)
-                    // Blocking (bounded by SO_SNDTIMEO): an answer can be larger than the socket buffer.
-                    _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK)
-                    UnixSocket.write(data, to: fd)
-                }
-                finish(closed: false)
+                guard state == .open else { return }
+                state = .answered
+                add(object)
+                flush()
             }
         }
 
-        /// One more line for a client that keeps listening (`corral events`). A client that stopped
-        /// reading is dropped (its `onClose` runs).
+        /// One more line for a client that keeps listening (`corral events`).
         public func push(_ object: [String: Any]) {
             queue.async { [self] in
-                guard !finished, var data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return }
-                data.append(0x0A)
-                _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK)
-                let sent = UnixSocket.write(data, to: fd)
-                _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
-                if !sent { finish(closed: true) }
+                guard state == .open else { return }
+                guard outgoing.count - sent <= ControlServer.maxBacklog else { return finish(closed: true) }
+                add(object)
+                flush()
             }
         }
 
-        /// On `queue`. The source's cancel handler closes the fd and lets go of the connection.
-        fileprivate func finish(closed: Bool) {
-            guard !finished else { return }
-            finished = true
+        private func add(_ object: [String: Any]) {
+            guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return }
+            outgoing.append(data)
+            outgoing.append(0x0A)
+        }
+
+        private func flush() {
+            while sent < outgoing.count {
+                let n = outgoing.withUnsafeBytes { Sys.write(fd, $0.baseAddress! + sent, $0.count - sent) }
+                if n > 0 {
+                    sent += n
+                    stall?.cancel()
+                    stall = nil
+                    continue
+                }
+                if n < 0, errno == EINTR { continue }
+                guard n < 0, errno == EAGAIN else { return finish(closed: state == .open) }
+                if sent > outgoing.count / 2 {
+                    outgoing = Data(outgoing.dropFirst(sent))
+                    sent = 0
+                }
+                return waitForRoom()
+            }
+            outgoing = Data()
+            sent = 0
+            writeSource?.cancel()
+            writeSource = nil
+            if state == .answered { finish(closed: false) }
+        }
+
+        private func waitForRoom() {
+            if writeSource == nil {
+                let w = DispatchSource.makeWriteSource(fileDescriptor: fd, queue: queue)
+                // Keeps the connection until it is cancelled: an answered client's read source may be gone.
+                w.setEventHandler { [self] in flush() }
+                socket.watch(w)
+                writeSource = w
+                w.resume()
+            }
+            guard stall == nil else { return }
+            let work = DispatchWorkItem { [weak self] in if let self { self.finish(closed: self.state == .open) } }
+            stall = work
+            queue.asyncAfter(deadline: .now() + ControlServer.stallLimit, execute: work)
+        }
+
+        /// The client sends nothing more. One being answered may still read.
+        fileprivate func ended() {
+            guard state == .answered else { return finish(closed: requested) }
             source?.cancel()
             source = nil
+        }
+
+        /// On `queue`. Lets go of the connection; its fd closes with the last source.
+        fileprivate func finish(closed: Bool) {
+            guard state != .closed else { return }
+            state = .closed
+            stall?.cancel()
+            stall = nil
+            source?.cancel()
+            source = nil
+            writeSource?.cancel()
+            writeSource = nil
+            outgoing = Data()
+            sent = 0
+            socket.release()
             guard closed else { return }
             DispatchQueue.main.async { [self] in
                 onClose?()
@@ -61,6 +131,8 @@ public final class ControlServer {
 
     public static let maxRequest = 1 << 20
     static let requestDeadline: TimeInterval = 10
+    static let maxBacklog = 1 << 20
+    static let stallLimit: TimeInterval = 2
 
     public var path: String { listener.path }
     private let listener: UnixListener
@@ -78,8 +150,6 @@ public final class ControlServer {
     public func start() throws {
         try listener.start(queue: queue, nonBlocking: true) { [weak self] client in
             guard let self else { _ = close(client); return }
-            var tv = timeval(tv_sec: 2, tv_usec: 0)
-            setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
             self.serve(Connection(fd: client, queue: self.queue))
         }
     }
@@ -90,15 +160,12 @@ public final class ControlServer {
     public var isReachable: Bool { listener.isReachable }
 
     private func serve(_ c: Connection) {
-        let src = DispatchSource.makeReadSource(fileDescriptor: c.fd, queue: queue)
-        let fd = c.fd
-        // The handler keeps the connection alive until it is cancelled.
-        src.setEventHandler { [handler] in
+        c.start { [handler] in
             var buf = [UInt8](repeating: 0, count: 16 * 1024)
-            let n = read(fd, &buf, buf.count)
+            let n = read(c.fd, &buf, buf.count)
             if n < 0, errno == EAGAIN || errno == EINTR { return }
             // End of file: the client is gone (Ctrl-C on `corral wait`, a timeout on its side).
-            guard n > 0 else { c.finish(closed: c.requested); return }
+            guard n > 0 else { return c.ended() }
             guard !c.requested else { return }
             c.buffer.append(buf, count: n)
             guard let end = c.buffer.firstIndex(of: 0x0A) else {
@@ -114,9 +181,6 @@ public final class ControlServer {
             }
             DispatchQueue.main.async { handler(request, c) }
         }
-        src.setCancelHandler { close(fd) }
-        c.source = src
-        src.resume()
         // A client that connects and never asks doesn't keep its connection.
         queue.asyncAfter(deadline: .now() + Self.requestDeadline) { if !c.requested { c.finish(closed: false) } }
     }
@@ -212,6 +276,7 @@ public enum UnixSocket {
             var off = 0
             while off < raw.count {
                 let n = Sys.write(fd, raw.baseAddress! + off, raw.count - off)
+                if n < 0, errno == EINTR { continue }
                 if n <= 0 { return false }
                 off += n
             }
