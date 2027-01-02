@@ -134,7 +134,7 @@ final class ClearButton: NSButton {
 
 // MARK: - Scope chips
 
-/// Capsule scope picker. One owned indicator layer glides between chips (M27); hover gets a `hover` plate.
+/// Capsule scope picker. One owned indicator layer glides between chips; hover gets a `hover` plate.
 final class ScopeChips: NSControl {
     static let height: CGFloat = 22
     static let padding: CGFloat = 9
