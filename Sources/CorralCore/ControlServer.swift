@@ -220,6 +220,10 @@ public enum UnixSocket {
         try FileManager.default.createDirectory(
             atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
+        // One process at a time from the check to the listen: of two that start together, the second would else
+        // remove the first one's socket, and both run.
+        let lock = try lockFolder(of: path)
+        defer { if lock >= 0 { close(lock) } }
         if answers(path) { throw POSIXError(.EADDRINUSE) }
         unlink(path)
         let fd = socket(AF_UNIX, Sys.stream, 0)
@@ -240,6 +244,22 @@ public enum UnixSocket {
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         return (fd, Bound(dev: st.st_dev, ino: st.st_ino))
+    }
+
+    /// The folder itself is locked (no lock file to clean up), held for moments only. -1 where the file system has no locks.
+    private static func lockFolder(of path: String) throws -> Int32 {
+        let fd = open((path as NSString).deletingLastPathComponent, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { return -1 }
+        for _ in 0..<400 {
+            if flock(fd, LOCK_EX | LOCK_NB) == 0 { return fd }
+            guard errno == EWOULDBLOCK || errno == EINTR else {
+                close(fd)
+                return -1
+            }
+            usleep(5000)
+        }
+        close(fd)
+        throw POSIXError(.EADDRINUSE)
     }
 
     /// The file at `path` is still the socket `bound` names.

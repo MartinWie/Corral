@@ -257,6 +257,135 @@ struct ServersPaneTests {
         #expect(!pane.passwords.has(host) && f.manager.workspace.settings.hosts.first?.usesPassword == false)
     }
 
+    /// One switch per connected server: what the server says, changed only when asked to.
+    @Test(.ownsGlobals) func startAfterARestart() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let pane = ServersPane(manager: f.manager)
+        let mini = RemoteHost(name: "mini", target: "mini"), box = RemoteHost(name: "box", target: "box")
+        var said = [mini.id: Autostart.Status(), box.id: Autostart.Status(needsLinger: true)]
+        var states: [UUID: HostState] = [:], sent: [String] = [], asked: [NSAlert] = [], lingered = 0
+        var answer = NSApplication.ModalResponse.alertSecondButtonReturn
+        Presenter.alert = { a, _, done in asked.append(a); done(answer) }
+        pane.state = { states[$0] ?? .connecting }
+        pane.startup = { id, on, reply in
+            sent.append("\(id == mini.id ? "mini" : "box") \(on.map(String.init) ?? "?")")
+            if let on { said[id]?.on = on }
+            reply(said[id]?.wire)
+        }
+        pane.keepRunning = { _ in
+            lingered += 1
+            guard lingered > 1 else { return .failure(.failed("Access denied")) }
+            said[box.id]?.needsLinger = false
+            return .success(())
+        }
+        f.manager.setHosts([mini, box])
+        pane.refresh()
+        let (m, b) = (try #require(pane.rows[mini.id]), try #require(pane.rows[box.id]))
+        #expect(pane.list.rows == [m.row, b.row] && sent.isEmpty)
+        func info(_ os: String, _ instance: String = "i") throws -> HostState { .connected(try #require(HostInfo(hello: ["instance": instance, "os": os]))) }
+        states = [mini.id: try info("darwin"), box.id: try info("linux")]
+        pane.refresh()
+        pane.refresh()
+        #expect(pane.list.rows == [m.row, m.startRow, b.row, b.startRow] && sent == ["mini ?", "box ?"])
+        #expect(m.start.state == .off && m.start.isEnabled && m.startRow.caption.contains("when you log in on mini"))
+        #expect(b.startRow.caption.contains("when box starts") && asked.isEmpty)
+
+        func flip(_ r: ServersPane.HostRow, _ on: NSControl.StateValue) { r.start.state = on; pane.startFlipped(r.start) }
+        flip(m, .on)
+        #expect(!m.start.isEnabled)
+        #expect(await eventually { m.start.isEnabled })
+        #expect(m.start.state == .on && sent.last == "mini true" && asked.isEmpty)
+        flip(m, .off)
+        #expect(await eventually { m.start.isEnabled && m.start.state == .off } && sent.last == "mini false")
+
+        // Lingering is said first; declined, nothing changes; refused there, the switch stays off.
+        flip(b, .on)
+        #expect(asked.count == 1 && asked[0].informativeText.contains("enable-linger") && b.start.state == .off && lingered == 0)
+        answer = .alertFirstButtonReturn
+        flip(b, .on)
+        #expect(await eventually { asked.last?.messageText == "Couldn't change box" && b.start.isEnabled })
+        #expect(b.start.state == .off && asked.last?.informativeText == "Access denied." && sent.last == "mini false")
+        flip(b, .on)
+        #expect(await eventually { b.start.state == .on && b.start.isEnabled } && sent.last == "box true")
+
+        // Changed there by hand: shown when the page shows again. What can't be says why.
+        said = [mini.id: .init(on: true), box.id: .init(why: "No systemd.")]
+        pane.askStarts(again: true)
+        #expect(m.start.state == .on && b.start.state == .off && !b.start.isEnabled && b.startRow.caption == "No systemd.")
+        // Gone with the connection, asked again by the next run of the server.
+        states[mini.id] = .offline("x")
+        states[box.id] = try info("linux", "j")
+        sent = []
+        pane.refresh()
+        #expect(pane.list.rows == [m.row, b.row, b.startRow] && sent == ["box ?"])
+        // No answer: said, and the switch is back.
+        states[mini.id] = try info("darwin", "k")
+        pane.refresh()
+        pane.startup = { _, _, reply in reply(nil) }
+        flip(m, .off)
+        #expect(await eventually { asked.last?.informativeText == "mini didn't answer." && m.start.isEnabled } && m.start.state == .on)
+    }
+
+    /// A new install asks once, when the server can: never after an update, never on its own.
+    @Test(.ownsGlobals, arguments: [true, false]) func asksAfterAnInstall(yes: Bool) async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let pane = ServersPane(manager: f.manager), host = RemoteHost(name: "mini", target: "mini")
+        var state = HostState.needsInstall, asked: [String] = [], on = false
+        Presenter.alert = { a, _, done in
+            asked.append(a.messageText)
+            done(a.messageText.hasPrefix("Install") || yes ? .alertFirstButtonReturn : .alertSecondButtonReturn)
+        }
+        pane.state = { _ in state }
+        pane.probe = { _ in .success(.init(os: "darwin", arch: "arm64", installed: nil)) }
+        pane.install = { _, _ in .success(()) }
+        pane.startup = { _, set, reply in on = set ?? on; reply(Autostart.Status(on: on).wire) }
+        f.manager.setHosts([host])
+        pane.refresh()
+        pane.actionClicked(try #require(pane.rows[host.id]).action)
+        #expect(await eventually { asked.count == 1 && pane.asking.isEmpty })
+        state = .connected(try #require(HostInfo(hello: ["instance": "i", "os": "darwin"])))
+        pane.refresh()
+        #expect(asked == ["Install Corral's server on mini?", "Start Corral's server on mini after a restart?"])
+        #expect(await eventually { pane.rows[host.id]?.start.isEnabled == true && on == yes })
+        state = .connected(try #require(HostInfo(hello: ["instance": "j", "os": "darwin"])))
+        pane.refresh()
+        #expect(asked.count == 2 && pane.rows[host.id]?.start.state == (yes ? .on : .off))
+    }
+
+    /// Opt-in (CORRAL_SNAPSHOTS=<dir>): the page with a Mac, a Linux server and one that can't, light and dark.
+    @Test(.ownsGlobals, .enabled(if: SnapshotTests.dir != nil)) func snapshot() throws {
+        let out = URL(fileURLWithPath: try #require(SnapshotTests.dir))
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        defer { Theme.update(background: nil, foreground: nil, windowTheme: nil) }
+        for (name, appearance, bg, fg) in [("dark", NSAppearance.Name.darkAqua, UInt32(0x282C34), UInt32(0xFFFFFF)), ("light", .aqua, 0xFFFFFF, 0x1D1D1F)] {
+            Theme.update(background: RGB(hex: bg).color, foreground: RGB(hex: fg).color, windowTheme: nil)
+            let f = Fixture()
+            defer { f.cleanup() }
+            let hosts = [("Mac mini", "mini", "darwin"), ("Build Server", "build", "linux"), ("Old Box", "box", "linux")].map { ($0.2, RemoteHost(name: $0.0, target: $0.1)) }
+            f.manager.setHosts(hosts.map(\.1))
+            let pane = ServersPane(manager: f.manager)
+            pane.state = { id in
+                HostInfo(hello: ["instance": "i", "os": hosts.first { $0.1.id == id }?.0 ?? "", "sessions": 2]).map(HostState.connected) ?? .connecting
+            }
+            pane.startup = { id, _, reply in
+                let i = hosts.firstIndex { $0.1.id == id }
+                reply((i == 0 ? Autostart.Status(on: true) : i == 1 ? .init()
+                    : .init(why: "Only an administrator can let your programs start there before you log in (loginctl enable-linger).")).wire)
+            }
+            pane.refresh()
+            let box = NSView(frame: NSRect(x: 0, y: 0, width: 720, height: 620))
+            box.appearance = NSAppearance(named: appearance)
+            box.wantsLayer = true
+            box.layer?.backgroundColor = Theme.tokens.card.cgColor
+            pane.page.translatesAutoresizingMaskIntoConstraints = true
+            pane.page.frame = box.bounds
+            box.addSubview(pane.page)
+            SnapshotTests.render(box, to: out.appendingPathComponent("servers-start-after-restart-\(name).png"))
+        }
+    }
+
     /// The window shows the page and follows host changes.
     @Test func settingsHasTheServersPage() throws {
         let f = Fixture()

@@ -62,6 +62,8 @@ import Foundation
 ///   something happened to them (`BotDesk`)
 ///   restrict {to: watching | chats} → restricted {to}: from now on only `watchingRequests` (`stdio --approve-only` sends it
 ///   first) or `chatRequests` (`chats`); input frames are dropped
+///   startup {on?} → startup {on, linger, why?}: whether the installed server starts after a restart of this machine, changed
+///   first when `on` is given (`Autostart`; `linger`: needs `loginctl enable-linger` first; `why` it can't be turned on)
 ///   phones-check: ends the connections of iPhones whose authorized_keys line is gone, over or says something else now ·
 ///   bots-changed: from the app, pushed to the iPhones, which then ask again
 /// Pushed: exited {session, code} to every client. Input frames carry keyboard bytes for a session.
@@ -181,6 +183,8 @@ public final class SessionServer {
     private(set) lazy var pushDesk = PushDesk(self, file: botOrders?.deletingLastPathComponent().appendingPathComponent(".push.json"), sender: pushSender)
     let skillQueue = DispatchQueue(label: "corral.server.skills", qos: .utility)
     public var executable: URL?
+    /// Whether the installed server starts after a restart of this machine (`startup`).
+    lazy var autostart = Autostart(home: home, socket: path, environment: environment)
     static let maxListing = 5000
     /// One listing at a time: a hung mount holds this queue, not a thread per request.
     private let listing = DispatchQueue(label: "corral.server.ls")
@@ -404,6 +408,17 @@ public final class SessionServer {
                 reply(["t": "phones", "installed": AuthorizedKeys.phones(in: phoneLines).map(\.uuidString)])
             } catch {
                 fail("can't write ~/.ssh/authorized_keys: \(error.localizedDescription)")
+            }
+        case Autostart.feature:
+            guard !client.isPhone else { return fail("Only the app may change whether the server starts after a restart") }
+            let autostart = autostart, on = m["on"] as? Bool
+            Task {
+                do {
+                    if let on { try await autostart.set(on) }
+                    later(await autostart.status().wire)
+                } catch {
+                    later(["t": "error", "error": error.localizedDescription])
+                }
             }
         case "phones-check":
             checkPhones()

@@ -23,7 +23,13 @@ final class ServersPane: NSObject {
     /// Where the key menu looks.
     var sshDir = NSHomeDirectory() + "/.ssh"
     private var loading = false
-    /// Name and address per saved host: the rows are rebuilt when it changes.
+    /// Whether each connected server starts after a restart, as it said itself (nil: no answer yet), and the run of it that was asked.
+    private(set) var starts: [UUID: (instance: String, status: Autostart.Status?)] = [:]
+    /// Being changed.
+    private var changing: Set<UUID> = []
+    /// Just installed: asked about a start after a restart once the server says it can.
+    private var fresh: Set<UUID> = []
+    /// Name, address and shown rows per saved host: the rows are rebuilt when it changes.
     private var signature: [String]?
 
     /// Seams for tests.
@@ -35,6 +41,8 @@ final class ServersPane: NSObject {
     var uninstall: @MainActor (RemoteHost) async -> Result<Void, HostInstaller.Failure>
     /// Lets the host's user manager outlive logins (`loginctl enable-linger`).
     var keepRunning: @MainActor (RemoteHost) async -> Result<Void, HostInstaller.Failure>
+    /// Asks a server whether it starts after a restart, or changes that first (`Autostart`).
+    var startup: (UUID, Bool?, @escaping ([String: Any]?) -> Void) -> Void
     var passwords: Passwords
     /// Touch ID or the password before iPhones may reach a server from more networks (tests: a stub).
     var authenticate: (String, @escaping (Bool) -> Void) -> Void = { reason, done in
@@ -76,11 +84,18 @@ final class ServersPane: NSObject {
         let free = QuietButton(title: "Free Up Space…", target: nil, action: nil)
         let remove: GhostButton
         var kind: Action?
+        /// Below `row` while the server is connected.
+        let startRow: SettingsRow
+        let start = NSSwitch()
 
         init(id: UUID, row: SettingsRow, remove: GhostButton) {
             self.id = id
             self.row = row
             self.remove = remove
+            start.controlSize = .small
+            let indent = NSView()
+            indent.widthAnchor.constraint(equalToConstant: 4).isActive = true
+            startRow = SettingsRow(title: ServersPane.startTitle, leading: indent, accessory: start)
         }
     }
 
@@ -98,6 +113,7 @@ final class ServersPane: NSObject {
         }
     }
 
+    static let startTitle = "Start after a restart"
     static let emptyCaption = "Add a computer that you can reach with SSH. Corral asks you before it installs anything there."
     static let addCaption = "Enter a host from your SSH settings, user@host or a computer on your Tailscale network."
 
@@ -120,6 +136,11 @@ final class ServersPane: NSObject {
         keepRunning = { @MainActor [unowned manager] host in
             guard manager.hosts.connects else { return .failure(.failed("Not connecting to servers")) }
             return await HostInstaller(host: host, environment: manager.hosts.environment(for: host)).enableLinger()
+        }
+        startup = { [unowned manager] id, on, reply in
+            var m: [String: Any] = ["t": Autostart.feature]
+            m["on"] = on
+            manager.hosts.request(id, m, reply)
         }
         super.init()
         build()
@@ -153,14 +174,17 @@ final class ServersPane: NSObject {
     /// Rows from the saved hosts, captions and buttons from their connections.
     func refresh() {
         let hosts = hosts
-        let sig = hosts.map { "\($0.id) \($0.name) \($0.target)" }
+        askStarts()
+        let sig = hosts.map { "\($0.id) \($0.name) \($0.target) \(starts[$0.id]?.status != nil)" }
         if sig != signature {
             signature = sig
             var next: [UUID: HostRow] = [:]
             for host in hosts { next[host.id] = rows[host.id] ?? makeRow(host) }
             for host in hosts { next[host.id]?.row.titleLabel.stringValue = host.name }
             rows = next
-            list.setRows(hosts.isEmpty ? [emptyRow] : hosts.compactMap { rows[$0.id]?.row })
+            list.setRows(hosts.isEmpty ? [emptyRow] : hosts.flatMap { host in
+                rows[host.id].map { starts[host.id]?.status == nil ? [$0.row] : [$0.row, $0.startRow] } ?? []
+            })
             fillField()
         }
         let counts = sessionCounts()
@@ -182,7 +206,86 @@ final class ServersPane: NSObject {
             r.retry.setAccessibilityLabel("Retry \(host.name)")
             r.remove.setAccessibilityLabel("Remove \(host.name)")
             r.edit.setAccessibilityLabel("Edit \(host.name)")
+            guard let start = starts[host.id]?.status else { continue }
+            r.start.state = start.on ? .on : .off
+            r.start.isEnabled = (start.on || start.why == nil) && !changing.contains(host.id)
+            r.start.setAccessibilityLabel("\(Self.startTitle): \(host.name)")
+            r.startRow.caption = start.on ? Self.startCaption(host, s.info) : start.why ?? Self.startCaption(host, s.info)
         }
+    }
+
+    // MARK: Start after a restart
+
+    private static func startsAt(_ host: RemoteHost, _ info: HostInfo?) -> String {
+        info?.os == "darwin" ? "when you log in on \(host.name)" : "when \(host.name) starts"
+    }
+
+    static func startCaption(_ host: RemoteHost, _ info: HostInfo?) -> String {
+        "Corral's server starts \(startsAt(host, info)), so triggers of its bots also run before this Mac connects."
+    }
+
+    /// Asks each server once per connection, or again (`again`: the page shows, it may have been changed there).
+    func askStarts(again: Bool = false) {
+        starts = starts.filter { id, _ in hosts.contains { $0.id == id } && state(id).isConnected }
+        guard !page.windowClosed || again else { return }
+        for host in hosts {
+            let id = host.id
+            guard let instance = state(id).info?.instance, again || starts[id]?.instance != instance, !changing.contains(id) else { continue }
+            starts[id] = (instance, starts[id]?.instance == instance ? starts[id]?.status : nil)
+            startup(id, nil) { [weak self] in self?.started(host, instance, $0) }
+        }
+    }
+
+    private func started(_ host: RemoteHost, _ instance: String, _ reply: [String: Any]?) {
+        guard starts[host.id]?.instance == instance, !changing.contains(host.id), let status = Autostart.Status(wire: reply) else { return }
+        if starts[host.id]?.status != status {
+            starts[host.id]?.status = status
+            refresh()
+        }
+        guard fresh.remove(host.id) != nil, !status.on, status.why == nil, !page.windowClosed else { return }
+        askStart(host, needsLinger: status.needsLinger, decline: "Not Now")
+    }
+
+    private func askStart(_ host: RemoteHost, needsLinger: Bool, decline: String) {
+        let a = NSAlert("Start Corral's server on \(host.name) after a restart?",
+                        "It starts \(Self.startsAt(host, state(host.id).info)). Triggers of its bots then run, and your iPhones can get notifications, before "
+                        + "this Mac connects. It ends by itself when it has nothing to do."
+                        + (needsLinger ? " For this, Corral also lets your programs on \(host.name) run while you are not logged in, with the command "
+                            + "“loginctl enable-linger”." : ""),
+                        buttons: ["Start After a Restart", decline])
+        Presenter.alert(a, page.sheetWindow) { [weak self] r in
+            guard let self else { return }
+            guard r == .alertFirstButtonReturn, self.saved(host) else { return self.refresh() }
+            self.setStart(host, true, linger: needsLinger)
+        }
+    }
+
+    @objc func startFlipped(_ sender: NSSwitch) {
+        guard let host = host(for: sender, { $0.start }), let status = starts[host.id]?.status else { return }
+        let on = sender.state == .on
+        if on, status.needsLinger { return askStart(host, needsLinger: true, decline: "Cancel") }
+        setStart(host, on, linger: false)
+    }
+
+    private func setStart(_ host: RemoteHost, _ on: Bool, linger: Bool) {
+        guard changing.insert(host.id).inserted else { return }
+        refresh()
+        Task { @MainActor [weak self] in
+            if linger, case .failure(let f)? = await self?.keepRunning(host) {
+                return self?.changed(host, nil, why: Self.describe(f)) ?? ()
+            }
+            self?.startup(host.id, on) { [weak self] reply in
+                self?.changed(host, Autostart.Status(wire: reply), why: reply?["error"] as? String ?? "\(host.name) didn't answer.")
+            }
+        }
+    }
+
+    /// The switch shows what the server says now, or what it said last.
+    private func changed(_ host: RemoteHost, _ status: Autostart.Status?, why: String) {
+        changing.remove(host.id)
+        if let status, starts[host.id] != nil { starts[host.id]?.status = status }
+        refresh()
+        if status == nil { alert("Couldn't change \(host.name)", why) }
     }
 
     private func makeRow(_ host: RemoteHost) -> HostRow {
@@ -195,6 +298,8 @@ final class ServersPane: NSObject {
         r.edit.wire(self, #selector(editClicked(_:)))
         r.free.wire(self, #selector(freeClicked(_:)))
         r.free.isHidden = true
+        r.start.target = self
+        r.start.action = #selector(startFlipped(_:))
         for v in [r.free, r.action, r.retry, r.edit, remove] { accessory.addArrangedSubview(v) }
         return r
     }
@@ -413,7 +518,9 @@ final class ServersPane: NSObject {
             + "Corral's files there." + (manager.bots.hasTriggers(on: host.id) && !manager.hosts.state(host.id).isConnected
                 ? " The server isn't connected, so triggers of its bots keep running. To stop them, connect it first." : "")
             + (manager.push.isOn && !manager.hosts.state(host.id).isConnected ? " It can also keep notifying your iPhones until you connect it again." : "")
-            + (!manager.workspace.settings.phones.isEmpty && !manager.hosts.state(host.id).isConnected ? " The keys of your iPhones stay on that server." : ""),
+            + (!manager.workspace.settings.phones.isEmpty && !manager.hosts.state(host.id).isConnected ? " The keys of your iPhones stay on that server." : "")
+            + (starts[host.id]?.status?.on == true ? " Corral's server no longer starts after a restart there."
+                : !manager.hosts.state(host.id).isConnected ? " If Corral's server starts after a restart there, it keeps doing so." : ""),
             buttons: ["Remove", "Uninstall and Remove", "Cancel"])
         let here = NSButton(checkboxWithTitle: "Remove its sessions from this Mac (Closed, search, copies)", target: nil, action: nil)
         let there = NSButton(checkboxWithTitle: "Delete its Claude and PI conversations on \(host.name)", target: nil, action: nil)
@@ -442,6 +549,7 @@ final class ServersPane: NSObject {
     private func forget(_ host: RemoteHost, purge: Bool = false) {
         manager.setHosts(hosts.filter { $0.id != host.id })
         passwords.remove(host.id)
+        fresh.remove(host.id)
         if purge { manager.forgetHost(host.id) }
     }
 
@@ -516,7 +624,10 @@ final class ServersPane: NSObject {
                         guard let result = await self?.install(host, p), let self else { return }
                         switch result {
                         case .success:
-                            if update { self.manager.restartHostServer(host.id) } else { self.manager.hosts.retry(host.id) }
+                            if update { self.manager.restartHostServer(host.id) } else {
+                                self.fresh.insert(host.id)
+                                self.manager.hosts.retry(host.id)
+                            }
                             self.finish(host, nil)
                         case .failure(let f):
                             self.finish(host, f)
@@ -551,6 +662,7 @@ final class ServersPane: NSObject {
     func applyTheme() {
         for r in rows.values {
             r.remove.surface = .card
+            r.startRow.applyColors()
         }
         emptyRow.applyColors()
     }

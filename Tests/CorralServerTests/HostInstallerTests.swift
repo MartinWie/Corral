@@ -67,9 +67,16 @@ struct HostInstallerTests {
         let list = await withCheckedContinuation { done in c.request(["t": "list"]) { done.resume(returning: $0) } }
         #expect(list?["t"] as? String == "list")
 
+        let starts = Autostart.files.map { home.url.appendingPathComponent($0) }
+        for f in starts {
+            try fm.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
+            fm.createFile(atPath: f.path, contents: Data("x".utf8))
+        }
+
         // Uninstall stops the install's server (its sessions go) and deletes the install; a Mac keeps the rest.
         try await installer.uninstall().get()
         #expect(!fm.fileExists(atPath: home.install.path))
+        #expect(starts.allSatisfy { !fm.fileExists(atPath: $0.path) })
         #expect(await eventually { !UnixSocket.answers(socket) })
         #expect(try await installer.probe().get().installed == nil)
     }

@@ -44,6 +44,11 @@ if args.first == "stdio" {
     if !args.contains("--approve-only"), let install = executable?.deletingLastPathComponent().deletingLastPathComponent(),
        FileManager.default.fileExists(atPath: install.appendingPathComponent("hooks").path) {
         try? Integrations.updateHost(remove: false)
+        // After an update or a changed login, while it is on. This environment is the one a start over ssh gives.
+        if givenSocket == nil {
+            let environment = ProcessInfo.processInfo.environment
+            Autostart(home: environment["HOME"] ?? NSHomeDirectory(), socket: path, environment: environment).refresh()
+        }
     }
     exit(StdioBridge.run(socketPath: path, binary: executable?.path, reach: args.contains("--approve-only") ? .watching : .everything,
                          phone: option("--phone").flatMap(UUID.init(uuidString:))))
@@ -91,6 +96,7 @@ do {
     try server.start()
 } catch {
     FileHandle.standardError.write(Data("corral-server: \(path): \(error)\n".utf8))
-    exit(1)
+    // Another one runs already: nothing failed (systemd would list it).
+    exit((error as? POSIXError)?.code == .EADDRINUSE ? 0 : 1)
 }
 dispatchMain()
