@@ -440,6 +440,7 @@ extension SessionManager {
         if let origin {
             guard let h = workspace.settings.hosts.first(where: { $0.id == origin }) else { return fail("This server was removed from Corral.") }
             guard Self.serverCommands.contains(command) else { return fail("corral \(command) works on the Mac, not on a server.") }
+            guard !h.isSandbox || Sandbox.commands.contains(command) else { return fail("corral \(command) doesn't work in a sandbox.") }
             originHost = h
         }
 

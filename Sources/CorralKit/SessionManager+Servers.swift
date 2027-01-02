@@ -232,6 +232,8 @@ extension SessionManager {
                   let listed = reply?["sessions"] as? [[String: Any]] else { return }
             // Replies come in order: a close sent before this answer still counts as leaving.
             let closing = self.hosts.leaving(host)
+            // A sandbox adds none: what Corral didn't start there, or closed, stays away.
+            let adds = !self.isSandbox(host)
             var changed = false, added = false
             // Each listed one becomes a terminal here: a host (or a broken one) can't flood the app with them.
             for s in listed.prefix(64) where s["alive"] as? Bool == true {
@@ -239,7 +241,7 @@ extension SessionManager {
                 if let r = self.workspace.sessions[id] {
                     guard r.host == host else { continue }
                     if r.closedAt != nil {
-                        guard self.parked[id] != .gaveUp else { continue }
+                        guard adds, self.parked[id] != .gaveUp else { continue }
                         self.workspace.reopen(id)
                         guard let reopened = self.workspace.sessions[id] else { continue }
                         self.noteInstance(id, on: host)
@@ -251,7 +253,7 @@ extension SessionManager {
                         self.workspace.sessions[id]?.hostInstance = instance
                         changed = true
                     }
-                } else if s["bot"] as? Bool != true {
+                } else if adds, s["bot"] as? Bool != true {
                     // A bot's comes with what its server did (`BotServers`).
                     self.adoptHostSession(id, on: host, cwd: s["cwd"] as? String ?? "", command: s["command"] as? String ?? "")
                     added = true
@@ -523,6 +525,7 @@ extension SessionManager {
     /// attaches, the host starts the session if it isn't there yet, with its own terminal environment,
     /// in the session's directory there (home when none) and its hooks going to its server.
     func remotePane(_ spec: inout LaunchSpec, host: UUID, record: SessionRecord, resuming: Bool, attachOnly: Bool) {
+        spec.confined = isSandbox(host)
         spec.initialInput = nil
         spec.env = [:]
         guard let binary = env.serverBinary else {
@@ -765,7 +768,8 @@ extension SessionManager {
             for id in ids[key] ?? [] {
                 guard let r = workspace.sessions[id], r.searchKey == key else { continue }
                 let shared = named[title.name, default: []].subtracting([key]).count > 0
-                if workspace.setAgentName(title.name, for: id, keepsCustomName: shared) { changed = true }
+                let name = isSandbox(workspace.sessions[id]?.host) ? Sandbox.clip(title.name, Sandbox.maxName) : title.name
+                if workspace.setAgentName(name, for: id, keepsCustomName: shared) { changed = true }
                 guard r.agent == .pi, r.host == nil else { continue }
                 let line = title.firstPrompt?.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
                 let fallback = line.isEmpty ? nil : (line.count > 64 ? String(line.prefix(63)) + "…" : line)
@@ -891,7 +895,7 @@ extension SessionManager {
 
     func offerServerUpdate(_ host: UUID) {
         let cutOff = hosts.state(host) == .needsUpdate(nil)
-        guard cutOff || hosts.behind(host), !hosts.awaitsRestart(host), !hosts.askedToUpdate.contains(host),
+        guard !isSandbox(host), cutOff || hosts.behind(host), !hosts.awaitsRestart(host), !hosts.askedToUpdate.contains(host),
               !hosts.isCopying(host), let build = hosts.bundledBuild,
               cutOff || workspace.settings.skippedServerBuilds[host.uuidString] != build,
               let server = workspace.settings.hosts.first(where: { $0.id == host }) else { return }
@@ -1207,6 +1211,7 @@ extension SessionManager {
             index.lookup(key: keys[i]) { [weak self] hit in
                 guard let self else { return }
                 guard var hit else { return next(i + 1) }
+                hit.hostId = hit.hostId ?? record.host
                 if hit.agent == .shell { hit.agent = record.agent }
                 if hit.title.isEmpty || hit.title == "Untitled" { hit.title = record.displayTitle }
                 self.continueHere(hit)
@@ -1234,7 +1239,7 @@ extension SessionManager {
     /// `foundQuiet` seconds waits (a session starting in Corral may not have told its id yet), and so
     /// is one in a folder where a session of that agent runs without an id (it may be that one's: `foundHeld`).
     func addFoundConversations(on host: UUID?) {
-        guard !terminating else { return }
+        guard !terminating, !isSandbox(host) else { return }
         let key = host?.uuidString ?? "mac"
         index.conversations(host: host, indexedAfter: workspace.foundUntil[key]?.timeIntervalSince1970,
                             also: workspace.foundHeld[key] ?? []) { [weak self] all in
@@ -1308,6 +1313,7 @@ extension SessionManager {
         drop(workspace.sessions.values.filter { $0.host == host }.map(\.id))
         index.removeHost(host)
         mirrors.delete(host)
+        workspace.settings.formerSandboxes.remove(host)
         emit(.structure)
         scheduleSave()
     }
@@ -1332,7 +1338,11 @@ extension SessionManager {
     /// Search › details › Continue in: a new `agent` session, on `host` (nil: this Mac) in the old one's
     /// directory when it is there, opened with what the index knows about it (how it began, its latest
     /// messages, where its record is).
-    func continueElsewhere(_ hit: SearchHit, in agent: AgentKind, on host: UUID? = nil, done: ((UUID) -> Void)? = nil) {
+    func continueElsewhere(_ hit: SearchHit, in agent: AgentKind, on host: UUID? = nil, warned: Bool = false, done: ((UUID) -> Void)? = nil) {
+        let origin = hit.origin ?? hit.hostId ?? hit.corralSessionId.flatMap { workspace.sessions[$0]?.host }
+        if let origin, origin != host, isSandbox(origin), !warned {
+            return warnOfSandbox(origin) { [weak self] in self?.continueElsewhere(hit, in: agent, on: host, warned: true, done: done) }
+        }
         index.handover(for: hit, roots: env.roots) { [weak self] handover in
             guard let self else { return }
             var handover = handover
@@ -1346,7 +1356,7 @@ extension SessionManager {
                 default: nil
                 }
             } else {
-                cwd = hit.server != nil || hit.cwd.isEmpty || !FileManager.default.fileExists(atPath: hit.cwd) ? nil : hit.cwd
+                cwd = hit.server != nil || self.isSandbox(origin) || hit.cwd.isEmpty || !FileManager.default.fileExists(atPath: hit.cwd) ? nil : hit.cwd
             }
             let title = hit.title.isEmpty ? "" : "\(hit.title) (from \(hit.agent.displayName))"
             let id = self.newSession(agent: agent, cwd: cwd, title: title, prompt: handover.prompt(for: hit), host: .some(host))
