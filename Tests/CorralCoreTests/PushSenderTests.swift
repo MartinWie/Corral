@@ -89,7 +89,9 @@ import Testing
 
     @Test func settingsAndAddresses() throws {
         #expect(PushRelay.url("push.example.com")?.absoluteString == "https://push.example.com" && PushRelay.url("http://localhost:8080") != nil)
-        for bad in ["", "http://push.example.com", "ftp://a.b", "https://u:p@a.b", "https://a.b/?q=1", "https://"] { #expect(PushRelay.url(bad) == nil, "\(bad)") }
+        for typed in ["HTTPS://push.example.com/a", "Https://push.example.com/a"] { #expect(PushRelay.url(typed)?.absoluteString == "https://push.example.com/a", "\(typed)") }
+        #expect(PushRelay.url("HTTP://LocalHost:8080")?.scheme == "http")
+        for bad in ["", "HTTP://push.example.com", "http://push.example.com", "ftp://a.b", "https://u:p@a.b", "https://a.b/?q=1", "https://"] { #expect(PushRelay.url(bad) == nil, "\(bad)") }
         let s = try JSONDecoder().decode(NotificationSettings.self, from: Data(#"{"push":{"relay":"a.b","needs":"?"}}"#.utf8)).push
         #expect(!s.on && s.needs && s.bots && !s.finished && s.url?.host == "a.b" && !PushSettings().on)
         #expect(PushTarget(wire: target.wire) == target)

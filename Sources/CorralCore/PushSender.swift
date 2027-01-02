@@ -8,8 +8,9 @@ public enum PushRelay {
     /// A relay the user typed: https, or this machine itself.
     public static func url(_ text: String) -> URL? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let c = URLComponents(string: text.contains("://") ? text : "https://" + text), let host = c.host, !host.isEmpty,
-              c.scheme == "https" || c.scheme == "http" && ["localhost", "127.0.0.1"].contains(host), c.user == nil, c.password == nil,
+        guard var c = URLComponents(string: text.contains("://") ? text : "https://" + text), let host = c.host, !host.isEmpty else { return nil }
+        c.scheme = c.scheme?.lowercased()
+        guard c.scheme == "https" || c.scheme == "http" && ["localhost", "127.0.0.1"].contains(host.lowercased()), c.user == nil, c.password == nil,
               c.query == nil, c.fragment == nil else { return nil }
         return c.url
     }
