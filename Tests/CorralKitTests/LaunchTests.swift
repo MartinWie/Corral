@@ -133,8 +133,9 @@ struct LaunchTests {
         return id
     }
 
-    @Test func firstVisibleOutputRevealsAndTheProbeStops() async throws {
-        let f = Fixture { $0.launchProbeInterval = 0.01 }
+    @Test func firstVisibleOutputRevealsAndTheProbeStops() async {
+        // No cap: on a busy Mac it would reveal the blank screen.
+        let f = Fixture { ($0.launchProbeInterval, $0.launchProbeCap) = (0.01, 600) }
         defer { f.cleanup() }
         let id = launching(f)
         var changes: [UUID] = []
@@ -142,15 +143,15 @@ struct LaunchTests {
         #expect(f.manager.launchProbe.isWaiting)
         // Blank screen (rows of spaces and newlines) is not the agent yet.
         f.terminal(id)?.text = "   \n\n \t\n"
-        try await Task.sleep(for: .milliseconds(60))
+        let looks = f.terminal(id)!.reads
+        await waitUntil { f.terminal(id)!.reads >= looks + 3 }
         #expect(f.manager.launchKind(id) != nil)
         f.terminal(id)?.text = "\n ╭─ Claude Code ─╮\n"
         await waitUntil { f.manager.launchKind(id) == nil }
         #expect(f.manager.launchKind(id) == nil)
         #expect(changes.contains(id))
         // Nothing launching: the one-shot chain ends.
-        try await Task.sleep(for: .milliseconds(40))
-        #expect(!f.manager.launchProbe.isWaiting)
+        await waitUntil { !f.manager.launchProbe.isWaiting }
     }
 
     @Test func probeCapCountsAsReady() {
@@ -223,15 +224,14 @@ struct LaunchTests {
         #expect(f.manager.status(plain)?.activity == .needsInput)
     }
 
-    @Test func closingDuringLaunchDropsIt() async throws {
+    @Test func closingDuringLaunchDropsIt() async {
         let f = Fixture { $0.launchProbeInterval = 0.01 }
         defer { f.cleanup() }
         let id = launching(f)
         f.manager.close(id)
         #expect(f.manager.launchKind(id) == nil)
         #expect(f.manager.launchingCount == 0)
-        try await Task.sleep(for: .milliseconds(40))
-        #expect(!f.manager.launchProbe.isWaiting)
+        await waitUntil { !f.manager.launchProbe.isWaiting }
     }
 
     @Test func restoredSessionsAllResolve() async throws {

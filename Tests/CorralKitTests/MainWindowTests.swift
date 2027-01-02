@@ -306,11 +306,8 @@ struct MainWindowTests {
     /// Attaching the content controller resizes the window to its tiny fitting size: with autosave
     /// already on, that frame replaced the user's and every later launch opened small.
     @Test func laterLaunchesRestoreTheSavedFrame() throws {
-        let keys = ["NSSplitView Subview Frames \(MainWindowController.splitAutosaveName)",
-                    "NSWindow Frame \(MainWindowController.frameAutosaveName)"]
-        let saved = keys.map { UserDefaults.standard.object(forKey: $0) }
-        keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
-        defer { for (key, value) in zip(keys, saved) { UserDefaults.standard.set(value, forKey: key) } }
+        let removeFrames = ownFrames()
+        defer { removeFrames() }
         let f = Fixture()
         defer { f.cleanup() }
         let first = try #require(MainWindowController(manager: f.manager).window)
@@ -321,12 +318,8 @@ struct MainWindowTests {
     }
 
     @Test func firstLaunchSidebarWidthAndSystemAppearance() throws {
-        // A window frame saved by another test (small) would leave no room for the default width.
-        let keys = ["NSSplitView Subview Frames \(MainWindowController.splitAutosaveName)",
-                    "NSWindow Frame \(MainWindowController.frameAutosaveName)"]
-        let saved = keys.map { UserDefaults.standard.object(forKey: $0) }
-        keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
-        defer { for (key, value) in zip(keys, saved) { UserDefaults.standard.set(value, forKey: key) } }
+        let removeFrames = ownFrames()
+        defer { removeFrames() }
         let f = Fixture()
         defer { f.cleanup() }
         f.factory.windowTheme = "system"
@@ -822,13 +815,28 @@ struct MainWindowTests {
         }
     }
 
-    /// Runs `body` with no split frames saved for the right sidebar, restoring what was there after.
+    /// From here no frames are saved yet, and no other test, in this process or another, saves over them.
+    /// Call what it returns at the end.
+    func ownFrames() -> () -> Void {
+        let usual = MainWindowController.autosavePrefix, own = "Corral-\(UUID().uuidString)-"
+        MainWindowController.autosavePrefix = own
+        return {
+            MainWindowController.autosavePrefix = usual
+            // Else they save once more as they go.
+            for case let (window, split as NSSplitViewController) in NSApp.windows.map({ ($0, $0.contentViewController) })
+            where split.splitView.autosaveName?.hasPrefix(own) == true {
+                window.setFrameAutosaveName("")
+                split.splitView.autosaveName = nil
+            }
+            for key in UserDefaults.standard.dictionaryRepresentation().keys where key.contains(own) { UserDefaults.standard.removeObject(forKey: key) }
+        }
+    }
+
+    /// Runs `body` with no split frames saved for the right sidebar.
     func withoutSavedRightSplit(_ body: (String) throws -> Void) rethrows {
-        let key = "NSSplitView Subview Frames \(MainWindowController.splitAutosaveName(sidebarOnRight: true))"
-        let saved = UserDefaults.standard.object(forKey: key)
-        defer { UserDefaults.standard.set(saved, forKey: key) }
-        UserDefaults.standard.removeObject(forKey: key)
-        try body(key)
+        let removeFrames = ownFrames()
+        defer { removeFrames() }
+        try body("NSSplitView Subview Frames \(MainWindowController.splitAutosaveName(sidebarOnRight: true))")
     }
 
     @Test func sidebarMovesSidesKeepingWidthCollapseAndKeyboard() throws {
