@@ -58,12 +58,16 @@ final class HostManager {
 
     /// ssh's environment for `host`: with the app as askpass when it logs in with a password.
     func environment(for host: RemoteHost) -> [String: String] {
+        if host.box != nil { return sandboxEnvironment() }
         var env = environment()
         if host.usesPassword, let me = askpass, let server = askpassServer() {
             env.merge(host.askpassEnvironment(askpass: me, socket: server.path)) { _, new in new }
         }
         return env
     }
+
+    /// With the folder of what runs sandboxes.
+    var sandboxEnvironment: () -> [String: String] = { [:] }
 
     private var askpassListener: AskpassServer?
 
@@ -86,7 +90,10 @@ final class HostManager {
     private(set) var lastInfo: [UUID: HostInfo] = [:]
 
     /// Whether `agent` may start on `id`: its server has it, or had it when last connected; yes when never connected.
-    func mayRun(_ agent: AgentKind, on id: UUID) -> Bool { Self.mayRun(agent, state(id), last: lastInfo[id]) }
+    func mayRun(_ agent: AgentKind, on id: UUID) -> Bool {
+        if let box = wanted.first(where: { $0.id == id })?.box { return agent == .shell || box.agents.contains(agent) }
+        return Self.mayRun(agent, state(id), last: lastInfo[id])
+    }
 
     static func mayRun(_ agent: AgentKind, _ state: HostState, last: HostInfo?) -> Bool {
         if case .connected(let info) = state { return info.has(agent) }
@@ -176,18 +183,30 @@ final class HostManager {
         relayDir.appendingPathComponent(id.uuidString.prefix(8).lowercased() + ".sock").path
     }
 
+    /// The sandboxes that run: the others have no connection (`SandboxManager`).
+    private(set) var awake: Set<UUID> = []
+
+    func wake(_ id: UUID) {
+        guard awake.insert(id).inserted else { return retry(id) }
+        sync(wanted)
+    }
+
+    func sleep(_ id: UUID) { if awake.remove(id) != nil { sync(wanted) } }
+
     /// Connects to `hosts` and drops the rest. A host whose address, key or port changed starts over; a renamed one
     /// keeps its connection (its notices in panes keep the old name until it reconnects).
     func sync(_ hosts: [RemoteHost]) {
         wanted = hosts
         closes = closes.filter { id, _ in hosts.contains { $0.id == id } }
         let ids = Set(hosts.map(\.id))
+        awake.formIntersection(ids)
         updates = updates.filter { ids.contains($0.key) }
         askedToUpdate.formIntersection(ids)
         lastInfo = lastInfo.filter { ids.contains($0.key) }
         let byId = Dictionary(hosts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        func runs(_ host: RemoteHost) -> Bool { host.box == nil || awake.contains(host.id) }
         for (id, c) in connections {
-            if let host = byId[id], host.reaches(like: c.host) { continue }
+            if let host = byId[id], host.reaches(like: c.host), runs(host) { continue }
             connections[id] = nil
             stopping.insert(id)
             c.stop { [weak self] in
@@ -196,7 +215,7 @@ final class HostManager {
                 self.sync(self.wanted)
             }
         }
-        for host in hosts where connects && connections[host.id] == nil && !stopping.contains(host.id) {
+        for host in hosts where connects && connections[host.id] == nil && !stopping.contains(host.id) && runs(host) {
             let c = HostConnection(host: host, relay: relayPath(host.id), environment: environment(for: host))
             let id = host.id
             c.onState = { [weak self] s in

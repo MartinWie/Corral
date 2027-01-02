@@ -1004,6 +1004,34 @@ in the app uses this yet.
   updated only with the image) and the chosen agents, pinned by version and digest. Its tag is a digest of all that. Moving
   a pin on: the new version and both digests in `pins`, as the maker's release names them; PI's own dependencies float.
 
+One with `RemoteHost.box` (`SandboxSettings`: what was chosen) is made and run by Corral, in Docker on this Mac. The app
+can't make one yet: the engine is there, its settings aren't.
+
+- `Docker` (Core) is the only place that knows Docker's commands; another program can take its place. It runs the user's
+  `docker` without a shell and never installs or starts Docker. Everything made carries `dev.corral.sandbox` (whose) and
+  `dev.corral.owner` (which Corral, from its support folder). Both are read before each change, then the ID is used; a
+  thing without them gives `Failure.foreign`. What has them and belongs to no sandbox is a leftover (`leftovers`).
+- Container: user 10001, no capabilities, `no-new-privileges`, read-only system, no network, no swap, no restart by
+  Docker; 2 GB, 2 processors and 256 processes unless chosen otherwise. Its home is a volume, the only thing that stays.
+  `dev.corral.spec` and `dev.corral.image` tell whether it still fits what is chosen; if not, it is made anew at its next start.
+- Folders: at `/mac/<name>` (`~/Mac`), or copied into the home once, if nothing of that name is there.
+  `SandboxFolders` refuses the home folder, logins, macOS's and Corral's own. A folder is kept with its links followed
+  (`choose`) and used only while it still leads there. One that lies in or holds a folder that any sandbox may change is
+  refused too; the very same one can be shared, but not copied in while another may change it. All of it is asked when a
+  folder is chosen and before each start, then also of what running containers really have (`Docker.mounted`, from the
+  label `dev.corral.folders`: Docker Desktop tells other paths once one runs).
+- Image (`SandboxImage`): Debian, Corral's server in `/opt/corral` (`RemoteHost.sandboxServer`; read-only, so it is
+  updated only with the image) and the chosen agents, pinned by version and digest. Its tag is a digest of all that. Moving
+  a pin on: the new version and both digests in `pins`, as the maker's release names them; PI's own dependencies float.
+- `SandboxManager` (Kit): one job at a time per sandbox. A session's pane starts it (`remotePane` → `need`); 30 minutes after
+  the last open session it stops, by one timer for the next due; one for a session goes 7 days after its last one closed.
+  A stopped one has no connection (`HostManager.awake`) and its sessions wait (`parkSessions`) until one is selected. At
+  Corral's start only what still runs is used. A lost connection asks Docker once; no answer isn't "stopped".
+- Restart is Docker's, from outside: it works with all processes taken. An update builds the new image; the container is
+  replaced once nothing runs in it. Removing takes container, volume, unused images and what Corral keeps (`forgetHost`).
+- `LiveDockerTests` (CORRAL_LIVE_DOCKER=<Corral-linux-aarch64.tar.gz>) go through all of it with real Docker. Never run a
+  container with systemd in Docker Desktop: it replaces the emulation for Intel programs.
+
 ## iPhone
 
 - Pairing (`PhonesPane`, `SessionManager+Phones`, `PhonePairing.swift`): the phone's Secure Enclave P-256 key comes
