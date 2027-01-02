@@ -14,7 +14,6 @@ final class ShareSender {
 
     /// A connection to one machine.
     struct Link {
-        let features: Set<String>
         let request: (String, [String: Any], Duration) async throws -> Message
         let close: () -> Void
     }
@@ -75,7 +74,7 @@ final class ShareSender {
             } catch where (try? answer.get()) == nil { why = error }
         }
         for s in servers {
-            guard let link = try? await s.link.value, link.features.contains("bot-chats"), files.isEmpty || link.features.contains(AttachedFile.chatFeature),
+            guard let link = try? await s.link.value,
                   let r = try? await link.request("app", ["request": ["cmd": "bots"]], WireClient.timeout),
                   (r["rooms"] as? [[String: Any]])?.contains(where: { ($0["id"] as? String).flatMap(UUID.init(uuidString:)) == chat.room }) == true else { continue }
             return try await say(link, message(text, files, box, link))
@@ -89,7 +88,6 @@ final class ShareSender {
     /// The files go first; the message names them.
     private func message(_ text: String, _ files: [OutgoingFile], _ box: Outbox, _ link: Link) async throws -> String {
         guard !files.isEmpty else { return text }
-        guard link.features.contains(AttachedFile.feature) else { throw WireClient.ServerError(message: "Update Corral on your Mac to send files.") }
         let total = Double(max(1, files.reduce(0) { $0 + $1.size }))
         var done = 0.0, mentions: [String] = []
         for f in files {

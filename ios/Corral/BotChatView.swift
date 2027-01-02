@@ -54,8 +54,7 @@ struct BotChatView: View {
         .animation(.easeInOut(duration: 0.2), value: ready)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let mac, let door, chat != nil {
-                // Files go through the Mac.
-                BotComposer(mac: door, attaches: door.takesFiles && (door.machine.info.isMac || door.features.contains(AttachedFile.chatFeature)), draft: draft(mac), members: room?.channel == true ? chat?.bots ?? [] : [],
+                BotComposer(mac: door, attaches: door.takesFiles, draft: draft(mac), members: room?.channel == true ? chat?.bots ?? [] : [],
                             working: chat?.work.contains { $0.state != .background } == true, placeholder: link.thread == nil ? "Message" : "Reply",
                             send: { try await tell("bot-post", ["text": $0, "id": $1.uuidString]) }, stop: { try await tell("bot-stop") })
             }
@@ -355,7 +354,7 @@ private struct BotWorkRow: View {
     }
 }
 
-/// The message field, with a channel's bots to mention, dictation, and Stop while one works.
+/// The message field, with a channel's bots to mention and Stop while one works.
 private struct BotComposer: View {
     let mac: Remote
     let attaches: Bool
@@ -366,22 +365,17 @@ private struct BotComposer: View {
     /// The id is the message's: sent again after a lost answer, it isn't said twice.
     let send: (String, UUID) async throws -> Void
     let stop: () async throws -> Void
-    @State private var dictation = Dictation()
-    @State private var caret = MessageField.Caret()
-    @State private var typing = false
-    @State private var taps = 0
-    @State private var failed = 0
-    @Environment(\.scenePhase) private var scenePhase
+    @State private var composing = Composing()
 
     var body: some View {
-        VStack(spacing: 8) {
-            if working || typing && !members.isEmpty {
+        Composer(remote: mac, session: nil, attaches: attaches, draft: $draft, placeholder: placeholder, composing: composing, send: submit) {
+            if working || composing.typing && !members.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) {
                         if working {
                             Button("Stop", systemImage: "stop.fill") { halt() }.accessibilityIdentifier("botStop")
                         }
-                        if typing {
+                        if composing.typing {
                             ForEach(members) { m in Button("@" + m.name) { mention(m.name) } }
                         }
                     }
@@ -393,97 +387,42 @@ private struct BotComposer: View {
                 .scrollIndicators(.hidden)
                 .transition(.opacity)
             }
-            if let notice = draft.notice {
-                Text(notice)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.failed)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 24)
-            }
-            DictationBar(dictation: dictation)
-            AttachedStrip(remote: mac, session: nil, draft: $draft)
-            HStack(spacing: 8) {
-                if attaches { AttachButton(draft: $draft) }
-                MessageField(text: $draft.text, placeholder: dictation.phase == .listening ? "Listening…" : placeholder,
-                             caret: caret, onSubmit: submit, onEdit: { draft.notice = nil },
-                             onCaret: { dictation.edited($0, caret: $1, busy: $2) }, onFocus: { typing = $0 })
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .glassEffect(.regular, in: .rect(cornerRadius: 20))
-                MicButton(dictation: dictation, start: dictate)
-                if dictation.phase == .idle, !draft.isBlank {
-                    Button(action: submit) { ActionIcon(name: "arrow.up").padding(5) }
-                        .buttonStyle(.glassProminent)
-                        .buttonBorderShape(.circle)
-                        .tint(Theme.accentFill)
-                        .disabled(!draft.isUploaded)
-                        .accessibilityLabel("Send")
-                        .accessibilityIdentifier("botSend")
-                }
-            }
-            .padding(.horizontal, 12)
         }
-        .padding(.vertical, 8)
         .animation(.snappy, value: working)
-        .animation(.snappy, value: typing)
-        .sensoryFeedback(.impact(weight: .light), trigger: taps)
-        .sensoryFeedback(.error, trigger: failed)
-        .sensoryFeedback(.start, trigger: dictation.phase == .listening) { _, now in now }
-        .animation(.snappy, value: dictation.phase == .idle)
-        // The last words still land in the draft.
-        .onDisappear { dictation.stop() }
-        .onChange(of: scenePhase) { _, now in if now == .background { dictation.stop() } }
-        .dictationProblem(dictation)
-    }
-
-    private func dictate() {
-        draft.notice = nil
-        dictation.start(in: draft.text, caret: caret.at) { [$draft, caret] text, at in
-            caret.wanted = at
-            $draft.wrappedValue.text = text
-        }
+        .animation(.snappy, value: composing.typing)
     }
 
     private func mention(_ name: String) {
         let gap = draft.text.isEmpty || draft.text.last?.isWhitespace == true ? "" : " "
         draft.text += gap + "@" + name + " "
-        caret.wanted = draft.text.utf16.count
-        dictation.edited(draft.text, caret: draft.text.utf16.count)
+        composing.caret.wanted = draft.text.utf16.count
+        composing.dictation.edited(draft.text, caret: draft.text.utf16.count)
     }
 
     /// Cleared at once; back in the field when it didn't get there.
     private func submit() {
-        guard dictation.phase == .idle else { return dictation.stop() }
-        guard draft.isUploaded else {
-            if !draft.files.isEmpty || draft.adding > 0 { failed += 1 }
-            return
-        }
         let sent = draft
         guard !sent.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         draft = Drafts.Draft()
-        taps += 1
+        composing.taps += 1
         let id = sent.unsure.flatMap { $0.text == sent.message ? $0.id : nil } ?? UUID()
         Task { [$draft] in
             do {
                 try await send(sent.message, id)
             } catch {
-                dictation.cancel()
-                $draft.wrappedValue.bring(back: sent)
-                $draft.wrappedValue.unsure = .init(text: sent.message, id: id)
                 // An answer that never came may mean it arrived.
-                $draft.wrappedValue.notice = error is WireClient.ServerError ? error.localizedDescription
-                    : "The connection dropped. Your message may not have arrived."
-                failed += 1
+                composing.bring(back: sent, to: $draft, notice: error is WireClient.ServerError ? error.localizedDescription : Composing.dropped)
+                $draft.wrappedValue.unsure = .init(text: sent.message, id: id)
             }
         }
     }
 
     private func halt() {
-        taps += 1
+        composing.taps += 1
         Task {
             do { try await stop() } catch {
                 draft.notice = error.localizedDescription
-                failed += 1
+                composing.failed += 1
             }
         }
     }

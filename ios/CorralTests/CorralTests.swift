@@ -831,7 +831,6 @@ struct LinkTests {
         client.onPush = { pushes.append($0.type) }
         defer { client.close() }
         let hello = try await client.request("hello")
-        #expect((hello["features"] as? [String])?.contains("observe") == true)
 
         let id = try await Self.run("printf 'from the server'; sleep 30", on: client, cols: 40, rows: 5)
         let observing = try await client.request("observe")
@@ -1836,8 +1835,6 @@ nonisolated final class Lines: SoundSource, Recognizer {
         var rooms: [String] = []
         var closed = 0
         var opened = 0
-        /// Its server takes no files for bots.
-        var outdated = false
 
         func open(_ m: Machine) async throws -> ShareSender.Link {
             if away.contains(m.info.id) {
@@ -1847,7 +1844,7 @@ nonisolated final class Lines: SoundSource, Recognizer {
             // As a connection that comes up while it is being cancelled.
             if let wait = slow[m.info.id] { await Task.detached { try? await Task.sleep(for: wait) }.value }
             opened += 1
-            return .init(features: Set(["bot-chats", AttachedFile.feature] + (outdated ? [] : [AttachedFile.chatFeature])), request: { [self] type, fields, _ in
+            return .init(request: { [self] type, fields, _ in
                 if type == AttachedFile.feature {
                     let have = (fields["offset"] as? Int64 ?? 0) + Int64((fields["data"] as? String).flatMap { Data(base64Encoded: $0) }?.count ?? 0)
                     return Message(fields: have == fields["size"] as? Int64 ? ["mention": "@/in/\(fields["name"]!)"] : ["have": NSNumber(value: have)])
@@ -1950,13 +1947,8 @@ nonisolated final class Lines: SoundSource, Recognizer {
         await items.load([NSItemProvider(contentsOf: file)!, NSItemProvider(object: URL(string: "https://a.b/c")! as NSURL), NSItemProvider(object: "Read this" as NSString)])
         #expect(items.files.map(\.size) == [5] && items.links == ["https://a.b/c"] && items.texts == ["Read this"] && items.problem == nil && !items.isLoading)
         f.rooms = [room.uuidString]
-        (f.away, f.outdated) = ([mac], true)
+        f.away = [mac]
         var s = sender(f)
-        await s.send("x", items.files, from: box, to: chat, on: board)
-        #expect(s.phase == .failed(SSHLink.LinkError.unreachable("").localizedDescription) && f.asked.isEmpty)
-        // Its server takes them.
-        f.outdated = false
-        s = sender(f)
         await s.send("x", items.files, from: box, to: chat, on: board)
         #expect(s.phase == .sent && f.asked == ["hub bots", "hub bot-post"] && f.texts.count == 1 && f.texts[0].contains("@/in/"))
         (f.away, f.texts, f.asked) = ([], [], [])

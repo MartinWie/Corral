@@ -628,7 +628,7 @@ import XCTest
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText("Hello")
-        app.buttons["botSend"].tap()
+        app.buttons["sendMessage"].tap()
         XCTAssertTrue(app.staticTexts["On it."].firstMatch.waitForExistence(timeout: 12))
         settledShot("shared-chat")
     }
@@ -696,7 +696,7 @@ import XCTest
         let field = app.textViews["Message"]
         field.tap()
         field.typeText("Thanks")
-        app.buttons["botSend"].tap()
+        app.buttons["sendMessage"].tap()
         XCTAssertTrue(says("Thanks") && app.buttons["botStop"].waitForExistence(timeout: 5))
         // All of the last row is above what floats over the end.
         XCTAssertLessThanOrEqual(app.staticTexts["Working…"].firstMatch.frame.maxY, app.buttons["botStop"].frame.minY)

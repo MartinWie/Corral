@@ -52,7 +52,10 @@ final class WireClient {
     }
     private var waiting: [Int: Waiter] = [:]
 
-    /// Returns the server's hello.
+    /// What this app can't work without. Add one when the wire changes in a way older servers get wrong.
+    static let requiredFeatures: Set = ["observe", "pi-confirm", AttachedFile.feature, AttachedFile.chatFeature, "bot-chats", "bot-guests"]
+
+    /// Returns the server's hello. An older server keeps running across app updates: it is asked to be updated, not half used.
     @discardableResult
     func connect(to machine: PairingInfo.Machine, own: [String] = [], key: NIOSSHPrivateKeyBox,
                  report: @escaping @MainActor (String, AddressTry) -> Bool = { _, _ in true }) async throws -> Message {
@@ -70,7 +73,11 @@ final class WireClient {
             self?.closed()
         }
         // The marker and hello must come in time too.
-        return try await request("hello")
+        let hello = try await request("hello")
+        guard Self.requiredFeatures.isSubset(of: hello["features"] as? [String] ?? []) else {
+            throw ServerError(message: machine.isMac ? OutdatedServer.mac : OutdatedServer.server(machine.name))
+        }
+        return hello
     }
 
     func request(_ type: String, _ fields: [String: Any] = [:], timeout: Duration = WireClient.timeout, closesLink: Bool = true,

@@ -60,9 +60,8 @@ private struct ShareView: View {
     private static func open(_ machine: Machine) async throws -> ShareSender.Link {
         guard let key else { throw PhoneIdentity.IdentityError.unpaired }
         let client = WireClient()
-        let hello = try await client.connect(to: machine.info, own: machine.own, key: key) { _, _ in !Task.isCancelled }
-        return ShareSender.Link(features: Set(hello["features"] as? [String] ?? []),
-                                request: { try await client.request($0, $1, timeout: $2, closesLink: false) }, close: { client.close() })
+        try await client.connect(to: machine.info, own: machine.own, key: key) { _, _ in !Task.isCancelled }
+        return ShareSender.Link(request: { try await client.request($0, $1, timeout: $2, closesLink: false) }, close: { client.close() })
     }
 
     private var chat: ShareBoard.Chat? { board.chats.first { $0.id == chosen } }
