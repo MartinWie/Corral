@@ -1026,6 +1026,8 @@ question counts only sessions that end with the app (`endsWithApp`).
   every 30 s, reconnect with backoff only while the key is unlocked, at once when the network returns, and on
   `.active` only after a real background trip. The exec request names no real command (`SSHLink.command`), so an sshd
   that ignores the forced command (Tailscale SSH) runs nothing.
+- `ios/Shared/PrivacyInfo.xcprivacy` is in the app and both extensions: Apple refuses uploads that use certain interfaces (settings,
+  file dates, active keyboards) without a reason in it. A new one of these gets its reason there.
 - `PhoneIdentity`: Secure Enclave key, usable only while the phone is unlocked, replaced only on evidence it's gone (`gone`,
   then `IdentityError.voided`); the simulator gets a software key. Require Face ID (Settings, off) is the app's own check,
   good for 5 min; turning it off takes one too. Only with it on does a cover hide the app in the app switcher (`PrivacyCover`). The setting is a keychain item, and what can't be read counts as on. Keys from before the setting have `.userPresence` built in and always ask:
