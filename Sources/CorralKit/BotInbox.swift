@@ -116,12 +116,7 @@ final class BotInbox {
     }
 
     private func remote(_ f: BotIncoming, _ file: AttachedFile, _ host: UUID) {
-        switch bots.manager.hosts.state(host) {
-        case .connected(let info):
-            guard info.features.contains(BotFiles.feature) else {
-                return end(f, .failure(BotFiles.Refusal("\(bots.manager.serverName(host)) runs an older Corral server. Update it in Settings › Servers")))
-            }
-        default:
+        guard bots.manager.hosts.state(host).isConnected else {
             if !bots.isSaved(host) { end(f, .failure(BotFiles.Refusal("its server was removed"))) }
             return
         }

@@ -823,7 +823,10 @@ question counts only sessions that end with the app (`endsWithApp`).
 - `close` takes sessions out at once (`closing` until reaped), so undo-close can spawn the same id. Each server run
   has an `instance`: the app keeps the one each session runs in (`LiveSession.Run`), and a session missing from
   another instance resumes; `ServerLauncher.ensureRunning` returns it only for the same `ServerWire.version` (at
-  launch a server of another version gets its sessions closed; they resume). Launch asks `list` once
+  launch a server of another version gets its sessions closed; they resume) and with every feature
+  (`RemoteHost.serves`). One an update left running that lacks a feature keeps its sessions, attached and with their hooks,
+  but gets no new ones: those run in the app until it restarts, which Corral offers at launch and in Settings › Sessions.
+  Without sessions it is replaced unasked. Launch asks `list` once
   (`Parked.queued(attaches:)`): alive ones only attach, dead ones resume into the server again, ones without an open record are
   closed. `recoverServerPane` asks the server and reattaches, resumes or closes, at most 3 times in 30 s. Close sends
   `close` (async, `askServer`); quitting only detaches.
@@ -868,9 +871,11 @@ question counts only sessions that end with the app (`endsWithApp`).
   hello while it's offline (`mayRun`, used by `offeredAgents`). ssh gets the login shell's PATH and SSH_AUTH_SOCK.
 - `HostInstaller` probes (`uname`, `bin/VERSION`) and installs into `RemoteHost.installDir` over the same ssh: bsdtar
   without owners, flags, ACLs or Mac metadata piped into a one-line `sh -c` script (csh and fish logins) that unpacks
-  beside the install and swaps it in; hello reports the `build` (`InstallManifest`). A server older than the bundled
-  one (`HostManager.behind`, also when it lacks a `serverFeatures` entry) gets Update in Settings › Servers and one
-  question per run when it connects (Skip This Version: `skippedServerBuilds`); Update installs, then
+  beside the install and swaps it in; hello reports the `build` (`InstallManifest`). A server that lacks a
+  `serverFeatures` entry isn't connected to (`HostState.needsUpdate(nil)`, decided once in `HostConnection.hello`; nothing
+  else asks for single features): its sessions go on there, and rows, bots, chats and waiting messages stay here, as for
+  one out of reach. One with every feature but an older build (`HostManager.behind`) works on. Both get Update in
+  Settings › Servers and one question per run (Skip This Version: `skippedServerBuilds`); Update installs, then
   restarts the server (`restartHostServer`; agents running then resume, `Run.resumesAgent`), also one of
   another wire version, which gets `quit` right after its hello (`HostConnection.restartServer`). Restart Server shows
   when an install landed without the restart (`awaitsRestart`). `HostInstaller.Probe.platform` picks the build.
@@ -942,7 +947,7 @@ question counts only sessions that end with the app (`endsWithApp`).
 - **Shared chats** (`PairedPhone.Access.chats`, `shared`: rooms and since when): for someone else's phone. Its line runs
   `corral-server chats --phone <id>`, a command of its own, so an older binary lets it in nowhere instead of everywhere, and
   is written on this Mac and on servers where a bot shared with them runs (`guestRooms`, `BotServers.syncGuests`: it comes and
-  goes with the bot and the sharing; only servers with `BotReader.feature` get one, all others are told to drop it). Their
+  goes with the bot and the sharing). Their
   pairing code lists those servers only. The bridge asks for `restrict {to: chats}` and passes nothing on
   until exactly that is confirmed. `ClientReach.chats` allows `chatRequests` only; hello says nothing of the machine. Corral
   holds such a phone to its rooms twice, by its own list and by how the connection was let in (`PhoneViewer`): messages,

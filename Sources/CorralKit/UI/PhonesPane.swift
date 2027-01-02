@@ -22,8 +22,6 @@ final class PhonesPane: NSObject {
     let keysOnly = QuietButton(title: "Keys Only…", target: nil, action: nil)
     /// The scanning alert while it shows, and how to end it from a scan.
     private var scanning: (alert: NSAlert, scanner: PhoneScanner)?
-    /// Pair iPhone asked the server whether it's current; a second click waits.
-    private var checkingServer = false
     static let scanned = NSApplication.ModalResponse(rawValue: 1500)
 
     /// Seams for tests: no camera, no Touch ID.
@@ -209,29 +207,7 @@ final class PhonesPane: NSObject {
         return phones.first { $0.id == id }
     }
 
-    /// A background server from an earlier Corral can't serve iPhones: restart it first (it keeps running
-    /// across app updates). None running: the phone's connection starts the current one.
     @objc func addClicked(_ sender: Any?) {
-        guard scanning == nil, !checkingServer else { return }
-        checkingServer = true
-        manager.askServer(["t": "hello"]) { [weak self] hello in
-            guard let self else { return }
-            guard let features = hello?["features"] as? [String], !Set(RemoteHost.serverFeatures).isSubset(of: features) else {
-                self.checkingServer = false
-                return self.scan()
-            }
-            let a = NSAlert("Restart the background server?",
-                            "It is from an older version of Corral and can't work with iPhones. " + ServerRestart.text(sessions: hello?["sessions"] as? Int ?? 0),
-                            buttons: ["Restart", "Cancel"])
-            Presenter.alert(a, self.page.sheetWindow) { [weak self] r in
-                self?.checkingServer = false
-                guard r == .alertFirstButtonReturn else { return }
-                self?.manager.restartServer { self?.scan() }
-            }
-        }
-    }
-
-    private func scan() {
         guard scanning == nil else { return }
         guard let scanner = makeScanner() else { return paste() }
         let a = NSAlert("Pair an iPhone", "On the iPhone, open Corral and tap Pair with a Mac. Then hold its code in front of this Mac's camera.",
@@ -431,11 +407,11 @@ final class PhonesPane: NSObject {
 
     /// Why a saved server isn't in a phone's code.
     func leftOut(_ host: RemoteHost, phone: PairedPhone) -> String {
+        if manager.hosts.state(host.id) == .needsUpdate(nil) {
+            return "\(host.name) isn't in it: its Corral server is from an earlier version. Update it in Settings › Servers."
+        }
         guard case .connected(let info) = manager.hosts.state(host.id) else {
             return "\(host.name) isn't in it: it's not connected. Show the code again once it is."
-        }
-        if !Set(RemoteHost.serverFeatures).isSubset(of: info.features) {
-            return "\(host.name) isn't in it: its Corral server is from an earlier version. Update it in Settings › Servers."
         }
         if info.hostKeys.isEmpty {
             return "\(host.name) isn't in it: its SSH host keys can't be read there, so the iPhone couldn't check it."

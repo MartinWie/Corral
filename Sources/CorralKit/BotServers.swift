@@ -80,11 +80,11 @@ final class BotServers {
             copied[host] = nil
             heard.remove(host)
         }
-        for host in saved where links[host] == nil && manager.hosts.state(host).info?.features.contains(BotWire.feature) == true { pull(host) }
+        for host in saved where links[host] == nil && manager.hosts.state(host).isConnected { pull(host) }
     }
 
     /// What the server did in a bot's session is known: before that, a message could land in the middle of a turn there.
-    func isReady(_ host: UUID) -> Bool { heard.contains(host) || manager.hosts.state(host).info?.features.contains(BotWire.feature) != true }
+    func isReady(_ host: UUID) -> Bool { heard.contains(host) || !manager.hosts.state(host).isConnected }
 
     /// It knows every bot that runs there, so they answer without this Mac.
     func isSetUp(_ host: UUID) -> Bool {
@@ -178,7 +178,7 @@ final class BotServers {
 
     /// Its bots' chats, for the user's iPhones while this Mac is away. After its news are in: they are part of them.
     private func copy(to host: UUID, pictures: [String] = []) {
-        guard manager.hosts.state(host).info?.features.contains(BotCopy.feature) == true else { return }
+        guard manager.hosts.state(host).isConnected else { return }
         guard copied[host]?.at == nil else { return copied[host]!.again = true }
         var was = copied[host] ?? Copied()
         let list = bots.bots.filter { $0.host == host }.map(bots.copy), all = list.map(\.bot), readers = manager.botReaders(on: host)
@@ -208,9 +208,8 @@ final class BotServers {
 
     /// The bots there, once their files are.
     private func orders(_ host: UUID) -> [BotOrder] {
-        // One of its own is only written to there: its triggers go off here.
-        let talks = manager.hosts.state(host).info?.features.contains(BotCopy.feature) == true
-        return bots.bots.filter { $0.host == host && ($0.connection == nil || talks) }.compactMap { bot in
+        bots.bots.filter { $0.host == host }.compactMap { bot in
+            // One of its own is only written to there: its triggers go off here.
             if bot.connection != nil { return bots.order(bot, []) }
             let triggers = bots.triggers(of: bot.id).filter { $0.on && $0.problem == nil }
             if bot.unsent != nil { bots.sendFiles(bot) }
@@ -224,7 +223,7 @@ extension SessionManager {
     /// iPhones that may write to the bots there: the user's with their key on that server, and those with shared chats, for
     /// these only.
     func botReaders(on host: UUID) -> [BotReader] {
-        let guests = holdsGuests(host) ? guestRooms(on: host) : [:]
+        let guests = guestRooms(on: host)
         return workspace.settings.phones.compactMap { p in
             if p.access == .full, p.installed.contains(host.uuidString) { return BotReader(phone: p.id, author: author(p.id)) }
             return guests[p.id].map { rooms in
@@ -243,10 +242,8 @@ extension SessionManager {
         }
     }
 
-    /// Whose key belongs there for shared chats only: a server that can't hold them to these gets none.
-    func guests(on host: UUID) -> Set<UUID> { holdsGuests(host) ? Set(guestRooms(on: host).keys) : [] }
-
-    private func holdsGuests(_ host: UUID) -> Bool { hosts.state(host).info?.features.contains(BotReader.feature) == true }
+    /// Whose key belongs there for shared chats only.
+    func guests(on host: UUID) -> Set<UUID> { Set(guestRooms(on: host).keys) }
 
     /// Open sessions there that are bots', or were started from one.
     func botKin(on host: UUID) -> [UUID] { workspace.openSessionsInOrder.filter { workspace.sessions[$0]?.host == host && isBots($0) } }

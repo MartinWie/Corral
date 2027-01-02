@@ -226,6 +226,9 @@ the iPhone app. Neither the relay nor Apple can read the texts.
 - **Sessions keep running there.** They go on when the connection drops or the Mac is off. Corral shows them again
   once it is connected. Some Linux servers stop programs when you log out. Corral tells you and offers **Keep
   Running**.
+- **Updates.** After an update of Corral, a server may need one too. Corral asks when it connects. An older server
+  keeps working, unless it lacks something Corral needs: then you can't use it here until you click **Update** in
+  **Settings › Servers**. Its sessions keep running until then.
 
 ## Session restore
 
@@ -237,7 +240,8 @@ the iPhone app. Neither the relay nor Apple can read the texts.
   list in **Settings › Sessions**. Conversations you had outside Corral are listed there too.
 - **Sessions outlive the app.** They keep running when Corral quits, updates or crashes, if your login shell is zsh.
   To end them when you quit, hold ⌥ in the **Corral** menu and choose **Quit and End Background Sessions…**. If you
-  never want this, turn off **Run sessions in the background** in **Settings › Sessions**.
+  never want this, turn off **Run sessions in the background** in **Settings › Sessions**. After an update, Corral may
+  ask to restart its background server. Until you do, new sessions end when you quit Corral.
 - **Undo a close.** ⇧⌘T brings back the session you closed last. An agent on this Mac keeps running for 5 minutes
   after you close it. You can change the time in **Settings › Sessions**.
 

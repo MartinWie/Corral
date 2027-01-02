@@ -6,7 +6,8 @@ import Synchronization
 extension SessionManager {
     /// Asked once at launch. Sessions running there without an open record (their close never got
     /// through) are ended: nothing could show them again, and they would keep the server running. So
-    /// are all of a server speaking another wire version (an update left it running): they resume.
+    /// are all of a server speaking another wire version (an update left it running): they resume. In one that only
+    /// lacks a feature they go on, but it gets no new ones (`RemoteHost.serves`) until the user restarts it.
     func liveServerSessions() -> Set<UUID> {
         guard let socket = env.serverSocket,
               workspace.settings.keepSessionsRunning || workspace.sessions.values.contains(where: { $0.serverHosted == true })
@@ -22,7 +23,25 @@ extension SessionManager {
         launchInstance = list.instance
         let orphans = list.alive.filter { id in workspace.sessions[id].map { $0.closedAt != nil || $0.serverHosted != true } ?? true }
         if !orphans.isEmpty { askServer(["t": "close", "sessions": orphans.map(\.uuidString)]) }
-        return list.alive.subtracting(orphans)
+        let kept = list.alive.subtracting(orphans)
+        if let hello = env.serverRequest(socket, ["t": "hello", "version": ServerWire.version]), !RemoteHost.serves(hello) {
+            if kept.isEmpty {
+                // Nothing to lose: the next session starts the new one.
+                _ = env.serverRequest(socket, ["t": "quit"])
+                launchInstance = nil
+            } else {
+                // Once the window is up.
+                DispatchQueue.main.async { [weak self] in self?.offerServerRestart(sessions: kept.count) }
+            }
+        }
+        return kept
+    }
+
+    private func offerServerRestart(sessions n: Int) {
+        ui?.choose(title: "Restart the background server?",
+                   message: "It is from an earlier version of Corral. Until it restarts, new sessions end when you quit Corral, and iPhones can't connect to this Mac. "
+                       + ServerRestart.text(sessions: n) + " You can also restart it later in Settings › Sessions.",
+                   buttons: ["Restart", "Not Now"]) { [weak self] in if $0 == 0 { self?.restartServer() } }
     }
 
     /// What the server runs; nil when none answers.
@@ -46,7 +65,7 @@ extension SessionManager {
 
     func startServer(_ binary: String, _ socket: String) -> String? {
         // Connected already: no handshake on the main thread for every new session.
-        if let sub = subscription, sub.isOpen, !sub.instance.isEmpty { return sub.instance }
+        if let sub = subscription, sub.isOpen, sub.serves, !sub.instance.isEmpty { return sub.instance }
         if let instance = env.ensureServer(binary, socket) {
             ensureSubscribed(instance: instance)
             return instance
@@ -360,17 +379,21 @@ extension SessionManager {
         live.filter { id, ls in (ls.status.activity == .working || ls.status.activity == .needsInput) && endsWithApp(id) }.count
     }
 
-    /// What Settings shows: the server's session count and memory; nil when none runs.
-    func serverState(_ done: @escaping ((sessions: Int, memoryMB: Double)?) -> Void) {
+    /// What Settings shows: the server's session count and memory, and whether it is too old for new sessions; nil when none runs.
+    func serverState(_ done: @escaping ((sessions: Int, memoryMB: Double, outdated: Bool)?) -> Void) {
         askServer(["t": "hello", "version": ServerWire.version]) { hello in
-            done(hello.map { ($0["sessions"] as? Int ?? 0, $0["memory"] as? Double ?? 0) })
+            done(hello.map { ($0["sessions"] as? Int ?? 0, $0["memory"] as? Double ?? 0, !RemoteHost.serves($0)) })
         }
     }
 
     /// Settings › Restart: the server ends with its sessions; their panes resume them (in a new one
     /// while the setting is on).
     func restartServer(done: @escaping () -> Void = {}) {
-        askServer(["t": "quit"]) { _ in done() }
+        askServer(["t": "quit"]) { [weak self] _ in
+            // One too old took no new sessions: the next one does.
+            self?.serverStartFailed = false
+            done()
+        }
     }
 
     /// The setting turned off and the user chose to end them: the server's sessions end and continue
@@ -488,9 +511,7 @@ extension SessionManager {
         spec.command = pane
         spec.initialInput = nil
         // Its hooks go to the server, which holds them while Corral is closed.
-        if workspace.sessions[session]?.agent != .codex || subscription?.features.contains("codex") == true {
-            spec.env["CORRAL_SOCKET"] = ServerWire.hookPath(forSocket: socket)
-        }
+        spec.env["CORRAL_SOCKET"] = ServerWire.hookPath(forSocket: socket)
         let process = ProcessInfo.processInfo.environment
         if let resources = process["GHOSTTY_RESOURCES_DIR"] {
             if let old = process["ZDOTDIR"] { spec.env["GHOSTTY_ZSH_ZDOTDIR"] = old }
@@ -869,13 +890,15 @@ extension SessionManager {
     }
 
     func offerServerUpdate(_ host: UUID) {
-        guard hosts.behind(host), !hosts.awaitsRestart(host), !hosts.askedToUpdate.contains(host),
+        let cutOff = hosts.state(host) == .needsUpdate(nil)
+        guard cutOff || hosts.behind(host), !hosts.awaitsRestart(host), !hosts.askedToUpdate.contains(host),
               !hosts.isCopying(host), let build = hosts.bundledBuild,
               workspace.settings.skippedServerBuilds[host.uuidString] != build,
               let server = workspace.settings.hosts.first(where: { $0.id == host }) else { return }
         hosts.askedToUpdate.insert(host)
         ui?.choose(title: "Update Corral's server on \(server.name)?",
-                   message: Self.updateNote(server.name),
+                   message: (cutOff ? "It is from an earlier version, so you can't use it here until you update it. Its sessions keep running until then. " : "")
+                       + Self.updateNote(server.name),
                    buttons: ["Update", "Not Now", "Skip This Version"]) { [weak self] answer in
             guard let self else { return }
             if answer == 2 {

@@ -63,10 +63,7 @@ final class BotParcels {
     private func on(_ host: UUID, _ here: AttachedFile) -> State {
         let key = Key(spot: Spot(machine: host), id: here.id)
         if let known = states[key] { return known }
-        guard case .connected(let info) = manager.hosts.state(host) else { return .sending }
-        guard info.features.contains(AttachedFile.feature) else {
-            return .failed("\(manager.serverName(host)) runs an older Corral server, which takes no files. Update it in Settings › Servers, then send it again.")
-        }
+        guard manager.hosts.state(host).isConnected else { return .sending }
         states[key] = .sending
         send(here, key, host, size: AttachmentStore.size(here.path) ?? 0, offset: nil, stuck: 0)
         return .sending

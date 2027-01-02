@@ -225,10 +225,10 @@ struct HostRestartTests {
         let (f, host, socket) = try await connected(bundledBuild: 99)
         defer { _ = ServerClient.request(["t": "quit"], path: socket) }
         #expect(f.manager.hosts.behind(host.id))
-        // The same build with every current feature isn't behind (one lacking some would be).
+        // The same build isn't behind.
         if case .connected(let info) = f.manager.hosts.state(host.id) {
             f.manager.hosts.bundledBuild = info.build ?? 0
-            #expect(!f.manager.hosts.behind(host.id) && Set(RemoteHost.serverFeatures).isSubset(of: info.features))
+            #expect(!f.manager.hosts.behind(host.id))
             f.manager.hosts.bundledBuild = 99
         }
         #expect(f.ui.choices == ["Update Corral's server on box?"])

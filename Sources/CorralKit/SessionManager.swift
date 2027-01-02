@@ -412,8 +412,8 @@ final class SessionManager: TerminalActionHandler {
                 self.mirrors.sync(host)
                 self.phonesHostConnected(host)
                 self.recheckHolds(on: host)
-                self.offerServerUpdate(host)
             }
+            self.offerServerUpdate(host)
         }
         h.restoreCloses(Dictionary(uniqueKeysWithValues: workspace.hostCloses.compactMap { key, ids in UUID(uuidString: key).map { ($0, Set(ids)) } }))
         h.onLeaving = { [weak self] waiting in

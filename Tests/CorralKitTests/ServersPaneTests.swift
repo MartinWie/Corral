@@ -20,7 +20,7 @@ struct ServersPaneTests {
         #expect(ServersPane.action(.needsLogin("x"), host: RemoteHost(name: "t", target: "t", via: "cat")) == nil)
         #expect(ServersPane.action(.needsUpdate(nil), host: host) == .update)
         #expect(ServersPane.action(.connecting, host: host) == nil)
-        #expect(ServersPane.retries(.offline("x")) && !ServersPane.retries(.needsInstall))
+        #expect(ServersPane.retries(.offline("x")) && ServersPane.retries(.needsUpdate(nil)) && !ServersPane.retries(.needsInstall))
         #expect(ServersPane.name(for: "ssh://me@box.local:2222") == "box.local")
         #expect(ServersPane.name(for: "me@[fe80::1]:22") == "fe80::1")
         #expect(ServersPane.name(for: "mini") == "mini")

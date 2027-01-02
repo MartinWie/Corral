@@ -107,8 +107,7 @@ final class HostManager {
     /// Connected to a server older than the bundled one (a build-less server counts as older).
     func behind(_ id: UUID) -> Bool {
         guard let bundledBuild, case .connected(let info) = state(id) else { return false }
-        let older = Self.isOlder(info.build, info.app, than: bundledBuild, bundledVersion)
-        return older || !Set(RemoteHost.serverFeatures).isSubset(of: info.features)
+        return Self.isOlder(info.build, info.app, than: bundledBuild, bundledVersion)
     }
 
     /// By version, then build: a test build's number (commits on its branch) can be past the next release's.

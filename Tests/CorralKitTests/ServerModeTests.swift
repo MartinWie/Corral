@@ -16,6 +16,8 @@ struct ServerModeTests {
         var down = false
         var instance = "first"
         var version = ServerWire.version
+        var features = RemoteHost.serverFeatures
+        var serves: Bool { version == ServerWire.version && Set(features).isSuperset(of: RemoteHost.serverFeatures) }
         /// What the app's subscription would deliver.
         var hookHandler: ((HookWire.Message, Bool) -> Void)?
         func closed(_ id: UUID) -> Bool {
@@ -36,8 +38,9 @@ struct ServerModeTests {
                     server.down = false
                     server.instance = UUID().uuidString
                     server.alive = []
+                    server.features = RemoteHost.serverFeatures
                 }
-                return server.startable && !server.down && server.version == ServerWire.version ? server.instance : nil
+                return server.startable && !server.down && server.serves ? server.instance : nil
             }
             $0.serverAsync = { work, done in done(work()) }
             $0.serverSubscribe = { _, handler in server.hookHandler = handler; return nil }
@@ -49,7 +52,7 @@ struct ServerModeTests {
                                      "sessions": server.alive.map { ["session": $0.uuidString, "alive": true] }]
                 case "foreground": return ["t": "foreground", "pid": 4242]
                 case "hello": return ["t": "hello", "version": server.version, "instance": server.instance,
-                                      "sessions": server.alive.count, "memory": 3.2]
+                                      "sessions": server.alive.count, "memory": 3.2, "features": server.features]
                 default: return ["t": "ok"]
                 }
             }
@@ -100,12 +103,49 @@ struct ServerModeTests {
         #expect(!f.manager.workspace.settings.askOnQuit)
     }
 
-    @Test func oldServerSendsCodexHooksDirectlyToTheApp() throws {
-        let f = fixture(FakeServer())
+    /// An update left a server running that lacks a feature: its sessions go on in it, new ones don't start there,
+    /// and a restart, offered at launch and in Settings, brings the new one.
+    @Test func aServerLackingAFeatureGetsNoNewSessions() async throws {
+        let server = FakeServer()
+        let f = fixture(server)
         defer { f.cleanup() }
-        let id = f.manager.newSession(agent: .codex, cwd: f.dir.path)
-        #expect(f.manager.workspace.sessions[id]?.serverHosted == true)
-        #expect(f.terminal(id)?.launch.env["CORRAL_SOCKET"] == f.env.socketPath)
+        let kept = f.manager.newSession(agent: .claude, cwd: f.dir.path)
+        server.alive = [kept]
+        server.features.removeLast()
+        server.requests = []
+        f.ui.chooseAnswer = 1
+        f.relaunch()
+        await waitUntil { !f.ui.choices.isEmpty }
+        #expect(f.ui.choices == ["Restart the background server?"] && f.ui.messages.last?.contains("Its session restarts with it.") == true)
+        #expect(!server.requests.contains { ["quit", "close"].contains($0["t"] as? String) })
+        let pane = try #require(f.terminal(kept)), command = try #require(pane.launch.command)
+        #expect(command.contains("corral-server attach") && !command.contains("--spawn"))
+        let inApp = f.manager.newSession(agent: .claude, cwd: f.dir.path)
+        #expect(f.terminal(inApp)?.launch.command?.contains("corral-server") == false)
+        let w = SettingsWindowController(manager: f.manager)
+        w.refreshServer()
+        #expect(w.serverRow?.caption.contains("from an earlier version of Corral. Restart it") == true && w.restartServerButton.isEnabled)
+
+        f.manager.restartServer()
+        #expect(server.requests.last?["t"] as? String == "quit")
+        server.down = true
+        f.manager.closeRequested(pane, processAlive: false)
+        await waitUntil { f.terminal(kept) !== pane }
+        #expect(f.terminal(kept)?.launch.command?.contains("--spawn") == true && f.manager.workspace.sessions[kept]?.serverHosted == true)
+        #expect(f.manager.workspace.sessions[f.manager.newSession(agent: .codex, cwd: f.dir.path)]?.serverHosted == true)
+    }
+
+    /// Without sessions nothing is lost: it is replaced unasked.
+    @Test func anIdleServerLackingAFeatureIsReplaced() async {
+        let server = FakeServer()
+        let f = fixture(server)
+        defer { f.cleanup() }
+        server.features.removeLast()
+        f.relaunch()
+        #expect(server.requests.contains { $0["t"] as? String == "quit" } && f.manager.launchInstance == nil)
+        // A question would come in the main queue's next turn.
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(f.ui.choices.isEmpty)
     }
 
     @Test func onByDefaultOffKeepsSessionsInTheApp() throws {

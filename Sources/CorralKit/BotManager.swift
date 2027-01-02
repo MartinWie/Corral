@@ -1248,10 +1248,7 @@ final class BotManager {
     private func ask(_ host: UUID, _ bot: Bot, _ id: UUID, _ put: [String: String], again: Bool = true,
                      _ done: @escaping (Result<[String: Any], Problem>) -> Void) {
         let name = manager.serverName(host)
-        guard case .connected(let info) = manager.hosts.state(host) else { return done(.failure(.away)) }
-        guard info.features.contains("bot-home") else {
-            return done(.failure(.said("\(name) runs an older Corral server. Update it in Settings › Servers, then send it again.")))
-        }
+        guard manager.hosts.state(host).isConnected else { return done(.failure(.away)) }
         // It is in use there (again).
         store.change { $0.retired.removeAll { $0 == .init(host: host, name: BotHomes.name(bot)) } }
         var m: [String: Any] = ["t": "bot-home", "name": BotHomes.name(bot), "put": put, "agent": bot.agent.rawValue]
@@ -1441,7 +1438,7 @@ final class BotManager {
                 store.change { $0.retired.removeAll { $0 == folder } }
                 continue
             }
-            guard manager.hosts.state(folder.host).info?.features.contains("bot-home") == true else { continue }
+            guard manager.hosts.state(folder.host).isConnected else { continue }
             manager.hosts.request(folder.host, ["t": "bot-home", "name": folder.name, "retire": true]) { [weak self] reply in
                 guard reply?["t"] as? String == "bot-home" else { return }
                 self?.store.change { $0.retired.removeAll { $0 == folder } }

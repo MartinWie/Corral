@@ -6,8 +6,6 @@ import Foundation
 /// install, update). Runs on its own queue; callbacks come on the main queue.
 public final class HostConnection: @unchecked Sendable {
     public let host: RemoteHost
-    /// What this app needs from a host's server (`hello` features).
-    public static let required: Set<String> = ["terminal", "watch", "ls"]
     /// Text before the stdio marker past which the stream is taken as broken.
     static let maxPreamble = 64 << 10
     /// Unsent bytes past which the host is taken as no longer reading.
@@ -402,7 +400,7 @@ public final class HostConnection: @unchecked Sendable {
         helloWait?.cancel()
         let version = m["version"] as? Int
         let fits = version == ServerWire.version
-        guard fits, Self.required.isSubset(of: Set(m["features"] as? [String] ?? [])) else {
+        guard fits, RemoteHost.serves(m) else {
             let old = HostState.needsUpdate(fits ? nil : version)
             guard endsOldServer else { return fail(old) }
             sendQuit()

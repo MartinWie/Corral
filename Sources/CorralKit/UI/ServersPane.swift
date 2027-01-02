@@ -212,7 +212,7 @@ final class ServersPane: NSObject {
         case .offline(let why): return "Offline. \(sentence(why)) Corral tries again."
         case .needsLogin(let why): return "SSH needs you to log in: \(sentence(why))"
         case .needsInstall: return "Corral isn't installed on this server yet."
-        case .needsUpdate: return "Corral on this server needs an update."
+        case .needsUpdate: return "Corral on this server needs an update before you can use it here. Its sessions keep running."
         case .stopped: return "Not connected."
         }
     }
@@ -232,7 +232,7 @@ final class ServersPane: NSObject {
 
     static func retries(_ s: HostState) -> Bool {
         switch s {
-        case .offline, .needsLogin: return true
+        case .offline, .needsLogin, .needsUpdate: return true
         default: return false
         }
     }
@@ -375,7 +375,8 @@ final class ServersPane: NSObject {
     private func askRestart(_ host: RemoteHost) {
         let a = NSAlert("Restart Corral's server on \(host.name)?")
         var sessions = ""
-        if case .connected = state(host.id), let n = sessionCounts()[host.id], n > 0 {
+        let runs = switch state(host.id) { case .connected, .needsUpdate: true; default: false }
+        if runs, let n = sessionCounts()[host.id], n > 0 {
             sessions = n == 1 ? "Its session there ends: " : "Its \(n) sessions there end: "
         }
         a.informativeText = sessions + (sessions.isEmpty ? "" : "agents continue their conversation and shells start new in the same folder. ")

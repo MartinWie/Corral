@@ -210,7 +210,8 @@ run `LiveBotTests` (fake terminals passed while real Claude ended every first tu
 default; zsh logins only). Details: docs/internals.md › Session server and › Servers. Rules:
 - New abilities go in hello's `features`; bumping `ServerWire.version` makes the app close a running server's
   sessions. No compatibility paths for older servers or phones: a wire change older ones would get wrong adds a feature
-  to `RemoteHost.serverFeatures` (the Mac then offers the update, `HostManager.behind`) and to the phone's
+  to `RemoteHost.serverFeatures` (the Mac doesn't use a server lacking one until it is updated, checked only where a
+  connection reads hello, `RemoteHost.serves`; never check a single feature elsewhere, except the phone for `media-thumb`, which only Macs have) and to the phone's
   `WireClient.requiredFeatures` (`OutdatedServer`).
 - Snapshots send only the palette entries a program set (`VTScreen.changedPalette`) and wait until output sits between
   sequences (`SequenceTracker`). A slow client loses backlog past `maxBacklog`, never its connection.
