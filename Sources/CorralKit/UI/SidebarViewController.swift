@@ -1092,7 +1092,11 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
 
     private func reuse<T: NSTableCellView>(_ type: T.Type, _ ov: NSOutlineView) -> T {
         let ident = NSUserInterfaceItemIdentifier(String(describing: type))
-        if let v = ov.makeView(withIdentifier: ident, owner: self) as? T { return v }
+        if let v = ov.makeView(withIdentifier: ident, owner: self) as? T {
+            // Never one cell for two rows, should AppKit have kept it too.
+            spare[ident]?.removeAll { $0 === v }
+            return v
+        }
         if let v = spare[ident]?.popLast() as? T {
             v.prepareForReuse()
             return v
