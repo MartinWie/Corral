@@ -85,13 +85,38 @@ public struct PhoneViewer: Sendable {
         return mine ? nil : m.author?.name ?? owner ?? "Owner"
     }
 
+    /// `m` as the iPhone app gets it. `name`: its bot's. `file`: what is known of each of its files; without a size it isn't there (yet).
+    public func wire(_ m: BotMessage, owner: String?, name: String?, file: (AttachedFile) -> [String: Any]) -> [String: Any] {
+        var o: [String: Any] = ["id": m.id.uuidString, "text": BotTalk.clip(text(m, owner: owner), BotTalk.maxPost), "ts": m.date.timeIntervalSince1970]
+        if let bot = m.bot { (o["bot"], o["name"]) = (bot.uuidString, name ?? "Deleted bot") }
+        if m.notice == true { o["notice"] = true }
+        // Neither is the user: shown alike.
+        if let name = m.trigger?.name ?? m.from { o["trigger"] = name } else if m.bot == nil, m.notice != true, let name = writer(m, owner: owner) { o["author"] = name }
+        let files = AttachedFile.split(m.text).files
+        if !files.isEmpty { o["files"] = files.map { f in file(f).merging(["file": f.id, "name": f.name]) { $1 } } }
+        return o
+    }
+
+    /// The last one of a chat, for the app's list.
+    public func line(_ m: BotMessage, owner: String?, name: String?) -> [String: Any] {
+        ["text": String((m.notice == true ? text(m, owner: owner) : AttachedFile.plain(m.text)).prefix(200)), "ts": m.date.timeIntervalSince1970,
+         "name": m.bot == nil ? m.trigger?.name ?? m.from ?? writer(m, owner: owner) ?? "You" : name ?? ""]
+    }
+
     /// Its answer is theirs to give: a bot's plain question, never a permission.
     public func mayAnswer(_ p: BotPrompt) -> Bool { !isGuest || p.isForAnyone }
 }
 
 extension BotTalk {
-    /// Of a message from an iPhone: a character can have any number of marks.
-    public static let maxPostBytes = 256 << 10
+    /// Of a message from an iPhone. In bytes too: a character can have any number of marks.
+    public static let maxPost = 100_000, maxPostBytes = 256 << 10
+    /// A chat's answer stays far below a frame (`ServerWire.maxFrame`); older messages stay here.
+    public static let maxChat = 1 << 20
+
+    /// Why an iPhone's message isn't taken; nil: it is.
+    public static func refusal(_ text: String) -> String? {
+        text.isEmpty ? "Nothing to send." : text.count > maxPost || text.utf8.count > maxPostBytes ? "That message is too long." : nil
+    }
     public static let stopped = "Stopped.", finished = "Finished without a message."
     public static let nobody = "Nobody was asked. Mention a bot with @, or give the channel a lead."
     /// Notices that say the same to people a chat is shared with.

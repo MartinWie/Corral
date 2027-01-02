@@ -104,7 +104,6 @@ struct BotCopies {
 /// iPhones and the bots that run here. A message is a run (`BotRun.wrote`), as a trigger's prompt is: the Mac's to
 /// answer while it is connected, else done here, and in the Mac's chat once it is back.
 extension BotDesk {
-    static let maxPost = 100_000, maxChat = 1 << 20
     static let maxPreview: Int64 = 1 << 20
     /// Messages of a chat that may wait for their bot; of someone it is shared with.
     static let maxWaiting = 50, maxTheirWaiting = 10
@@ -198,8 +197,7 @@ extension BotDesk {
             return self.chat(chat, o.owner, request, o.reader)
         case "bot-post":
             let text = (request["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return fail("Nothing to send.") }
-            guard text.count <= Self.maxPost, text.utf8.count <= BotTalk.maxPostBytes else { return fail("That message is too long.") }
+            if let no = BotTalk.refusal(text) { return fail(no) }
             return post(text, (request["id"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID(), chat, o.owner, o.reader).map(fail) ?? ["t": "app", "ok": true]
         case "bot-stop":
             halt(id, o.owner)
@@ -393,8 +391,7 @@ extension BotDesk {
         (o["kind"], o["unread"]) = ("bot", unread(c, owner, r))
         o["activity"] = switch work(c.bot, owner, v)?["state"] as? String { case "asking", "waiting": "needsInput"; case nil: "idle"; case "background": "background"; default: "working" }
         if let last = lines(c, owner).last, v.sees(last, in: c.bot) {
-            o["last"] = ["text": String((last.notice == true ? v.text(last, owner: user) : AttachedFile.plain(last.text)).prefix(200)), "ts": last.date.timeIntervalSince1970,
-                         "name": last.bot == nil ? last.trigger?.name ?? last.from ?? v.writer(last, owner: user) ?? "You" : c.name]
+            o["last"] = v.line(last, owner: user, name: c.name)
         }
         return o
     }
@@ -411,23 +408,10 @@ extension BotDesk {
         var size = 0
         let fit = all.suffix(count).reversed().prefix {
             size += $0.text.utf8.count
-            return size <= Self.maxChat || $0.id == all.last?.id
+            return size <= BotTalk.maxChat || $0.id == all.last?.id
         }
         let messages = fit.reversed().map { m in
-            var o: [String: Any] = ["id": m.id.uuidString, "text": v.text(m, owner: user), "ts": m.date.timeIntervalSince1970]
-            if let bot = m.bot { (o["bot"], o["name"]) = (bot.uuidString, c.name) }
-            if m.notice == true { o["notice"] = true }
-            if let name = m.trigger?.name ?? m.from { o["trigger"] = name } else if m.bot == nil, m.notice != true, let name = v.writer(m, owner: user) { o["author"] = name }
-            // Without a size: only the Mac has it.
-            let files = AttachedFile.split(m.text).files
-            if !files.isEmpty {
-                o["files"] = files.map { f in
-                    var e: [String: Any] = ["file": f.id, "name": f.name]
-                    e["size"] = server.attachments.find(f).flatMap { AttachmentStore.size($0.path) }
-                    return e
-                }
-            }
-            return o
+            v.wire(m, owner: user, name: c.name) { f in server.attachments.find(f).flatMap { AttachmentStore.size($0.path) }.map { ["size": $0] } ?? [:] }
         }
         let work = work(c.bot, owner, v)
         var out: [String: Any] = ["messages": messages, "more": messages.count < all.count, "bots": [face(c)], "work": work.map { [$0] } ?? [], "served": true,
