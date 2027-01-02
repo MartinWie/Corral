@@ -464,7 +464,9 @@ struct SessionManagerTests {
         f.manager.apply(.hook(HookEvent(agent: .claude, event: "SessionStart", sessionId: "a", source: "startup")), to: id)
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = ["-c", "sleep 3"]
+        // Stays a shell: one with a single program to run turns into it.
+        p.arguments = ["-c", "read x"]
+        p.standardInput = Pipe()
         try p.run()
         defer { p.terminate() }
         f.terminal(id)?.foregroundPid = p.processIdentifier

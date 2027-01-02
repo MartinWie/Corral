@@ -60,7 +60,8 @@ import XCTest
         _ = app.buttons["filter-all"].waitForExistence(timeout: 20)
         // Clear of the search field, a short way at a time: a swipe can carry it past.
         let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)), to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
-        for _ in 0..<10 where !(row.exists && row.frame.maxY < app.frame.height * 0.8) {
+        // A snapshot, as a row can go for a moment while another machine's sessions come in: asking for its frame then fails the test.
+        for _ in 0..<10 where !((try? row.snapshot()).map { $0.frame.maxY < app.frame.height * 0.8 } ?? false) {
             from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
         }
         return row

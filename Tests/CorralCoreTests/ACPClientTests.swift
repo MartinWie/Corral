@@ -187,12 +187,15 @@ import Testing
         #expect(blocks[0]["text"] as? String == "look" && blocks.contains { ($0["text"] as? String)?.hasSuffix("walnut") == true })
         // One that takes no images: none goes, and it says so.
         #expect(AgentAttachments.prepare(files, images: false).left.map(\.name) == ["a.png", "big.png", "c.pdf", "fake.png"])
-        // Stopped before it was told.
-        async let stopped = withCheckedContinuation { k in c.say("never", files: files, in: "s1") { k.resume(returning: $0) } }
-        #expect(await until { c.isAnswering })
-        c.cancel("s1")
-        #expect(await stopped == .stopped && !c.isAnswering)
-        #expect(!(try String(contentsOf: log, encoding: .utf8)).contains("never"))
+        // Stopped before it was told: in one step, so the files can't be ready first. The next one waits behind it.
+        let stopped = await withCheckedContinuation { k in
+            c.say("never", files: files, in: "s1") { k.resume(returning: $0) }
+            c.cancel("s1")
+        }
+        #expect(stopped == .stopped && !c.isAnswering)
+        _ = await withCheckedContinuation { k in c.say("after", files: files, in: "s1") { k.resume(returning: $0) } }
+        let told = try String(contentsOf: log, encoding: .utf8)
+        #expect(told.contains("after") && !told.contains("never"))
     }
 
     @Test func itAsksBeforeItDoesSomething() async throws {

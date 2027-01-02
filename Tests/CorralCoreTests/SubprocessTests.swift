@@ -13,13 +13,13 @@ struct SubprocessTests {
 
     @Test func cancellationStopsTermIgnoringPipeline() async {
         let start = ContinuousClock.now
-        let task = Task { await Subprocess.run(["/bin/sh", "-c", "trap '' TERM; cat"], environment: [:], timeout: 10,
-            input: (["/bin/sh", "-c", "trap '' TERM; sleep 6"], [:])) }
+        let task = Task { await Subprocess.run(["/bin/sh", "-c", "trap '' TERM; cat"], environment: [:], timeout: 20,
+            input: (["/bin/sh", "-c", "trap '' TERM; sleep 12"], [:])) }
         try? await Task.sleep(for: .milliseconds(200))
         task.cancel()
         let r = await task.value
         #expect(!r.timedOut && r.status != 0)
-        #expect(start.duration(to: .now) < .seconds(3))
+        #expect(start.duration(to: .now) < .seconds(9), "not the 12 s the feeder takes")
     }
 
     @Test func keepsLimitedOutputAndFeederFailure() async {
