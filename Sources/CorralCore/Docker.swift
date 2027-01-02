@@ -28,7 +28,7 @@ public struct Docker: Sendable {
     }
 
     public static let label = "dev.corral.sandbox", ownerLabel = "dev.corral.owner"
-    private static let specLabel = "dev.corral.spec", imageLabel = "dev.corral.image"
+    private static let specLabel = "dev.corral.spec", imageLabel = "dev.corral.image", agentsLabel = "dev.corral.agents"
     /// `label` of an image: it belongs to no single sandbox.
     public static let imageMark = "image"
     /// Where folders of the Mac are in a sandbox.
@@ -248,7 +248,7 @@ public struct Docker: Sendable {
     static func arguments(_ sandbox: UUID, _ s: SandboxSettings, owner: String, processors: Int = .max) -> [String] {
         let home = SandboxImage.home, user = "\(SandboxImage.uid):\(SandboxImage.uid)"
         var a = ["--name", name(sandbox), "--hostname", "sandbox", "--label", "\(label)=\(sandbox.uuidString)", "--label", "\(ownerLabel)=\(owner)",
-                 "--pull", "never", "--init", "--restart", "no", "--log-driver", "none", "--user", user, "--cap-drop", "ALL",
+                 "--label", "\(agentsLabel)=\(s.agents.map(\.rawValue).joined(separator: ","))", "--pull", "never", "--init", "--restart", "no", "--log-driver", "none", "--user", user, "--cap-drop", "ALL",
                  "--security-opt", "no-new-privileges", "--read-only", "--network", "none", "--ipc", "private",
                  // `exec`, which Docker leaves out: compilers and installers run programs there, as they can in the home folder.
                  "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=\(s.memory == 0 ? 1024 : max(64, s.memory / 4))m", "--tmpfs", "/run:rw,nosuid,nodev,noexec,size=16m",
@@ -293,14 +293,15 @@ public struct Docker: Sendable {
     }
 
     /// Runs it: its container made first, or anew when something else was chosen since. With `image` if it is built, else
-    /// with the one it had. nil: neither is there, it has to be built. One that runs stays as it is.
+    /// with the one it had, if that has all agents. nil: it has to be built. One that runs stays as it is.
     public func start(_ sandbox: UUID, _ s: SandboxSettings, image: SandboxImage) async throws -> State? {
         let name = Self.name(sandbox), found = try await own(.container, name, of: sandbox.uuidString)
         let labels = found.map(Self.labels) ?? [:], id = found?["Id"] as? String
         if let now = found.map({ state($0, sandbox, s, image) }), now.running { return now }
         var tag = image.tag
         if labels[Self.imageLabel] != tag, try await !has(tag) {
-            guard let old = labels[Self.imageLabel], try await has(old) else { return nil }
+            let had = Set((labels[Self.agentsLabel] ?? "").split(separator: ",").map(String.init))
+            guard let old = labels[Self.imageLabel], had.isSuperset(of: s.agents.map(\.rawValue)), try await has(old) else { return nil }
             tag = old
         }
         let spec = Self.spec(sandbox, s, owner: owner), now = State(running: true, outdated: tag != image.tag)
