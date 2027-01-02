@@ -245,7 +245,8 @@ enum SessionFilter: String, CaseIterable, Identifiable {
 }
 
 /// All, and the states there are sessions in, by name; where those don't fit, a symbol and how many, only the chosen ones
-/// by name. Chosen ones stay when they empty. What needs the user stands out. The menu has what isn't a state: whether bots show.
+/// by name, and where that is too wide too, closer together and without names. All fit on the smallest iPhone; only large text
+/// makes the row scroll. Chosen ones stay when they empty. What needs the user stands out. The menu has what isn't a state: whether bots show.
 struct FilterBar: View {
     @Binding var filter: Set<SessionFilter>
     @Binding var showsBots: Bool
@@ -253,11 +254,16 @@ struct FilterBar: View {
     let counts: [SessionFilter: Int]
     let total: Int
 
+    /// Which states have their name; `tight`: none, and less room around them.
+    private enum Names { case all, chosen, tight }
+
     var body: some View {
         HStack(spacing: 4) {
             ViewThatFits(in: .horizontal) {
-                chips(named: true)
-                ScrollView(.horizontal) { chips(named: false) }
+                chips(.all)
+                chips(.chosen)
+                chips(.tight)
+                ScrollView(.horizontal) { chips(.chosen) }
                     .scrollIndicators(.hidden)
                     .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                     .clipShape(.capsule)
@@ -280,12 +286,12 @@ struct FilterBar: View {
         }
     }
 
-    private func chips(named: Bool) -> some View {
-        HStack(spacing: 6) {
-            chip("All", named: true, id: "all", count: total, tint: Theme.accent, on: filter.isEmpty) { filter = [] }
+    private func chips(_ names: Names) -> some View {
+        HStack(spacing: names == .tight ? 3 : 6) {
+            chip("All", names, id: "all", count: total, tint: Theme.accent, on: filter.isEmpty) { filter = [] }
             ForEach(SessionFilter.allCases.filter { filter.contains($0) || counts[$0, default: 0] > 0 }) { f in
                 let count = counts[f, default: 0]
-                chip(f.title, symbol: f.symbol, named: named, id: f.rawValue, count: count, tint: f.tint, on: filter.contains(f),
+                chip(f.title, symbol: f.symbol, names, id: f.rawValue, count: count, tint: f.tint, on: filter.contains(f),
                      calls: f == .needsYou && count > 0) {
                     filter = SessionFilter.toggled(f, in: filter)
                 }
@@ -294,20 +300,22 @@ struct FilterBar: View {
     }
 
     /// `calls`: in its color also while not chosen.
-    private func chip(_ title: String, symbol: String? = nil, named: Bool, id: String, count: Int, tint: Color, on: Bool, calls: Bool = false,
+    private func chip(_ title: String, symbol: String? = nil, _ names: Names, id: String, count: Int, tint: Color, on: Bool, calls: Bool = false,
                       _ tap: @escaping () -> Void) -> some View {
-        Button {
+        let named = symbol == nil || names == .all || names == .chosen && on
+        return Button {
             withAnimation(.snappy, tap)
         } label: {
-            HStack(spacing: 6) {
-                if let symbol, named || !on { Image(systemName: symbol).font(.footnote.weight(.semibold)).foregroundStyle(tint) }
-                if on || named { Text(title).fontWeight(.medium).fixedSize() }
+            HStack(spacing: names == .tight ? 3 : 6) {
+                if let symbol, names != .chosen || !on { Image(systemName: symbol).font(.footnote.weight(.semibold)).foregroundStyle(tint) }
+                if named { Text(title).fontWeight(.medium).fixedSize() }
                 Text("\(count)").monospacedDigit().fixedSize().foregroundStyle(on || calls ? tint : Color.secondary)
             }
-            .font(.subheadline)
+            .font(names == .tight ? .footnote : .subheadline)
             .foregroundStyle(on ? tint : Color.primary)
-            .padding(.horizontal, 11)
-            .frame(minHeight: 36)
+            .padding(.horizontal, names == .tight ? 6 : 11)
+            // Close together, they share what room there is: easier to hit.
+            .frame(maxWidth: names == .tight ? .infinity : nil, minHeight: 36)
             .background(on ? tint.opacity(0.18) : Color(.secondarySystemGroupedBackground), in: .capsule)
             .overlay { if calls || on { Capsule().strokeBorder(tint.opacity(0.45)) } }
             .contentShape(.capsule)

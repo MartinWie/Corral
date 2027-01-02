@@ -526,6 +526,28 @@ struct ModelTests {
         #expect(SessionFilter.chosen("working,gone") == [.working], "a state a later version dropped")
     }
 
+    /// On the smallest iPhone (375 points wide), whatever is chosen and with many sessions: nothing to scroll to.
+    @Test func everyFilterIsInView() async throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 375, height: 100))
+        window.windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene
+        window.isHidden = false
+        defer { window.isHidden = true }
+        func scrolls(_ chosen: Set<SessionFilter>, _ count: Int, _ size: DynamicTypeSize = .large, bold: Bool = false) -> Bool {
+            let bar = FilterBar(filter: .constant(chosen), showsBots: .constant(true), bots: 2, counts: Dictionary(uniqueKeysWithValues: SessionFilter.allCases.map { ($0, count) }), total: 5 * count)
+            window.rootViewController = UIHostingController(rootView: bar.scenePadding(.horizontal).dynamicTypeSize(size).environment(\.legibilityWeight, bold ? .bold : .regular))
+            window.layoutIfNeeded()
+            func find(_ v: UIView) -> Bool { v is UIScrollView || v.subviews.contains(where: find) }
+            return find(window)
+        }
+        for count in [1, 3, 20, 99] {
+            for bits in 0..<(1 << 5) {
+                let chosen = Set(SessionFilter.allCases.enumerated().filter { bits & 1 << $0.offset != 0 }.map(\.element))
+                #expect(!scrolls(chosen, count) && !scrolls(chosen, count, bold: true), "\(count) each, chosen: \(SessionFilter.saved(chosen))")
+            }
+        }
+        #expect(scrolls([.needsYou], 20, .accessibility3), "large text scrolls")
+    }
+
     /// Each answers only once all are asked: one after another they would wait for good.
     @Test func machinesAreAskedForTheirBotsAtOnce() async throws {
         let remotes = ["a", "b", "c"].map { Remote(machine: machine($0)) }
