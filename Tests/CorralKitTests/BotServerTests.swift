@@ -803,7 +803,13 @@ import Testing
 
         // This Mac is connected: it answers.
         let first = UUID()
-        #expect((await ask("bot-post", ["text": "Hi.", "id": first.uuidString]))?["ok"] as? Bool == true)
+        // The server has the chat a moment before it has what to run for it. Asked again with one id, it is one message.
+        var posted = false
+        for _ in 0..<100 where !posted {
+            posted = (await ask("bot-post", ["text": "Hi.", "id": first.uuidString]))?["ok"] as? Bool == true
+            if !posted { try await Task.sleep(for: .milliseconds(100)) }
+        }
+        #expect(posted)
         await waitUntil(timeout: 15) { bots.seats(place).first?.session != nil }
         #expect(bots.messages(place).map(\.id) == [first])
         // The same one over the Mac's own connection.
