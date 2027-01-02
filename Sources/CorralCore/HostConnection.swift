@@ -58,6 +58,8 @@ public final class HostConnection: @unchecked Sendable {
     private var nextId = 0
     private var pending: [Int: (timeout: DispatchWorkItem, reply: ([String: Any]?) -> Void)] = [:]
     private let relay: HostRelay?
+    /// How much a sandbox may still say of its own.
+    private var messages = Sandbox.messages
 
     public init(host: RemoteHost, relay relayPath: String? = nil, environment: [String: String] = ProcessInfo.processInfo.environment,
                 delays: [TimeInterval] = [2, 5, 30], helloTimeout: TimeInterval = 25) {
@@ -164,6 +166,7 @@ public final class HostConnection: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self else { return DispatchQueue.main.async { reply(nil) } }
             guard self.connected else { return self.main.post { reply(nil) } }
+            guard !self.host.isSandbox || Sandbox.mayGet(message) else { return self.main.post { reply(Sandbox.refused) } }
             self.nextId += 1
             let id = self.nextId
             var m = message
@@ -178,7 +181,7 @@ public final class HostConnection: @unchecked Sendable {
     /// `message` without a reply (dropped when not connected).
     public func post(_ message: [String: Any]) {
         queue.async { [weak self] in
-            guard let self, self.connected else { return }
+            guard let self, self.connected, !self.host.isSandbox || Sandbox.mayGet(message) else { return }
             self.send(ServerWire.json(message))
         }
     }
@@ -380,19 +383,24 @@ public final class HostConnection: @unchecked Sendable {
     private func handle(_ frame: ServerWire.Frame) {
         let m = frame.kind == .json ? ServerWire.parseJSON(frame.payload) : nil
         if relay?.fromHost(frame, m) == true { return }
-        guard let m else { return }
+        guard var m else { return }
         if let id = m["id"] as? Int { return answer(id, m) }
+        if host.isSandbox, connected {
+            guard messages.take(Sandbox.cost(frame.payload.count)), let taken = Sandbox.take(m) else { return }
+            m = taken
+        }
         switch m["id"] as? String {
         case "hello": return hello(m)
         case "subscribe": return
         default: break
         }
         if m["t"] as? String == "hook" {
-            guard let line = m["line"] as? String, let hook = HookWire.decode(line: Data(line.utf8)) else { return }
+            guard let line = m["line"] as? String, var hook = HookWire.decode(line: Data(line.utf8)) else { return }
+            if host.isSandbox { hook = Sandbox.take(hook) }
             let held = m["held"] as? Bool == true
-            main.post(hook: true) { [weak self] in self?.onHook?(hook, held) }
+            main.post(hook: true) { [weak self, hook] in self?.onHook?(hook, held) }
         } else {
-            main.post(hook: true) { [weak self] in self?.onPush?(m) }
+            main.post(hook: true) { [weak self, m] in self?.onPush?(m) }
         }
     }
 

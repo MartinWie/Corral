@@ -551,6 +551,7 @@ final class BotManager {
 
     /// What its server did with the triggers while Corral was away, or didn't take them.
     func take(_ news: BotWire.News, from host: UUID) {
+        let news = manager.admitted(news, from: host)
         for p in news.places where !adopt(p, from: host) {
             // Nobody's here: not left running there, unless it is still at something (it is told of again).
             guard p.alive, let id = p.session, manager.workspace.sessions[id] == nil,
@@ -1126,10 +1127,11 @@ final class BotManager {
 
     /// On the iPhones. `ask`: it waits for the user.
     private func tellPhones(_ bot: UUID, _ place: BotPlace, _ text: String, ask: (kind: NotificationKind, token: String)? = nil, said: Bool = true) {
-        guard let bot = self.bot(bot), !text.isEmpty, ask.map({ manager.push.settings.wants($0.kind) }) ?? manager.push.settings.bots else { return }
+        guard let bot = self.bot(bot), !text.isEmpty, ask.map({ manager.push.settings.wants($0.kind) }) ?? manager.push.settings.bots,
+              let prefix = manager.notePrefix(bot.host, phone: true) else { return }
         let headline = ask.map { $0.kind == .permission ? "Needs permission" : "Asks you" } ?? channel(place.room).map { "#\($0.name)" }
         let key = Self.note(bot.id, place)
-        manager.push.offer(PushNote(title: bot.name, subtitle: headline ?? "", body: BotFiles.plain(text), room: place.room, thread: place.thread, bot: bot.id,
+        manager.push.offer(PushNote(title: prefix + bot.name, subtitle: headline ?? "", body: BotFiles.plain(text), room: place.room, thread: place.thread, bot: bot.id,
                                     about: PushNote.about(bot: bot.id, room: place.room, thread: place.thread)), bots: true, said: said && ask == nil, sound: true) { [weak self] untouched in
             guard let self else { return false }
             return if let ask { self.told[key] == ask.token } else { untouched || self.store.state.unread[place.room.uuidString, default: 0] > 0 }
@@ -1146,8 +1148,9 @@ final class BotManager {
         case .failed(let why): (kind, body) = (.failed, why)
         case .stopped, .gone: return
         }
-        guard manager.env.notifications, prefs[kind].on, prefs.whileActive || !manager.env.appIsActive(), !isShown(place), !body.isEmpty, body != BotTalk.silent else { return }
-        let title = kind == .permission ? "\(bot.name) needs permission" : kind == .question ? "\(bot.name) asks" : bot.name
+        guard manager.env.notifications, prefs[kind].on, prefs.whileActive || !manager.env.appIsActive(), !isShown(place), !body.isEmpty, body != BotTalk.silent,
+              let prefix = manager.notePrefix(bot.host) else { return }
+        let title = prefix + (kind == .permission ? "\(bot.name) needs permission" : kind == .question ? "\(bot.name) asks" : bot.name)
         var note = CorralNote(id: Self.note(bot.id, place), title: title, subtitle: channel(place.room).map { "#\($0.name)" } ?? "",
                               body: prefs.showDetails ? SessionManager.shown(body, limit: 200) : "", sound: prefs[kind].sound, session: nil, place: place)
         note.picture = MainActor.assumeIsolated { BotPictures.url(bot, store) }
@@ -1662,7 +1665,7 @@ final class BotManager {
 
     private func takeReply(_ id: UUID) -> String? {
         defer { memos[id]?.reply = nil }
-        return memos[id]?.reply
+        return memos[id]?.reply.map { manager.admitted($0, from: manager.workspace.sessions[id]?.host) }
     }
 
     /// The background command ended and the agent added something (or not).
@@ -1726,9 +1729,9 @@ final class BotManager {
     }
 
     private func say(_ raw: String, _ seat: BotSeat, _ turn: BotSeat.Turn, id: UUID = UUID(), date: Date = Date()) {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines), place = seat.place
+        let text = manager.cut(raw, of: bot(seat.bot)?.host).trimmingCharacters(in: .whitespacesAndNewlines), place = seat.place
         guard !text.isEmpty, text != BotTalk.silent else { return }
-        let posted = bot(seat.bot).map { inbox.take(text, from: $0, in: place) } ?? text
+        let posted = bot(seat.bot).map { manager.isSandbox($0.host) ? text : inbox.take(text, from: $0, in: place) } ?? text
         let reply = BotMessage(id: id, bot: seat.bot, name: bot(seat.bot)?.name, text: posted, date: date, thread: place.thread)
         store.append(reply, to: place.room)
         if !isShown(place) { store.change { $0.unread[place.room.uuidString, default: 0] += 1 } }
@@ -1737,10 +1740,13 @@ final class BotManager {
         let next = BotTalk.handoffs(BotFiles.split(text).text, from: seat.bot, in: channel, bots: bots, left: BotTalk.maxHandoffs - handed[turn.root, default: 0])
         // A bot that asks first can't have one with full access do it unasked.
         let asks = bot(seat.bot).map { access($0) == .ask } ?? true
-        let held = next.to.compactMap { bot($0) }.filter { asks && access($0) == .full }
+        // Nor does one in a sandbox start any outside of it.
+        let home = bot(seat.bot)?.host, shut = manager.isSandbox(home)
+        let held = next.to.compactMap { bot($0) }.filter { asks && access($0) == .full || shut && $0.host != home }
         if !held.isEmpty {
             let names = held.map { "@\($0.name)" }.joined(separator: ", ")
-            notice("Not passed on to \(names): full access, while \(bot(seat.bot)?.name ?? "this bot") asks first. Mention \(names) yourself to go on.",
+            let me = bot(seat.bot)?.name ?? "this bot", why = shut ? "\(me) is in a sandbox" : "full access, while \(me) asks first"
+            notice("Not passed on to \(names): \(why). Mention \(names) yourself to go on.",
                    in: place)
         }
         let woken = next.to.filter { id in !held.contains { $0.id == id } }
@@ -1760,8 +1766,9 @@ final class BotManager {
     }
 
     private func told(_ text: String, by bot: Bot, in place: BotPlace, id: UUID = UUID(), date: Date = Date()) {
+        let text = manager.cut(text, of: bot.host)
         guard !store.messages(place).contains(where: { $0.id == id }) else { return }
-        store.append(BotMessage(id: id, bot: bot.id, name: bot.name, text: inbox.take(text, from: bot, in: place), date: date, thread: place.thread), to: place.room)
+        store.append(BotMessage(id: id, bot: bot.id, name: bot.name, text: manager.isSandbox(bot.host) ? text : inbox.take(text, from: bot, in: place), date: date, thread: place.thread), to: place.room)
         if !isShown(place) { store.change { $0.unread[place.room.uuidString, default: 0] += 1 } }
         notify(bot, place, .answered(text))
         if Self.isFresh(date) { tellPhones(bot.id, place, text) }

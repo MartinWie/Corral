@@ -597,6 +597,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var skippedServerBuilds: [String: Int] = [:]
     /// Names of removed servers whose sessions are still listed (host id → name).
     public var formerHosts: [String: String] = [:]
+    /// Removed sandboxes: what is left of them here stays untrusted (`isSandbox`).
+    public var formerSandboxes: Set<UUID> = []
     /// Settings › Skills › Sources.
     public var skillSources: [SkillSource] = []
     /// Settings › Applications.
@@ -628,7 +630,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.notifications = notifications
     }
 
-    enum CodingKeys: String, CodingKey { case appIcon, keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, botAccess, botsWrite, botHost, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, sidebarOnRight, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, shownStates, keepClosed, formerHosts, skillSources, applications, applicationDefaultsVersion, resumePrograms, mirrorLimitGB, phones, phoneRemovals, phonesPerServer }
+    enum CodingKeys: String, CodingKey { case appIcon, keepAwake, keepDisplayOn, notifications, hooksRemoved, control, controlAll, unrestrictedSpawn, allowRemoteIO, botAccess, botsWrite, botHost, models, spawnNote, spawnNoteOn, measure, tidyMinutes, quietSpawned, diagnostics, keepSessionsRunning = "backgroundSessions", undoCloseMinutes, menuBarIcon, appIcons, sidebarOnRight, askOnQuit, hosts, skippedServerBuilds, collapsedDevices, shownStates, keepClosed, formerHosts, formerSandboxes, skillSources, applications, applicationDefaultsVersion, resumePrograms, mirrorLimitGB, phones, phoneRemovals, phonesPerServer }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -660,6 +662,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         hosts = (try? c.decodeIfPresent([Kept<RemoteHost>].self, forKey: .hosts))?.compactMap(\.value) ?? []
         skippedServerBuilds = (try? c.decodeIfPresent([String: Int].self, forKey: .skippedServerBuilds)) ?? [:]
         formerHosts = (try? c.decodeIfPresent([String: String].self, forKey: .formerHosts)) ?? [:]
+        formerSandboxes = (try? c.decodeIfPresent(Set<UUID>.self, forKey: .formerSandboxes)) ?? []
         skillSources = (try? c.decodeIfPresent([Kept<SkillSource>].self, forKey: .skillSources))?.compactMap(\.value) ?? []
         applications = (try? c.decodeIfPresent([Kept<TerminalApp>].self, forKey: .applications))?.compactMap(\.value) ?? TerminalApp.defaults
         applicationDefaultsVersion = (try? c.decode(Int.self, forKey: .applicationDefaultsVersion)) ?? 1
@@ -682,6 +685,21 @@ public struct AppSettings: Codable, Equatable, Sendable {
                 hosts[i].phones = .lan
             }
         }
+    }
+
+    /// Also one that was removed.
+    public func isSandbox(_ host: UUID?) -> Bool {
+        guard let host else { return false }
+        return formerSandboxes.contains(host) || hosts.contains { $0.id == host && $0.isSandbox }
+    }
+
+    /// The servers that hear of iPhones, and iPhones of them.
+    public var phoneHosts: [RemoteHost] { hosts.filter { !$0.isSandbox } }
+
+    /// Bytes of a server's conversations copied here; nil: no limit.
+    public func mirrorLimit(_ host: UUID) -> Int64? {
+        let limit = mirrorLimitGB.map { Int64($0) << 30 }
+        return isSandbox(host) ? min(limit ?? .max, Sandbox.mirrorLimit) : limit
     }
 
     public func models(for agent: AgentKind) -> AgentModels {

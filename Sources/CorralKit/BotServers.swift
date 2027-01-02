@@ -61,7 +61,7 @@ final class BotServers {
     /// A bot moved, came or went: the keys of those it is shared with follow. A server that is away gets them as it connects.
     private func syncGuests() {
         let settings = manager.workspace.settings, theirs = settings.phones.filter { $0.access == .chats }
-        for host in settings.hosts.map(\.id) where manager.hosts.state(host).isConnected {
+        for host in settings.phoneHosts.map(\.id) where manager.hosts.state(host).isConnected {
             let there = Set(theirs.filter { $0.installed.contains(host.uuidString) }.map(\.id))
             if there != manager.guests(on: host) { manager.syncPhoneKeys(host: host) }
         }
@@ -178,7 +178,7 @@ final class BotServers {
 
     /// Its bots' chats, for the user's iPhones while this Mac is away. After its news are in: they are part of them.
     private func copy(to host: UUID, pictures: [String] = []) {
-        guard manager.hosts.state(host).isConnected else { return }
+        guard manager.hosts.state(host).isConnected, !manager.isSandbox(host) else { return }
         guard copied[host]?.at == nil else { return copied[host]!.again = true }
         var was = copied[host] ?? Copied()
         let list = bots.bots.filter { $0.host == host }.map(bots.copy), all = list.map(\.bot), readers = manager.botReaders(on: host)

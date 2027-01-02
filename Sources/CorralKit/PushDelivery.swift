@@ -230,7 +230,7 @@ final class PushDelivery {
     }
 
     private func tellServers() {
-        let hosts = manager.workspace.settings.hosts.map(\.id)
+        let hosts = manager.workspace.settings.phoneHosts.map(\.id)
         sent = sent.filter { $0.key.map(hosts.contains) ?? true }
         for host in [nil] + hosts.map(Optional.some) where sent[host] != order(host) { tell(host) }
     }
@@ -246,7 +246,7 @@ final class PushDelivery {
             sent[nil] = order
             return
         }
-        guard manager.hosts.state(host).isConnected else { return }
+        guard manager.hosts.state(host).isConnected, !manager.isSandbox(host) else { return }
         sent[host] = order
         manager.hosts.request(host, m) { [weak self] reply in
             guard let self else { return }
@@ -293,7 +293,8 @@ extension SessionManager {
     /// What the phones hear of a session's change; bots' answers come from their chats (`BotManager`).
     func pushNote(_ kind: NotificationKind, session id: UUID, record: SessionRecord, status: LiveStatus, unlessTold: Bool = false) {
         let seat = bots.seat(session: id)
-        guard push.settings.wants(kind), seat == nil || kind == .permission || kind == .question else { return }
+        guard push.settings.wants(kind), seat == nil || kind == .permission || kind == .question,
+              let prefix = notePrefix(record.host, phone: true) else { return }
         let base = Self.note(kind, session: id, record: record, status: status, sound: true)
         var note = PushNote(title: base.title, subtitle: base.subtitle, body: base.body)
         if let seat {
@@ -302,6 +303,7 @@ extension SessionManager {
             // The phone shows only what a server runs.
             (note.machine, note.session) = (record.host?.uuidString ?? PairingInfo.Machine.thisMac, id)
         }
+        note.title = prefix + note.title
         note.collapse = seat.map { PushNote.about(bot: $0.bot, room: $0.place.room, thread: $0.place.thread) } ?? id.uuidString
         if unlessTold, push.wasTold(note.collapse) { return }
         let since = status.since, activity = status.activity

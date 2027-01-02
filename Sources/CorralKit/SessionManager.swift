@@ -431,7 +431,9 @@ final class SessionManager: TerminalActionHandler {
             // Its conversations changed there.
             self.mirrors.schedule(host)
             // A host speaks only for its own sessions; one Corral doesn't list was started elsewhere.
-            guard let r = self.workspace.sessions[message.surface] else { return self.syncHostSessions(host, once: true) }
+            guard let r = self.workspace.sessions[message.surface] else {
+                return self.isSandbox(host) ? () : self.syncHostSessions(host, once: true)
+            }
             guard r.host == host else { return }
             self.handleHook(message, held: held)
         }
@@ -451,6 +453,8 @@ final class SessionManager: TerminalActionHandler {
     private var activationObserver: NSObjectProtocol?
     /// `corral` commands from a host still running (`wait`, `events`): ended when its link drops.
     var hostControls: [UUID: [Int: () -> Void]] = [:]
+    /// What each sandbox used of its limits.
+    var sandboxUse: [UUID: SandboxUse] = [:]
     /// Hosts with a hook-triggered `syncHostSessions` waiting for its answer.
     var hostSyncing: Set<UUID> = []
     /// Conversations active this recently aren't added to Closed yet (`addFoundConversations`).
@@ -581,7 +585,7 @@ final class SessionManager: TerminalActionHandler {
         guard workspace.settings.hosts != list else { return }
         let before = Dictionary(workspace.settings.hosts.map { ($0.id, $0.phoneReach) }, uniquingKeysWith: { a, _ in a })
         let kept = Set(list.map(\.id))
-        phonesHostsRemoved(Set(workspace.settings.hosts.map(\.id)).subtracting(kept))
+        phonesHostsRemoved(Set(workspace.settings.phoneHosts.map(\.id)).subtracting(kept))
         defer { schedulePhoneMachines() }
         // A removed host's sessions end there (while it's still connected) and close here: a host added
         // again is a new one, with no way back to them.
@@ -602,7 +606,11 @@ final class SessionManager: TerminalActionHandler {
             workspace.setDefaults(d, for: agent)
         }
         // A removed one keeps its name for what stays listed of it.
-        for h in workspace.settings.hosts where !kept.contains(h.id) { workspace.settings.formerHosts[h.id.uuidString] = h.name }
+        for h in workspace.settings.hosts where !kept.contains(h.id) {
+            workspace.settings.formerHosts[h.id.uuidString] = h.name
+            if h.isSandbox { workspace.settings.formerSandboxes.insert(h.id) }
+        }
+        sandboxUse = sandboxUse.filter { kept.contains($0.key) }
         workspace.settings.hosts = list
         for id in orphans { close(id, endingOnHost: false) }
         dropUnusedFormerHosts()
@@ -2027,7 +2035,11 @@ final class SessionManager: TerminalActionHandler {
         if !here, before.activity == .needsInput, after.activity != .needsInput { removeNotification(id) }
         let post = { [weak self] (status: LiveStatus) in
             guard let self else { return }
-            if here { self.env.notifier.post(Self.note(kind, session: id, record: record, status: status, sound: prefs[kind].sound, details: prefs.showDetails)) }
+            if here, let prefix = self.notePrefix(record.host) {
+                var note = Self.note(kind, session: id, record: record, status: status, sound: prefs[kind].sound, details: prefs.showDetails)
+                note.title = prefix + note.title
+                self.env.notifier.post(note)
+            }
             self.pushNote(kind, session: id, record: record, status: status)
         }
         // Sessions started through `corral` stay quiet when the user asked for that: a failure is
@@ -2173,7 +2185,8 @@ final class SessionManager: TerminalActionHandler {
         case .openURL(let s, let kind):
             // Ghostty calls this with the surface's renderer lock held: any modal UI here would
             // freeze that terminal (and can deadlock). Decide on the next runloop turn.
-            DispatchQueue.main.async { [weak self] in self?.openURL(s, kind: kind) }
+            let host = id.flatMap { workspace.sessions[$0]?.host }
+            DispatchQueue.main.async { [weak self] in self?.openURL(s, kind: kind, from: host) }
         case .openConfig:
             let path = terminals.configPath
             if !path.isEmpty { env.openURL(URL(fileURLWithPath: path)) }
@@ -2325,7 +2338,8 @@ final class SessionManager: TerminalActionHandler {
 
     /// Links printed by programs (OSC 8) or detected in output are untrusted: same policy as
     /// Ghostty.app (allow web/mail, confirm other schemes, refuse executables and odd characters).
-    func openURL(_ raw: String, kind: URLKind) {
+    /// `host`: where the program runs. A sandbox's links lead to the web only.
+    func openURL(_ raw: String, kind: URLKind, from host: UUID? = nil) {
         var target = raw
         if URL(string: raw)?.scheme == nil, !UntrustedURL.containsUnsafeCharacters(raw) {
             target = URL(fileURLWithPath: (raw as NSString).standardizingPath).absoluteString
@@ -2335,6 +2349,9 @@ final class SessionManager: TerminalActionHandler {
             return
         }
         let untrusted = UntrustedURL(target)
+        if isSandbox(host), URL(string: raw).map(Sandbox.opens) != true {
+            return env.alert("Link blocked", "\(untrusted.displayString)\n\nLinks from a sandbox may only lead to the web.")
+        }
         switch untrusted.decision {
         case .allow(let url):
             env.openURL(url)

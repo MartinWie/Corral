@@ -14,7 +14,7 @@ extension SessionManager {
                   shared: [PairedPhone.Shared] = [], person: String? = nil, synced: ((PairedPhone) -> Void)? = nil) -> PairedPhone {
         var removals = workspace.settings.phoneRemovals
         for old in workspace.settings.phones where old.key == key {
-            for place in [PairingInfo.Machine.thisMac] + workspace.settings.hosts.map(\.id.uuidString) { removals[place, default: []].append(old.id) }
+            for place in [PairingInfo.Machine.thisMac] + workspace.settings.phoneHosts.map(\.id.uuidString) { removals[place, default: []].append(old.id) }
         }
         var phones = workspace.settings.phones.filter { $0.key != key }
         var phone = PairedPhone(name: name.isEmpty ? "iPhone" : name, key: key)
@@ -52,7 +52,7 @@ extension SessionManager {
         var removals = workspace.settings.phoneRemovals
         removals[PairingInfo.Machine.thisMac, default: []].append(id)
         for place in phone.installed { removals[place, default: []].append(id) }
-        for host in workspace.settings.hosts where !phone.installed.contains(host.id.uuidString) {
+        for host in workspace.settings.phoneHosts where !phone.installed.contains(host.id.uuidString) {
             // Sent but not confirmed: it may have landed.
             removals[host.id.uuidString, default: []].append(id)
         }
@@ -76,7 +76,7 @@ extension SessionManager {
             finished = true
             done?()
         }
-        for host in workspace.settings.hosts where only == nil || host.id == only {
+        for host in workspace.settings.phoneHosts where only == nil || host.id == only {
             let key = host.id.uuidString
             let remove = workspace.settings.phoneRemovals[key] ?? []
             guard !workspace.settings.phones.isEmpty || !remove.isEmpty, case .connected = hosts.state(host.id) else { continue }
@@ -187,7 +187,7 @@ extension SessionManager {
             self.setPhones(phones, removals: self.workspace.settings.phoneRemovals)
         }
         askServer(["t": "phones-seen"], done: take)
-        for host in workspace.settings.hosts {
+        for host in workspace.settings.phoneHosts {
             guard case .connected = hosts.state(host.id) else { continue }
             hosts.request(host.id, ["t": "phones-seen"], take)
         }
@@ -343,7 +343,7 @@ extension SessionManager {
         guard env.serverSocket != nil else { return }
         machinesGeneration += 1
         let generation = machinesGeneration
-        let servers = workspace.settings.hosts.map(\.id), known = [PairingInfo.Machine.thisMac] + servers.map(\.uuidString)
+        let servers = workspace.settings.phoneHosts.map(\.id), known = [PairingInfo.Machine.thisMac] + servers.map(\.uuidString)
         if workspace.settings.phones.isEmpty, machinesSent == Self.noMachines { return }
         // Resolving servers can take seconds: an older pass finishing late is dropped.
         pairingInfos(for: workspace.settings.phones) { [weak self] infos in
@@ -376,7 +376,7 @@ extension SessionManager {
         let keys = env.sshHostKeys().compactMap(SSHFingerprint.of)
         let addresses = env.localAddresses()
         let wanted = Set(phones.flatMap(\.installed))
-        let servers: [(RemoteHost, HostInfo)] = workspace.settings.hosts.compactMap { host in
+        let servers: [(RemoteHost, HostInfo)] = workspace.settings.phoneHosts.compactMap { host in
             guard wanted.contains(host.id.uuidString), case .connected(let info) = hosts.state(host.id),
                   !info.hostKeys.isEmpty else { return nil }
             return (host, info)

@@ -131,7 +131,7 @@ final class PhonesPane: NSObject {
             f.unitsStyle = .full
             parts.append("Last connected " + f.localizedString(for: min(seen, now), relativeTo: now))
         }
-        let hosts = manager.workspace.settings.hosts.filter { p.access != .chats || manager.guestRooms(on: $0.id)[p.id] != nil }.map(\.id.uuidString)
+        let hosts = manager.workspace.settings.phoneHosts.filter { p.access != .chats || manager.guestRooms(on: $0.id)[p.id] != nil }.map(\.id.uuidString)
         let places = [PairingInfo.Machine.thisMac] + hosts, missing = places.filter { !p.installed.contains($0) }.map(placeName)
         if !missing.isEmpty { parts.append("Not set up yet on " + missing.joined(separator: ", ")) }
         // Shared no more while that server was away.
@@ -396,7 +396,7 @@ final class PhonesPane: NSObject {
             let names = info.machines.map { $0.id == PairingInfo.Machine.thisMac ? "this Mac" : $0.name }.joined(separator: ", ")
             let listed = Set(info.machines.map(\.id))
             var text = "Tells \(phone.name) where to find \(names) and how to recognize \(info.machines.count == 1 ? "it" : "them"). Nothing secret."
-            for host in self.manager.workspace.settings.hosts where !listed.contains(host.id.uuidString) {
+            for host in self.manager.workspace.settings.phoneHosts where !listed.contains(host.id.uuidString) {
                 text += "\n\n" + self.leftOut(host, phone: self.manager.workspace.settings.phones.first { $0.id == phone.id } ?? phone)
             }
             let a = NSAlert("Scan this with \(phone.name)", text, buttons: ["Done"])
@@ -561,7 +561,7 @@ final class PhonesPane: NSObject {
 
     /// Which servers can't hear of a change to an iPhone now, and until when; empty when all are connected.
     private func waits(_ what: String) -> String {
-        let places = manager.workspace.settings.hosts.compactMap { host -> String? in
+        let places = manager.workspace.settings.phoneHosts.compactMap { host -> String? in
             switch manager.hosts.state(host.id) {
             case .connected: nil
             case .needsUpdate: "on \(host.name) until you update it in Settings › Servers"

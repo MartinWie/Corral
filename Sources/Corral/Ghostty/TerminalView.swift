@@ -46,7 +46,23 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
         for surface in registry.keys { ghostty_surface_set_color_scheme(surface, scheme) }
     }
 
+    /// Shows a sandbox's output (`LaunchSpec.confined`).
+    private let confined: Bool
+
+    static func confineAll() { confine(registry.values.compactMap(\.view).filter(\.confined)) }
+
+    /// Their stricter config; one that can't get it ends.
+    private static func confine(_ views: [TerminalView]) {
+        guard !views.isEmpty else { return }
+        let config = GhosttyRuntime.loadConfig(confined: true)
+        defer { if let config { ghostty_config_free(config) } }
+        for view in views {
+            if let config, let surface = view.surface { ghostty_surface_update_config(surface, config) } else { view.destroy() }
+        }
+    }
+
     init(runtime: GhosttyRuntime, sessionId: UUID, launch: LaunchSpec) {
+        confined = launch.confined
         self.runtime = runtime
         self.sessionId = sessionId
         super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
@@ -60,6 +76,7 @@ final class TerminalView: NSView, NSTextInputClient, TerminalSurface {
         }
         if let surface {
             Self.registry[surface] = WeakView(self)
+            if confined { Self.confine([self]) }
             // Ghostty takes a new surface for focused and polls its tty five times a second until told. Not when it
             // gets the focus right away: off and on in one go stops its cursor's blinking.
             DispatchQueue.main.async { [weak self] in

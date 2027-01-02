@@ -26,14 +26,17 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
     public var password: Bool?
     /// Where paired iPhones may log in from (nil: its tailnet only).
     public var phones: PhoneReach?
+    /// Nothing it says or sends is trusted (`Sandbox`). Set here only, never by what the host says.
+    public var sandbox: Bool?
+    public var isSandbox: Bool { sandbox == true }
     /// Tests on a real host: every remote command runs with HOME at this folder under the login's home
     /// (XDG locations cleared), so install, socket and hooks stay out of the user's own. Never saved.
     public var sandboxHome: String?
 
-    private enum CodingKeys: String, CodingKey { case id, name, target, via, identityFile, port, password, phones }
+    private enum CodingKeys: String, CodingKey { case id, name, target, via, identityFile, port, password, phones, sandbox }
 
     public init(id: UUID = UUID(), name: String, target: String, via: String? = nil, identityFile: String? = nil, port: Int? = nil,
-                password: Bool? = nil) {
+                password: Bool? = nil, sandbox: Bool? = nil) {
         self.id = id
         self.name = name
         self.target = target
@@ -41,6 +44,7 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
         self.identityFile = identityFile
         self.port = port
         self.password = password
+        self.sandbox = sandbox
     }
 
     public init(from decoder: Decoder) throws {
@@ -54,6 +58,8 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
         password = try c.decodeIfPresent(Bool.self, forKey: .password)
         // One this version doesn't know is the narrowest.
         phones = (try? c.decodeIfPresent(PhoneReach.self, forKey: .phones)) ?? nil
+        // Marked in a way this version can't read: still a sandbox.
+        sandbox = c.contains(.sandbox) ? (try? c.decode(Bool.self, forKey: .sandbox)) ?? true : nil
     }
 
     public var usesPassword: Bool { password == true }

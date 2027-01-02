@@ -159,13 +159,17 @@ final class GhosttyRuntime: TerminalFactory {
     /// The user's Ghostty config (~/.config/ghostty/config and the macOS app-support path), then
     /// Corral's defaults (`GhosttyDefaults`), then optional overrides from ~/.config/corral/ghostty,
     /// then includes, then Corral's late fixes (ssh).
-    static func loadConfig() -> ghostty_config_t? {
+    static func loadConfig(confined: Bool = false) -> ghostty_config_t? {
         GhosttyDefaults.userShellFeatures = userShellFeatures()
         GhosttyDefaults.followSystemTheme = !userSetsColors()
         userSetsWindowTheme = userSets(["window-theme"])
         guard let cfg = ghostty_config_new() else { return nil }
         loadLayers(cfg)
         if GhosttyDefaults.lateConfig != nil, let late = GhosttyDefaults.writeLate() { ghostty_config_load_file(cfg, late) }
+        if confined {
+            guard let file = GhosttyDefaults.writeConfined() else { ghostty_config_free(cfg); return nil }
+            ghostty_config_load_file(cfg, file)
+        }
         ghostty_config_finalize(cfg)
         let count = ghostty_config_diagnostics_count(cfg)
         for i in 0..<count {
@@ -183,6 +187,8 @@ final class GhosttyRuntime: TerminalFactory {
         ghostty_app_update_config(app, newConfig)
         if let old = config { ghostty_config_free(old) }
         config = newConfig
+        // The update gave every surface the app's config.
+        TerminalView.confineAll()
         NotificationCenter.default.post(name: .ghosttyConfigReloaded, object: self)
     }
 
