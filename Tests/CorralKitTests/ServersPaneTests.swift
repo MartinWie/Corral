@@ -7,6 +7,8 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct ServersPaneTests {
+    /// The rows of each card on the page.
+    private func shown(_ pane: ServersPane) -> [[NSView]] { pane.cards.arrangedSubviews.map { ($0 as? SettingsList)?.rows ?? [] } }
 
     @Test func whereEachServerStands() throws {
         let mac = try #require(HostInfo(hello: ["instance": "i", "os": "darwin", "sessions": 2]))
@@ -63,7 +65,7 @@ struct ServersPaneTests {
         pane.discover = { [tail] }
         pane.loadSuggestions()
         #expect(await eventually { pane.suggestions == [tail] })
-        #expect(pane.list.rows == [pane.emptyRow])
+        #expect(shown(pane) == [[pane.emptyRow!]])
         #expect(pane.addField.items == ["mini · Tailscale"])
 
         // A suggestion keeps its name and full address; once saved it's no longer offered.
@@ -73,7 +75,7 @@ struct ServersPaneTests {
         #expect(host.name == "mini" && host.target == "mini.tail.ts.net")
         pane.refresh()
         let row = try #require(pane.rows[host.id])
-        #expect(pane.list.rows == [row.row] && row.row.caption == "mini.tail.ts.net · Connecting…")
+        #expect(shown(pane) == [[row.row]] && row.row.caption == "mini.tail.ts.net · Connecting…")
         #expect(row.action.isHidden && row.retry.isHidden)
         #expect(pane.addField.items.isEmpty && pane.addField.stringValue.isEmpty && asked == ["Add a server"])
         asked = []
@@ -129,7 +131,7 @@ struct ServersPaneTests {
         pane.removeClicked(row.remove)
         #expect(f.manager.workspace.settings.hosts.isEmpty)
         pane.refresh()
-        #expect(pane.list.rows == [pane.emptyRow] && pane.rows.isEmpty)
+        #expect(shown(pane) == [[pane.emptyRow!]] && pane.rows.isEmpty)
         #expect(pane.addField.items == ["mini · Tailscale"])
 
         // Removed while the host answers: nothing asked, nothing sent.
@@ -282,12 +284,12 @@ struct ServersPaneTests {
         f.manager.setHosts([mini, box])
         pane.refresh()
         let (m, b) = (try #require(pane.rows[mini.id]), try #require(pane.rows[box.id]))
-        #expect(pane.list.rows == [m.row, b.row] && sent.isEmpty)
+        #expect(shown(pane) == [[m.row], [b.row]] && sent.isEmpty)
         func info(_ os: String, _ instance: String = "i") throws -> HostState { .connected(try #require(HostInfo(hello: ["instance": instance, "os": os]))) }
         states = [mini.id: try info("darwin"), box.id: try info("linux")]
         pane.refresh()
         pane.refresh()
-        #expect(pane.list.rows == [m.row, m.startRow, b.row, b.startRow] && sent == ["mini ?", "box ?"])
+        #expect(shown(pane) == [[m.row, m.startRow], [b.row, b.startRow]] && sent == ["mini ?", "box ?"])
         #expect(m.start.state == .off && m.start.isEnabled && m.startRow.caption.contains("when you log in on mini"))
         #expect(b.startRow.caption.contains("when box starts") && asked.isEmpty)
 
@@ -318,7 +320,7 @@ struct ServersPaneTests {
         states[box.id] = try info("linux", "j")
         sent = []
         pane.refresh()
-        #expect(pane.list.rows == [m.row, b.row, b.startRow] && sent == ["box ?"])
+        #expect(shown(pane) == [[m.row], [b.row, b.startRow]] && sent == ["box ?"])
         // No answer: said, and the switch is back.
         states[mini.id] = try info("darwin", "k")
         pane.refresh()

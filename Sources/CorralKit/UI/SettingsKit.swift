@@ -399,14 +399,16 @@ final class SettingsPage: NSView {
         NSLayoutConstraint.activate([fill, v.widthAnchor.constraint(lessThanOrEqualToConstant: Self.maxWidth)])
     }
 
+    func addLabel(_ title: String) {
+        let label = NSTextField(labelWithString: title)
+        sectionLabels.append((label, title))
+        add(label, after: 8)
+    }
+
     /// "SECTION" label, the list, and an optional footnote under it.
     @discardableResult
     func addSection(_ title: String?, _ list: SettingsList, footnote: String? = nil) -> SettingsList {
-        if let title {
-            let label = NSTextField(labelWithString: title)
-            sectionLabels.append((label, title))
-            add(label, after: 8)
-        }
+        if let title { addLabel(title) }
         lists.append(list)
         if let footnote {
             add(list, after: 8)

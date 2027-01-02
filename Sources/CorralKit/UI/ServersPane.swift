@@ -7,9 +7,11 @@ import LocalAuthentication
 final class ServersPane: NSObject {
     let manager: SessionManager
     private(set) var page: SettingsPage!
-    private(set) var list: SettingsList!
+    /// One card per server, or `emptyRow`'s.
+    let cards = NSStackView()
     private(set) var rows: [UUID: HostRow] = [:]
     private(set) var emptyRow: SettingsRow!
+    private var emptyCard: SettingsList!
     private(set) var addRow: SettingsRow!
     let addField = ChoiceField()
     let addButton = QuietButton(title: "Add", kind: .prominent)
@@ -86,12 +88,14 @@ final class ServersPane: NSObject {
         var kind: Action?
         /// Below `row` while the server is connected.
         let startRow: SettingsRow
+        let card: SettingsList
         let start = NSSwitch()
 
         init(id: UUID, row: SettingsRow, remove: GhostButton) {
             self.id = id
             self.row = row
             self.remove = remove
+            card = SettingsList([row])
             start.controlSize = .small
             let indent = NSView()
             indent.widthAnchor.constraint(equalToConstant: 4).isActive = true
@@ -150,8 +154,11 @@ final class ServersPane: NSObject {
     private func build() {
         page = SettingsPage(title: SettingsPane.servers.title, subtitle: SettingsPane.servers.subtitle)
         emptyRow = SettingsRow(title: "No servers yet", caption: Self.emptyCaption)
-        list = SettingsList([emptyRow])
-        page.addSection("Servers", list)
+        emptyCard = SettingsList([emptyRow])
+        cards.orientation = .vertical
+        cards.spacing = 14
+        page.addLabel("Servers")
+        page.add(cards, after: 26)
 
         addField.placeholderString = "host or user@host"
         // Return adds; picking from its list only fills it in.
@@ -182,9 +189,12 @@ final class ServersPane: NSObject {
             for host in hosts { next[host.id] = rows[host.id] ?? makeRow(host) }
             for host in hosts { next[host.id]?.row.titleLabel.stringValue = host.name }
             rows = next
-            list.setRows(hosts.isEmpty ? [emptyRow] : hosts.flatMap { host in
-                rows[host.id].map { starts[host.id]?.status == nil ? [$0.row] : [$0.row, $0.startRow] } ?? []
-            })
+            for r in rows.values { r.card.setRows(starts[r.id]?.status == nil ? [r.row] : [r.row, r.startRow]) }
+            for v in cards.arrangedSubviews { v.removeFromSuperview() }
+            for card in hosts.isEmpty ? [emptyCard!] : hosts.compactMap({ rows[$0.id]?.card }) {
+                cards.addArrangedSubview(card)
+                card.widthAnchor.constraint(equalTo: cards.widthAnchor).isActive = true
+            }
             fillField()
         }
         let counts = sessionCounts()
@@ -662,8 +672,11 @@ final class ServersPane: NSObject {
     func applyTheme() {
         for r in rows.values {
             r.remove.surface = .card
+            r.card.surface = .card
+            r.row.applyColors()
             r.startRow.applyColors()
         }
+        emptyCard.surface = .card
         emptyRow.applyColors()
     }
 }
