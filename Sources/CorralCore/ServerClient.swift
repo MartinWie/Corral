@@ -190,7 +190,7 @@ public final class ServerSubscription: @unchecked Sendable {
         if m["t"] as? String == "hook", let line = m["line"] as? String, let message = HookWire.decode(line: Data(line.utf8)) {
             inbox.withLock { $0.append((message, m["held"] as? Bool == true)) }
         } else if m["t"] as? String == "unsubscribed" {
-            unsubscribed.withLock { $0?.signal() }
+            _ = unsubscribed.withLock { $0?.signal() }
         } else if m["t"] as? String == "phone" {
             nonisolated(unsafe) let message = m
             DispatchQueue.main.async { [weak self] in self?.onPush?(message) }
@@ -215,7 +215,7 @@ public final class ServerSubscription: @unchecked Sendable {
         }
         source?.cancel()
         source = nil
-        unsubscribed.withLock { $0?.signal() }
+        _ = unsubscribed.withLock { $0?.signal() }
         deliverLater()
         if wasOpen { DispatchQueue.main.async { [weak self] in self?.onClose?() } }
     }

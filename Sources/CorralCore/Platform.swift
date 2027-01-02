@@ -12,7 +12,7 @@ import Foundation
 /// libc calls whose names clash with methods in scope.
 public enum Sys {
     #if canImport(Darwin)
-    public static func close(_ fd: Int32) -> Int32 { Darwin.close(fd) }
+    @discardableResult public static func close(_ fd: Int32) -> Int32 { Darwin.close(fd) }
     public static func read(_ fd: Int32, _ buf: UnsafeMutableRawPointer?, _ n: Int) -> Int { Darwin.read(fd, buf, n) }
     public static func write(_ fd: Int32, _ buf: UnsafeRawPointer?, _ n: Int) -> Int { Darwin.write(fd, buf, n) }
     public static func connect(_ fd: Int32, _ addr: UnsafePointer<sockaddr>?, _ len: socklen_t) -> Int32 { Darwin.connect(fd, addr, len) }
@@ -20,7 +20,7 @@ public enum Sys {
     public static func pipe(_ fds: UnsafeMutablePointer<Int32>) -> Int32 { Darwin.pipe(fds) }
     public static let stream = SOCK_STREAM
     #else
-    public static func close(_ fd: Int32) -> Int32 { Glibc.close(fd) }
+    @discardableResult public static func close(_ fd: Int32) -> Int32 { Glibc.close(fd) }
     public static func read(_ fd: Int32, _ buf: UnsafeMutableRawPointer?, _ n: Int) -> Int { Glibc.read(fd, buf, n) }
     public static func write(_ fd: Int32, _ buf: UnsafeRawPointer?, _ n: Int) -> Int { Glibc.write(fd, buf, n) }
     public static func connect(_ fd: Int32, _ addr: UnsafePointer<sockaddr>?, _ len: socklen_t) -> Int32 { Glibc.connect(fd, addr, len) }
