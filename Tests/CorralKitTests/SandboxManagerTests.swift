@@ -6,7 +6,7 @@ import Testing
 /// A sandbox's life, with a made-up Docker and a made-up server in it.
 @MainActor
 @Suite(.serialized) struct SandboxManagerTests {
-    struct Setup {
+    @MainActor struct Setup {
         let f: Fixture, fake: FakeDocker, host: RemoteHost
         var m: SessionManager { f.manager }
         var s: SandboxManager { m.sandboxes }
