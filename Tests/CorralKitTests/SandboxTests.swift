@@ -14,7 +14,10 @@ import Testing
     def send(m):
         body = json.dumps(m).encode()
         sys.stdout.buffer.write(struct.pack(">IB", len(body) + 1, 1) + body)
-    sys.stdout.buffer.write(marker); sys.stdout.buffer.flush()
+    sys.stdout.buffer.write(marker)
+    # Before its hello.
+    for s in json.loads(sys.argv[5]): send(s)
+    sys.stdout.buffer.flush()
     while True:
         head = sys.stdin.buffer.read(5)
         if len(head) < 5: break
@@ -53,13 +56,14 @@ import Testing
         }
     }
 
-    func setup(_ sandbox: Bool, phones: Bool = false) async throws -> Setup {
+    func setup(_ sandbox: Bool, phones: Bool = false, early: [[String: Any]] = []) async throws -> Setup {
         let f = Fixture.withHooks { $0.notifications = true; $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
         let dir = f.dir.appendingPathComponent("hostile")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try Self.script.write(to: dir.appendingPathComponent("host.py"), atomically: true, encoding: .utf8)
         let args = [dir.appendingPathComponent("host.py").path, dir.path, ServerWire.stdioMarker.map { String(format: "%02x", $0) }.joined(),
-                    "\(ServerWire.version)", RemoteHost.serverFeatures.joined(separator: ",")]
+                    "\(ServerWire.version)", RemoteHost.serverFeatures.joined(separator: ","),
+                    String(decoding: try JSONSerialization.data(withJSONObject: early), as: UTF8.self)]
         let s = Setup(f: f, host: RemoteHost(name: "Box", target: "box", via: "exec /usr/bin/python3 " + args.map(shellQuote).joined(separator: " "),
                                              sandbox: sandbox ? true : nil), dir: dir)
         s.m.setControl(true)
@@ -118,6 +122,18 @@ import Testing
         #expect(s.got("phoneReply").isEmpty == sandbox && s.got("push-taken").isEmpty == sandbox && s.m.push.wasTold(id.uuidString) == !sandbox)
         s.m.setHosts([])
         #expect((s.m.workspace.settings.phones[0].pushStale == nil) == sandbox)
+    }
+
+    /// What it sends before its hello counts as little, and it says hello once.
+    @Test(arguments: [false, true]) func beforeItsHello(sandbox: Bool) async throws {
+        let s = try await setup(sandbox, phones: true, early: [["t": "push-sent", "collapse": "early", "said": "x"]])
+        defer { s.f.cleanup() }
+        await s.say([])
+        #expect(s.m.push.wasTold("early") == !sandbox)
+        guard sandbox else { return }
+        await s.say([["t": "gone", "id": "hello", "pid": 1]])
+        await s.say([])
+        #expect(s.m.hosts.state(s.host.id).isConnected)
     }
 
     @Test(arguments: [false, true]) func hooksAndSessionsOfItsOwn(sandbox: Bool) async throws {
@@ -309,5 +325,11 @@ import Testing
         #expect(f.manager.leavingSandbox(bots.bots[0], to: box.id) == nil)
         f.manager.setHosts([])
         #expect((f.manager.leavingSandbox(bots.bots[0], to: nil) != nil) == sandbox)
+        // Also once its conversations are deleted here: the bot and its files are still from there.
+        f.manager.forgetHost(box.id)
+        #expect((f.manager.leavingSandbox(bots.bots[0], to: nil) != nil) == sandbox)
+        bots.delete(bot: id)
+        f.manager.forgetHost(box.id)
+        #expect(!f.manager.isSandbox(box.id))
     }
 }

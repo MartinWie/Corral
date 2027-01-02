@@ -37,8 +37,12 @@ public enum Sandbox {
     /// What its bots did: nothing in a person's name, and no more text than `allow` has room for.
     public static func take(_ news: BotWire.News, allow: (Double) -> Bool) -> BotWire.News {
         func text(_ s: String) -> String { take(s, allow: allow) }
-        let runs = news.runs.filter { $0.person == nil }.prefix(maxRuns).map { run in
+        func name(_ s: String) -> String { clip(s, maxName) }
+        let runs = news.runs.filter { $0.person == nil }.prefix(maxRuns).compactMap { run -> BotRun? in
+            // Each takes room in the chat, however short it is.
+            guard allow(Double(perRun + min(run.trigger.name.utf8.count, maxName))) else { return nil }
             var run = run
+            run.trigger.name = name(run.trigger.name)
             run.prompt = text(run.prompt)
             run.trigger.data = run.trigger.data.map(text)
             switch run.phase {
@@ -46,11 +50,21 @@ public enum Sandbox {
                 a.text = text(a.text)
                 run.phase = .answered(a)
             case .failed(let why, let date): run.phase = .failed(text(why), date)
-            default: break
+            case .talking(let began, var ask?):
+                ask.text = text(ask.text)
+                ask.token = ask.token.map(name)
+                ask.answers = ask.answers?.prefix(maxAnswers).map(name)
+                run.phase = .talking(began: began, ask: ask)
+            case .offered, .taken, .waiting, .running, .talking: break
             }
             return run
         }
-        return .init(runs: runs, places: news.places, count: news.count)
+        let places = news.places.map { place in
+            var place = place
+            (place.conversation, place.setup, place.cwd) = (place.conversation.map(name), name(place.setup), place.cwd.map(name))
+            return place
+        }
+        return .init(runs: runs, places: places, count: news.count)
     }
 
     /// `corral` commands from its sessions: on the caller itself only.
@@ -82,7 +96,7 @@ public enum Sandbox {
 
     public static let maxName = 1000
     public static let maxText = 64_000
-    static let maxRuns = 100
+    static let maxRuns = 100, perRun = 500, maxAnswers = 20
     /// Copied conversations.
     public static let mirrorLimit: Int64 = 1 << 30
 

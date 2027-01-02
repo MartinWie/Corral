@@ -386,9 +386,12 @@ public final class HostConnection: @unchecked Sendable {
         if relay?.fromHost(frame, m) == true { return }
         guard var m else { return }
         if let id = m["id"] as? Int { return answer(id, m) }
-        if host.isSandbox, connected {
+        if host.isSandbox {
+            // Its hello comes first, and once.
+            guard connected else { return m["id"] as? String == "hello" && m["t"] as? String == "hello" ? hello(m) : () }
             guard messages.take(Sandbox.cost(frame.payload.count)), let taken = Sandbox.take(m) else { return }
             m = taken
+            m["id"] = nil
         }
         switch m["id"] as? String {
         case "hello": return hello(m)
