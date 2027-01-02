@@ -426,7 +426,8 @@ import Testing
         var pair: [Int32] = [0, 0]
         #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
         let (out, into) = (pair[0], pair[1])
-        defer { close(out); close(into) }
+        defer { close(into) }
+        Sys.noSigPipe(socket: out)
         var limit = timeval(tv_sec: 5, tv_usec: 0)
         setsockopt(into, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
         var action = sigaction(), before = sigaction()
@@ -442,6 +443,8 @@ import Testing
             pthread_sigmask(SIG_SETMASK, &none, nil)
             box.thread = pthread_self()
             box.written = UnixSocket.write(data, to: out)
+            // Here, as a test that fails ends before the write does.
+            close(out)
         }
         #expect(await comes { box.thread != nil })
         // Nobody reads yet: it waits, and each signal interrupts it.
