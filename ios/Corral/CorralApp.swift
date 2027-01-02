@@ -26,7 +26,7 @@ struct CorralApp: App {
                     if now != .inactive { PhoneIdentity.Prompt.shared.settled() }
                     // Connections don't survive the background; they come back when the app does.
                     if now == .background {
-                        model.disconnectAll()
+                        model.left()
                         PhoneIdentity.lock()
                         Task { await ChatFiles.trim() }
                         wasAway = true
@@ -36,7 +36,7 @@ struct CorralApp: App {
                     if now == .active, wasAway {
                         wasAway = false
                         startPush()
-                        model.connectAll()
+                        model.back()
                     }
                 }
         }
@@ -51,7 +51,8 @@ final class AppModel {
         #endif
         return Machines()
     }()
-    let drafts = Drafts()
+    let drafts: Drafts
+    let sender: BotSender
     /// One per saved machine, rebuilt only when those change: views only read it.
     private(set) var remotes: [Remote] = []
 
@@ -60,8 +61,11 @@ final class AppModel {
     @ObservationIgnored private var online = true
 
     init() {
+        drafts = Drafts()
+        sender = BotSender(drafts)
         MediaStore.clearAll()
         rebuild()
+        prepareSender()
         path.pathUpdateHandler = { [weak self] p in
             let now = p.status == .satisfied
             Task { @MainActor in
@@ -91,6 +95,35 @@ final class AppModel {
 
     func disconnectAll() {
         for r in remotes { r.disconnect() }
+    }
+
+    @ObservationIgnored private var isAway = false
+
+    func back() {
+        isAway = false
+        // Still connected from before: with Face ID that counts for nothing.
+        if PhoneIdentity.asks { disconnectAll() }
+        connectAll()
+    }
+
+    /// In the background now. iOS leaves the app a few seconds: messages on their way go out first.
+    func left() {
+        isAway = true
+        guard sender.isBusy else { return disconnectAll() }
+        var task = UIBackgroundTaskIdentifier.invalid
+        let end = { [weak self] in
+            guard task != .invalid else { return }
+            // Or the user is back.
+            if let self, self.isAway { self.disconnectAll() }
+            UIApplication.shared.endBackgroundTask(task)
+            task = .invalid
+        }
+        task = UIApplication.shared.beginBackgroundTask(expirationHandler: end)
+        guard task != .invalid else { return disconnectAll() }
+        Task {
+            await sender.rest()
+            end()
+        }
     }
 
     /// Its Mac is told first that this iPhone wants no more notes.
@@ -230,7 +263,10 @@ final class AppModel {
             }
             let r = Remote(machine: m)
             r.nickname = nicknames[m.id]
-            r.onReady = { [weak r] in if let r { Task { await Push.shared.tell(r) } } }
+            r.onReady = { [weak self, weak r] in
+                self?.sender.connected()
+                if let r { Task { await Push.shared.tell(r) } }
+            }
             r.onChats = { [weak self] in self?.bots.changes += 1 }
             r.onMachines = { [weak self] info, known in self?.synced(info, known: known) }
             return r

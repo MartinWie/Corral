@@ -33,13 +33,15 @@ struct Composer<Above: View>: View {
     /// A sheet is over it: dictation ends (the viewer plays video).
     var covered = false
     let composing: Composing
-    /// The draft is complete, its files are there.
+    /// The draft is complete.
     let send: () -> Void
     @ViewBuilder let above: () -> Above
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
     private var dictation: Dictation { composing.dictation }
+    /// Files for a bot go with the message, whenever that is; an agent's must be there when it is typed.
+    private var isComplete: Bool { session == nil ? draft.adding == 0 && !draft.isBlank : draft.isUploaded }
 
     var body: some View {
         let change: Animation = reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0.25)
@@ -70,7 +72,7 @@ struct Composer<Above: View>: View {
                         Button(action: submit) { ActionIcon(name: "arrow.up").padding(5) }
                             .buttonStyle(.glassProminent)
                             .tint(Theme.accentFill)
-                            .disabled(!draft.isUploaded)
+                            .disabled(!isComplete)
                             .accessibilityLabel("Send")
                             .accessibilityIdentifier("sendMessage")
                     }
@@ -106,7 +108,7 @@ struct Composer<Above: View>: View {
     /// Return while dictating only stops it.
     private func submit() {
         guard dictation.phase == .idle else { return dictation.stop() }
-        guard draft.isUploaded else {
+        guard isComplete else {
             if !draft.files.isEmpty || draft.adding > 0 { composing.failed += 1 }
             return
         }

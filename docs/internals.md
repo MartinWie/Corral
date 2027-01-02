@@ -1106,6 +1106,15 @@ question counts only sessions that end with the app (`endsWithApp`).
 - Unsent messages (`Drafts`, `drafts.json`, the newest 100) belong to the app, not to the session's screen: one that
   couldn't go out comes back to its field even after the user left. They go with their machine; pairing it again keeps them.
   iOS may start the app before the iPhone is unlocked: what can't be read then (`isLocked`) is read later, never written over.
+- Messages to bots go through a list on the phone (`Drafts.unsent`, `unsent.json`, at most 100, with complete file protection), with or
+  without a connection. `BotSender` sends them once whoever answers for the chat can be reached (`BotsModel.answering`): chats side by side,
+  in each one after the other. A message keeps its id, so sent again after a lost answer or a restart it is said once. Only the machine's own
+  `error` counts as refused; a lost connection or a timeout is tried again (on connecting, and while connected after 5 s, doubling to 60 s).
+  One that was refused holds up its own chat until the user sends it again or deletes it, no other. One deleted after it was handed over
+  stays hidden in the list until `bot-delete` took it back. In the background the app stays connected until what is on its way is there, for as
+  long as iOS lets it (`AppModel.left`). Without room on the disk a message stays in the field, unless it can go at once. A damaged file
+  is put aside as `*.damaged.json`. Sessions get nothing late: it could answer another prompt.
+  Delete for messages on the Mac shows where `bot-chat` says `waits`. `CORRAL_LIVE=testWritingWithoutAConnection scripts/ios-demo.sh` tries it all.
 - Files from bots are kept on the phone for 10 minutes after they were opened, up to 500 MB, the one opened last longer
   (`ChatFiles.trim`, after each fetch and when the app goes to the background; the rest at the next start). They, a session's
   media and opened images can't be opened while the iPhone is locked (`MediaStore.protection`).

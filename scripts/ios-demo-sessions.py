@@ -256,7 +256,9 @@ def bots_app():
                     "bots": faces if room == team else [f for f in faces if f["id"] == room], "work": [] if thread else now_work}
         n += 1
         if cmd == "bot-post":
-            lines.append(say(new(), q["text"], now - time.time()))
+            # Sent again after a lost answer: said once.
+            if any(m["id"] == q.get("id") for m in lines): return {"ok": True}
+            lines.append(say(q.get("id") or new(), q["text"], now - time.time()))
             if not thread: work[room] = [{"bot": helper if room == helper else scout, "state": "working"}]
             replies.append((time.time() + 3, room, thread))
         elif cmd == "bot-answer":

@@ -192,7 +192,8 @@ struct AttachedStrip: View {
     }
 
     private func chip(_ file: OutgoingFile) -> some View {
-        let upload = file.mention == nil ? uploads[file.id] ?? .sending(0) : nil
+        // A bot's goes with the message if it can't go now.
+        let upload = file.mention == nil && (session != nil || remote.state == .ready) ? uploads[file.id] ?? .sending(0) : nil
         return HStack(spacing: 8) {
             Image(systemName: AttachedFile.kind(file.name).symbol).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 1) {

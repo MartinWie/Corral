@@ -1,5 +1,6 @@
 import CorralWire
 import QuickLook
+import QuickLookThumbnailing
 import SwiftUI
 
 /// A file of a bot's chat, kept on the Mac or the bot's server.
@@ -9,6 +10,8 @@ struct ChatFile: Identifiable, Hashable, Sendable {
     /// nil: not on the Mac (yet).
     let size: Int64?
     let isComing: Bool
+    /// Still on this iPhone, with a message that waits.
+    var local: URL?
     var kind: AttachedFile.Kind { AttachedFile.kind(name) }
     /// Shown by this app's own viewer; the rest (a GIF moves) by Quick Look.
     var isStill: Bool { kind == .image && !name.lowercased().hasSuffix(".gif") }
@@ -21,6 +24,8 @@ struct ChatFile: Identifiable, Hashable, Sendable {
         size = (m["size"] as? NSNumber)?.int64Value
         isComing = m["coming"] as? Bool == true
     }
+
+    init(_ f: OutgoingFile, at url: URL) { (id, name, size, isComing, local) = (f.id, f.name, f.size, false, url) }
 }
 
 /// Files of the chats, asked for through the Mac: previews made there, and whole ones into a temporary folder
@@ -40,6 +45,12 @@ final class ChatFiles {
 
     func preview(_ file: ChatFile, room: UUID, from mac: Remote?) async -> UIImage? {
         if let hit = previews.object(forKey: file.id as NSString) { return hit }
+        if let local = file.local {
+            let ask = QLThumbnailGenerator.Request(fileAt: local, size: CGSize(width: 360, height: 360), scale: 2, representationTypes: .thumbnail)
+            guard let image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: ask).uiImage else { return nil }
+            keep(image, file.id)
+            return image
+        }
         guard file.size != nil, let r = try? await mac?.app(["cmd": "bot-file", "room": room.uuidString, "file": file.id, "pixels": 720], timeout: .seconds(30)),
               let png = r["png"] as? String, let image = await MediaStore.decode(png) else { return nil }
         keep(image, file.id)
@@ -50,6 +61,7 @@ final class ChatFiles {
 
     /// The whole file; nil: it failed (`problems`) or was called off.
     func open(_ file: ChatFile, room: UUID, from mac: Remote?) async -> URL? {
+        if let local = file.local { return local }
         if let running = fetches[file.id] { return await running.value }
         problems[file.id] = nil
         let task = Task { () -> URL? in

@@ -211,6 +211,8 @@ private struct StepRow: View {
 /// What the user said.
 struct UserBubble: View {
     let text: String
+    /// Off where a long press opens a menu.
+    var selects = true
 
     var body: some View {
         let (files, said) = AttachedFile.split(text)
@@ -225,9 +227,8 @@ struct UserBubble: View {
                     .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 14))
             }
             if !said.isEmpty {
-                Text(said)
+                Group { if selects { Text(said).textSelection(.enabled) } else { Text(said) } }
                     .font(.body)
-                    .textSelection(.enabled)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background(Theme.accent.opacity(0.16), in: .rect(cornerRadius: 18))

@@ -308,6 +308,164 @@ struct DraftTests {
     }
 }
 
+/// Messages to bots that wait on the iPhone.
+@MainActor
+struct UnsentTests {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "unsent-\(UUID().uuidString)")
+
+    /// A Mac that says each id once.
+    final class Mac {
+        var isHere = true
+        var said: [(id: String, text: String)] = []
+        var asked: [String] = []
+        /// What its answer to a request is: nothing, or an error after it took it.
+        var answer: ([String: Any]) async throws -> Void = { _ in }
+        var onUpload: () async -> Void = {}
+
+        func ask(_ q: [String: Any]) async throws {
+            let id = q["id"] as? String ?? "", cmd = q["cmd"] as? String ?? ""
+            asked.append(cmd)
+            if cmd == "bot-delete" { said.removeAll { $0.id == id } }
+            if cmd == "bot-post", !said.contains(where: { $0.id == id }) { said.append((id, AttachedFile.split(q["text"] as? String ?? "").text)) }
+            try await answer(q)
+        }
+    }
+
+    private func sender(_ drafts: Drafts, _ mac: Mac) -> BotSender {
+        let s = BotSender(drafts)
+        s.door = { _, _ in
+            mac.isHere ? .init(id: "m", ask: mac.ask, upload: { f, _ in
+                await mac.onUpload()
+                return "@\"/x/attachments/\(f.id)/\(f.name)\""
+            }) : nil
+        }
+        return s
+    }
+
+    private func write(_ text: String, _ drafts: Drafts, _ room: UUID, reachable: Bool = false) -> Bool {
+        drafts["m", room].text = text
+        return drafts.queue("m", BotLink(pairing: room, room: room, thread: nil), name: "Scout", isChannel: false, isReachable: reachable)
+    }
+
+    private func copies() -> [String] { (try? FileManager.default.contentsOfDirectory(atPath: dir.appending(path: "outbox").path)) ?? [] }
+
+    @Test func eachGoesOnceAndInOrder() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let mac = Mac(), room = UUID(), drafts = Drafts(directory: dir), first = sender(drafts, mac)
+        #expect(write("one", drafts, room) && write("two", drafts, room) && write("three", drafts, room))
+        #expect(drafts["m", room].text.isEmpty)
+        // It arrives, its answer doesn't.
+        mac.answer = { _ in throw WireClient.Closed() }
+        first.deliver()
+        await first.rest()
+        #expect(mac.said.map(\.text) == ["one"] && drafts.unsent["m"]?.count == 3)
+        // The app was ended meanwhile.
+        mac.answer = { _ in }
+        let again = Drafts(directory: dir), second = sender(again, mac)
+        second.deliver()
+        second.deliver()
+        await second.rest()
+        #expect(mac.said.map(\.text) == ["one", "two", "three"] && mac.asked.count == 4)
+        #expect(again.unsent.isEmpty && Drafts(directory: dir).unsent.isEmpty)
+    }
+
+    @Test func oneRefusedHoldsUpOnlyItsChat() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let mac = Mac(), a = UUID(), b = UUID(), drafts = Drafts(directory: dir), s = sender(drafts, mac)
+        #expect(write("bad", drafts, a) && write("after", drafts, a) && write("other", drafts, b))
+        mac.answer = { q in
+            guard q["text"] as? String == "bad" else { return }
+            mac.said.removeAll { $0.text == "bad" }
+            throw WireClient.ServerError(message: "Too many messages.")
+        }
+        s.deliver()
+        await s.rest()
+        #expect(mac.said.map(\.text) == ["other"])
+        #expect(Drafts(directory: dir).unsent["m"]?.map(\.refused) == ["Too many messages.", nil])
+        mac.answer = { _ in }
+        drafts.sendAgain(try #require(drafts.unsent["m"]?.first?.id))
+        s.deliver()
+        await s.rest()
+        #expect(mac.said.map(\.text) == ["other", "bad", "after"] && drafts.unsent.isEmpty)
+    }
+
+    @Test func deletedOnItsWayItIsTakenBack() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let mac = Mac(), room = UUID(), drafts = Drafts(directory: dir), s = sender(drafts, mac), source = dir.appending(path: "a.txt")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: source)
+        func withFile(_ text: String) throws -> UUID {
+            drafts["m", room].files = [try drafts.outbox.add(source)]
+            #expect(write(text, drafts, room))
+            return try #require(drafts.unsent["m"]?.last?.id)
+        }
+        // Its file is still on the way: it never goes.
+        var id = try withFile("one")
+        mac.onUpload = { drafts.delete(id) }
+        s.deliver()
+        await s.rest()
+        #expect(mac.asked.isEmpty && drafts.unsent.isEmpty && copies().isEmpty)
+        // It is there, its answer isn't yet.
+        mac.onUpload = {}
+        id = try withFile("two")
+        mac.answer = { q in if q["cmd"] as? String == "bot-post" { drafts.delete(id) } }
+        s.deliver()
+        await s.rest()
+        #expect(mac.asked == ["bot-post", "bot-delete"] && mac.said.isEmpty && drafts.unsent.isEmpty && copies().isEmpty)
+        // Edited: back in the field, with its file.
+        mac.isHere = false
+        id = try withFile("three")
+        drafts["m", room].text = "new"
+        drafts.takeBack(id, "m")
+        #expect(drafts.unsent.isEmpty && drafts["m", room].text == "new\nthree" && drafts["m", room].files.count == 1 && copies().count == 1)
+    }
+
+    @Test func aFullDiskOrADamagedFileLosesNothing() throws {
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let drafts = Drafts(directory: dir), a = UUID(), b = UUID()
+        #expect(write("waits", drafts, a))
+        drafts["m", b].text = "a draft"
+        drafts.save()
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
+        // It can't be kept: back to the user. One that goes at once needs no place.
+        #expect(!write("more", drafts, a) && drafts["m", a].text == "more" && drafts["m", a].notice != nil && drafts.unsent["m"]?.count == 1)
+        #expect(write("now", drafts, a, reachable: true) && drafts.unsent["m"]?.count == 2)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        // One damaged file leaves the other alone, and is kept.
+        func damage(_ name: String) throws { try Data("{".utf8).write(to: dir.appending(path: name + ".json")) }
+        try damage("drafts")
+        let one = Drafts(directory: dir)
+        #expect(one.unsent["m"]?.map(\.text) == ["waits"] && !one.isLocked && FileManager.default.fileExists(atPath: dir.appending(path: "drafts.damaged.json").path))
+        one["m", b].text = "another"
+        one.save()
+        try damage("unsent")
+        let two = Drafts(directory: dir)
+        #expect(two["m", b].text == "another" && two.unsent.isEmpty && !two.isLocked)
+    }
+
+    @Test func theyGoWithTheirMachine() throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let drafts = Drafts(directory: dir), room = UUID(), source = dir.appending(path: "a.txt")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: source)
+        drafts["m", room].files = [try drafts.outbox.add(source)]
+        #expect(write("one", drafts, room))
+        drafts.rename(["m": "n"])
+        #expect(drafts.unsent["n"]?.count == 1 && copies().count == 1)
+        drafts.keep(machines: ["m"])
+        #expect(Drafts(directory: dir).unsent.isEmpty && copies().isEmpty)
+    }
+
+    /// Delete shows only where the Mac says so.
+    @Test func theMacSaysWhatStillWaits() throws {
+        func line(_ more: [String: Any]) -> BotLine? { BotLine(["id": UUID().uuidString, "text": "x"].merging(more) { $1 }) }
+        #expect(line([:])?.delivery == nil && line(["waits": true])?.delivery == .waits && line(["waits": true])?.isHere == false)
+    }
+}
+
 @MainActor
 struct ModelTests {
     @Test func machinesPersistAndReplaceAPairing() throws {

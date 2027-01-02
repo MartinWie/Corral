@@ -4,8 +4,8 @@
 # (CorralUITests) in light and dark mode. Output: dist/ios-demo/{light,dark}-*.png and tour.mp4.
 # Usage: scripts/ios-demo.sh [simulator name]
 # CORRAL_LIVE=<test>: no tour, only that one of GestureTests, in a chat that grows meanwhile (testALiveChatHoldsStill,
-# testAPhotoGoesAlong, testAConversationShowsItAll, testTheConnectionPage, testSharedChats: with a key that reaches only chats, and only the Mac),
-# or TourTests/<test>. CORRAL_LOOK=dark: in dark mode.
+# testAPhotoGoesAlong, testAConversationShowsItAll, testTheConnectionPage, testSharedChats: with a key that reaches only chats, and only the Mac,
+# testWritingWithoutAConnection: takes the Mac away and brings it back), or TourTests/<test>. CORRAL_LOOK=dark: in dark mode.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SIM=${1:-iPhone 17}
@@ -17,6 +17,7 @@ T=$(mktemp -d /tmp/cdemo.XXXXXX)
 rec=""
 look_before=""
 finish() {
+    [[ -n ${away:-} ]] && kill "$away" 2>/dev/null || true
     [[ -n ${grow:-} ]] && kill "$grow" 2>/dev/null || true
     [[ -n $rec ]] && kill -INT "$rec" 2>/dev/null && wait "$rec" 2>/dev/null
     [[ -n $look_before ]] && xcrun simctl ui "$SIM" appearance "$look_before" 2>/dev/null
@@ -64,6 +65,20 @@ export TEST_RUNNER_CORRAL_SHOTS=$OUT
 # The hands-on checks too (GestureTests: image swipes, list filters).
 [[ -z ${CORRAL_SWIPES:-} ]] || export TEST_RUNNER_CORRAL_SWIPES=1
 status=0
+# The test makes this file, and the Mac is out of reach while it is there.
+if [[ ${CORRAL_LIVE:-} == testWritingWithoutAConnection ]]; then
+    export TEST_RUNNER_CORRAL_AWAY=$T/away
+    (while sleep 0.2; do
+        if [[ -f $T/away && -f $T/mac/sshd.pid ]]; then
+            kill "$(cat "$T/mac/sshd.pid")"; rm -f "$T/mac/sshd.pid"
+            pkill -f "stdio --socket $T/mac/s.sock" || true
+        elif [[ ! -f $T/away && ! -f $T/mac/sshd.pid ]]; then
+            /usr/sbin/sshd -f "$T/mac/sshd_config" -E "$T/mac/sshd.log"
+            for _ in $(seq 20); do [[ -f $T/mac/sshd.pid ]] && break; sleep 0.1; done
+        fi
+    done) &
+    away=$!
+fi
 only=CorralUITests looks="light dark" grow=""
 if [[ -n ${CORRAL_LIVE:-} ]]; then
     only=CorralUITests/GestureTests/$CORRAL_LIVE looks=${CORRAL_LOOK:-light}
