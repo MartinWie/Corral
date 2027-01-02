@@ -21,19 +21,20 @@ enum Subprocess {
 
     static func run(_ argv: [String], environment: [String: String], timeout: TimeInterval,
                     input: (argv: [String], environment: [String: String])? = nil, askpass: UUID? = nil,
-                    limit: Int = 1 << 20, stdin: Data? = nil) async -> Result {
+                    limit: Int = 1 << 20, stdin: Data? = nil, onError: (@Sendable (Data) -> Void)? = nil) async -> Result {
         let stop = Stop(), deadline = DispatchTime.now() + timeout
         return await withTaskCancellationHandler {
             await withCheckedContinuation { done in
                 DispatchQueue.global().async {
-                    done.resume(returning: runBlocking(argv, environment, input, askpass, limit, stdin, deadline, stop))
+                    done.resume(returning: runBlocking(argv, environment, input, askpass, limit, stdin, deadline, stop, onError))
                 }
             }
         } onCancel: { stop.cancel() }
     }
 
     private static func runBlocking(_ argv: [String], _ env: [String: String], _ input: ([String], [String: String])?,
-                                    _ askpass: UUID?, _ limit: Int, _ text: Data?, _ deadline: DispatchTime, _ stop: Stop) -> Result {
+                                    _ askpass: UUID?, _ limit: Int, _ text: Data?, _ deadline: DispatchTime, _ stop: Stop,
+                                    _ onError: ((Data) -> Void)?) -> Result {
         let out = Pipe(), err = Pipe(), feederErr = Pipe(), link = Pipe()
         var child: pid_t?, feeder: pid_t?, registered: pid_t?
         var result = Result(status: -1), packingError = Data()
@@ -111,6 +112,7 @@ enum Subprocess {
                     func append(_ data: inout Data, _ cap: Int) {
                         if data.count < cap { data.append(contentsOf: buffer.prefix(min(n, cap - data.count))) }
                     }
+                    if i == 1 { onError?(Data(buffer.prefix(n))) }
                     switch i { case 0: append(&result.out, limit); case 1: append(&result.err, 1 << 20); default: append(&packingError, 1 << 20) }
                 }
             }

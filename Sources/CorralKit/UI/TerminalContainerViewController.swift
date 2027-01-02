@@ -262,6 +262,14 @@ final class TerminalContainerViewController: NSViewController {
 
     /// Shows the selected session's terminal; adds terminals of new sessions on first use.
     /// Hidden terminals don't autoresize; the visible one gets its frame refreshed when shown.
+    /// The selected session's sandbox moved on, while its page shows or has to.
+    func sandboxChanged() {
+        guard bots.isHidden, coveringPage == nil || showsSandbox, showsSandbox || manager.workspace.selected.flatMap(manager.sandboxes.waits) != nil else { return }
+        showSelected(focus: manager.selectionWantsFocus)
+    }
+
+    private var showsSandbox = false
+
     func showSelected(focus: Bool) {
         _ = view
         defer { if let place = manager.bots.shown?.place { manager.bots.seeShown(place) } }
@@ -308,7 +316,13 @@ final class TerminalContainerViewController: NSViewController {
         shownSession = sel
         shownHost = host
         updatePaneDimming()
-        if let sel, let ls = manager.live[sel] {
+        let sandbox = bots.isHidden ? sel.flatMap(manager.sandboxes.waits) : nil
+        showsSandbox = sandbox != nil
+        if let sel, let sandbox, let record = manager.workspace.sessions[sel] {
+            // Over its terminal, which waits too.
+            launchCover.dismiss(animated: false)
+            presentPlaceholder(.waiting(sel)) { placeholder.showSandbox(record, sandbox, manager.sandboxes) }
+        } else if let sel, let ls = manager.live[sel] {
             placeholder.isHidden = true
             var faded = false
             if host != previous, Motion.switchFadeAllowed(), let incoming, Motion.shouldAnimate(incoming) {

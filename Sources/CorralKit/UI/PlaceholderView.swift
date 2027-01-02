@@ -296,7 +296,7 @@ final class PlaceholderView: NSView {
         callout.applyTheme()
         command.applyTheme()
         styleChip()
-        button.image = Self.returnKeyImage(color: t.onAccent)
+        if !button.keyEquivalent.isEmpty { button.image = Self.returnKeyImage(color: t.onAccent) }
         for v in [emptyTile, previewTile, chip, callout, command] as [NSView] { v.needsDisplay = true }
     }
 
@@ -434,6 +434,41 @@ final class PlaceholderView: NSView {
         showPreview()
     }
 
+    /// A session whose sandbox doesn't run (yet).
+    func showSandbox(_ r: SessionRecord, _ host: RemoteHost, _ sandboxes: SandboxManager) {
+        let phase = sandboxes.phase(host.id)
+        page = .waiting(r.id)
+        shownBackground = nil
+        previewAgent = r.agent
+        statusIcon.isHidden = true
+        previewTile.setSymbol(GlyphCache.agentSymbol(r.agent), size: 20, weight: .regular, color: Theme.tokens.ramp(.card).secondary)
+        let detail: String
+        switch phase {
+        case .building: detail = "Corral builds this sandbox once, with Linux and its agents. This can take a few minutes. The session starts by itself then."
+        case .failed(let why): detail = why
+        case _ where phase.isBusy: detail = "The session starts by itself when its sandbox runs."
+        default: detail = "This session runs in a sandbox. It starts when you start the sandbox."
+        }
+        if case .failed = phase { chip.stringValue = "Sandbox didn't start" } else { chip.stringValue = phase.text }
+        if case .failed = phase { chipAttention = true } else { chipAttention = false }
+        Self.assign(titleLabel, r.displayTitle)
+        Self.assign(detailLabel, detail)
+        detailLabel.isHidden = false
+        callout.isHidden = true
+        setGrid([("Sandbox", host.name), ("Agent", r.agent.displayName)])
+        command.setCommand(nil)
+        switch phase {
+        case .starting, .building, .copying:
+            // Not by a ↩ meant for the session that comes up here.
+            setButton("Cancel", key: false)
+            action = { sandboxes.cancel(host.id) }
+        default:
+            if case .failed = phase { setButton("Try Again") } else { setButton("Start") }
+            action = { sandboxes.need(session: r.id) }
+        }
+        showPreview()
+    }
+
     /// Also refills the page in place when the job changes; text writes are skipped when unchanged so
     /// a selection the user is copying survives.
     func showBackground(_ a: BackgroundAgent, attach: @escaping () -> Void) {
@@ -471,12 +506,14 @@ final class PlaceholderView: NSView {
         previewPage.isHidden = false
     }
 
-    private func setButton(_ title: String) {
+    /// `key`: ↩ presses it too.
+    private func setButton(_ title: String, key: Bool = true) {
         button.title = title
+        button.keyEquivalent = key ? "\r" : ""
         let img = button.image ?? Self.returnKeyImage(color: Theme.tokens.onAccent)
-        button.image = img
+        button.image = key ? img : nil
         // 14 pt padding on both sides; the image carries its own gutter to the title.
-        let w = ceil(button.attributedTitle.size().width) + 28 + img.size.width
+        let w = ceil(button.attributedTitle.size().width) + 28 + (key ? img.size.width : 0)
         if let c = buttonWidth { c.constant = w } else {
             buttonWidth = button.widthAnchor.constraint(equalToConstant: w)
             buttonWidth?.isActive = true

@@ -140,6 +140,40 @@ struct SnapshotTests {
         }
     }
 
+    /// Settings › Servers with sandboxes in each state, and the page over a session whose sandbox is being built.
+    @Test(.ownsGlobals, .enabled(if: dir != nil)) func sandboxes() async throws {
+        let out = URL(fileURLWithPath: Self.dir!)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let s = try SandboxManagerTests.Setup(), m = s.m
+        defer { s.f.cleanup(); Theme.update(background: nil, foreground: nil, windowTheme: nil) }
+        let runs = RemoteHost.sandbox(name: "Web research"), old = RemoteHost.sandbox(name: "Try a repo") { ($0.keep, $0.closedAt) = (.session, Date(timeIntervalSinceNow: -2 * 86400)) }
+        let builds = RemoteHost.sandbox(name: "Website") { $0.agents = [.codex] }
+        var server = try FakeHost(in: s.f.dir).host
+        (server.name, server.target) = ("Build Server", "box")
+        m.setHosts([server, runs, old, builds, .sandbox(name: "Notes")])
+        m.newSession(agent: .claude, cwd: "/home/agent", host: .some(runs.id))
+        await waitUntil { m.sandboxes.phase(runs.id) == .running }
+        try s.fake.put(.volume, "corral-sandbox-old", labels: [Docker.label: UUID().uuidString, Docker.ownerLabel: m.sandboxes.docker().owner])
+        try s.fake.slowBuild(true)
+        let session = m.newSession(agent: .codex, cwd: "/home/agent", title: "Update the start page", host: .some(builds.id))
+        await waitUntil { m.sandboxes.phase(builds.id) == .building(.init(at: 2, of: 2)) }
+        await withCheckedContinuation { done in m.sandboxes.look { done.resume() } }
+        m.sandboxes.measure()
+        await waitUntil { m.sandboxes.use[runs.id]?.memory != nil }
+        for (name, bg, fg) in [("dark", UInt32(0x282C34), UInt32(0xFFFFFF)), ("light", 0xFFFFFF, 0x1D1D1F)] {
+            (s.f.factory.backgroundColor, s.f.factory.foregroundColor) = (RGB(hex: bg).color, RGB(hex: fg).color)
+            Theme.update(background: s.f.factory.backgroundColor, foreground: s.f.factory.foregroundColor, windowTheme: nil)
+            let c = SettingsWindowController(manager: m), window = try #require(c.window)
+            c.show(.servers, animated: false)
+            window.setContentSize(NSSize(width: SettingsWindowController.minSize.width, height: 760))
+            Self.render(try #require(window.contentView), to: out.appendingPathComponent("sandbox-page-\(name).png"))
+            let w = MainWindowController(manager: m), main = try #require(w.window)
+            m.select(session)
+            main.setContentSize(NSSize(width: 1000, height: 620))
+            Self.render(try #require(main.contentView), to: out.appendingPathComponent("sandbox-session-\(name).png"))
+        }
+    }
+
     /// The dialogs of the settings, as an alert holds them, and an open list.
     @Test(.ownsGlobals, .enabled(if: dir != nil)) func settingsDialogs() throws {
         let out = URL(fileURLWithPath: Self.dir!)
@@ -158,6 +192,9 @@ struct SnapshotTests {
             ("triggers", BotTriggersForm(bot: bot.id, triggers, channels: [], botName: bot.name, control: true)),
             ("server", HostForm(host: host, keys: ["~/.ssh/id_ed25519"], hasPassword: false,
                                 start: .init(on: true, enabled: true, note: "Corral's server starts when Build Server starts, so triggers of its bots also run before this Mac connects.")).view),
+            ("sandbox-new", SandboxForm(.sandbox(name: "Web research"), new: true, machine: nil, own: [])),
+            ("sandbox-edit", SandboxForm(.sandbox(name: "Web research") { $0.folders = [.init(path: "/Projects/website", access: .write)] }, new: false,
+                                         machine: .init(processors: 10, memory: 8 << 30), own: [])),
             ("iphone", PhonesPane.choiceGrid(access: .full, expiryDays: nil, person: "Kim", lan: false).grid),
             ("application", AppForm(app: TerminalApp.defaults[0], manager: f.manager).view),
         ]

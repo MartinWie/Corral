@@ -791,7 +791,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if new == .agents { refreshIntegrations() } // The Skills pane can change installed copies.
         if new == .terminal { refreshTerminal() }
         if new == .notifications { notifications.refreshPermission() }
-        if new == .servers { servers.refresh(); servers.loadSuggestions(); servers.askStarts(again: true) }
+        if new == .servers { servers.refresh(); servers.loadSuggestions(); servers.askStarts(again: true); servers.lookAtSandboxes() }
         if new == .iphone { phones.refresh(); phones.checkRemoteLogin(); manager.refreshPhonesSeen() }
         if new == .skills { skills.appeared() }
         if animated, Motion.shouldAnimate(next), let layer = next.layer {
@@ -853,7 +853,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     /// Back from System Settings: notifications may have been allowed or turned off there.
     func windowDidBecomeKey(_ notification: Notification) {
         if pane == .notifications { notifications.refreshPermission() }
-        if pane == .servers { servers.refresh(); servers.askStarts(again: true) }
+        if pane == .servers { servers.refresh(); servers.askStarts(again: true); servers.lookAtSandboxes() }
     }
 
     /// In the Dock it isn't visible and misses the changes, as when closed.
