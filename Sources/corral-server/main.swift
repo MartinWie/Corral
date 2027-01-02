@@ -25,6 +25,8 @@ if CommandLine.arguments.first.map({ ($0 as NSString).lastPathComponent }) == "c
     let control = ProcessInfo.processInfo.environment["CORRAL_CONTROL"] ?? ServerWire.controlPath(forSocket: path)
     exit(CorralCLI.run(args, io: .host(control: control)))
 }
+// corral-server check: it starts on this system (libraries found, new enough). Asked by the installer and build-linux.sh.
+if args.first == "check" { exit(0) }
 let resources = option("--resources")
 let executable = Bundle.main.executablePath.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath() }
 // corral-server hooks install|remove: Corral's status reporters for the agents on this machine (a host's;
