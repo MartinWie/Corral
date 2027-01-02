@@ -59,7 +59,7 @@ final class HostMirrorSync {
             let claude = reply?["claude"] as? String, pi = reply?["pi"] as? String
             let complete = reply?["truncated"] as? Bool == false
             let dir = self.dir(host)
-            let limit = self.manager?.workspace.settings.mirrorLimitGB.map { Int64($0) << 30 }
+            let limit = self.manager?.workspace.settings.mirrorLimit(host)
             self.io.async {
                 // Thousands on a busy server: not on the main thread.
                 let entries = files.compactMap(TranscriptFiles.Entry.init(wire:))

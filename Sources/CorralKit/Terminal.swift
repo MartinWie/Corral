@@ -11,6 +11,8 @@ public struct LaunchSpec: Equatable {
     /// The agent command line this terminal starts, however it is delivered (e.g. "claude --resume …").
     public var agentInput: String?
     public var env: [String: String]
+    /// Shows a sandbox's output: programs get no clipboard and no pictures (`GhosttyDefaults.confined`).
+    public var confined = false
 
     public init(cwd: String, initialInput: String? = nil, command: String? = nil, agentInput: String? = nil,
                 env: [String: String] = [:]) {
@@ -194,6 +196,12 @@ public enum GhosttyDefaults {
     public static var lateConfig: String? {
         shellFeaturesLine(userShellFeatures).map { "# ssh would run `ghostty +ssh`, which Corral doesn't ship\n\($0)\n" }
     }
+
+    /// For a sandbox's terminal (`LaunchSpec.confined`), after everything else. Programs there can't read or set the
+    /// clipboard (selecting, copying and pasting by hand still work), nor name files of this Mac as pictures.
+    public static let confined = "clipboard-read = deny\nclipboard-write = deny\nimage-storage-limit = 0\n"
+
+    public static func writeConfined(to dir: URL = CorralPaths.support) -> String? { save(confined, as: "ghostty-sandbox", in: dir) }
 
     /// Ghostty's default config files (it writes a template into Application Support when none exists:
     /// Corral then loads none, so a Mac without Ghostty gets no Ghostty folder).
