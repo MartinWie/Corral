@@ -81,7 +81,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
         }
     }
 
-    /// The coral (18 pt, drawn in the menu bar's text color): the app icon's branches around its `>_` box.
+    /// The coral (18 pt, drawn in the menu bar's text color): the app icon's, without its terminal.
     static func coral(badge: Bool) -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
             // labelColor is translucent: drawn opaque in one layer, overlapping strokes don't darken.
@@ -92,40 +92,21 @@ final class StatusBar: NSObject, NSMenuDelegate {
             let ink = label.withAlphaComponent(1)
             ink.setStroke()
             ink.setFill()
-            let trunk = NSBezierPath()
-            trunk.move(to: NSPoint(x: 6.6, y: 17.4))
-            trunk.curve(to: NSPoint(x: 8.1, y: 13.2), controlPoint1: NSPoint(x: 8.2, y: 16.8), controlPoint2: NSPoint(x: 8.1, y: 15.6))
-            trunk.line(to: NSPoint(x: 9.9, y: 13.2))
-            trunk.curve(to: NSPoint(x: 11.4, y: 17.4), controlPoint1: NSPoint(x: 9.9, y: 15.6), controlPoint2: NSPoint(x: 9.8, y: 16.8))
-            trunk.close()
-            trunk.fill()
-            let arms = roundPath(1.5), twigs = roundPath(1.1)
+            let foot = NSBezierPath()
+            foot.move(to: NSPoint(x: 7.3, y: 17.3))
+            foot.curve(to: NSPoint(x: 8.3, y: 14.6), controlPoint1: NSPoint(x: 8.1, y: 16.6), controlPoint2: NSPoint(x: 8.2, y: 15.8))
+            foot.line(to: NSPoint(x: 9.7, y: 14.6))
+            foot.curve(to: NSPoint(x: 10.7, y: 17.3), controlPoint1: NSPoint(x: 9.8, y: 15.8), controlPoint2: NSPoint(x: 9.9, y: 16.6))
+            foot.close()
+            foot.fill()
+            let arms = roundPath(1.35), twigs = roundPath(1.05)
             for side: CGFloat in [1, -1] {
                 let x = { (v: CGFloat) in 9 + side * (v - 9) }
-                smooth(arms, Self.arm, x)
+                for arm in Self.arms { smooth(arms, arm, x) }
                 for twig in Self.twigs { smooth(twigs, twig, x) }
-            }
-            arms.move(to: NSPoint(x: 9, y: 5.8))
-            arms.line(to: NSPoint(x: 9, y: 3.4))
-            for side: CGFloat in [1, -1] {
-                arms.move(to: NSPoint(x: 9, y: 3.6))
-                arms.curve(to: NSPoint(x: 9 - side * 1.6, y: 1.6), controlPoint1: NSPoint(x: 9, y: 2.6), controlPoint2: NSPoint(x: 9 - side * 0.9, y: 2.1))
             }
             arms.stroke()
             twigs.stroke()
-            // The `>_` box, cut free of the branches, its prompt cut out of it.
-            let box = NSRect(x: 5.7, y: 6.5, width: 6.6, height: 4.8)
-            clear { NSBezierPath(roundedRect: box.insetBy(dx: -0.8, dy: -0.8), xRadius: 2, yRadius: 2).fill() }
-            NSBezierPath(roundedRect: box, xRadius: 1.2, yRadius: 1.2).fill()
-            clear {
-                let prompt = roundPath(1)
-                prompt.move(to: NSPoint(x: 7, y: 7.6))
-                prompt.line(to: NSPoint(x: 8.3, y: 8.9))
-                prompt.line(to: NSPoint(x: 7, y: 10.2))
-                prompt.move(to: NSPoint(x: 9.4, y: 10.2))
-                prompt.line(to: NSPoint(x: 11.1, y: 10.2))
-                prompt.stroke()
-            }
             if badge { clear { NSBezierPath(ovalIn: NSRect(x: 15 - 4.1, y: 14.4 - 4.1, width: 8.2, height: 8.2)).fill() } }
             cg?.endTransparencyLayer()
             cg?.setAlpha(1)
@@ -139,12 +120,16 @@ final class StatusBar: NSObject, NSMenuDelegate {
         return image
     }
 
-    /// Left half (traced from the app icon); the right half mirrors it.
-    private static let arm: [NSPoint] = [(9, 14.2), (7, 12.4), (5.8, 9.6), (5.4, 6.6), (5.0, 4.4), (4.5, 2.7)].map(point)
+    /// Left half (traced from the app icon, without the two small twigs at its stem); the right half mirrors it.
+    private static let arms: [[NSPoint]] = [
+        [(9, 15.5), (9, 3.6)], [(9, 3.8), (7.4, 2.1)],
+        [(9, 11.9), (7.2, 10.5), (6.1, 8.6), (5.8, 6.6), (5.0, 5.2)],
+        [(9, 15.4), (7.2, 13.9), (5.4, 13.3), (3.7, 13.5)],
+    ].map { $0.map(point) }
     private static let twigs: [[NSPoint]] = [
-        [(5.1, 4.9), (6.2, 3.0)], [(5.3, 6.2), (3.9, 5.2), (3.0, 4.2)],
-        [(5.6, 8.6), (3.8, 8.3), (2.1, 8.6)], [(3.4, 8.35), (2.6, 7.0)], [(4.5, 8.4), (4.2, 6.9)],
-        [(6.6, 11.8), (4.4, 11.8), (2.1, 11.6)], [(3.0, 11.65), (2.6, 10.3)], [(4.6, 11.8), (4.4, 10.6)], [(4.0, 11.85), (3.3, 13.2)],
+        [(5.0, 5.2), (4.7, 3.4)], [(5.0, 5.2), (3.4, 5.0)], [(6.0, 7.6), (7.0, 6.1)],
+        [(6.9, 10.2), (4.8, 9.3), (2.2, 9.3)], [(4.0, 9.2), (3.3, 7.4)],
+        [(4.4, 13.3), (2.7, 11.8)], [(5.6, 13.2), (5.0, 11.6)],
     ].map { $0.map(point) }
 
     private static func point(_ p: (CGFloat, CGFloat)) -> NSPoint { NSPoint(x: p.0, y: p.1) }
