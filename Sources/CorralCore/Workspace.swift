@@ -198,11 +198,6 @@ public struct Workspace: Codable, Equatable, Sendable {
         return closedAt > nth
     }
 
-    /// The `limit` most recently closed sessions (O(limit)).
-    public func recentlyClosed(limit: Int) -> [SessionRecord] {
-        closedOrder.prefix(limit).compactMap { sessions[$0] }
-    }
-
     public var closedCount: Int { closedOrder.count }
 
     /// The `limit` most recently closed sessions of each device, newest first, and how many each has.

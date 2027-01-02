@@ -73,7 +73,7 @@ struct SidebarStressTests {
         var log: [String] = []
         for step in 0..<200 {
             let open = m.workspace.openSessionsInOrder
-            let closed = m.workspace.recentlyClosed(limit: SidebarViewController.closedLimit).map(\.id)
+            let closed = m.workspace.recentlyClosed(perDevice: SidebarViewController.closedLimit).records.map(\.id)
             switch Int.random(in: 0..<12, using: &rng) {
             case 0: newSession(); log.append("new")
             case 1: if let id = open.randomElement(using: &rng) { m.close(id); log.append("close") }
@@ -105,7 +105,7 @@ struct SidebarStressTests {
             }
             t.settle(w)
             let shown = t.shownItems(s), expected = t.expectedItems(s)
-            let closedNow = !m.workspace.recentlyClosed(limit: SidebarViewController.closedLimit).isEmpty
+            let closedNow = !m.workspace.recentlyClosed(perDevice: SidebarViewController.closedLimit).records.isEmpty
             let header = t.row(s, .closedHeader)
             let orphans = shown.filter {
                 guard case .closed = $0 else { return false }

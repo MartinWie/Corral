@@ -76,7 +76,6 @@ public enum BotFiles {
     public struct Place: Equatable, Sendable {
         let root: String
         let parts: [String]
-        public var path: String { root + (root == "/" ? "" : "/") + parts.joined(separator: "/") }
 
         /// Open while `body` runs; nil: it can't be, or isn't a file of a size to send.
         func open<T>(_ body: (Int32, _ size: Int64, _ modified: Double) throws -> T) throws -> T {

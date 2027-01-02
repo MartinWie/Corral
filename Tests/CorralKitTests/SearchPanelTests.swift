@@ -214,15 +214,6 @@ struct SearchPanelTests {
         #expect(p.preview.rows[copy].detailLabel.stringValue == "Copied")
     }
 
-    @Test func snippetHighlighting() {
-        let s = SearchHitCell.highlight([SearchSnippet(role: "user", text: "fix \u{1}thumb\u{2} sizes", date: nil),
-                                         SearchSnippet(role: "command", text: "rg \u{1}thumb\u{2}", date: nil)])
-        #expect(s.string == "› fix thumb sizes\n$ rg thumb")
-        let cell = SearchHitCell()
-        cell.configure(SearchHit(key: "claude:x", agent: .claude, sessionId: "x", cwd: NSHomeDirectory() + "/r",
-                                 title: "T", updated: Date(), snippets: []), badge: "")
-    }
-
     @Test func snippetStylesAndMatches() {
         let lines = SearchHitCell.lines([Self.snippet("user", "fix \u{1}thumb\u{2} sizes"),
                                          Self.snippet("command", "rg \u{1}thumb\u{2}\nnext"),
@@ -618,14 +609,14 @@ struct SearchPanelTests {
         cell.selected = false
 
         // Closed: ring + "closed"; no snippets, nothing known: an empty info line.
-        cell.configure(Self.hit("claude:b", cwd: "", updated: nil), badge: "CLOSED")
+        cell.configure(Self.hit("claude:b", cwd: "", updated: nil), place: .closed)
         #expect(cell.place == .closed && cell.placeTag.text == "closed")
         #expect(cell.metaLabel.stringValue.isEmpty)
         cell.layoutSubtreeIfNeeded()
         #expect(cell.snippetView.isHidden)
-        cell.configure(Self.hit("claude:c"), badge: "OPEN")
+        cell.configure(Self.hit("claude:c"), place: .open)
         #expect(cell.place == .open)
-        cell.configure(Self.hit("claude:d", title: ""), badge: "")
+        cell.configure(Self.hit("claude:d", title: ""), place: .outside)
         #expect(cell.place == .outside && cell.placeTag.isHidden && cell.placeTag.preferredWidth == 0)
         #expect(cell.titleLabel.stringValue == "Untitled")
 
@@ -683,9 +674,7 @@ struct SearchPanelTests {
         defer { f.cleanup() }
         let p = SearchPanelController(manager: f.manager)
         let chips = p.filter
-        #expect(chips.segmentCount == 4)
-        #expect(chips.label(forSegment: 3) == "Not in Corral")
-        #expect(chips.label(forSegment: 9) == nil)
+        #expect(chips.labels.count == 4 && chips.labels[3] == "Not in Corral")
         #expect(chips.intrinsicContentSize.height == 22)
         #expect(chips.target === p)
         #expect(chips.action == #selector(SearchPanelController.filterChanged))

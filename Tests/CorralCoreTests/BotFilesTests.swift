@@ -28,7 +28,7 @@ struct BotFilesTests {
         try fm.createSymbolicLink(at: own.appendingPathComponent("link"), withDestinationURL: other.appendingPathComponent("key"))
         mkfifo(own.appendingPathComponent("pipe").path, 0o600)
         func resolve(_ path: String, _ reach: BotFiles.Reach) -> String? {
-            (try? BotFiles.resolve(path, folder: own.path, home: root.path, reach: reach)).map { ($0.path as NSString).lastPathComponent }
+            (try? BotFiles.resolve(path, folder: own.path, home: root.path, reach: reach))?.parts.last
         }
         let only = BotFiles.Reach.folders([own.path])
         #expect(resolve("a.txt", only) == "a.txt" && resolve("~/own/a.txt", only) == "a.txt")

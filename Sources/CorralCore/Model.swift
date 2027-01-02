@@ -69,8 +69,6 @@ public enum AgentKind: String, Codable, CaseIterable, Sendable {
 /// The three model slots `corral spawn --model` names, set per agent in Settings › Agents.
 public enum ModelTier: String, Codable, CaseIterable, Sendable {
     case easy, medium, high
-
-    public var title: String { rawValue.capitalized }
 }
 
 /// An agent's model per tier ("" = the agent's own default) and the tier new sessions start on.

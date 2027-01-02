@@ -123,7 +123,7 @@ struct WorkspaceTests {
         ws.close(c, at: t.addingTimeInterval(30))
         #expect(ws.closedSessions.map(\.id) == [c, b, a])
         #expect(ws.closedCount == 3)
-        #expect(ws.recentlyClosed(limit: 2).map(\.id) == [c, b])
+        #expect(ws.recentlyClosed(perDevice: 2).records.map(\.id) == [c, b])
         let decoded = try JSONDecoder().decode(Workspace.self, from: JSONEncoder().encode(ws))
         #expect(decoded.closedSessions.map(\.id) == [c, b, a])
         ws.reopen(b)
