@@ -6,9 +6,6 @@ import CryptoKit
 /// Mac's own connection. Servers answer for theirs (`BotDesk`).
 extension SessionManager {
     static let phoneMessages = 60, maxPhoneMessages = 500
-    /// A chat's answer stays far below a frame (`ServerWire.maxFrame`); older messages stay on the Mac.
-    static let maxPhoneChat = 1 << 20
-    static let maxPhonePost = 100_000
     static let phonePictureSide = 192
 
     /// Whose iPhone asks, as the server read it from the line its key opened; nil: the user's own.
@@ -62,8 +59,7 @@ extension SessionManager {
             return phoneChat(place, count: request["count"] as? Int ?? Self.phoneMessages, since: request["since"] as? String, viewer)
         case "bot-post":
             let text = (request["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return fail("Nothing to send.") }
-            guard text.count <= Self.maxPhonePost, text.utf8.count <= BotTalk.maxPostBytes else { return fail("That message is too long.") }
+            if let no = BotTalk.refusal(text) { return fail(no) }
             bots.post(text, in: place, author: viewer.author, id: id("id") ?? UUID())
         case "bot-stop":
             bots.stop(place)
@@ -121,8 +117,7 @@ extension SessionManager {
             case let state: state.rawValue
             }
             if let last = bots.store.last(id), viewer.sees(last, in: id) {
-                o["last"] = ["text": String((last.notice == true ? viewer.text(last, owner: bots.store.state.myName) : AttachedFile.plain(last.text)).prefix(200)), "ts": last.date.timeIntervalSince1970,
-                             "name": last.bot == nil ? last.trigger?.name ?? last.from ?? viewer.writer(last, owner: bots.store.state.myName) ?? "You" : bots.bot(last.bot)?.name ?? last.name ?? ""]
+                o["last"] = viewer.line(last, owner: bots.store.state.myName, name: bots.bot(last.bot)?.name ?? last.name)
             }
             return o
         }
@@ -152,28 +147,14 @@ extension SessionManager {
         for m in all.suffix(min(max(1, count), Self.maxPhoneMessages)).reversed() {
             size += m.text.utf8.count
             // The newest one always, cut if it alone is too long.
-            guard messages.isEmpty || size <= Self.maxPhoneChat else {
+            guard messages.isEmpty || size <= BotTalk.maxChat else {
                 full = true
                 break
             }
-            var o: [String: Any] = ["id": m.id.uuidString, "text": BotTalk.clip(viewer.text(m, owner: bots.store.state.myName), Self.maxPhonePost), "ts": m.date.timeIntervalSince1970]
-            if let bot = m.bot {
-                o["bot"] = bot.uuidString
-                o["name"] = bots.bot(bot)?.name ?? m.name ?? "Deleted bot"
+            var o = viewer.wire(m, owner: bots.store.state.myName, name: bots.bot(m.bot)?.name ?? m.name) { f in
+                if let size = bots.attachments.find(f).flatMap({ AttachmentStore.size($0.path) }) { ["size": size] } else { bots.inbox.isComing(f) ? ["coming": true] : [:] }
             }
-            if m.notice == true { o["notice"] = true }
-            // Neither is the user: shown alike.
-            if let name = m.trigger?.name ?? m.from { o["trigger"] = name } else if m.bot == nil, m.notice != true, let name = viewer.writer(m, owner: bots.store.state.myName) { o["author"] = name }
             if let n = replies[m.id] { o["replies"] = n }
-            let files = AttachedFile.split(m.text).files
-            if !files.isEmpty {
-                // Without a size: not here (yet).
-                o["files"] = files.map { f in
-                    var e: [String: Any] = ["file": f.id, "name": f.name]
-                    if let here = bots.attachments.find(f) { e["size"] = AttachmentStore.size(here.path) } else if bots.inbox.isComing(f) { e["coming"] = true }
-                    return e
-                }
-            }
             messages.append(o)
         }
         messages.reverse()
