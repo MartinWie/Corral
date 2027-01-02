@@ -85,7 +85,6 @@ extension Outbox {
     /// Puts a file on a machine, going on where an earlier try stopped; `session`: whose message it goes with. Answers
     /// how the message names it. `ask`: a request of `AttachedFile.feature`.
     static func upload(_ file: OutgoingFile, from url: URL, for session: UUID?, ask: ([String: Any]) async throws -> Message, progress: (Double) -> Void) async throws -> String {
-        let unreadable = WireClient.ServerError(message: "The server sent something unreadable.")
         var fields: [String: Any] = ["file": file.id, "name": file.name, "size": file.size]
         fields["session"] = session?.uuidString
         var have: Int64 = -1, stuck = 0
@@ -98,9 +97,9 @@ extension Outbox {
             }
             let r = try await ask(fields)
             if let mention = r["mention"] as? String { return mention }
-            guard let now = (r["have"] as? NSNumber)?.int64Value else { throw unreadable }
+            guard let now = (r["have"] as? NSNumber)?.int64Value else { throw WireClient.ServerError.unreadable }
             stuck = now > have ? 0 : stuck + 1
-            guard stuck < 3 else { throw unreadable }
+            guard stuck < 3 else { throw WireClient.ServerError.unreadable }
             have = now
             progress(Double(have) / Double(max(1, file.size)))
             try Task.checkCancellation()
