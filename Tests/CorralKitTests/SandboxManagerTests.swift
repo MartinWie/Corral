@@ -166,14 +166,13 @@ import Testing
         #expect(why.contains("memory") && s.m.isPendingRestore(id))
     }
 
-    @Test func aStartThatFailsSaysWhyAndAsks() async throws {
+    @Test func aStartThatFailsSaysWhy() async throws {
         let s = try Setup()
         defer { s.f.cleanup() }
         try s.fake.fail("*", "Cannot connect to the Docker daemon at unix:///x. Is the docker daemon running?")
-        s.f.ui.chooseAnswer = nil
         let id = s.session()
         await s.until(.failed(Docker.Failure.off.text))
-        #expect(s.f.ui.choices == ["Couldn't start Box"] && s.f.ui.messages.last == Docker.Failure.off.text)
+        #expect(s.s.waits(id)?.id == s.id, "its page says so")
         #expect(!s.m.hosts.awake.contains(s.id))
         if case .needsInstall = s.m.hosts.state(s.id) { Issue.record("not the server's fault") }
         try s.fake.fail("*", nil)
@@ -202,7 +201,7 @@ import Testing
         await s.until(.building(.init(at: 2, of: 2)))
         s.s.cancel(s.id)
         await s.until(.stopped)
-        #expect(s.fake.names(.image).isEmpty && s.fake.names(.container).isEmpty && s.f.ui.choices.isEmpty)
+        #expect(s.fake.names(.image).isEmpty && s.fake.names(.container).isEmpty)
     }
 
     @Test func aNewImageWaitsUntilNothingRuns() async throws {
@@ -247,7 +246,7 @@ import Testing
         try s.fake.put(.volume, "another", labels: ["dev.corral.sandbox": UUID().uuidString, "dev.corral.owner": "another"])
         await withCheckedContinuation { done in s.s.look { done.resume() } }
         #expect(Set(s.s.leftovers.map(\.kind)) == [.container, .volume] && s.s.leftovers.count == 2)
-        #expect(await s.s.removeLeftovers() == nil)
+        #expect(await s.s.removeLeftovers(s.s.leftovers) == nil)
         #expect(s.s.leftovers.isEmpty)
         #expect(s.fake.names(.image).isEmpty && s.fake.names(.container) == ["theirs"] && s.fake.names(.volume) == ["another"])
     }

@@ -149,9 +149,9 @@ final class BotManager {
         let offered = manager.agents(on: host)
         return AgentKind.allCases.filter { $0 != .shell && offered.contains($0) }
     }
-    /// Where a bot can run: this Mac and the saved servers, those with an agent.
+    /// Where a bot can run: this Mac and the saved servers, those with an agent. Not yet in a sandbox that Corral stops.
     var places: [(host: UUID?, name: String)] {
-        ([(nil, "This Mac")] + manager.workspace.settings.hosts.map { ($0.id, $0.name) }).filter { !agents(on: $0.host).isEmpty }
+        ([(nil, "This Mac")] + manager.workspace.settings.hosts.filter { $0.box == nil }.map { ($0.id, $0.name) }).filter { !agents(on: $0.host).isEmpty }
     }
     /// Agent, access and, on a server, where.
     func describe(_ bot: Bot) -> String {

@@ -299,6 +299,7 @@ public struct Docker: Sendable {
         public var outdated: Bool
         /// It was ended for using more memory than it may.
         public var outOfMemory = false
+        public var image: String?
     }
 
     /// nil: it has no container (yet).
@@ -310,7 +311,7 @@ public struct Docker: Sendable {
         let labels = Self.labels(found), now = found["State"] as? [String: Any]
         return State(running: now?["Running"] as? Bool == true,
                      outdated: labels[Self.specLabel] != Self.spec(sandbox, s, owner: owner) || image.map { labels[Self.imageLabel] != $0.tag } ?? false,
-                     outOfMemory: now?["OOMKilled"] as? Bool == true)
+                     outOfMemory: now?["OOMKilled"] as? Bool == true, image: labels[Self.imageLabel])
     }
 
     /// Runs it: its container made first, or anew when something else was chosen since. With `image` if it is built, else
@@ -325,7 +326,7 @@ public struct Docker: Sendable {
             guard let old = labels[Self.imageLabel], had.isSuperset(of: s.agents.map(\.rawValue)), try await has(old) else { return nil }
             tag = old
         }
-        let spec = Self.spec(sandbox, s, owner: owner), now = State(running: true, outdated: tag != image.tag)
+        let spec = Self.spec(sandbox, s, owner: owner), now = State(running: true, outdated: tag != image.tag, image: tag)
         if let id, labels[Self.specLabel] == spec, labels[Self.imageLabel] == tag {
             try await call(["container", "start", id], timeout: 60)
             return now

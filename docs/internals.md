@@ -984,28 +984,8 @@ so a new message, request or command does nothing for a sandbox until it is adde
 - Notifications name it: 20, then 2 a minute, here and on iPhones each. Continuing its conversation outside warns first, and so
   does moving a bot out (`leavingSandbox`: in Settings, in its sheet and for `corral bot edit`, whatever its gate says).
 
-One with `RemoteHost.box` (`SandboxSettings`: what was chosen) is made and run by Corral, in Docker on this Mac. Nothing
-in the app uses this yet.
-
-- `Docker` (Core) is the only place that knows Docker's commands; another program can take its place. It runs the user's
-  `docker` without a shell and never installs or starts Docker. Everything made carries `dev.corral.sandbox` (whose) and
-  `dev.corral.owner` (which Corral, from its support folder). Both are read before each change, then the ID is used; a
-  thing without them gives `Failure.foreign`. What has them and belongs to no sandbox is a leftover (`leftovers`).
-- Container: user 10001, no capabilities, `no-new-privileges`, read-only system, no network, no swap, no restart by
-  Docker; 2 GB, 2 processors and 256 processes unless chosen otherwise. Its home is a volume, the only thing that stays.
-  `dev.corral.spec` and `dev.corral.image` tell whether it still fits what is chosen; if not, it is made anew at its next start.
-- Folders: at `/mac/<name>` (`~/Mac`), or copied into the home once, if nothing of that name is there.
-  `SandboxFolders` refuses the home folder, logins, macOS's and Corral's own. A folder is kept with its links followed
-  (`choose`) and used only while it still leads there. One that lies in or holds a folder that any sandbox may change is
-  refused too; the very same one can be shared, but not copied in while another may change it. All of it is asked when a
-  folder is chosen and before each start, then also of what running containers really have (`Docker.mounted`, from the
-  label `dev.corral.folders`: Docker Desktop tells other paths once one runs).
-- Image (`SandboxImage`): Debian, Corral's server in `/opt/corral` (`RemoteHost.sandboxServer`; read-only, so it is
-  updated only with the image) and the chosen agents, pinned by version and digest. Its tag is a digest of all that. Moving
-  a pin on: the new version and both digests in `pins`, as the maker's release names them; PI's own dependencies float.
-
-One with `RemoteHost.box` (`SandboxSettings`: what was chosen) is made and run by Corral, in Docker on this Mac. The app
-can't make one yet: the engine is there, its settings aren't.
+One with `RemoteHost.box` (`SandboxSettings`: what was chosen) is made and run by Corral, in Docker on this Mac.
+Bots can't be placed in one yet, and agents can't answer there without internet.
 
 - `Docker` (Core) is the only place that knows Docker's commands; another program can take its place. It runs the user's
   `docker` without a shell and never installs or starts Docker. Everything made carries `dev.corral.sandbox` (whose) and
@@ -1029,6 +1009,11 @@ can't make one yet: the engine is there, its settings aren't.
   Corral's start only what still runs is used. A lost connection asks Docker once; no answer isn't "stopped".
 - Restart is Docker's, from outside: it works with all processes taken. An update builds the new image; the container is
   replaced once nothing runs in it. Removing takes container, volume, unused images and what Corral keeps (`forgetHost`).
+- Settings › Servers (`ServersPane+Sandboxes`, `SandboxForm`): a row like a server's, its sheet, "New Sandbox…" (Docker is
+  asked first: without it that is said) and what is left over. Memory and disk are asked when the page shows and when one
+  starts or stops meanwhile (`measure`), never on a timer. The new-session window lists a sandbox with its chosen agents,
+  also before it is built. A session whose sandbox doesn't run shows a page over its terminal (`showSandbox`): how far
+  it is, why it didn't start, Start or Cancel.
 - `LiveDockerTests` (CORRAL_LIVE_DOCKER=<Corral-linux-aarch64.tar.gz>) go through all of it with real Docker. Never run a
   container with systemd in Docker Desktop: it replaces the emulation for Intel programs.
 

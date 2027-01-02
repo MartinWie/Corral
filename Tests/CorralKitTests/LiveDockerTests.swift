@@ -20,6 +20,70 @@ struct LiveDockerTests {
         return String(decoding: r.out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// With CORRAL_LIVE_SERVER=<corral-server for this Mac> too: what a session's terminal runs, on a real pty. Times a new
+    /// sandbox's first prompt (its image there already), and one after a stop.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["CORRAL_LIVE_SERVER"] != nil)) func aTerminalInIt() async throws {
+        let server = ProcessInfo.processInfo.environment["CORRAL_LIVE_SERVER"] ?? ""
+        let archive = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CORRAL_LIVE_DOCKER"] ?? "")
+        let agents = (ProcessInfo.processInfo.environment["CORRAL_LIVE_AGENTS"] ?? "").split(separator: ",").compactMap { AgentKind(rawValue: String($0)) }
+        let f = Fixture { $0.serverBinary = server }, m = f.manager!, s = m.sandboxes
+        defer { f.cleanup() }
+        let digest = try LinuxArtifact.digest(archive)
+        s.servers = { ["aarch64": digest] }
+        s.archive = { _, dir in
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let file = dir.appendingPathComponent("server.tar.gz")
+            try FileManager.default.copyItem(at: archive, to: file)
+            return file
+        }
+        m.hosts.connects = true
+        let first = RemoteHost.sandbox(name: "First") { $0.agents = agents }
+        m.setHosts([first])
+        let script = f.dir.appendingPathComponent("pane.py")
+        try #"""
+        import os, pty, select, sys, time
+        pid, fd = pty.fork()
+        if pid == 0: os.execv("/bin/zsh", ["/bin/zsh", "-fc", sys.argv[1]])
+        seen, sent, end = b"", False, time.time() + 240
+        while time.time() < end and b"is42" not in seen:
+            if select.select([fd], [], [], 0.2)[0]:
+                try: seen += os.read(fd, 65536)
+                except OSError: break
+            if not sent and b"$ " in seen:
+                print("PROMPT %.3f" % time.time(), flush=True)
+                os.write(fd, b"echo is$((6*7)) $(id -u) $HOME; claude --version\r"); sent = True
+        time.sleep(1.5); seen += os.read(fd, 65536)
+        os.kill(pid, 9); print(repr(seen[-1500:]))
+        """#.write(to: script, atomically: true, encoding: .utf8)
+        func prompt(_ id: UUID, _ what: String, since: Date) async throws {
+            let launch = try #require(f.terminal(id)?.launch)
+            let r = await Subprocess.run(["/usr/bin/python3", script.path, launch.command ?? ""], environment: ProcessInfo.processInfo.environment.merging(launch.env) { $1 }, timeout: 300)
+            let out = String(decoding: r.out, as: UTF8.self)
+            #expect(out.contains("is42 10001 /home/agent"), "\(out)")
+            let at = out.firstMatch(of: #/PROMPT ([0-9.]+)/#).flatMap { Double($0.1) } ?? 0
+            print("LIVE", what, Int((at - since.timeIntervalSince1970) * 1000), "ms")
+            if what.hasPrefix("image") { print("LIVE", out.suffix(700)) }
+        }
+        var t = Date()
+        var id = m.newSession(agent: .shell, cwd: "/home/agent", host: .some(first.id))
+        try await prompt(id, "image, new sandbox, prompt", since: t)
+        for n in 1...3 {
+            let next = RemoteHost.sandbox(name: "Box \(n)") { $0.agents = agents }
+            m.setHosts(m.workspace.settings.hosts + [next])
+            t = Date()
+            id = m.newSession(agent: .shell, cwd: "/home/agent", host: .some(next.id))
+            try await prompt(id, "new sandbox, prompt", since: t)
+            s.stop(next.id)
+            await waitUntil(timeout: 30) { s.phase(next.id) == .stopped }
+            t = Date()
+            m.select(id)
+            try await prompt(id, "stopped sandbox, prompt", since: t)
+            #expect(await s.remove(next.id) == nil)
+        }
+        #expect(await s.remove(first.id) == nil)
+        #expect(try await s.docker().things().isEmpty)
+    }
+
     @Test func aWholeLife() async throws {
         let archive = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CORRAL_LIVE_DOCKER"] ?? "")
         let digest = try LinuxArtifact.digest(archive)

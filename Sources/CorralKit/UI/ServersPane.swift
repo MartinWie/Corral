@@ -13,6 +13,17 @@ final class ServersPane: NSObject {
     private(set) var addRow: SettingsRow!
     let addField = ChoiceField()
     let addButton = QuietButton(title: "Add", kind: .prominent)
+    private(set) var addList: SettingsList!
+    private(set) var sandboxRow: SettingsRow!
+    let sandboxButton = QuietButton(title: ServersPane.newSandboxTitle)
+    /// What Docker still has of sandboxes that are gone.
+    private(set) var leftoverRow: SettingsRow!
+    let leftoverButton = QuietButton(title: "Remove…")
+    /// The sandbox sheet while it shows.
+    var sandboxForm: SandboxForm?
+    var checkingDocker = false
+    /// The sandboxes that ran when their memory was asked.
+    var measured: Set<UUID> = []
     private(set) var suggestions: [HostDiscovery.Suggestion] = []
     /// What the field lists: suggestions not saved yet, by title.
     private(set) var offered: [(title: String, suggestion: HostDiscovery.Suggestion)] = []
@@ -157,7 +168,12 @@ final class ServersPane: NSObject {
         addButton.wire(self, #selector(addClicked(_:)))
         let accessory = SettingsRow.controls([addField, addButton])
         addRow = SettingsRow(title: "Add a server", caption: Self.addCaption, accessory: accessory)
-        page.addSection(nil, SettingsList([addRow]))
+        sandboxButton.wire(self, #selector(newSandboxClicked(_:)))
+        sandboxRow = SettingsRow(title: "Add a sandbox", caption: Self.newSandboxCaption, accessory: sandboxButton)
+        leftoverButton.wire(self, #selector(leftoversClicked(_:)))
+        leftoverRow = SettingsRow(title: "Left over in Docker", caption: "", accessory: leftoverButton)
+        addList = SettingsList([addRow, sandboxRow])
+        page.addSection(nil, addList)
     }
 
     // MARK: State
@@ -183,6 +199,10 @@ final class ServersPane: NSObject {
         let counts = sessionCounts()
         for host in hosts {
             guard let r = rows[host.id] else { continue }
+            guard host.box == nil else {
+                refresh(r, sandbox: host, sessions: counts[host.id] ?? 0)
+                continue
+            }
             let s = state(host.id), busy = isBusy(host.id)
             let behind = manager.hosts.behind(host.id), restart = manager.hosts.awaitsRestart(host.id)
             let usage = manager.mirrors.usage[host.id]
@@ -201,6 +221,7 @@ final class ServersPane: NSObject {
             r.remove.setAccessibilityLabel("Remove \(host.name)")
             r.edit.setAccessibilityLabel("Edit \(host.name)")
         }
+        refreshSandboxRows()
     }
 
     // MARK: Start after a restart
@@ -220,7 +241,7 @@ final class ServersPane: NSObject {
     func askStarts(again: Bool = false) {
         starts = starts.filter { id, _ in hosts.contains { $0.id == id } && state(id).isConnected }
         guard !page.windowClosed || again else { return }
-        for host in hosts {
+        for host in hosts where host.box == nil {
             let id = host.id
             guard let instance = state(id).info?.instance, again || starts[id]?.instance != instance, !changing.contains(id) else { continue }
             starts[id] = (instance, starts[id]?.instance == instance ? starts[id]?.status : nil)
@@ -396,6 +417,7 @@ final class ServersPane: NSObject {
 
     @objc func editClicked(_ sender: NSButton) {
         guard let host = host(for: sender, { $0.edit }) else { return }
+        if host.box != nil { return edit(sandbox: host, new: false) }
         edit(host, new: false)
     }
 
@@ -456,6 +478,7 @@ final class ServersPane: NSObject {
     }
 
     @objc func actionClicked(_ sender: NSButton) {
+        if let host = host(for: sender, { $0.action }), host.box != nil { return sandboxClicked(host, main: true) }
         guard let host = host(for: sender, { $0.action }), let kind = rows[host.id]?.kind else { return }
         switch kind {
         case .logIn: logIn(host)
@@ -486,6 +509,7 @@ final class ServersPane: NSObject {
 
     @objc func retryClicked(_ sender: NSButton) {
         guard let host = host(for: sender, { $0.retry }) else { return }
+        if host.box != nil { return sandboxClicked(host, main: false) }
         manager.hosts.retry(host.id)
     }
 
@@ -504,6 +528,7 @@ final class ServersPane: NSObject {
 
     @objc func removeClicked(_ sender: NSButton) {
         guard let host = host(for: sender, { $0.remove }) else { return }
+        if host.box != nil { return remove(sandbox: host) }
         let a = NSAlert("Remove \(host.name)?", "Corral disconnects, and its sessions on that server end. “Uninstall and Remove” also deletes "
             + "Corral's files there." + (manager.bots.hasTriggers(on: host.id) && !manager.hosts.state(host.id).isConnected
                 ? " The server isn't connected, so triggers of its bots keep running. To stop them, connect it first." : "")
