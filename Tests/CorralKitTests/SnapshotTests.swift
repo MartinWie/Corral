@@ -156,7 +156,8 @@ struct SnapshotTests {
             ("bot", BotEditor(bots, bot: bot)), ("kind", BotKindForm()), ("hermes", ConnectedBotEditor(bots, bot: nil, kind: .hermes)),
             ("channel", BotChannelEditor(bots, channel: bots.channels.first)),
             ("triggers", BotTriggersForm(bot: bot.id, triggers, channels: [], botName: bot.name, control: true)),
-            ("server", HostForm(host: host, keys: ["~/.ssh/id_ed25519"], hasPassword: false).view),
+            ("server", HostForm(host: host, keys: ["~/.ssh/id_ed25519"], hasPassword: false,
+                                start: .init(on: true, enabled: true, note: "Corral's server starts when Build Server starts, so triggers of its bots also run before this Mac connects.")).view),
             ("iphone", PhonesPane.choiceGrid(access: .full, expiryDays: nil, person: "Kim", lan: false).grid),
             ("application", AppForm(app: TerminalApp.defaults[0], manager: f.manager).view),
         ]
