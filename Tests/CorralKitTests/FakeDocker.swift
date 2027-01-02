@@ -7,7 +7,7 @@ struct FakeDocker {
 
     private static let script = #"""
     #!/usr/bin/python3 -IS
-    import json, os, sys
+    import json, os, re, sys
     d, a = os.path.dirname(os.path.realpath(__file__)), sys.argv[1:]
     with open(d + "/log", "a") as f: f.write(json.dumps(a) + "\n")
     def out(s): sys.stdout.write(s + "\n")
@@ -41,8 +41,11 @@ struct FakeDocker {
         for n in sorted(os.listdir(d + "/" + a[0])):
             o = json.load(open(path(a[0], n)))
             l = o.get("Labels") or o.get("Config", {}).get("Labels") or {}
+            if a[0] == "container" and "--all" not in a and not o["State"]["Running"]: continue
             if all(k[0] in l and (len(k) < 2 or l[k[0]] == k[1]) for k in f):
-                out("\t".join([n, l["dev.corral.sandbox"]] + (["running" if o["State"]["Running"] else "exited", l.get("dev.corral.image", "")] if a[0] == "container" else [])))
+                line = re.sub(r"\{\{\.Label \"(.*?)\"\}\}", lambda m: l.get(m[1], ""), value("--format"))
+                out(line.replace("{{.Names}}", n).replace("{{.Name}}", n).replace("{{.Repository}}:{{.Tag}}", n)
+                    .replace("{{.State}}", "running" if "State" in o and o["State"]["Running"] else "exited"))
     elif word == "container create":
         name, id = value("--name"), "id" + str(len(open(d + "/log").readlines()))
         save("container", name, {"Id": id, "Config": {"Labels": labels()}, "State": {"Running": False, "OOMKilled": False}})

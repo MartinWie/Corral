@@ -147,7 +147,7 @@ extension ServersPane {
 
     /// `form`: again, with what was typed.
     func edit(sandbox host: RemoteHost, new: Bool, form again: SandboxForm? = nil, problem: String = "") {
-        let form = again ?? SandboxForm(host, new: new, machine: sandboxes.machine, own: sandboxes.ownFolders)
+        let form = again ?? SandboxForm(host, new: new, machine: sandboxes.machine, own: sandboxes.ownFolders, others: sandboxes.given(besides: host.id))
         sandboxForm = form
         let running = sandboxes.phase(host.id) == .running
         let a = NSAlert(new ? "New sandbox" : "Edit \(host.name)", !problem.isEmpty ? problem
@@ -155,7 +155,7 @@ extension ServersPane {
             buttons: [new ? "Create" : "Save", "Cancel"])
         a.accessoryView = form
         a.window.initialFirstResponder = form.name
-        form.tell = { [weak a] in Presenter.tell("Couldn't add the folder", $0, on: a?.window) }
+        form.tell = { [weak a] in Presenter.tell("This folder can't be used like that", $0, on: a?.window) }
         Presenter.alert(a, page.sheetWindow) { [weak self] r in
             guard let self else { return }
             self.sandboxForm = nil

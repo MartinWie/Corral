@@ -6,8 +6,8 @@ import Testing
 /// Sandboxes in Settings › Servers, in the new-session window and over a session that waits for one.
 @MainActor
 @Suite(.serialized) struct SandboxPaneTests {
-    private func form(_ host: RemoteHost, new: Bool = false) -> SandboxForm {
-        SandboxForm(host, new: new, machine: .init(processors: 10, memory: 4 << 30), own: [])
+    private func form(_ host: RemoteHost, new: Bool = false, others: [SandboxFolders.Given] = []) -> SandboxForm {
+        SandboxForm(host, new: new, machine: .init(processors: 10, memory: 4 << 30), own: [], others: others)
     }
 
     @Test func whatItsRowSays() {
@@ -45,6 +45,7 @@ import Testing
         var host = RemoteHost.sandbox(name: "Box") { $0.folders = [.init(path: "/p/web", access: .write)] }
         host.phones = .lan
         let f = form(host)
+        #expect(f.memory.stringValue == "2 GB", "unless chosen otherwise")
         #expect(try f.host(taken: []).get() == host, "nothing changed: nothing changes, with what the form doesn't show")
         f.memory.stringValue = "No limit"
         f.processors.stringValue = "no limit"
@@ -73,9 +74,49 @@ import Testing
             Presenter.openPanel = { _, _, done in done(dir.appendingPathComponent(p)) }
             f.addFolder()
         }
-        #expect(f.folders == [.init(path: dir.appendingPathComponent("web").path, access: .read)] && told.count == 1)
+        #expect(f.folders == [.init(path: try #require(Beneath.real(dir.appendingPathComponent("web").path)), access: .read)] && told.count == 1)
         f.removeFolder()
         #expect(f.folders.isEmpty && f.folder.titleOfSelectedItem == "None")
+    }
+
+    /// What another sandbox may change is refused here too, as is what would change one that another uses.
+    @Test(.ownsGlobals) func foldersOfOthersAreMinded() throws {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("corral-form-\(UUID().uuidString)"), panel = Presenter.openPanel
+        defer { try? FileManager.default.removeItem(at: temp); Presenter.openPanel = panel }
+        for p in ["code/web", "docs/api", "private"] { try FileManager.default.createDirectory(at: temp.appendingPathComponent(p), withIntermediateDirectories: true) }
+        let dir = URL(fileURLWithPath: try #require(Beneath.real(temp.path)))
+        try FileManager.default.createSymbolicLink(at: dir.appendingPathComponent("code/link"), withDestinationURL: dir.appendingPathComponent("private"))
+        func folder(_ p: String, _ access: SandboxSettings.Folder.Access) -> SandboxSettings.Folder { .init(path: dir.appendingPathComponent(p).path, access: access) }
+        let f = form(.sandbox(name: "Box"), others: [.init(folder("code", .write), who: "the sandbox “A”"), .init(folder("docs/api", .read), who: "the sandbox “B”")])
+        var told: [String] = []
+        f.tell = { told.append($0) }
+        func add(_ p: String) {
+            Presenter.openPanel = { panel, _, done in
+                #expect(!panel.resolvesAliases)
+                done(dir.appendingPathComponent(p))
+            }
+            f.addFolder()
+        }
+        func set(_ access: SandboxSettings.Folder.Access) {
+            f.access.selectItem(at: SandboxForm.accessTitles.firstIndex { $0.0 == access } ?? 0)
+            f.accessChosen()
+        }
+        add("code/web")
+        add("code/link")
+        #expect(f.folders.isEmpty && told.count == 2 && told[0].contains("lies in") && told[1].contains("leads through") && told.allSatisfy { $0.contains("the sandbox “A”") })
+        add("docs")
+        #expect(f.folders == [folder("docs", .read)] && told.count == 2)
+        set(.write)
+        #expect(f.folders == [folder("docs", .read)] && told.last?.contains("the sandbox “B” uses") == true)
+        #expect(f.access.titleOfSelectedItem == "Read only", "it shows what is kept")
+        set(.copy)
+        add("code")
+        set(.copy)
+        #expect(f.folders == [folder("docs", .copy), folder("code", .read)] && told.count == 4, "the same one can be shared, not copied")
+        #expect(try f.host(taken: []).get().box?.folders == f.folders)
+        // One that was fine when its sheet opened.
+        let late = form(.sandbox(name: "Late") { $0.folders = [folder("docs", .write)] }, others: [.init(folder("docs/api", .read), who: "the sandbox “B”")])
+        #expect(throws: SandboxForm.Invalid.self) { try late.host(taken: []).get() }
     }
 
     /// Made in Settings, used by a session, removed again.

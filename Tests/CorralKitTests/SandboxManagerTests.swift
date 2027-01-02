@@ -251,21 +251,102 @@ import Testing
         #expect(s.fake.names(.image).isEmpty && s.fake.names(.container) == ["theirs"] && s.fake.names(.volume) == ["another"])
     }
 
-    @Test func foldersAreCheckedAtEachStart() async throws {
+    /// A temporary folder with `folders` in it, its links followed.
+    private func projects(_ folders: String...) throws -> URL {
         let parent = FileManager.default.temporaryDirectory.appendingPathComponent("corral-mount-\(UUID().uuidString)")
-        let project = parent.appendingPathComponent("web"), secret = parent.appendingPathComponent(".ssh")
-        for d in [project, secret] { try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
+        for d in folders { try FileManager.default.createDirectory(at: parent.appendingPathComponent(d), withIntermediateDirectories: true) }
+        return URL(fileURLWithPath: try #require(Beneath.real(parent.path)))
+    }
+
+    private func failure(_ s: Setup, _ id: UUID) async -> String {
+        await waitUntil { if case .failed = s.s.phase(id) { true } else { false } }
+        if case .failed(let why) = s.s.phase(id) { return why }
+        return "\(s.s.phase(id))"
+    }
+
+    @Test(arguments: SandboxSettings.Folder.Access.allCases, ["group/web", "group"])
+    func foldersAreCheckedAtEachStart(access: SandboxSettings.Folder.Access, swapped: String) async throws {
+        let parent = try projects("group/web", "other/web"), project = parent.appendingPathComponent(swapped)
         defer { try? FileManager.default.removeItem(at: parent) }
-        let s = try Setup { $0.folders = [.init(path: project.path, access: .write)] }
+        let s = try Setup { $0.folders = [.init(path: parent.appendingPathComponent("group/web").path, access: access)] }
         defer { s.f.cleanup() }
         s.s.start(s.id)
         await s.until(.running)
         s.s.stop(s.id)
         await s.until(.stopped)
         try FileManager.default.removeItem(at: project)
-        try FileManager.default.createSymbolicLink(at: project, withDestinationURL: secret)
+        try FileManager.default.createSymbolicLink(at: project, withDestinationURL: parent.appendingPathComponent(swapped == "group" ? "other" : "other/web"))
         s.s.start(s.id)
-        await waitUntil { if case .failed = s.s.phase(s.id) { true } else { false } }
+        #expect(await failure(s, s.id).contains("“web” isn't the folder you chose any more"))
         #expect(s.fake.got("container", "start").count == 1)
+    }
+
+    /// Whichever of the two was there first.
+    @Test(arguments: [false, true]) func noFolderInOneThatAnotherMayChange(innerFirst: Bool) async throws {
+        let parent = try projects("code/web")
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let outer = SandboxSettings.Folder(path: parent.appendingPathComponent("code").path, access: .write)
+        let inner = SandboxSettings.Folder(path: parent.appendingPathComponent("code/web").path, access: .read)
+        let s = try Setup { $0.folders = [innerFirst ? inner : outer] }
+        defer { s.f.cleanup() }
+        s.s.start(s.id)
+        await s.until(.running)
+        let other = RemoteHost.sandbox(name: "Other") { $0.folders = [innerFirst ? outer : inner] }
+        s.m.setHosts(s.m.workspace.settings.hosts + [other])
+        s.s.start(other.id)
+        let why = await failure(s, other.id)
+        #expect(why.contains(innerFirst ? "“code” holds" : "“web” lies in") && why.contains("the sandbox “Box”"), "\(why)")
+        #expect(s.fake.got("container", "start").count == 1)
+        // The first one doesn't start again either.
+        s.s.restart(s.id)
+        #expect(await failure(s, s.id).contains("the sandbox “Other”"))
+        #expect(s.fake.got("container", "start").count == 1)
+
+        // The very same folder can be shared, and within one sandbox the rule is the same.
+        var box = try #require(other.box)
+        box.folders = [innerFirst ? inner : outer]
+        s.m.setSandbox(other.id, box)
+        s.s.start(other.id)
+        await waitUntil { s.s.phase(other.id) == .running }
+        s.s.stop(other.id)
+        await waitUntil { s.s.phase(other.id) == .stopped }
+        s.m.setHosts([other])
+        box.folders = innerFirst ? [inner, outer] : [outer, inner]
+        s.m.setSandbox(other.id, box)
+        s.s.start(other.id)
+        #expect(await failure(s, other.id).contains("this sandbox"))
+    }
+
+    /// One goes on with the folders it was started with, whatever is chosen for it since.
+    @Test func whatRunsCountsWithItsEarlierChoices() async throws {
+        let parent = try projects("code/web")
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let s = try Setup { $0.folders = [.init(path: parent.appendingPathComponent("code").path, access: .write)] }
+        defer { s.f.cleanup() }
+        let other = RemoteHost.sandbox(name: "Other") { $0.folders = [.init(path: parent.appendingPathComponent("code/web").path, access: .copy)] }
+        // While it is still being built ...
+        try s.fake.slowBuild(true)
+        s.s.start(s.id)
+        await s.until(.building(.init(at: 2, of: 2)))
+        s.m.setSandbox(s.id, SandboxSettings())
+        s.m.setHosts(s.m.workspace.settings.hosts + [other])
+        s.s.start(other.id)
+        #expect(await failure(s, other.id).contains("the sandbox “Box” can change"))
+        s.s.cancel(s.id)
+        await s.until(.stopped)
+        // ... and while it runs.
+        try s.fake.slowBuild(false)
+        s.m.setHosts([s.host])
+        s.s.start(s.id)
+        await s.until(.running)
+        s.m.setSandbox(s.id, SandboxSettings())
+        s.m.setHosts(s.m.workspace.settings.hosts + [other])
+        s.s.start(other.id)
+        await waitUntil { if case .failed(let why) = s.s.phase(other.id) { why.contains("the sandbox “Box” (until it restarts) can change") } else { false } }
+        s.s.restart(s.id)
+        await waitUntil { s.fake.got("container", "start").count == 2 && s.s.phase(s.id) == .running }
+        s.s.start(other.id)
+        await waitUntil { s.s.phase(other.id) == .running }
+        #expect(s.s.phase(other.id) == .running)
     }
 }

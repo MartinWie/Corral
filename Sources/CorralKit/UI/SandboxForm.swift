@@ -13,6 +13,8 @@ final class SandboxForm: BotForm {
     private(set) var folders: [SandboxSettings.Folder]
     private let draft: RemoteHost
     private let home: String, own: [String]
+    /// The folders of the other sandboxes.
+    private let others: [SandboxFolders.Given]
     /// Where a problem with a chosen folder is told.
     var tell: (String) -> Void = { _ in }
 
@@ -21,9 +23,9 @@ final class SandboxForm: BotForm {
     static let noLimit = "No limit", noFolders = "None"
 
     /// `machine`: what Docker has for all sandboxes together.
-    init(_ host: RemoteHost, new: Bool, machine: Docker.Machine?, home: String = NSHomeDirectory(), own: [String]) {
+    init(_ host: RemoteHost, new: Bool, machine: Docker.Machine?, home: String = NSHomeDirectory(), own: [String], others: [SandboxFolders.Given] = []) {
         draft = host
-        (self.home, self.own) = (home, own)
+        (self.home, self.own, self.others) = (home, own, others)
         let box = host.box ?? SandboxSettings()
         folders = box.folders
         super.init()
@@ -62,7 +64,7 @@ final class SandboxForm: BotForm {
         row("Internet", NSTextField(labelWithString: "None"))
         note("Agents can't answer without it. For now, a sandbox is for commands, builds and tests.")
         if !new { limits(box, machine) }
-        note("Linux runs in a sandbox, so it can't build Mac and iPhone apps.")
+        note("A sandbox runs Linux, so it can't build Mac or iPhone apps.")
         fit()
         folderNote.heightAnchor.constraint(equalToConstant: folderNote.frame.height).isActive = true
         showFolders(select: 0)
@@ -136,9 +138,20 @@ final class SandboxForm: BotForm {
         folderNote.stringValue = Self.note(f?.access)
     }
 
+    /// What the other sandboxes have, and this one apart from its folder `i`.
+    private func beside(_ i: Int?) -> [SandboxFolders.Given] {
+        others + folders.enumerated().filter { $0.offset != i }.map { .init($0.element, who: "this sandbox") }
+    }
+
     @objc func accessChosen() {
         guard let i = chosen else { return }
-        folders[i].access = Self.accessTitles[max(0, access.indexOfSelectedItem)].0
+        var f = folders[i]
+        f.access = Self.accessTitles[max(0, access.indexOfSelectedItem)].0
+        if let why = SandboxFolders.conflict(f, beside(i), home: home) {
+            folderChosen()
+            return tell(why)
+        }
+        folders[i] = f
         folderNote.stringValue = Self.note(folders[i].access)
     }
 
@@ -147,12 +160,17 @@ final class SandboxForm: BotForm {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.prompt = "Add"
+        // A link stays one here: `choose` follows it.
+        panel.resolvesAliases = false
         Presenter.openPanel(panel, nil) { [weak self] url in
             guard let self, let path = url?.path else { return }
-            if let i = self.folders.firstIndex(where: { $0.path == path }) { return self.showFolders(select: i) }
-            if let why = SandboxFolders.problem(path, home: self.home, own: self.own) { return self.tell(why) }
-            self.folders.append(.init(path: path, access: .read))
-            self.showFolders(select: self.folders.count - 1)
+            switch SandboxFolders.choose(path, access: .read, home: self.home, own: self.own, beside: self.beside(nil)) {
+            case .failure(let refusal): self.tell(refusal.why)
+            case .success(let folder):
+                if let i = self.folders.firstIndex(where: { $0.path == folder.path }) { return self.showFolders(select: i) }
+                self.folders.append(folder)
+                self.showFolders(select: self.folders.count - 1)
+            }
         }
     }
 
@@ -176,6 +194,9 @@ final class SandboxForm: BotForm {
         box.agents = agents.filter { $0.box.state == .on }.map(\.kind)
         box.keep = Self.keepTitles[max(0, keep.indexOfSelectedItem)].0
         if box.keep == .lasting { box.closedAt = nil }
+        for (i, f) in folders.enumerated() {
+            if let why = SandboxFolders.conflict(f, beside(i), home: home) { return .failure(Invalid(why: why)) }
+        }
         box.folders = folders
         if memory.superview != nil {
             guard let mb = Self.memory(memory.stringValue) else { return .failure(Invalid(why: "Enter the memory as a size from \(SandboxSettings.leastMemory) MB, for example 2 GB, or choose “\(Self.noLimit)”.")) }

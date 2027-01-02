@@ -28,7 +28,8 @@ public struct Docker: Sendable {
     }
 
     public static let label = "dev.corral.sandbox", ownerLabel = "dev.corral.owner"
-    private static let specLabel = "dev.corral.spec", imageLabel = "dev.corral.image", agentsLabel = "dev.corral.agents"
+    private static let specLabel = "dev.corral.spec", imageLabel = "dev.corral.image", agentsLabel = "dev.corral.agents",
+                       foldersLabel = "dev.corral.folders"
     /// `label` of an image: it belongs to no single sandbox.
     public static let imageMark = "image"
     /// Where folders of the Mac are in a sandbox.
@@ -175,6 +176,25 @@ public struct Docker: Sendable {
         return all
     }
 
+    /// The folders of this Mac that running sandboxes have, of each Corral here: what one was started with may not be what is
+    /// chosen for it now. From Corral's own label, as Docker's programs name the paths each in their way.
+    public func mounted() async throws -> [(sandbox: String, folder: SandboxSettings.Folder)] {
+        let format = "{{.Names}}\t{{.Label \"\(Self.label)\"}}\t{{.Label \"\(Self.foldersLabel)\"}}"
+        return try await call(["container", "ls", "--format", format, "--filter", "label=\(Self.label)"]).split(separator: "\n").flatMap { line in
+            let f = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+            guard f.count == 3, let folders = try? JSONDecoder().decode([SandboxSettings.Folder].self, from: Data(f[2].utf8)) else {
+                throw Failure.failed("Corral can't tell which folders \(f[0]) has in Docker. Stop or remove it there, then try again.")
+            }
+            return folders.map { (f[1], $0) }
+        }
+    }
+
+    private static func label(folders: [SandboxSettings.Folder]) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(folders.filter { $0.access != .copy })).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+
     /// Bytes: `memory` while it runs, `disk` of its own files. What Docker can't say is left out.
     public struct Use: Equatable, Sendable { public var memory: Int64?, disk: Int64? }
 
@@ -248,7 +268,8 @@ public struct Docker: Sendable {
     static func arguments(_ sandbox: UUID, _ s: SandboxSettings, owner: String, processors: Int = .max) -> [String] {
         let home = SandboxImage.home, user = "\(SandboxImage.uid):\(SandboxImage.uid)"
         var a = ["--name", name(sandbox), "--hostname", "sandbox", "--label", "\(label)=\(sandbox.uuidString)", "--label", "\(ownerLabel)=\(owner)",
-                 "--label", "\(agentsLabel)=\(s.agents.map(\.rawValue).joined(separator: ","))", "--pull", "never", "--init", "--restart", "no", "--log-driver", "none", "--user", user, "--cap-drop", "ALL",
+                 "--label", "\(agentsLabel)=\(s.agents.map(\.rawValue).joined(separator: ","))",
+                 "--label", "\(foldersLabel)=\(label(folders: s.folders))", "--pull", "never", "--init", "--restart", "no", "--log-driver", "none", "--user", user, "--cap-drop", "ALL",
                  "--security-opt", "no-new-privileges", "--read-only", "--network", "none", "--ipc", "private",
                  // `exec`, which Docker leaves out: compilers and installers run programs there, as they can in the home folder.
                  "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=\(s.memory == 0 ? 1024 : max(64, s.memory / 4))m", "--tmpfs", "/run:rw,nosuid,nodev,noexec,size=16m",
@@ -258,7 +279,7 @@ public struct Docker: Sendable {
         if s.processors > 0 { a += ["--cpus", String(min(s.processors, processors))] }
         a += ["--mount", mount(["type=volume", "source=\(name(sandbox))", "target=\(home)"])]
         for (folder, name) in s.places where folder.access != .copy {
-            a += ["--mount", mount(["type=bind", "source=\(Beneath.real(folder.path) ?? folder.path)", "target=\(folders)/\(name)"] + (folder.access == .read ? ["readonly"] : []))]
+            a += ["--mount", mount(["type=bind", "source=\(folder.path)", "target=\(folders)/\(name)"] + (folder.access == .read ? ["readonly"] : []))]
         }
         return a
     }

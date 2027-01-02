@@ -90,9 +90,10 @@ struct LiveDockerTests {
         let f = Fixture { $0.serverBinary = "/bin/true" }, m = f.manager!, s = m.sandboxes
         defer { f.cleanup() }
         // Docker shares the user's folders, so the project is in this checkout.
-        let base = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("tmp/live-docker-\(UUID().uuidString.prefix(8))")
+        let here = try #require(Beneath.real(FileManager.default.currentDirectoryPath))
+        let base = URL(fileURLWithPath: here).appendingPathComponent("tmp/live-docker-\(UUID().uuidString.prefix(8))")
         defer { try? FileManager.default.removeItem(at: base) }
-        for d in ["read", "write, \"odd\"", "copy"] {
+        for d in ["read", "write, \"odd\"", "write, \"odd\"/below", "copy", "other"] {
             try FileManager.default.createDirectory(at: base.appendingPathComponent(d), withIntermediateDirectories: true)
             try Data("hello".utf8).write(to: base.appendingPathComponent("\(d)/file"))
         }
@@ -124,7 +125,7 @@ struct LiveDockerTests {
         took("first start with its image")
 
         // What it may.
-        #expect(await inspect(id, m, "{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}") == "1073741824 1073741824 2000000000 256")
+        #expect(await inspect(id, m, "{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}") == "2147483648 2147483648 2000000000 256")
         #expect(await inspect(id, m, "{{.HostConfig.Privileged}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.NetworkMode}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.Config.User}}")
             == "false true none [ALL] [no-new-privileges] 10001:10001")
         #expect(await run(host, m, "id -u; grep -E '^(CapEff|CapBnd|NoNewPrivs)' /proc/self/status | tr -d '\\t'").1 == "10001\nCapEff:0000000000000000\nCapBnd:0000000000000000\nNoNewPrivs:1")
@@ -138,6 +139,24 @@ struct LiveDockerTests {
         #expect(try String(contentsOf: base.appendingPathComponent("write, \"odd\"/file"), encoding: .utf8) == "changed\n")
         #expect(try String(contentsOf: base.appendingPathComponent("copy/file"), encoding: .utf8) == "hello")
         took("checks")
+
+        // It can't replace a folder it has, and Docker tells which those are.
+        for what in ["mv ~/Mac/write* ~/Mac/x", "rm -rf ~/Mac/write*/../read", "mv ~/Mac/read ~/Mac/x", "ln -s /tmp ~/Mac/x"] { #expect(await run(host, m, what + " 2>/dev/null").0 != 0, "\(what)") }
+        #expect(try await s.docker().mounted().filter { $0.sandbox == id.uuidString }.map(\.folder) == host.box?.folders.filter { $0.access != .copy })
+        #expect(FileManager.default.fileExists(atPath: base.appendingPathComponent("read/file").path))
+        // Another one gets the very same folder, but none below it.
+        func other(_ path: String) async -> SandboxManager.Phase {
+            let other = RemoteHost.sandbox(name: "Other") { ($0.agents, $0.folders) = ([], [.init(path: base.appendingPathComponent(path).path, access: .read)]) }
+            m.setHosts(m.workspace.settings.hosts + [other])
+            s.start(other.id)
+            await waitUntil(timeout: 60) { switch s.phase(other.id) { case .running, .failed: true; default: false } }
+            let phase = s.phase(other.id)
+            #expect(await s.remove(other.id) == nil)
+            return phase
+        }
+        #expect(await other("write, \"odd\"") == .running)
+        if case .failed(let why) = await other("write, \"odd\"/below") { #expect(why.contains("lies in")) } else { Issue.record("started") }
+        t = Date()
 
         // No process is left for anything: Restart still works.
         _ = await run(host, m, "for i in $(seq 400); do sleep 600 & done 2>/dev/null; true")
@@ -154,6 +173,19 @@ struct LiveDockerTests {
         s.stop(id)
         await phase(.stopped)
         took("stop")
+        // A folder that leads somewhere else now: not until it is the one chosen again.
+        for folder in ["read", "copy"].map(base.appendingPathComponent) {
+            let kept = base.appendingPathComponent("kept")
+            try FileManager.default.moveItem(at: folder, to: kept)
+            try FileManager.default.createSymbolicLink(at: folder, withDestinationURL: base.appendingPathComponent("other"))
+            s.start(id)
+            await waitUntil(timeout: 30) { if case .failed = s.phase(id) { true } else { false } }
+            if case .failed(let why) = s.phase(id) { #expect(why.contains("leads somewhere else now")) }
+            #expect(await inspect(id, m, "{{.State.Running}}") == "false")
+            try FileManager.default.removeItem(at: folder)
+            try FileManager.default.moveItem(at: kept, to: folder)
+        }
+        t = Date()
         m.select(session)
         await phase(.running)
         await connected()

@@ -54,6 +54,8 @@ final class SandboxManager {
 
     private struct Job { var id = UUID(), task: Task<Void, Never>, builds: Bool }
     private var jobs: [UUID: Job] = [:]
+    /// The folders of starts under way: Docker may not tell of them yet.
+    private var giving: [UUID: [SandboxSettings.Folder]] = [:]
     /// Since when nothing runs in the ones that run.
     private var idleSince: [UUID: Date] = [:]
     /// Those with an open session, for `SandboxSettings.Keep.session`.
@@ -305,17 +307,48 @@ final class SandboxManager {
                 paths.piExtensionDir.path, paths.codexHooks.deletingLastPathComponent().path, env.roots.claudeProjects.path, env.roots.piSessions.path]
     }
 
+    /// The folders chosen for the other sandboxes.
+    func given(besides id: UUID) -> [SandboxFolders.Given] {
+        hosts.filter { $0.id != id }.flatMap { h in (h.box?.folders ?? []).map { .init($0, who: who(h.id, for: id)) } }
+    }
+
+    private func who(_ id: UUID?, for asking: UUID) -> String {
+        id == asking ? "this sandbox" : id.flatMap(host).map { "the sandbox “\($0.name)”" } ?? "another sandbox in Docker"
+    }
+
+    /// Each of its folders is still the one chosen, and nothing may change what is above or below it. `more`: what others
+    /// have apart from their choices.
+    private func check(_ box: SandboxSettings, of id: UUID, more: [SandboxFolders.Given] = []) throws {
+        let others = given(besides: id) + more
+        for (i, folder) in box.folders.enumerated() {
+            let own = box.folders.enumerated().filter { $0.offset != i }.map { SandboxFolders.Given($0.element, who: who(id, for: id)) }
+            if let why = SandboxFolders.problem(folder, home: NSHomeDirectory(), own: ownFolders, beside: others + own) { throw Docker.Failure.failed(why) }
+        }
+    }
+
+    /// Before a start: also with what others start with now, and what runs with earlier choices.
+    @MainActor
+    private func checkAll(_ box: SandboxSettings, of id: UUID, _ docker: Docker) async throws {
+        guard !box.folders.isEmpty else { return }
+        // These first: a start that ends while Docker is asked shows there.
+        var more = giving.filter { $0.key != id }.flatMap { other, folders in folders.map { SandboxFolders.Given($0, who: who(other, for: id)) } }
+        for m in try await docker.mounted() {
+            let other = UUID(uuidString: m.sandbox), chosen = other.flatMap(host)?.box?.folders.contains(m.folder) == true
+            more.append(.init(m.folder, who: who(other, for: id) + (chosen ? "" : " (until it restarts)")))
+        }
+        try check(box, of: id, more: more)
+    }
+
     @MainActor
     private func up(_ host: RemoteHost) async throws {
         guard let box = host.box else { return }
         let id = host.id, docker = docker()
         guard !manager.hosts.awake.contains(id) else { return set(id, .running) }
         set(id, .starting)
-        /// Each time: what was a folder of a project may be a link to somewhere else by now.
+        giving[id] = box.folders
+        defer { giving[id] = nil }
         func start() async throws -> Docker.State? {
-            for f in box.folders {
-                if let why = SandboxFolders.problem(f.path, home: NSHomeDirectory(), own: ownFolders) { throw Docker.Failure.failed(why) }
-            }
+            try await checkAll(box, of: id, docker)
             return try await docker.start(id, box, image: image)
         }
         let image = try image(box, docker)
@@ -328,6 +361,8 @@ final class SandboxManager {
         do {
             for (folder, name) in box.places where folder.access == .copy {
                 set(id, .copying(name))
+                // Those before it may have taken long. Who started meanwhile saw `giving`.
+                try check(box, of: id)
                 try await docker.copy(folder.path, to: name, in: id)
             }
             try Task.checkCancellation()
@@ -336,6 +371,8 @@ final class SandboxManager {
             await Task { try? await docker.stop(id) }.value
             throw error is CancellationError ? Docker.Failure.cancelled : error
         }
+        // Docker tells of them from now on.
+        giving[id] = nil
         if state?.outdated == true { outdated.insert(id) } else { outdated.remove(id) }
         if state?.image == image.tag { unbuilt.remove(id) } else { unbuilt.insert(id) }
         manager.hosts.wake(id)
