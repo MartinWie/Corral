@@ -237,6 +237,8 @@ final class GestureTests: XCTestCase {
             ("slanted down", { drag(at(0.4, 0.45), at(0.65, 0.7), .default) }),
             ("up", { drag(at(0.5, 0.55), at(0.5, 0.25), .default) }),
             ("fast up", { app.swipeUp(velocity: .fast) }),
+            ("shorter flick down", { drag(at(0.5, 0.5), at(0.5, 0.56), 1500) }),
+            ("quick flick down", { drag(at(0.5, 0.5), at(0.5, 0.6), 3000) }),
             ("down after a slight pinch", {
                 app.images["Image"].firstMatch.pinch(withScale: 1.04, velocity: 0.5)
                 Thread.sleep(forTimeInterval: 0.6)
