@@ -4,7 +4,7 @@ import QuickLookThumbnailing
 import SwiftUI
 
 /// A file of a bot's chat, kept on the Mac or the bot's server.
-struct ChatFile: Identifiable, Hashable, Sendable {
+nonisolated struct ChatFile: Identifiable, Hashable, Sendable, Codable {
     let id: String
     let name: String
     /// nil: not on the Mac (yet).

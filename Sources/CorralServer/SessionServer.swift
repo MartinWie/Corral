@@ -54,7 +54,7 @@ import Foundation
 ///   machines-set {lists: [{phone, code, known}]} (the app, never a phone) · machines → machines {code?, known}: the
 ///   asking phone's current pairing code and the machine ids it may keep (servers added or removed since it scanned)
 ///   app {request} → app {…} (the app's answer): a phone's request for Corral on the Mac, pushed to the subscribed app as
-///   phone {phone, request, restricted}, answered with phoneReply {phone, reply} · conversation {session, since?} →
+///   phone {phone, request, restricted}, answered with phoneReply {phone, reply}; with no app there an error {closed} · conversation {session, since?} →
 ///   conversation {agent, messages: [{role, text, title?, images?, ts?}] | unchanged, queued?, size?, note?, missing?}: the transcript's end
 ///   (`Conversation`), and what the agent has yet to read · conversation-image {session, file, at, n, pixels?} →
 ///   conversation-image {data (base64)}: the `n`th image of the message at `at`; full connections only
@@ -559,7 +559,7 @@ public final class SessionServer {
             if client.isPhone, client.reach != .watching, let answer = desk.phone(request, client.phone, guest: client.reach == .chats) { return reply(answer) }
             // Corral's own connection, never a phone's.
             guard let app = clients.values.first(where: { $0.subscribed && $0.isApp && !$0.isPhone }) else {
-                guard client.reach == .everything, let answer = standIn(request) else { return fail("Corral on your Mac isn't connected here right now.") }
+                guard client.reach == .everything, let answer = standIn(request) else { return reply(Self.closed("Corral on your Mac isn't connected here right now.")) }
                 return reply(answer)
             }
             guard phoneAsks.count < Self.maxControls else { return fail("Too many requests at once.") }
@@ -1192,10 +1192,13 @@ public final class SessionServer {
         for (n, ask) in phoneAsks where ask.asker == id || ask.app == id {
             phoneAsks[n] = nil
             if ask.app == id {
-                clients[ask.asker]?.send(ServerWire.json(["t": "error", "id": ask.id, "error": "Corral on your Mac disconnected."]))
+                clients[ask.asker]?.send(ServerWire.json(Self.closed("Corral on your Mac disconnected.").merging(["id": ask.id]) { $1 }))
             }
         }
     }
+
+    /// Nobody was there to answer. The phone keeps what it has, unlike after a refusal by the app.
+    private static func closed(_ error: String) -> [String: Any] { ["t": "error", "error": error, "closed": true] }
 
     private func appLeft() {
         guard !clients.values.contains(where: \.subscribed) else { return }

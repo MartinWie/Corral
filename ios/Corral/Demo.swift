@@ -39,6 +39,11 @@ enum Demo {
         }
     }
 
+    /// Face ID is required, and doesn't pass while this file is there.
+    private nonisolated static let noFace = env["CORRAL_DEMO_LOCKED"]
+    nonisolated static var asksFace: Bool { noFace != nil }
+    nonisolated static var refusesFace: Bool { noFace.map(FileManager.default.fileExists(atPath:)) ?? false }
+
     static let key: P256.Signing.PrivateKey? = {
         guard let b64 = env["CORRAL_DEMO_KEY"], let pem = Data(base64Encoded: b64) else { return nil }
         return try? P256.Signing.PrivateKey(pemRepresentation: String(decoding: pem, as: UTF8.self))

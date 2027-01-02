@@ -14,6 +14,10 @@ struct BotChatView: View {
     @State private var failure: String?
     /// The Mac said no (the chat is gone): asked again only when something changes.
     @State private var refused = false
+    /// When the chat was read last, and as of when it is on disk.
+    @State private var updated: Date?
+    @State private var kept: Date?
+    @Environment(\.scenePhase) private var phase
 
     static let page = 60
 
@@ -22,6 +26,8 @@ struct BotChatView: View {
     /// Who answers: the Mac or the bot's server.
     private var door: Remote? { model.bots.door(link, model) }
     private var ready: Bool { door != nil }
+    /// Its Mac is there, but not Corral.
+    private var isClosed: Bool { !ready && mac.map(model.bots.isClosed) == true }
     /// Written here and not in the chat yet.
     private var unsent: [BotLine] {
         guard let mac else { return [] }
@@ -35,6 +41,15 @@ struct BotChatView: View {
             .filter { $0.0.thread == link.thread && !known.contains($0.0.id) }.map { BotLine($0, in: model.drafts.outbox, $1) }
     }
 
+    /// Nobody can be asked to delete one that waits.
+    private var past: [BotLine] {
+        (chat?.lines ?? []).map { l in
+            var l = l
+            l.delivery = nil
+            return l
+        }
+    }
+
     var body: some View {
         let unsent = unsent
         Group {
@@ -43,10 +58,11 @@ struct BotChatView: View {
                     ContentUnavailableView("Say Hello", systemImage: "bubble.left.and.bubble.right",
                                            description: Text(room?.channel == true ? "Mention a bot with @ to ask it." : "Write a message to get started."))
                 } else {
-                    messages((chat?.lines ?? []) + unsent)
+                    messages((ready ? chat?.lines ?? [] : past) + unsent)
                 }
             } else if !ready {
-                ContentUnavailableView("Not Connected", systemImage: "wifi.slash", description: Text("You can still write. Your message is sent once your Mac can be reached again, while this app is open."))
+                ContentUnavailableView(isClosed ? "Corral Isn’t Open" : "Not Connected", systemImage: isClosed ? "macbook" : "wifi.slash",
+                                       description: Text("You can still write. Your message is sent once " + (isClosed ? "Corral is open on \(mac?.name ?? "your Mac") again" : "your Mac can be reached again") + ", while this app is open."))
             } else if let failure {
                 ContentUnavailableView("Can’t Load the Chat", systemImage: "exclamationmark.bubble", description: Text(failure))
             } else {
@@ -58,12 +74,13 @@ struct BotChatView: View {
         // Takes its room: a short chat begins at the top.
         .safeAreaInset(edge: .top, spacing: 0) {
             if !ready && (chat != nil || !unsent.isEmpty) || refused && chat != nil {
-                Label(ready ? failure ?? "Can’t load the chat" : "Not connected to your Mac", systemImage: ready ? "exclamationmark.bubble" : "wifi.exclamationmark")
+                Label(ready ? failure ?? "Can’t load the chat" : model.bots.notLive(link.pairing, updated, model), systemImage: ready || isClosed ? "exclamationmark.bubble" : "wifi.exclamationmark")
                     .font(.footnote.weight(.medium))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .glassEffect(.regular, in: .capsule)
+                    .glassEffect(.regular, in: .rect(cornerRadius: 18))
                     .padding(.top, 8)
+                    .padding(.horizontal, 12)
                     .transition(.opacity)
             }
         }
@@ -91,15 +108,31 @@ struct BotChatView: View {
             }
         }
         .task(id: Refresh(pulse: model.pulse, count: count, told: told)) {
+            if chat == nil, let was: Kept<BotChat> = await model.seen.chat(.bots(link.pairing), name), chat == nil {
+                (chat, updated, kept) = (was.chat, was.date, was.date)
+            }
             var after = ConversationView.settling[...]
             repeat {
                 await load()
-                guard let wait = chat?.work.contains(where: \.runs) == true ? 2 : chat == nil && !refused ? 5 : after.popFirst() ?? (chat != nil && refused ? 20 : nil),
+                guard let wait = isClosed ? 20 : chat?.work.contains(where: \.runs) == true ? 2 : chat == nil && !refused ? 5 : after.popFirst() ?? (chat != nil && refused ? 20 : nil),
                       (try? await Task.sleep(for: .seconds(wait))) != nil else { return }
             } while !Task.isCancelled
         }
         // Read by now: the list's badge goes.
-        .onDisappear { Task { await model.bots.refresh(model) } }
+        .onDisappear {
+            keep()
+            Task { await model.bots.refresh(model) }
+        }
+        .onChange(of: phase) { _, now in if now == .background { keep() } }
+    }
+
+    private var name: String { link.room.uuidString + (link.thread.map { "_" + $0.uuidString } ?? "") }
+
+    private func keep() {
+        // Not one that isn't shared any more.
+        guard let chat, let updated, updated != kept, model.bots.room(link) != nil else { return }
+        kept = updated
+        model.seen.keep(chat.kept, updated, .bots(link.pairing), name)
     }
 
     private struct Refresh: Equatable {
@@ -182,15 +215,17 @@ struct BotChatView: View {
             let r = try await door.app(ask)
             failure = nil
             refused = false
+            updated = .now
             defer { model.drafts.settle(arrived) }
             guard let next = BotChat(r.fields, from: door.machine.info.id) else { return }
             let slides = !reduceMotion && chat != nil && chat?.lines.last?.id != next.lines.last?.id
             withAnimation(slides ? .snappy : nil) { chat = next }
         } catch {
             if !(error is CancellationError) { failure = error.localizedDescription }
-            refused = error is WireClient.ServerError
+            let answer = error as? WireClient.ServerError
+            refused = answer?.isClosed == false
             // Corral on the Mac ended: its server may have the chat.
-            if refused, door.machine.info.isMac { await model.bots.refresh(model) }
+            if answer != nil, door.machine.info.isMac { await model.bots.refresh(model) }
         }
     }
 

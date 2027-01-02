@@ -16,7 +16,7 @@ struct CorralApp: App {
             RootView()
                 .task { startPush() }
                 .environment(model)
-                .overlay { PrivacyCover(phase: phase) }
+                .modifier(Locking(model: model, phase: phase))
                 .onChange(of: Push.shared.tapped, initial: true) { _, note in
                     guard let note else { return }
                     Push.shared.tapped = nil
@@ -53,6 +53,9 @@ final class AppModel {
     }()
     let drafts: Drafts
     let sender: BotSender
+    let seen = LastSeen()
+    /// Face ID comes first: nothing shows before it.
+    private(set) var isLocked = PhoneIdentity.asks
     /// One per saved machine, rebuilt only when those change: views only read it.
     private(set) var remotes: [Remote] = []
 
@@ -66,6 +69,7 @@ final class AppModel {
         MediaStore.clearAll()
         rebuild()
         prepareSender()
+        if !isLocked { restore() }
         path.pathUpdateHandler = { [weak self] p in
             let now = p.status == .satisfied
             Task { @MainActor in
@@ -97,6 +101,25 @@ final class AppModel {
         for r in remotes { r.disconnect() }
     }
 
+    /// The list as it was when the app was left.
+    private func restore() {
+        guard !seen.isRead, let was = seen.list() else { return }
+        for r in remotes { if let m = was.machines[r.id] { r.restore(m) } }
+        let known = Set(machines.all.map(\.pairing.uuidString))
+        bots.restore(was.homes.filter { known.contains($0.key) }, was.heard)
+    }
+
+    private func unlockedByUser() {
+        if isLocked { isLocked = false }
+        restore()
+    }
+
+    func keepList() {
+        let machines = Dictionary(uniqueKeysWithValues: remotes.compactMap { r in r.kept.map { (r.id, $0) } })
+        let pairings = Set(self.machines.all.map(\.pairing))
+        seen.keep(SeenList(machines: machines, homes: bots.kept(pairings), heard: bots.heard(pairings, self)))
+    }
+
     @ObservationIgnored private var isAway = false
 
     func back() {
@@ -109,9 +132,12 @@ final class AppModel {
     /// In the background now. iOS leaves the app a few seconds: messages on their way go out first.
     func left() {
         isAway = true
+        keepList()
+        for r in remotes where r.connection > 0 && !r.onlyChats { seen.keep(only: Set(r.sessions.map(\.id)), of: r.owner) }
+        isLocked = PhoneIdentity.asks
         guard sender.isBusy else { return disconnectAll() }
         var task = UIBackgroundTaskIdentifier.invalid
-        let end = { [weak self] in
+        let end: @MainActor @Sendable () -> Void = { [weak self] in
             guard task != .invalid else { return }
             // Or the user is back.
             if let self, self.isAway { self.disconnectAll() }
@@ -164,6 +190,8 @@ final class AppModel {
 
     /// Connecting waits for the pairing sheet to close (Face ID over a closing sheet).
     func paired(_ info: PairingInfo) {
+        // The first one: there was nothing to lock yet.
+        if machines.all.isEmpty, !machines.isLocked { isLocked = false }
         let ids = machines.add(info)
         drafts.rename(ids)
         for (old, new) in ids { if let name = nicknames.removeValue(forKey: old) { nicknames[new] = name } }
@@ -252,6 +280,7 @@ final class AppModel {
         machines.load()
         drafts.load()
         rebuild()
+        if !isLocked { restore() }
     }
 
     private func rebuild() {
@@ -267,6 +296,13 @@ final class AppModel {
                 self?.sender.connected()
                 if let r { Task { await Push.shared.tell(r) } }
             }
+            r.seen = seen
+            r.onUnlock = { [weak self] in self?.unlockedByUser() }
+            r.onNarrowed = { [weak self, weak r] in
+                guard let self, let r else { return }
+                if r.machine.info.isMac, r.state != .connecting { self.bots.forget(r.machine.pairing, self) }
+                self.keepList()
+            }
             r.onChats = { [weak self] in self?.bots.changes += 1 }
             r.onMachines = { [weak self] info, known in self?.synced(info, known: known) }
             return r
@@ -278,6 +314,8 @@ final class AppModel {
         // Names, folds and drafts of forgotten machines go with them.
         let ids = Set(remotes.map(\.id))
         drafts.keep(machines: ids)
+        seen.keep(owners: Set(remotes.map(\.owner)).union(machines.all.map { .bots($0.pairing) }))
+        if remotes.count < old.count { keepList() }
         Push.shared.keep(pairings: Set(machines.all.map(\.pairing)))
         PushFaces.keep(pairings: Set(machines.all.map(\.pairing)))
         bots.share(self)
@@ -289,28 +327,6 @@ final class AppModel {
             folded = keptFolds
             UserDefaults.standard.set(Array(folded), forKey: "folded")
         }
-    }
-}
-
-/// With Face ID required, the app switcher's snapshot shows no terminal. Not over Face ID's own sheet (the app is inactive
-/// then too), but always once in the background, even if Face ID was still up. Comes at once, fades away.
-private struct PrivacyCover: View {
-    let phase: ScenePhase
-
-    private var covered: Bool {
-        phase != .active && PhoneIdentity.asks && (phase == .background || !PhoneIdentity.Prompt.shared.showing)
-    }
-
-    var body: some View {
-        ZStack {
-            if covered {
-                Rectangle().fill(.regularMaterial).ignoresSafeArea()
-                    .overlay { Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(.secondary).accessibilityIdentifier("privacyCover") }
-                    .transition(.asymmetric(insertion: .identity, removal: .opacity))
-            }
-        }
-        .animation(covered ? nil : .easeOut(duration: 0.15), value: covered)
-        .allowsHitTesting(covered)
     }
 }
 
@@ -344,7 +360,10 @@ struct RootView: View {
                     }
                     if !model.onlyChats {
                         ToolbarItem(placement: .topBarTrailing) {
-                            Button("New Session", systemImage: "plus") { creating = true }
+                            Button("New Session", systemImage: "plus") {
+                                guard !model.relays.isEmpty else { return model.notice = .init(text: "Not connected. A new session needs your Mac or a server.", failed: true) }
+                                creating = true
+                            }
                                 .accessibilityIdentifier("newSession")
                         }
                     }

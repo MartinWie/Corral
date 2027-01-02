@@ -16,6 +16,8 @@ final class WireClient {
     /// The server's own `error` reply: trying again won't help.
     struct ServerError: LocalizedError {
         let message: String
+        /// The machine is there, but Corral isn't open on it: no answer to what was asked.
+        var isClosed = false
         var errorDescription: String? { message }
         static let unreadable = ServerError(message: "The server sent something unreadable.")
     }
@@ -99,7 +101,7 @@ final class WireClient {
             }
             waiting[id] = Waiter(continuation: c, inline: inline, timer: timer)
         }
-        if reply.type == "error" { throw ServerError(message: reply["error"] as? String ?? "The server refused.") }
+        if reply.type == "error" { throw ServerError(message: reply["error"] as? String ?? "The server refused.", isClosed: reply["closed"] as? Bool == true) }
         return reply
     }
 

@@ -466,6 +466,143 @@ struct UnsentTests {
     }
 }
 
+/// What is kept to read without a connection.
+@MainActor
+struct LastSeenTests {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "seen-\(UUID().uuidString)")
+    private var files: [String] { (try? FileManager.default.subpathsOfDirectory(atPath: dir.appending(path: "seen").path))?.filter { $0.contains("/") } ?? [] }
+
+    private func log(_ n: Int, _ text: String = "x", places: Bool = true) -> ConversationLog {
+        var log = ConversationLog()
+        log.take(ConversationPage(messages: (0..<n).map { ChatMessage(id: "@\($0)", role: "user", text: text, date: nil, at: places ? Int64($0) : nil, asked: nil) },
+                                  size: Int64(n), start: 0, file: "a"))
+        return log
+    }
+
+    private func chat(_ text: String) throws -> BotChat {
+        try #require(BotChat(["version": "7", "messages": [["id": UUID().uuidString, "text": text, "ts": 1.0, "waits": true]],
+                              "work": [["bot": UUID().uuidString, "state": "waiting", "text": "Bash", "prompt": "p"]]]))
+    }
+
+    @Test func theListComesBackWithoutItsPrompts() throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let m = machine("mac"), s: [String: Any] = ["session": UUID().uuidString, "agent": "claude", "activity": "needsInput", "need": "permission", "detail": "Bash",
+                                                    "prompt": "p", "input": "{}", "meta": ["name": "Login"]]
+        let status = try #require(SessionStatus(s)), date = Date(timeIntervalSince1970: 1000)
+        let remote = Remote(machine: m)
+        remote.restore(.init(date: date, sessions: [status.kept]))
+        #expect(remote.sessions.first?.name == "Login" && remote.sessions.first?.asksPermission == false && remote.updated == date && !remote.canType)
+        #expect(remote.kept?.date == date && remote.notLive(date).contains("Last updated"))
+        // What is there is newer.
+        remote.restore(.init(date: .now, sessions: []))
+        #expect(remote.sessions.count == 1)
+
+        let bots = BotsModel(), again = BotsModel()
+        bots.take(["rooms": [["id": UUID().uuidString, "name": "Scout", "unread": 2]], "sessions": []], m.pairing)
+        #expect(bots.kept([UUID()]).isEmpty, "not a forgotten Mac's")
+        again.restore(bots.kept([m.pairing]), [m.pairing.uuidString: date])
+        #expect(again.rooms(m.pairing) == bots.rooms(m.pairing) && again.rooms(m.pairing).first?.unread == 2)
+    }
+
+    @Test func chatsComeBackAndGoWithTheirMachine() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let seen = LastSeen(directory: dir), a = LastSeen.Owner.sessions("x/../../mac"), pairing = UUID(), b = LastSeen.Owner.bots(pairing)
+        let one = UUID(), two = UUID(), date = Date(timeIntervalSince1970: 1000)
+        // Not a machine that is paired (any more).
+        seen.keep(log(3).tail(.max), date, a, one.uuidString)
+        await seen.rest()
+        #expect(files.isEmpty)
+        seen.keep(owners: [a, b])
+        #expect(seen.list() == nil && seen.isRead)
+        seen.keep(SeenList(machines: ["m": .init(date: date, sessions: [])], homes: [:]))
+        seen.keep(log(3).tail(.max), date, a, one.uuidString)
+        try seen.keep(chat("hi").kept, date, b, two.uuidString)
+        try seen.keep(chat("thread").kept, date, b, two.uuidString + "_" + one.uuidString)
+        await seen.rest()
+        let root = dir.appending(path: "seen")
+        let isExcluded = try root.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
+        #expect(files.count == 3 && isExcluded == true)
+        #if !targetEnvironment(simulator)
+        #expect(try FileManager.default.attributesOfItem(atPath: root.appending(path: files[0]).path)[.protectionKey] as? FileProtectionType == .complete)
+        #endif
+        let again = LastSeen(directory: dir)
+        #expect(again.list()?.machines["m"]?.date == date)
+        let was: Kept<ConversationLog>? = await again.chat(a, one.uuidString), said: Kept<BotChat>? = await again.chat(b, two.uuidString)
+        #expect(was?.chat == log(3).tail(.max) && was?.date == date && said?.chat.lines.first?.text == "hi" && said?.chat.version == "")
+        // A chat that isn't shared any more takes its threads along.
+        seen.keep(only: [UUID()], of: b)
+        await seen.rest()
+        #expect(files.count == 1)
+        // Forgotten while it is written.
+        seen.keep(log(5), date, a, two.uuidString)
+        seen.keep(owners: [b])
+        seen.keep(log(5), date, a, two.uuidString)
+        await seen.rest()
+        #expect(files.isEmpty)
+    }
+
+    @Test func thereIsALimitForEachAndForAll() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let seen = LastSeen(directory: dir, most: 1_200_000), a = LastSeen.Owner.sessions("m"), ids = (0..<4).map { _ in UUID() }
+        seen.keep(owners: [a])
+        let long = String(repeating: "word ", count: 2000)
+        for (i, id) in ids.enumerated() {
+            seen.keep(log(200, long, places: i != 1), .now, a, id.uuidString)
+            await seen.rest()
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        func read(_ id: UUID) async -> ConversationLog? { (await seen.chat(a, id.uuidString) as Kept<ConversationLog>?)?.chat }
+        let size = files.reduce(0) { $0 + ((try? FileManager.default.attributesOfItem(atPath: dir.appending(path: "seen/" + $1).path)[.size] as? Int) ?? 0) }
+        #expect(size <= 1_200_000 && files.count < 4)
+        let last = try #require(await read(ids[3])), first = await read(ids[0])
+        #expect(first == nil && last.messages?.last?.id == "@199" && last.count < 60 && last.hasEarlier)
+        // Without places (OpenCode) too.
+        #expect(log(200, long, places: false).newest(50).count == 50)
+    }
+
+    /// A damaged or unreadable file is no chat, and nothing else breaks.
+    @Test func damagedIsNone() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let seen = LastSeen(directory: dir), a = LastSeen.Owner.sessions("m"), id = UUID()
+        seen.keep(owners: [a])
+        seen.keep(log(3), .now, a, id.uuidString)
+        await seen.rest()
+        let root = dir.appending(path: "seen")
+        try Data("{".utf8).write(to: root.appending(path: files[0]))
+        try Data("{".utf8).write(to: root.appending(path: "list.json"))
+        #expect((await seen.chat(a, id.uuidString) as Kept<ConversationLog>?) == nil)
+        #expect(seen.list() == nil && seen.isRead)
+    }
+
+    /// Times and sizes, printed (simulator: not an iPhone's).
+    @Test func whatItCosts() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let seen = LastSeen(directory: dir), a = LastSeen.Owner.sessions("m")
+        seen.keep(owners: [a])
+        _ = seen.list()
+        let sessions = (0..<60).map { i in SessionStatus(["session": UUID().uuidString, "agent": "claude", "activity": "idle", "detail": String(repeating: "d", count: 120),
+                                                          "cwd": "/work/project/\(i)", "meta": ["name": "Session \(i)", "folder": "Work/API", "order": "\(i)"]])!.kept }
+        let rooms = (0..<20).map { ["id": UUID().uuidString, "name": "Bot \($0)", "last": ["text": String(repeating: "t", count: 200), "ts": 1.0, "name": "Bot"]] as [String: Any] }
+        let bots = BotsModel(), pairing = UUID()
+        bots.take(["rooms": rooms, "sessions": []], pairing)
+        func ms(_ d: Duration) -> Double { Double(d.components.attoseconds) / 1e15 + Double(d.components.seconds) * 1000 }
+        let clock = ContinuousClock()
+        let asked = clock.measure { seen.keep(SeenList(machines: ["a": .init(date: .now, sessions: sessions)], homes: bots.kept([pairing]))) }
+        await seen.rest()
+        var list: SeenList?
+        let read = clock.measure { list = LastSeen(directory: dir).list() }
+        #expect(list?.machines["a"]?.sessions.count == 60)
+        let text = (0..<100).map { "Sentence \($0) of a message of usual length. " }.joined()
+        let chat = log(300, String(text.prefix(1200)))
+        let handed = clock.measure { seen.keep(chat, .now, a, UUID().uuidString) }
+        let written = await clock.measure { await seen.rest() }
+        let size = try FileManager.default.attributesOfItem(atPath: dir.appending(path: "seen/list.json").path)[.size] as? Int ?? 0
+        let chatSize = try FileManager.default.attributesOfItem(atPath: dir.appending(path: "seen/" + files[0]).path)[.size] as? Int ?? 0
+        print("COST list \(size) B, read \(ms(read)) ms on main, asked \(ms(asked)) ms on main; chat \(chatSize) B, asked \(ms(handed)) ms on main, written \(ms(written)) ms")
+        #expect(ms(read) < 200)
+    }
+}
+
 @MainActor
 struct ModelTests {
     @Test func machinesPersistAndReplaceAPairing() throws {
@@ -708,19 +845,20 @@ struct ModelTests {
 
     /// Each answers only once all are asked: one after another they would wait for good.
     @Test func machinesAreAskedForTheirBotsAtOnce() async throws {
-        let remotes = ["a", "b", "c"].map { Remote(machine: machine($0)) }
+        let remotes = ["a", "b", "c", "d"].map { Remote(machine: machine($0)) }
         var asked = 0, got: [String: String] = [:]
         await BotsModel.ask(remotes) { r in
             asked += 1
-            for _ in 0..<200 where asked < 3 { try await Task.sleep(for: .milliseconds(10)) }
-            guard asked == 3 else { throw WireClient.Closed() }
+            for _ in 0..<200 where asked < 4 { try await Task.sleep(for: .milliseconds(10)) }
+            guard asked == 4 else { throw WireClient.Closed() }
             if r.id.contains("b") { throw WireClient.ServerError(message: "no") }
             if r.id.contains("c") { throw WireClient.Closed() }
+            if r.id.contains("d") { throw WireClient.ServerError(message: "no", isClosed: true) }
             return BotsModel.Home()
         } heard: { r, answer in
-            got[r.machine.info.id] = switch answer { case .home: "home"; case .refused: "refused"; case .away: "away" }
+            got[r.machine.info.id] = switch answer { case .home: "home"; case .refused: "refused"; case .closed: "closed"; case .away: "away" }
         }
-        #expect(got == ["a": "home", "b": "refused", "c": "away"])
+        #expect(got == ["a": "home", "b": "refused", "c": "away", "d": "closed"])
     }
 
     @Test func botsShowAsTheirChats() throws {
@@ -1027,6 +1165,14 @@ struct LinkTests {
         #expect(await eventually { screen.cols == 50 && screen.rows == 7 && screen.grid.count == 7 })
 
         _ = try await client.request("close", ["session": id.uuidString])
+    }
+
+    /// No Corral is open at the throwaway machine: its server says so, which is no refusal.
+    @Test(.enabled(if: configured)) func aClosedCorralIsNoRefusal() async throws {
+        let remote = Remote(machine: Machine(pairing: UUID(), info: Self.machine()))
+        await remote.connect()
+        defer { remote.disconnect() }
+        await #expect { _ = try await remote.app(["cmd": "bots"]) } throws: { ($0 as? WireClient.ServerError)?.isClosed == true }
     }
 
     /// Sent right after each other: each goes in with its own Return.

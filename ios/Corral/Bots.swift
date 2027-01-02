@@ -2,7 +2,7 @@ import CorralWire
 import SwiftUI
 
 /// The Mac's bots as the phone shows them: their chats and channels, asked for through the Mac's own connection.
-struct BotRoom: Identifiable, Equatable {
+nonisolated struct BotRoom: Identifiable, Equatable, Codable {
     let id: UUID
     let pairing: UUID
     let channel: Bool
@@ -15,7 +15,7 @@ struct BotRoom: Identifiable, Equatable {
     /// It has no session that would be listed when it asks.
     let isAlone: Bool
 
-    struct Last: Equatable {
+    struct Last: Equatable, Codable {
         let name: String
         let text: String
         let date: Date
@@ -61,7 +61,7 @@ struct BotLink: Hashable {
     let thread: UUID?
 }
 
-struct BotFace: Identifiable, Equatable {
+nonisolated struct BotFace: Identifiable, Equatable, Codable {
     let id: UUID
     let name: String
     let picture: String?
@@ -74,7 +74,7 @@ struct BotFace: Identifiable, Equatable {
     }
 }
 
-struct BotLine: Identifiable, Equatable {
+nonisolated struct BotLine: Identifiable, Equatable, Codable {
     let id: UUID
     /// nil: the user.
     let bot: UUID?
@@ -89,9 +89,9 @@ struct BotLine: Identifiable, Equatable {
     let replies: Int
     let files: [ChatFile]
     /// Not with its bots yet; nil: it is.
-    let delivery: Delivery?
+    var delivery: Delivery?
 
-    enum Delivery: Equatable {
+    enum Delivery: Equatable, Codable {
         /// On this iPhone.
         case unsent, sending, refused(String)
         /// One before it was refused.
@@ -103,7 +103,7 @@ struct BotLine: Identifiable, Equatable {
     /// Still on this iPhone.
     var isHere: Bool { delivery != nil && delivery != .waits }
 
-    init(_ m: Unsent, in outbox: Outbox, _ delivery: Delivery) {
+    @MainActor init(_ m: Unsent, in outbox: Outbox, _ delivery: Delivery) {
         (id, text, date, self.delivery) = (m.id, m.text, m.date, delivery)
         files = m.files.map { ChatFile($0, at: outbox.url($0)) }
         (bot, name, notice, trigger, author, replies) = (nil, "", false, nil, nil, 0)
@@ -127,8 +127,8 @@ struct BotLine: Identifiable, Equatable {
 }
 
 /// What a bot is doing in a chat.
-struct BotWork: Identifiable, Equatable {
-    enum State: Equatable {
+nonisolated struct BotWork: Identifiable, Equatable, Codable {
+    enum State: Equatable, Codable {
         case busy(String)
         /// It answered, and goes on when a command it started ends.
         case background
@@ -168,7 +168,7 @@ struct BotWork: Identifiable, Equatable {
     }
 }
 
-struct BotSession: Equatable {
+nonisolated struct BotSession: Equatable, Codable {
     let session: UUID
     var machine: String
 
@@ -179,7 +179,7 @@ struct BotSession: Equatable {
     }
 }
 
-struct BotChat: Equatable {
+nonisolated struct BotChat: Equatable, Shortened {
     var version: String
     var lines: [BotLine]
     /// The Mac has older ones.
@@ -189,6 +189,22 @@ struct BotChat: Equatable {
     var sessions: [BotSession]
     /// From the bot's server, as its Mac is away.
     let served: Bool
+
+    var count: Int { lines.count }
+
+    func newest(_ n: Int) -> BotChat {
+        guard lines.count > n else { return self }
+        var out = self
+        (out.lines, out.more) = (lines.suffix(n), true)
+        return out
+    }
+
+    /// Asked for whole when it is read again: a Mac that restarted counts anew.
+    var kept: BotChat {
+        var out = self
+        out.version = ""
+        return out
+    }
 
     /// `machine`: the one that answered.
     init?(_ m: [String: Any], from machine: String = PairingInfo.Machine.thisMac) {
@@ -211,7 +227,7 @@ struct BotChat: Equatable {
 /// state changes: a bot's turn is one too.
 @Observable
 final class BotsModel {
-    struct Home: Equatable {
+    nonisolated struct Home: Equatable, Codable {
         var rooms: [BotRoom] = []
         var sessions: Set<UUID> = []
     }
@@ -220,6 +236,10 @@ final class BotsModel {
     private var homes: [UUID: Home] = [:]
     /// Macs that answered last time.
     private var reached: Set<UUID> = []
+    /// Macs that are connected, but Corral isn't open there.
+    private var closed: Set<UUID> = []
+    /// When each told of its bots last.
+    private var heard: [UUID: Date] = [:]
     /// What servers said while theirs didn't, by machine.
     private var served: [String: Served] = [:]
     private struct Served: Equatable {
@@ -227,12 +247,16 @@ final class BotsModel {
         var home: Home
     }
     private var pictures: [String: UIImage] = [:]
+    /// The small ones notifications use, while nobody can be asked.
+    private var faces: [String: UIImage] = [:]
     let files = ChatFiles()
     /// Counts what Macs say changed.
     var changes = 0
     /// Pictures on their way.
     @ObservationIgnored private var loading: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var keepsFaces = false
+    /// Macs whose chats on disk are only those they still share.
+    @ObservationIgnored private var isPruned: Set<UUID> = []
     /// Bots whose picture couldn't be had, and from whom.
     @ObservationIgnored private var faceless: [String: String] = [:]
     /// What the keychain holds for the share sheet, and what `keepFaces` last went through: it is slow, and mostly nothing changed.
@@ -250,13 +274,28 @@ final class BotsModel {
 
     /// Who answers for a chat right now: its Mac, else the bot's server; nil: nobody.
     func door(_ link: BotLink, _ model: AppModel) -> Remote? {
-        if let mac = model.mac(link.pairing), mac.hasBots, reached.contains(link.pairing) || !isServed(link.room, model) { return mac }
+        if let mac = model.mac(link.pairing), mac.hasBots, reached.contains(link.pairing) || !isServed(link.room, model) && !closed.contains(link.pairing) { return mac }
         return link.thread == nil ? model.remotes.first { $0.servesBots && served[$0.id]?.home.rooms.contains { $0.id == link.room } == true } : nil
     }
 
     /// The same, and it said so itself: what is written goes there. Corral may be closed on a Mac that is connected.
     func answering(_ link: BotLink, _ model: AppModel) -> Remote? {
         door(link, model).flatMap { $0.machine.info.isMac && !reached.contains(link.pairing) ? nil : $0 }
+    }
+
+    func isClosed(_ mac: Remote) -> Bool { mac.state == .ready && closed.contains(mac.machine.pairing) }
+
+    /// From when a Mac's bots are, while it can't be asked.
+    func date(_ pairing: UUID, _ model: AppModel) -> Date? {
+        let left = model.mac(pairing)?.updated
+        return reached.contains(pairing) ? left ?? heard[pairing] : heard[pairing] ?? left
+    }
+
+    /// Above what isn't live; `date`: when it was.
+    func notLive(_ pairing: UUID, _ date: Date?, _ model: AppModel) -> String {
+        guard let mac = model.mac(pairing) else { return "Not connected" }
+        guard isClosed(mac) else { return mac.notLive(date) }
+        return "Corral isn’t open on \(mac.name)" + (date.map { ". Last updated \($0.seen)" } ?? "")
     }
 
     private func isServed(_ room: UUID, _ model: AppModel) -> Bool {
@@ -280,18 +319,29 @@ final class BotsModel {
         var answered = true
         let known = Set(model.remotes.map(\.machine.pairing))
         if homes.keys.contains(where: { !known.contains($0) }) { homes = homes.filter { known.contains($0.key) } }
+        if heard.keys.contains(where: { !known.contains($0) }) { heard = heard.filter { known.contains($0.key) } }
         var now: Set<UUID> = []
         let macs = model.remotes.filter { $0.machine.info.isMac && $0.state == .ready }
         // Narrowed to approve-only since.
-        for mac in macs where mac.reach == .watching { homes[mac.machine.pairing] = nil }
-        // One that refuses (Corral isn't running there) shows none; one out of reach keeps its own.
+        for mac in macs where mac.reach == .watching { forget(mac.machine.pairing, model) }
+        var shut = closed.intersection(macs.filter { $0.reach != .watching }.map(\.machine.pairing))
+        // One that refuses shows none; one out of reach, or where Corral isn't open, keeps its own.
         await Self.ask(macs.filter { $0.reach != .watching }, Self.home(of:)) { mac, answer in
             switch answer {
             case .home(let home):
-                take(home, mac.machine.pairing)
-                now.insert(mac.machine.pairing)
+                let pairing = mac.machine.pairing, ids = Set(home.rooms.map(\.id))
+                // Someone it shares chats with may have fewer now.
+                if !isPruned.contains(pairing) || homes[pairing].map({ Set($0.rooms.map(\.id)) }) != ids { model.seen.keep(only: ids, of: .bots(pairing)) }
+                isPruned.insert(pairing)
+                take(home, pairing)
+                now.insert(pairing)
+                shut.remove(pairing)
+            case .closed:
+                shut.insert(mac.machine.pairing)
+                answered = false
             case .refused:
                 homes[mac.machine.pairing] = nil
+                shut.remove(mac.machine.pairing)
                 answered = false
             case .away: break
             }
@@ -301,10 +351,15 @@ final class BotsModel {
         await Self.ask(model.remotes.filter { $0.servesBots && !now.contains($0.machine.pairing) }, Self.home(of:)) { server, answer in
             switch answer {
             case .home(let home): there[server.id] = Served(pairing: server.machine.pairing, home: home)
-            case .refused: there[server.id] = nil
+            case .refused, .closed: there[server.id] = nil
             case .away: break
             }
         }
+        // Out of reach since: known until then.
+        for p in reached.subtracting(now) where !shut.contains(p) {
+            if let mac = model.mac(p), mac.state != .ready, let left = mac.updated { heard[p] = left }
+        }
+        if closed != shut { closed = shut }
         if reached != now { reached = now }
         if served != there { served = there }
         share(model)
@@ -313,7 +368,33 @@ final class BotsModel {
         return answered
     }
 
-    enum Answer: Sendable { case home(Home), refused, away }
+    /// What the phone may no longer see.
+    func forget(_ pairing: UUID, _ model: AppModel) {
+        heard[pairing] = nil
+        guard homes.removeValue(forKey: pairing) != nil || !isPruned.contains(pairing) else { return }
+        isPruned.insert(pairing)
+        model.seen.keep(only: [], of: .bots(pairing))
+        model.keepList()
+    }
+
+    /// To look at while no Mac answers.
+    func kept(_ pairings: Set<UUID>) -> [String: Home] { Dictionary(uniqueKeysWithValues: homes.filter { pairings.contains($0.key) }.map { ($0.key.uuidString, $0.value) }) }
+
+    func heard(_ pairings: Set<UUID>, _ model: AppModel) -> [String: Date] {
+        Dictionary(uniqueKeysWithValues: pairings.compactMap { p in
+            (reached.contains(p) && model.mac(p)?.state == .ready ? .now : date(p, model)).map { (p.uuidString, $0) }
+        })
+    }
+
+    func restore(_ was: [String: Home], _ dates: [String: Date] = [:]) {
+        for (id, home) in was {
+            guard let pairing = UUID(uuidString: id), homes[pairing] == nil, !reached.contains(pairing) else { continue }
+            (homes[pairing], heard[pairing]) = (home, dates[id])
+        }
+    }
+
+    /// `closed`: nobody was there to ask.
+    enum Answer: Sendable { case home(Home), refused, closed, away }
 
     /// All at once: a slow one holds nobody up. `heard` as each answers.
     static func ask(_ remotes: [Remote], _ home: @escaping @MainActor (Remote) async throws -> Home, heard: (Remote, Answer) -> Void) async {
@@ -324,7 +405,7 @@ final class BotsModel {
     }
 
     private static func answer(of remote: Remote, _ home: @MainActor (Remote) async throws -> Home) async -> Answer {
-        do { return .home(try await home(remote)) } catch is WireClient.ServerError { return .refused } catch { return .away }
+        do { return .home(try await home(remote)) } catch let e as WireClient.ServerError { return e.isClosed ? .closed : .refused } catch { return .away }
     }
 
     private static func home(of remote: Remote) async throws -> Home { home(try await remote.app(["cmd": "bots"]).fields, remote.machine.pairing) }
@@ -338,12 +419,13 @@ final class BotsModel {
 
     private func take(_ home: Home, _ pairing: UUID) {
         if homes[pairing] != home { homes[pairing] = home }
+        heard[pairing] = .now
     }
 
     /// As `refresh` has it (tests).
     func take(served reply: [String: Any], by machine: String, _ pairing: UUID) { served[machine] = Served(pairing: pairing, home: Self.home(reply, pairing)) }
 
-    func picture(_ name: String?, _ pairing: UUID) -> UIImage? { name.flatMap { pictures[pairing.uuidString + $0] } }
+    func picture(_ name: String?, _ pairing: UUID) -> UIImage? { name.flatMap { pictures[pairing.uuidString + $0] ?? faces[pairing.uuidString + $0] } }
 
     /// For the share sheet.
     func share(_ model: AppModel) {
@@ -399,11 +481,17 @@ final class BotsModel {
                 pictures[key] = (r["png"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap(UIImage.init(data:))
                 return
             }
+            guard faces[key] == nil, let bot = rooms(pairing).first(where: { $0.picture == name })?.id else { return }
+            faces[key] = await Self.face(pairing, bot)
         }
         loading[key] = task
         await task.value
         loading[key] = nil
     }
+}
+
+extension BotsModel {
+    @concurrent private static func face(_ pairing: UUID, _ bot: UUID) async -> UIImage? { PushFaces.png(pairing, bot).flatMap(UIImage.init(data:)) }
 }
 
 extension Remote {
@@ -473,6 +561,8 @@ struct BotRoomRow: View {
     let room: BotRoom
     /// Written here and not sent yet.
     var unsent: Unsent?
+    /// From when it is, where the others aren't from then.
+    var date: Date?
 
     var body: some View {
         HStack(spacing: 12) {
@@ -480,6 +570,7 @@ struct BotRoomRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(room.name).font(.body.weight(room.unread > 0 ? .semibold : .medium)).lineLimit(1)
                 Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                if let date { Text("Last updated \(date.seen)").font(.caption).foregroundStyle(.secondary) }
             }
             Spacer(minLength: 8)
             switch room.activity {

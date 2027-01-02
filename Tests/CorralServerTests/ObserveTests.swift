@@ -312,7 +312,9 @@ struct ObserveTests {
         // Only Corral's own connection gets them, not any subscriber.
         let other = try TestClient(path: s.path)
         #expect(other.waitReply(other.request(["t": "subscribe"]))?["t"] as? String == "subscribed")
-        #expect(phone.waitReply(phone.request(["t": "app", "request": ["cmd": "search"]]))?["t"] as? String == "error")
+        // Told apart from a refusal: the phone keeps its bots.
+        let nobody = try #require(phone.waitReply(phone.request(["t": "app", "request": ["cmd": "bots"]])))
+        #expect(nobody["t"] as? String == "error" && nobody["closed"] as? Bool == true)
         let app = try TestClient(path: s.path)
         _ = app.waitReply(app.request(["t": "hello", "client": "app"]))
         #expect(app.waitReply(app.request(["t": "subscribe"]))?["t"] as? String == "subscribed")
@@ -330,11 +332,13 @@ struct ObserveTests {
         let refused = phone.request(["t": "app", "request": ["cmd": "new"]])
         app.until { _ in app.pushed("phone").count == 2 }
         app.send(ServerWire.json(["t": "phoneReply", "phone": app.pushed("phone")[1]["phone"] as Any, "reply": ["ok": false, "error": "no"]]))
-        #expect(phone.waitReply(refused)?["error"] as? String == "no")
+        let no = phone.waitReply(refused)
+        #expect(no?["error"] as? String == "no" && no?["closed"] == nil)
         let pending = phone.request(["t": "app", "request": ["cmd": "places"]])
         app.until { _ in app.pushed("phone").count == 3 }
         #expect(app.waitReply(app.request(["t": "unsubscribe"]))?["t"] as? String == "unsubscribed")
-        #expect(phone.waitReply(pending)?["t"] as? String == "error")
+        let left = phone.waitReply(pending)
+        #expect(left?["t"] as? String == "error" && left?["closed"] as? Bool == true)
     }
 
     /// A connection with shared chats: Corral's `app` requests, marked so, and nothing of the machine or its sessions.

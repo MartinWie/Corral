@@ -2,7 +2,7 @@ import CorralWire
 import SwiftUI
 
 /// One message of an agent session, as the server reads it from the transcript.
-struct ChatMessage: Identifiable, Equatable {
+nonisolated struct ChatMessage: Identifiable, Equatable, Codable {
     /// Where its line starts (and which of the line's messages), else its content: stays put while the window slides.
     let id: String
     let role: String
@@ -17,7 +17,7 @@ struct ChatMessage: Identifiable, Equatable {
     /// Its line's images: their sizes, zero where unknown.
     var images: [CGSize] = []
 
-    struct Asked: Equatable {
+    struct Asked: Equatable, Codable {
         let header: String
         let question: String
         let answer: String?
@@ -41,7 +41,7 @@ struct ConversationPage {
 }
 
 /// What a conversation screen shows, put together from the server's pages.
-struct ConversationLog: Equatable {
+nonisolated struct ConversationLog: Equatable, Shortened {
     private(set) var messages: [ChatMessage]?
     private(set) var size: Int64?
     private(set) var file: String?
@@ -92,6 +92,16 @@ struct ConversationLog: Equatable {
         guard let messages, messages.count > count, let first = messages[messages.count - count].at else { return out }
         out.messages = messages.filter { ($0.at ?? .max) >= first }
         out.earliest = first
+        return out
+    }
+
+    var count: Int { messages?.count ?? 0 }
+
+    /// Also of an agent that tells no places (OpenCode).
+    func newest(_ n: Int) -> ConversationLog {
+        guard let messages, messages.count > n, messages[messages.count - n].at == nil else { return tail(n) }
+        var out = tail(n)
+        out.messages = messages.suffix(n)
         return out
     }
 
@@ -162,6 +172,9 @@ struct ConversationView: View {
     /// An opened image grows out of its place in the chat; a swipe down puts it back.
     @Namespace private var zoom
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
+    /// As of when it is on disk.
+    @State private var kept: Date?
 
     /// Opens with what was read last time, then catches up.
     init(remote: Remote, session: UUID, activity: String?, asksNow: Bool) {
@@ -187,7 +200,9 @@ struct ConversationView: View {
                                        description: Text(note ?? "The conversation shows here once the agent writes it."))
             } else if messages != nil {
                 MessageScroll(messages: ChatRow.rows(log, sent: sent, activity: activity, open: expanded), stay: toggles) {
-                    if log.hasEarlier {
+                    if log.hasEarlier, remote.failure != nil {
+                        Text("Earlier messages load once it’s connected").font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 6)
+                    } else if log.hasEarlier {
                         ProgressView()
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
@@ -199,7 +214,7 @@ struct ConversationView: View {
                                 toggle: toggle, open: { shown = $0 })
                         .environment(\.imageZoom, zoom)
                 } bottom: {
-                    if activity == "working" {
+                    if activity == "working", remote.state == .ready {
                         HStack(spacing: 6) {
                             ProgressView().controlSize(.small)
                             Text("Working…").font(.subheadline).foregroundStyle(.secondary)
@@ -207,13 +222,24 @@ struct ConversationView: View {
                         .transition(.opacity)
                     }
                 }
+            } else if remote.failure != nil {
+                ContentUnavailableView("Not on This iPhone Yet", systemImage: "wifi.slash",
+                                       description: Text("Conversations you open while \(remote.name) is connected can be read here later."))
             } else {
                 ProgressView()
             }
         }
         .fullScreenCover(item: $shown) { ChatImageViewer(source: $0).navigationTransition(.zoom(sourceID: $0.id, in: zoom)) }
-        .onDisappear { if log.messages?.isEmpty == false { remote.conversations[session] = log.tail() } }
+        .onDisappear {
+            if log.messages?.isEmpty == false { remote.conversations[session] = log.tail() }
+            keep()
+        }
+        .onChange(of: phase) { _, now in if now == .background { keep() } }
         .task(id: Refresh(connection: remote.connection, activity: activity, sent: sent.last?.id)) {
+            if messages == nil, let was: Kept<ConversationLog> = await remote.seen?.chat(remote.owner, session.uuidString), messages == nil {
+                log = was.chat
+                (kept, remote.readAt[session]) = (was.date, was.date)
+            }
             var after = Self.settling[...]
             repeat {
                 await load()
@@ -227,6 +253,12 @@ struct ConversationView: View {
                 guard (try? await Task.sleep(for: .seconds(wait))) != nil else { return }
             } while !Task.isCancelled
         }
+    }
+
+    private func keep() {
+        guard let read = remote.readAt[session], read != kept, log.messages?.isEmpty == false else { return }
+        kept = read
+        remote.seen?.keep(log.tail(.max), read, remote.owner, session.uuidString)
     }
 
     private func toggle(_ steps: [ChatMessage]) {
@@ -252,6 +284,7 @@ struct ConversationView: View {
         do {
             let known = log.known, r = try await remote.conversation(session, since: known.since, file: known.file)
             failure = nil
+            remote.readAt[session] = .now
             (note, isMissing) = (r.note, r.isMissing)
             var next = log
             next.take(r)

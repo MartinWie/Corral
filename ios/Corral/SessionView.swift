@@ -45,17 +45,13 @@ struct SessionView: View {
     /// Full connections only: the server refuses it on approve-only ones.
     private var offersMedia: Bool { ready && remote.canType }
 
-    private var reconnectText: String {
-        if case .failed = remote.state { return "Not connected" }
-        return "Reconnecting…"
-    }
+    private var reconnectText: String { remote.notLive(conversational ? remote.readAt[session] : remote.updated) }
 
     var body: some View {
         ZStack {
             (conversational ? Color(.systemBackground) : screen?.background ?? Color(.systemBackground)).ignoresSafeArea()
             if conversational {
                 ConversationView(remote: remote, session: session, activity: status?.activity, asksNow: status?.asksQuestion == true)
-                    .opacity(ready ? 1 : 0.45)
                     .transition(.opacity)
             } else if let screen {
                 // Kept through a reconnect, dimmed, until the new attach replaces it.
@@ -97,8 +93,9 @@ struct SessionView: View {
                 .font(.footnote.weight(.medium))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .glassEffect(.regular, in: .capsule)
+                .glassEffect(.regular, in: .rect(cornerRadius: 18))
                 .padding(.top, 8)
+                .padding(.horizontal, 12)
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
         }
@@ -109,6 +106,14 @@ struct SessionView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if ready, let status {
                 BottomBar(remote: remote, status: status, screen: screen, draft: draft, covered: showsMedia)
+            } else if remote.failure != nil, status != nil {
+                Label("You can write and answer here once \(remote.name) is connected.", systemImage: "wifi.slash")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity)
+                    .background(.bar)
             }
         }
         .pushThread(session.uuidString)
