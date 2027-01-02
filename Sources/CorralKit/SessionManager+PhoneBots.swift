@@ -66,10 +66,10 @@ extension SessionManager {
         case "bot-answer":
             let pick = request["pick"] as? Int
             guard let allow = request["allow"] as? Bool, let asked = request["prompt"] as? String,
-                  let (seat, prompt) = bots.seats(place).lazy.compactMap({ seat -> (BotSeat, BotPrompt)? in
+                  let (seat, prompt) = bots.seats(place).firstMap({ seat -> (BotSeat, BotPrompt)? in
                       guard case .waiting(let p)? = self.bots.work(seat), Self.phoneId(p, seat) == asked else { return nil }
                       return (seat, p)
-                  }).first, viewer.mayAnswer(prompt), pick.map({ bots.answer(seat, prompt, .pick($0)) }) ?? bots.answer(seat, prompt, allow: allow) else { return fail("That prompt isn’t up anymore.") }
+                  }), viewer.mayAnswer(prompt), pick.map({ bots.answer(seat, prompt, .pick($0)) }) ?? bots.answer(seat, prompt, allow: allow) else { return fail("That prompt isn’t up anymore.") }
         default:
             return fail("Corral on the Mac doesn't know “\(cmd)”. Update it.")
         }

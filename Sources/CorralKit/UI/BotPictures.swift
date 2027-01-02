@@ -66,9 +66,9 @@ enum BotPictures {
     static func image(_ picture: String?, else other: String? = nil, _ store: BotStore, size: CGFloat) -> NSImage {
         let key = "\(picture ?? "")|\(other ?? "")@\(size)"
         if let hit = cache[key] { return hit }
-        let made = [picture, other].lazy.compactMap { $0 }.compactMap { p in
+        let made = [picture, other].compactMap { $0 }.firstMap { p in
             file(p, store).flatMap(NSImage.init(contentsOf:)).map { round($0, size: size, pixels: p.hasSuffix("-pixel")) }
-        }.first ?? person(size: size)
+        } ?? person(size: size)
         if cache.count >= cacheCap { cache.removeAll() }
         cache[key] = made
         return made
