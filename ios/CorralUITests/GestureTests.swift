@@ -678,7 +678,6 @@ import XCTest
         app.launch()
         func says(_ text: String) -> Bool { app.staticTexts[text].firstMatch.waitForExistence(timeout: 10) }
         XCTAssertTrue(bot("Scout").waitForExistence(timeout: 20))
-        app.swipeUp(velocity: .slow)
         settledShot("bots-list")
         bot("Scout").tap()
         XCTAssertTrue(says("Fixed the login page. Before and after:"))
