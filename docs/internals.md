@@ -852,6 +852,9 @@ question counts only sessions that end with the app (`endsWithApp`).
 
 ## Servers (remote hosts)
 
+- Claude or Codex killed or crashed reports no end. The shell's next prompt (133;A) ends it, once its process is gone
+  (`Session.onPrompt`): the server sends a `CorralAgentExit` of its own, kept for an app that is closed, which would else
+  refuse the next conversation's hooks.
 - `RemoteHost` (system ssh with BatchMode, or `via` for tests), `HostConnection` (one process per host, hello only
   after `ServerWire.stdioMarker`, subscribe only after hello passes, backoff only while `.offline`; login, install
   and update wait for the user), `HostRelay` (a local socket the host's panes attach to, multiplexed on one channel;
