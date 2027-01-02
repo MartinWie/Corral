@@ -81,8 +81,11 @@ public struct PhoneViewer: Sendable {
 
     /// Who wrote a person's message; nil: they did.
     public func writer(_ m: BotMessage, owner: String?) -> String? {
-        let mine = if let a = m.author?.id, let b = author?.id { a == b } else { m.author?.name == author?.name }
-        return mine ? nil : m.author?.name ?? owner ?? "Owner"
+        writes(m) ? nil : m.author?.name ?? owner ?? "Owner"
+    }
+
+    public func writes(_ m: BotMessage) -> Bool {
+        if let a = m.author?.id, let b = author?.id { a == b } else { m.author?.name == author?.name }
     }
 
     /// `m` as the iPhone app gets it. `name`: its bot's. `file`: what is known of each of its files; without a size it isn't there (yet).

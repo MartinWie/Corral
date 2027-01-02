@@ -570,7 +570,7 @@ final class BotManager {
             switch run.phase {
             case .offered, .waiting: break
             case .taken where run.person != nil:
-                if !known { post(message(run, from: host), in: place) }
+                if !known, !store.state.deleted.contains(run.id) { post(message(run, from: host), in: place) }
             case .taken:
                 // Switched off or removed meanwhile, or still at the last time: only calls are told each.
                 guard let t = store.state.triggers.first(where: { $0.id == run.trigger.id && $0.bot == bot.id }), t.on, t.when == .call || !isPending(t) else { break }
@@ -802,7 +802,7 @@ final class BotManager {
     func post(_ text: String, in place: BotPlace, from: String? = nil, author: BotAuthor? = nil, id: UUID = UUID()) -> UUID? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // An iPhone's sent again: the answer to the first time got lost.
-        guard !text.isEmpty, !store.messages(place.room).contains(where: { $0.id == id }) else { return nil }
+        guard !text.isEmpty, !store.state.deleted.contains(id), !store.messages(place.room).contains(where: { $0.id == id }) else { return nil }
         return post(BotMessage(id: id, text: text, thread: place.thread, from: from, author: author), in: place)
     }
 
@@ -822,6 +822,32 @@ final class BotManager {
         for id in to { enqueue(id, place, .init(message: message.id)) }
         changed()
         return message.id
+    }
+
+    /// What can still be taken back there: it waits, and no bot has begun on it or read it along with a later one.
+    func deletable(_ place: BotPlace) -> Set<UUID> {
+        let seats = seats(place)
+        let waiting = Set(seats.flatMap { $0.queue.map(\.message) })
+        guard !waiting.isEmpty else { return [] }
+        let all = store.messages(place), told = Set(seats.flatMap { [$0.seen, $0.current?.message] }.compactMap { $0 })
+        let roots = Set(store.messages(place.room).compactMap(\.thread))
+        let unread = all.lastIndex { told.contains($0.id) }.map { all[($0 + 1)...] } ?? all[...]
+        return Set(unread.filter { waiting.contains($0.id) && $0.bot == nil && $0.notice != true && !roots.contains($0.id) }.map(\.id))
+    }
+
+    /// Takes a waiting message back, with its files. Returns why not: a bot may have begun on it a moment ago.
+    func delete(_ id: UUID, in place: BotPlace) -> String? {
+        guard let message = messages(place).first(where: { $0.id == id }), deletable(place).contains(id) else { return "A bot has already started on it." }
+        let asked = seats(place).filter { $0.queue.contains { $0.message == id } }.map(\.bot)
+        guard store.delete(id, from: place.room) else { return "The chat couldn’t be saved." }
+        let rest = store.messages(place.room)
+        let files = AttachedFile.split(message.text).files.filter { f in !rest.contains { $0.text.contains(f.id) } }
+        store.change { s in s.incoming.removeAll { i in files.contains { $0.id == i.file } } }
+        files.forEach(attachments.remove)
+        changed()
+        // It may have held up those behind it.
+        DispatchQueue.main.async { [weak self] in asked.forEach { self?.pump($0, place) } }
+        return nil
     }
 
     private func forgetHandoffs() {
