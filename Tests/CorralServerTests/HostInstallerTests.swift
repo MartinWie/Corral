@@ -3,7 +3,7 @@
 import Foundation
 import Testing
 
-/// Installing on a host, run here (`via`) with HOME in a temporary folder.
+/// Installing on a host: this Mac (`via` runs what it gets here), with HOME in a temporary folder.
 @MainActor
 // Packs with macOS bsdtar: the installer runs in the app.
 @Suite(.serialized, .enabled(if: SessionServer.isDarwin))
@@ -23,7 +23,7 @@ struct HostInstallerTests {
         var install: URL { url.appendingPathComponent(".local/share/corral") }
     }
 
-    let host = RemoteHost(name: "box", target: "box", via: "unused")
+    let host = RemoteHost(name: "box", target: "box", via: "exec \"$@\"")
 
     func payload(build: Int) throws -> HostInstaller.Payload {
         let server = try #require(ServerBinary.path), hook = try #require(ServerBinary.named("corral-hook"))
@@ -199,6 +199,30 @@ struct HostInstallerTests {
         #expect(try fm.contentsOfDirectory(atPath: home.install.path).sorted() == ["bin", "hooks", "share"])
         try await installer.install(second).get()
         #expect(try await installer.probe().get().installed?.build == 2)
+    }
+
+    /// A way in that only writes down what it is to run: every script arrives there whole, and nothing of it happens here.
+    @Test func everyScriptGoesThroughTheWayIn() async throws {
+        let home = try Home(), fm = FileManager.default, part = home.url.appendingPathComponent("part")
+        try Data("x".utf8).write(to: part)
+        let away = try Home(), log = home.url.appendingPathComponent("log")
+        let recorder = RemoteHost(name: "box", target: "box", via: "printf '%s\\0' \"$#\" \"$@\" >> \(shellQuote(log.path)); cat > /dev/null")
+        let installer = HostInstaller(host: recorder, environment: away.environment)
+        func ran() throws -> [String] {
+            defer { try? fm.removeItem(at: log) }
+            return String(decoding: try Data(contentsOf: log), as: UTF8.self).split(separator: "\0").map(String.init)
+        }
+        let probed = await installer.probe()
+        #expect((try? probed.get()) == nil)
+        #expect(try ran().prefix(3) == ["3", "sh", "-c"])
+        try await installer.install(.init(files: [(URL(fileURLWithPath: "/usr/bin/true"), "bin/corral-server"), (part, "share/part")], manifest: .init(build: 1, version: "1"))).get()
+        let install = try ran()
+        #expect(install.prefix(3) == ["3", "sh", "-c"] && install.last?.contains("hooks install") == true)
+        try await installer.uninstall().get()
+        #expect(try ran().last?.contains("pkill") == true)
+        try await installer.enableLinger().get()
+        #expect(try ran().last == "loginctl enable-linger")
+        #expect(try fm.contentsOfDirectory(atPath: away.url.path).isEmpty)
     }
 
     @Test func aMissingFileIsNeverSent() async throws {

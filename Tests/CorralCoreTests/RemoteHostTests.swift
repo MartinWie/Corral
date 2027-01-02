@@ -9,15 +9,16 @@ struct RemoteHostTests {
         #expect(h.command.first == "/usr/bin/ssh")
         #expect(h.command.contains("BatchMode=yes") && h.command.contains("-T"))
         #expect(Array(h.command.suffix(3)) == ["--", "-oProxyCommand=evil", "~/.local/share/corral/bin/corral-server stdio"])
-        #expect(RemoteHost(name: "t", target: "x", via: "exec corral-server stdio").command == ["/bin/sh", "-c", "exec corral-server stdio"])
+        #expect(RemoteHost(name: "t", target: "x", via: "exec into box \"$@\"").command
+            == ["/bin/sh", "-c", "exec into box \"$@\"", "corral", "sh", "-c", "exec ~/.local/share/corral/bin/corral-server stdio"])
     }
 
-    /// One-shot commands run under sh whatever the login shell; `via` hosts run them here.
+    /// One-shot commands run under sh whatever the login shell; `via` gets them as arguments, never as its own text.
     @Test func commandsOnTheHost() {
         let h = RemoteHost(name: "box", target: "box")
         #expect(Array(h.command(running: "uname -sm; echo 'a b'").suffix(3)) == ["--", "box", "sh -c 'uname -sm; echo '\\''a b'\\'''"])
         #expect(h.command.contains("ControlMaster=no"))
-        #expect(RemoteHost(name: "t", target: "x", via: "v").command(running: "uname") == ["/bin/sh", "-c", "uname"])
+        #expect(RemoteHost(name: "t", target: "x", via: "v").command(running: "uname") == ["/bin/sh", "-c", "v", "corral", "sh", "-c", "uname"])
     }
 
     @Test func whatAProbeFinds() {
