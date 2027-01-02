@@ -28,7 +28,6 @@ final class TerminalScreen {
     private(set) var rows: UInt16
     private(set) var grid: [Row]
     private(set) var background: Color
-    var lines: [AttributedString] { grid.map(\.text) }
 
     /// Draws the cursor (only where the phone may type).
     var showsCursor = false {
