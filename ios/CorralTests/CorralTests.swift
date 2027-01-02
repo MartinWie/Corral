@@ -1636,8 +1636,13 @@ nonisolated final class Lines: SoundSource, Recognizer {
         PushContent.fill(open, keys: [UUID(): PushSeal.newKey(), pairing: key])
         #expect(open.title == "Fix login" && open.body == "Bash: ls" && open.threadIdentifier == session.uuidString)
         #expect(open.userInfo as? [String: String] == ["pairing": pairing.uuidString, "machine": "mac", "session": session.uuidString])
+        // A server that was removed has the old key: no sound. Keys that can't be read yet say nothing about it.
+        let unread = content()
+        for c in [closed, unread] { c.sound = .default }
         PushContent.fill(closed, keys: [pairing: PushSeal.newKey()])
-        #expect(closed.title == "Corral")
+        PushContent.fill(unread, keys: [:])
+        #expect(closed.title == "Corral" && closed.sound == nil && closed.interruptionLevel == .passive)
+        #expect(unread.title == "Corral" && unread.sound != nil && unread.interruptionLevel == .active)
         #expect(PushContent.message(open) { _, _ in Data() } == nil)
     }
 

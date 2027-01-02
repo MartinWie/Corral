@@ -162,9 +162,14 @@ nonisolated enum PushContent {
 
     /// Opens the sealed note into what is shown; one that no key opens keeps the relay's plain words.
     static func fill(_ content: UNMutableNotificationContent, keys: [UUID: Data], seen: SeenNotes = .shared, now: Date = .now) {
-        guard let sealed = content.userInfo["sealed"] as? String,
-              let (pairing, note) = keys.compactMap({ id, key in PushNote.open(sealed, key: key).map { (id, $0) } }).first,
-              let time = seen.take(sealed, of: note.date, now: now) else { return }
+        guard let sealed = content.userInfo["sealed"] as? String else { return }
+        guard let (pairing, note) = keys.compactMap({ id, key in PushNote.open(sealed, key: key).map { (id, $0) } }).first else {
+            // From a server removed from the Mac while it was offline, say. Dropping a note takes a permission from Apple, so it
+            // only makes no sound. Without any key it may be wanted: none can be read before the iPhone was first unlocked.
+            if !keys.isEmpty { (content.sound, content.interruptionLevel) = (nil, .passive) }
+            return
+        }
+        guard let time = seen.take(sealed, of: note.date, now: now) else { return }
         // The sender didn't hear it arrived: in the place of the first, without a second sound.
         if time == .again { (content.sound, content.interruptionLevel) = (nil, .passive) }
         content.title = note.title
