@@ -1,5 +1,5 @@
 // The iPhone app's other icons (AppIconSection): the coral of assets/icon-art.png without its terminal, in three colors,
-// each with the small preview its Settings show.
+// each with the small preview its Settings show. And the coral alone, for the Mac's menu bar (StatusBar).
 //   swift scripts/make-phone-icons.swift
 import AppKit
 
@@ -11,8 +11,10 @@ func context(_ px: Int, opaque: Bool = false) -> CGContext {
               bitmapInfo: (opaque ? CGImageAlphaInfo.noneSkipLast : .premultipliedLast).rawValue)!
 }
 
-func save(_ image: CGImage, _ path: String) {
-    let url = root.appendingPathComponent("ios/Corral/Assets.xcassets/\(path)/icon.png")
+func save(_ image: CGImage, _ path: String) { write(image, "ios/Corral/Assets.xcassets/\(path)/icon.png") }
+
+func write(_ image: CGImage, _ path: String) {
+    let url = root.appendingPathComponent(path)
     try! FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil)!
     CGImageDestinationAddImage(dest, image, nil)
@@ -104,3 +106,11 @@ for (name, back, front) in [("OnlyCoral", red, (0xFFFFFF, 0xFFFFFF)), ("OnlyCora
     small.draw(icon.makeImage()!, in: CGRect(x: 0, y: 0, width: 180, height: 180))
     save(small.makeImage()!, "Preview\(name).imageset")
 }
+
+// The coral alone, as high as its square.
+let solid = (0..<side * side).filter { alpha[$0 * 4 + 3] > 127 }
+let (left, right) = (solid.map { $0 % side }.min()!, solid.map { $0 % side }.max()!), (top, bottom) = (solid.first! / side, solid.last! / side)
+let height = bottom - top + 1, bar = context(144)
+bar.interpolationQuality = .high
+bar.draw(mask.cropping(to: CGRect(x: (left + right + 1 - height) / 2, y: top, width: height, height: height))!, in: CGRect(x: 0, y: 0, width: 144, height: 144))
+write(bar.makeImage()!, "Resources/app/icons/menu-bar.png")
