@@ -63,7 +63,7 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
         phones = (try? c.decodeIfPresent(PhoneReach.self, forKey: .phones)) ?? nil
         // Marked in a way this version can't read: still a sandbox.
         sandbox = c.contains(.sandbox) ? (try? c.decode(Bool.self, forKey: .sandbox)) ?? true : nil
-        box = c.contains(.box) ? (try? c.decode(SandboxSettings.self, forKey: .box)) ?? SandboxSettings() : nil
+        box = c.contains(.box) ? (try? c.decode(SandboxSettings.self, forKey: .box)) ?? .unread : nil
         if box != nil { sandbox = true }
     }
 

@@ -18,9 +18,14 @@ import Testing
 
     private func done() { try? FileManager.default.removeItem(at: dir) }
 
+    private func build() async throws {
+        try await docker.buildNet { _, _ in }
+        try await docker.build(image, archive: archive) { _, _ in }
+    }
+
     private func made(_ s: SandboxSettings = SandboxSettings(agents: [.claude])) async throws -> UUID {
         let id = UUID()
-        if try await !docker.has(image) { try await docker.build(image, archive: archive) { _, _ in } }
+        if try await !docker.has(image) { try await build() }
         #expect(try await docker.start(id, s, image: image)?.running == true)
         return id
     }
@@ -31,13 +36,17 @@ import Testing
         var s = SandboxSettings()
         let a = Docker.arguments(id, s, owner: "me")
         func has(_ words: String...) -> Bool { a.indices.contains { a[$0...].starts(with: words) } }
-        #expect(has("--cap-drop", "ALL") && has("--security-opt", "no-new-privileges") && has("--read-only") && has("--network", "none"))
+        #expect(has("--cap-drop", "ALL") && has("--security-opt", "no-new-privileges") && has("--read-only"))
+        #expect(has("--network", "container:") && !a.contains("--hostname"), "only another one's network, never one of its own")
+        #expect(!a.contains("--cap-add") && has("--env", "https_proxy="), "no proxy of the Mac, nor its login")
         #expect(has("--user", "10001:10001") && has("--restart", "no") && has("--pull", "never") && has("--pids-limit", "256"))
         #expect(has("--memory", "2048m") && has("--memory-swap", "2048m") && has("--cpus", "2"))
         #expect(a.filter { $0 == "--mount" }.count == 1, "only its own home")
         #expect(has("--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m"), "compilers run programs there")
         #expect(!a.contains { $0.contains("docker.sock") || $0.contains("privileged") && $0 != "no-new-privileges" })
         #expect(Docker.arguments(id, s, owner: "me", processors: 1).contains("1"), "no more processors than there are")
+        s.internet = .none
+        #expect(Docker.arguments(id, s, owner: "me").contains("none"))
         (s.memory, s.processors) = (0, 0)
         let free = Docker.arguments(id, s, owner: "me")
         #expect(!free.contains("--memory") && !free.contains("--memory-swap") && !free.contains("--cpus"))
@@ -66,17 +75,18 @@ import Testing
         #expect(try await docker.start(id, s, image: image) == nil, "its image first")
         #expect(fake.names(.container).isEmpty && fake.names(.volume).isEmpty)
         try await docker.build(image, archive: archive) { _, _ in }
+        #expect(try await docker.start(id, s, image: image) == nil, "and its helper's")
+        try await docker.buildNet { _, _ in }
         #expect(try await docker.start(id, s, image: image) == .init(running: true, outdated: false, image: image.tag))
         try await docker.stop(id)
         #expect(try await docker.state(id, s, image: image) == .init(running: false, outdated: false, image: image.tag))
         _ = try await docker.start(id, s, image: image)
-        #expect(fake.got("container", "create").count == 1)
 
         s.memory = 4096
         #expect(try await docker.start(id, s, image: image) == .init(running: true, outdated: true, image: image.tag), "what runs stays")
         try await docker.stop(id)
         #expect(try await docker.start(id, s, image: image)?.outdated == false)
-        #expect(fake.got("container", "create").count == 2 && fake.got("volume", "create").count == 1, "its home stays")
+        #expect(fake.got("container", "create").count == 3 && fake.got("volume", "create").count == 1, "its home stays")
         #expect(fake.got("volume", "rm").isEmpty)
 
         // A new image that isn't built yet: the old one goes on.
@@ -89,11 +99,72 @@ import Testing
         #expect(try await docker.start(id, s, image: newer) == nil)
     }
 
+    /// The rules come first at each start, and hold: else nothing runs, and nothing is left.
+    @Test func noSandboxRunsWithoutItsRules() async throws {
+        defer { done() }
+        let id = UUID()
+        var s = SandboxSettings(agents: [.claude])
+        try await build()
+        for _ in 1...2 {
+            fake.clear()
+            _ = try await docker.start(id, s, image: image, own: ["203.0.113.0/24"])
+            let log = fake.log.map { $0.prefix(2).joined(separator: " ") + ($0.contains("/corral/check") ? " check" : "") }
+            let steps = ["container run", "container exec check", "container create", "container start"].map { log.firstIndex(of: $0) ?? -1 }
+            #expect(steps == steps.sorted() && !steps.contains(-1), "\(log)")
+            let run = try #require(fake.got("container", "run").first), check = fake.log.first { $0.contains("/corral/check") }
+            #expect(run.contains("--rm") && run.last == "203.0.113.0/24" && check?.last == "203.0.113.0/24")
+            #expect(run.filter { $0 == "--cap-add" }.count == 1 && run.contains("NET_ADMIN") && !run.contains("--mount"))
+            #expect(fake.got("container", "create").first?.contains("container:" + (check?[2] ?? "")) == true)
+            try await docker.stop(id)
+            #expect(fake.names(.container) == [Docker.name(id)] && fake.names(.network).isEmpty)
+        }
+        try fake.open(true)
+        fake.clear()
+        await #expect(throws: Docker.Failure.unblocked) { try await docker.start(id, s, image: image) }
+        #expect(fake.got("container", "start").isEmpty && fake.names(.network).isEmpty && fake.names(.container) == [Docker.name(id)])
+        try fake.open(false)
+        for command in ["network create", "container run", "container create", "container start"] {
+            try fake.fail(command, "Error response from daemon: no")
+            await #expect(throws: Docker.Failure.self) { try await docker.start(id, s, image: image) }
+            #expect(!fake.names(.container).contains(Docker.netName(id)) && fake.names(.network).isEmpty, "\(command)")
+        }
+        try fake.fail("*", nil)
+        // Without internet there is nothing to block.
+        s.internet = .none
+        fake.clear()
+        _ = try await docker.start(id, s, image: image)
+        #expect(fake.got("container", "run").isEmpty && fake.names(.network).isEmpty)
+    }
+
+    @Test func aHelperThatIsGoneIsNoticed() async throws {
+        defer { done() }
+        let id = try await made(), s = SandboxSettings(agents: [.claude])
+        #expect(try await docker.state(id, s, image: image)?.cut == false)
+        try await docker.block(["203.0.113.0/24"], for: id)
+        #expect(fake.log.last?.suffix(2) == ["/corral/block", "203.0.113.0/24"])
+        // What can't be blocked any more ends its network.
+        try fake.open(true)
+        try await docker.block(["203.0.113.0/24"], for: id)
+        #expect(fake.names(.container) == [Docker.name(id)])
+        #expect(try await docker.state(id, s, image: image) == .init(running: true, outdated: false, cut: true, image: image.tag))
+    }
+
+    @Test func thisMacsOwnNetworksAreBlocked() {
+        defer { done() }
+        func ip(_ s: String) -> UInt32 { SandboxNet.Network(s + "/32")?.address ?? 0 }
+        let own = SandboxNet.own([(ip("127.0.0.1"), ip("255.0.0.0")), (ip("192.168.1.20"), ip("255.255.255.0")), (ip("100.101.102.103"), .max),
+                                  (ip("141.20.5.9"), ip("255.255.248.0")), (ip("141.20.5.9"), ip("255.255.248.0")), (ip("9.8.7.6"), 0)])
+        #expect(own == ["141.20.0.0/21", "9.8.7.6/32"])
+        #expect(SandboxNet.blocked.allSatisfy { SandboxNet.Network($0)?.text == $0 })
+        for bad in ["1.2.3.4", "1.2.3/8", "1.2.3.4/33", "x/8"] { #expect(SandboxNet.Network(bad) == nil) }
+        #expect(SandboxNet.start.contains("set -e"), "without its rules it ends")
+    }
+
     /// Something without Corral's label, or of another Corral, is never touched, whatever its name.
     @Test func onlyItsOwnIsTouched() async throws {
         defer { done() }
         let id = UUID(), name = Docker.name(id), s = SandboxSettings(agents: [.claude])
-        try await docker.build(image, archive: archive) { _, _ in }
+        try await build()
         for labels in [[:], ["dev.corral.sandbox": id.uuidString], ["dev.corral.sandbox": id.uuidString, "dev.corral.owner": "another"],
                        ["dev.corral.sandbox": UUID().uuidString, "dev.corral.owner": docker.owner]] {
             try fake.put(.container, name, labels: labels)
@@ -114,10 +185,11 @@ import Testing
         let a = try await made(), b = try await made()
         try fake.put(.volume, "database")
         try await docker.remove(a)
-        #expect(fake.names(.container) == [Docker.name(b)] && fake.names(.volume) == [Docker.name(b), "database"].sorted())
+        #expect(fake.names(.container) == [Docker.name(b), Docker.netName(b)] && fake.names(.volume) == [Docker.name(b), "database"].sorted())
+        #expect(fake.names(.network) == [Docker.netName(b)])
         try await docker.remove(a)
         try await docker.remove(b)
-        try await docker.remove(.init(kind: .image, name: image.tag, sandbox: Docker.imageMark))
+        for tag in [image.tag, docker.netTag] { try await docker.remove(.init(kind: .image, name: tag, sandbox: Docker.imageMark)) }
         #expect(try await docker.things().isEmpty)
         #expect(fake.names(.volume) == ["database"])
         #expect(!fake.log.contains { $0.contains("prune") })
@@ -312,7 +384,9 @@ import Testing
         #expect(read.keep == .lasting && read.agents == [.claude] && read.folders == [.init(path: "/b", access: .read)])
         #expect(read.memory == 256 && read.processes == 64 && read.processors == 0)
         #expect(try JSONDecoder().decode(SandboxSettings.self, from: Data(#"{"memory":"x"}"#.utf8)).memory == 2048)
+        #expect(read.internet == .everything, "chosen before there was a choice")
+        #expect(try JSONDecoder().decode(SandboxSettings.self, from: Data(#"{"internet":"sites"}"#.utf8)).internet == .none, "a choice of a newer Corral")
         let host = try JSONDecoder().decode(RemoteHost.self, from: Data(#"{"id":"\#(UUID())","name":"x","target":"x","box":7}"#.utf8))
-        #expect(host.box == SandboxSettings() && host.box?.memory == 2048 && host.isSandbox, "one that can't be read stays a sandbox")
+        #expect(host.box == .unread && host.box?.internet == SandboxSettings.Internet.none && host.box?.memory == 2048 && host.isSandbox, "one that can't be read stays a sandbox")
     }
 }

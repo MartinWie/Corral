@@ -20,6 +20,8 @@ import Testing
         #expect(say(host, .running, .connecting, n: 2, use: .init(memory: 41 << 20, disk: nil)) == "Running · 2 sessions · 41 MB memory")
         #expect(say(host, .running, .connecting, n: 1, outdated: true) == "Running · 1 session · Restart it to use what is new")
         #expect(say(host, .running, .offline("x"), n: 1).contains("doesn't answer"))
+        #expect(ServersPane.status(host, .running, state: .connecting, sessions: 1, use: nil, outdated: true, unbuilt: false, cut: true, expiry: nil)
+            == "Running, but its internet is gone. Restart it")
         #expect(say(host, .running, .needsUpdate(nil), unbuilt: true).contains("needs an update"))
         #expect(say(host, .building(.init(at: 3, of: 12)), unbuilt: true) == "Building its image, step 3 of 12…")
         #expect(say(host, .stopped, unbuilt: true).hasSuffix("Update available"))
@@ -52,8 +54,10 @@ import Testing
         f.processes.stringValue = "1000"
         f.access.selectItem(at: 2)
         f.accessChosen()
+        #expect(f.internet.titleOfSelectedItem == "Everything")
+        f.internet.selectItem(withTitle: "None")
         let box = try #require(try f.host(taken: []).get().box)
-        #expect(box.memory == 0 && box.processors == 0 && box.processes == 1000 && box.folders.first?.access == .copy)
+        #expect(box.memory == 0 && box.processors == 0 && box.processes == 1000 && box.folders.first?.access == .copy && box.internet == .none)
         for (field, bad) in [(f.memory, "lots"), (f.processors, "0"), (f.processes, "2"), (f.name, "other")] as [(NSTextField, String)] {
             let before = field.stringValue
             field.stringValue = bad
@@ -178,7 +182,7 @@ import Testing
         await waitUntil { m.workspace.settings.hosts.isEmpty && !m.sandboxes.leftovers.isEmpty }
         #expect(asked == ["Remove Box?", "Couldn't remove Box"])
         pane.refresh()
-        #expect(pane.addList.rows.count == 3 && pane.leftoverRow.caption.hasPrefix("1 container and 1 volume of sandboxes"))
+        #expect(pane.addList.rows.count == 3 && pane.leftoverRow.caption.hasPrefix("2 containers, 1 network and 1 volume of sandboxes"))
         try s.fake.fail("*", nil)
         pane.leftoversClicked(nil)
         await waitUntil { m.sandboxes.leftovers.isEmpty }

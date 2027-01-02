@@ -45,6 +45,10 @@ final class SandboxManager {
     private(set) var outdated: Set<UUID> = []
     /// Their image isn't built yet: `update` does that.
     private(set) var unbuilt: Set<UUID> = []
+    /// They run, but their network is gone.
+    private(set) var cut: Set<UUID> = []
+    /// This Mac's own networks that those which run were told to block.
+    private var blocked: [UUID: Set<String>] = [:]
     /// What carries Corral's label and belongs to no sandbox.
     private(set) var leftovers: [Docker.Thing] = []
     /// What all sandboxes together can have.
@@ -67,6 +71,8 @@ final class SandboxManager {
     var docker: () -> Docker
     var servers: () -> [String: String] = { LinuxServers.digests() }
     var archive: (String, URL) async throws -> URL = { try await LinuxServers.archive($0, in: $1) }
+    /// This Mac's networks with public addresses.
+    var networks: () -> [String] = SandboxNet.own
     var idle: TimeInterval = 30 * 60
     var now: () -> Date = { Date() }
 
@@ -254,8 +260,8 @@ final class SandboxManager {
     func update(_ id: UUID) {
         job(id, builds: true, { m, host in
             guard let box = host.box else { return }
-            let before = m.phase(id), docker = m.docker(), image = try m.image(box, docker)
-            if try await !docker.has(image) { try await m.build(image, for: id, docker) }
+            let before = m.phase(id), docker = m.docker()
+            try await m.build(try m.image(box, docker), box, for: id, docker)
             m.set(id, before)
             m.unbuilt.remove(id)
             m.outdated.insert(id)
@@ -289,6 +295,8 @@ final class SandboxManager {
         phases[id] = nil
         outdated.remove(id)
         unbuilt.remove(id)
+        cut.remove(id)
+        blocked[id] = nil
         idleSince[id] = nil
         use[id] = nil
         opened.remove(id)
@@ -349,12 +357,14 @@ final class SandboxManager {
         defer { giving[id] = nil }
         func start() async throws -> Docker.State? {
             try await checkAll(box, of: id, docker)
-            return try await docker.start(id, box, image: image)
+            let own = networks()
+            blocked[id] = Set(own)
+            return try await docker.start(id, box, image: image, own: own)
         }
         let image = try image(box, docker)
         var state = try await start()
         if state == nil {
-            try await build(image, for: id, docker)
+            try await build(image, box, for: id, docker)
             set(id, .starting)
             state = try await start()
         }
@@ -375,10 +385,28 @@ final class SandboxManager {
         giving[id] = nil
         if state?.outdated == true { outdated.insert(id) } else { outdated.remove(id) }
         if state?.image == image.tag { unbuilt.remove(id) } else { unbuilt.insert(id) }
+        cut.remove(id)
         manager.hosts.wake(id)
         set(id, .running)
         manager.sandboxRuns(id)
+        // This Mac may have moved since its network was made.
+        networkChanged()
         if state?.outdated == false { await tidyImages() }
+    }
+
+    /// This Mac is in another network: one with public addresses is blocked for what runs, too. Usually there is none.
+    func networkChanged() {
+        guard isOn else { return }
+        let own = Set(networks())
+        for h in hosts where h.box?.internet != SandboxSettings.Internet.none && manager.hosts.awake.contains(h.id) {
+            let more = own.subtracting(blocked[h.id] ?? [])
+            guard !more.isEmpty else { continue }
+            blocked[h.id, default: []].formUnion(more)
+            Task { @MainActor [weak self] in
+                // Docker didn't answer: with the next change, or look.
+                do { try await self?.docker().block(more.sorted(), for: h.id) } catch { self?.blocked[h.id]?.subtract(more) }
+            }
+        }
     }
 
     @MainActor
@@ -390,18 +418,24 @@ final class SandboxManager {
     }
 
     @MainActor
-    private func build(_ image: SandboxImage, for id: UUID, _ docker: Docker) async throws {
-        set(id, .building(nil))
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("corral-sandbox-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let file: URL
-        do { file = try await archive(docker.processor(), dir) } catch HostInstaller.Failure.failed(let why) { throw Docker.Failure.failed(why) }
-        try await docker.build(image, archive: file) { [weak self] at, of in
+    private func build(_ image: SandboxImage, _ box: SandboxSettings, for id: UUID, _ docker: Docker) async throws {
+        let step: @Sendable (Int, Int) -> Void = { [weak self] at, of in
             DispatchQueue.main.async {
                 // One that comes late says nothing any more.
                 if case .building = self?.phase(id) { self?.set(id, .building(.init(at: at, of: of))) }
             }
         }
+        if box.internet != .none, try await !docker.hasNet() {
+            set(id, .building(nil))
+            try await docker.buildNet(step: step)
+        }
+        guard try await !docker.has(image) else { return }
+        set(id, .building(nil))
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("corral-sandbox-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file: URL
+        do { file = try await archive(docker.processor(), dir) } catch HostInstaller.Failure.failed(let why) { throw Docker.Failure.failed(why) }
+        try await docker.build(image, archive: file, step: step)
     }
 
     /// Images that no sandbox needs any more.
@@ -413,7 +447,8 @@ final class SandboxManager {
     }
 
     private func unused(_ things: [Docker.Thing], _ docker: Docker) -> [Docker.Thing] {
-        let wanted = Set(hosts.compactMap { $0.box.flatMap { try? image($0, docker).tag } } + things.compactMap(\.image))
+        let wanted = Set(hosts.compactMap { $0.box.flatMap { try? image($0, docker).tag } } + things.compactMap(\.image)
+            + (hosts.contains { $0.box?.internet != SandboxSettings.Internet.none } ? [docker.netTag] : []))
         // One being built isn't in use yet, and what it is for may just have changed.
         guard !phases.values.contains(where: { if case .building = $0 { true } else { false } }) else { return [] }
         return things.filter { $0.kind == .image && !wanted.contains($0.name) }
@@ -458,9 +493,15 @@ final class SandboxManager {
                 continue
             }
             if state?.outdated == true { outdated.insert(h.id) } else { outdated.remove(h.id) }
+            if state?.cut == true { cut.insert(h.id) } else { cut.remove(h.id) }
             let tag = try? image(box, docker).tag
             if state != nil, let tag, !things.contains(where: { $0.kind == .image && $0.name == tag }) { unbuilt.insert(h.id) } else { unbuilt.remove(h.id) }
-            guard state?.running == true else { ended(h.id, outOfMemory: state?.outOfMemory == true); continue }
+            guard state?.running == true else {
+                ended(h.id, outOfMemory: state?.outOfMemory == true)
+                // It ended by itself, its helper didn't.
+                if things.contains(where: { $0.running && $0.name == Docker.netName(h.id) }) { job(h.id) { m, _ in try await m.docker().stop(h.id) } }
+                continue
+            }
             set(h.id, .running)
             guard !manager.hosts.awake.contains(h.id) else { continue }
             manager.hosts.wake(h.id)
@@ -470,11 +511,14 @@ final class SandboxManager {
         leftovers = things.filter { $0.kind != .image && !known.contains($0.sandbox) } + unused(things, docker)
         manager.emit(.hosts)
         sessionsChanged()
+        networkChanged()
     }
 
     /// It doesn't run (any more).
     private func ended(_ id: UUID, outOfMemory: Bool = false) {
         let ran = manager.hosts.awake.contains(id)
+        cut.remove(id)
+        blocked[id] = nil
         if ran {
             manager.parkSessions(on: id)
             manager.hosts.sleep(id)

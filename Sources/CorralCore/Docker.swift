@@ -12,6 +12,8 @@ public struct Docker: Sendable {
         case missing, off, full, cancelled
         /// Something without Corral's label has the name.
         case foreign(String)
+        /// The rules for a sandbox's network don't hold.
+        case unblocked
         case failed(String)
 
         /// For the user: what happened and what to do.
@@ -22,6 +24,7 @@ public struct Docker: Sendable {
             case .full: "Docker has no disk space left. Remove what you no longer need in Docker, or give it more space in its settings, then try again."
             case .cancelled: "Stopped."
             case .foreign(let name): "Docker already has something named \(name) that Corral didn't make. Corral leaves it alone. Rename or remove it, then try again."
+            case .unblocked: "Corral couldn't make sure that this sandbox stays out of your home network and this Mac, so it didn't start. Restart Docker, then try again. Or choose “None” for its internet in Edit."
             case .failed(let why): why
             }
         }
@@ -68,6 +71,9 @@ public struct Docker: Sendable {
     /// Of its container and its volume.
     public static func name(_ sandbox: UUID) -> String { "corral-sandbox-" + sandbox.uuidString.lowercased() }
 
+    /// Of its network, and of the helper that keeps the rules for it.
+    public static func netName(_ sandbox: UUID) -> String { name(sandbox) + "-net" }
+
     static func short(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined() }
 
     // MARK: Running it
@@ -99,7 +105,8 @@ public struct Docker: Sendable {
     /// What `inspect` shows of something; nil: it isn't there.
     private func inspect(_ kind: Thing.Kind, _ name: String) async throws -> [String: Any]? {
         let r = try await run([kind.rawValue, "inspect", "--format", "{{json .}}", name])
-        if r.status != 0, String(decoding: r.err, as: UTF8.self).lowercased().contains("no such") { return nil }
+        let gone = kind == .network ? "not found" : "no such"
+        if r.status != 0, String(decoding: r.err, as: UTF8.self).lowercased().contains(gone) { return nil }
         guard r.status == 0, !r.timedOut else { throw Self.failure(r) }
         guard let found = try? JSONSerialization.jsonObject(with: r.out) as? [String: Any] else { throw Failure.failed("Docker answered something Corral doesn't understand.") }
         return found
@@ -144,7 +151,7 @@ public struct Docker: Sendable {
 
     /// Something that carries Corral's labels.
     public struct Thing: Equatable, Hashable, Sendable {
-        public enum Kind: String, Sendable, CaseIterable { case container, volume, image }
+        public enum Kind: String, Sendable, CaseIterable { case container, network, volume, image }
         public var kind: Kind
         public var name: String
         /// The sandbox's ID, or `imageMark`.
@@ -165,6 +172,7 @@ public struct Docker: Sendable {
         var all: [Thing] = []
         let filter = ["--filter", "label=\(Self.ownerLabel)=\(owner)", "--filter", "label=\(Self.label)"]
         for (args, kind) in [(["container", "ls", "--all", "--format", "{{.Names}}\t{{.Label \"\(Self.label)\"}}\t{{.State}}\t{{.Label \"\(Self.imageLabel)\"}}"], Thing.Kind.container),
+                             (["network", "ls", "--format", "{{.Name}}\t{{.Label \"\(Self.label)\"}}"], .network),
                              (["volume", "ls", "--format", "{{.Name}}\t{{.Label \"\(Self.label)\"}}"], .volume),
                              (["image", "ls", "--format", "{{.Repository}}:{{.Tag}}\t\(Self.imageMark)"], .image)] {
             for line in try await call(args + filter).split(separator: "\n") {
@@ -227,18 +235,32 @@ public struct Docker: Sendable {
 
     public func has(_ image: SandboxImage) async throws -> Bool { try await has(image.tag) }
 
+    /// The helpers' image.
+    public var netTag: String { SandboxNet(owner: owner).tag }
+    public func hasNet() async throws -> Bool { try await has(netTag) }
+
     private func has(_ tag: String) async throws -> Bool { try await own(.image, tag, of: Self.imageMark) != nil }
 
     /// Builds `image` with Corral's server from `archive`, telling each step. Ends with the task that waits for it.
     public func build(_ image: SandboxImage, archive: URL, step: @escaping @Sendable (Int, Int) -> Void) async throws {
+        try await build(image.tag, image.dockerfile, step: step) { try FileManager.default.copyItem(at: archive, to: $0.appendingPathComponent(SandboxImage.archive)) }
+    }
+
+    public func buildNet(step: @escaping @Sendable (Int, Int) -> Void) async throws {
+        try await build(netTag, SandboxNet(owner: owner).dockerfile, step: step) { dir in
+            for (name, text) in SandboxNet.files { try Data(text.utf8).write(to: dir.appendingPathComponent(name)) }
+        }
+    }
+
+    private func build(_ tag: String, _ dockerfile: String, step: @escaping @Sendable (Int, Int) -> Void, fill: (URL) throws -> Void) async throws {
         let fm = FileManager.default, dir = fm.temporaryDirectory.appendingPathComponent("corral-image-\(UUID().uuidString)")
         try fm.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: dir) }
-        try Data(image.dockerfile.utf8).write(to: dir.appendingPathComponent("Dockerfile"))
-        try fm.copyItem(at: archive, to: dir.appendingPathComponent(SandboxImage.archive))
+        try Data(dockerfile.utf8).write(to: dir.appendingPathComponent("Dockerfile"))
+        try fill(dir)
         let lines = Lines()
         let r = try await run(["build", "--label", "\(Self.label)=\(Self.imageMark)", "--label", "\(Self.ownerLabel)=\(owner)",
-                               "--tag", image.tag, dir.path], timeout: 3600, with: ["BUILDKIT_PROGRESS": "plain"]) { data in
+                               "--tag", tag, dir.path], timeout: 3600, with: ["BUILDKIT_PROGRESS": "plain"]) { data in
             for line in lines.add(data) { if let s = SandboxImage.step(line) { step(s.at, s.of) } }
         }
         guard r.status == 0, !r.timedOut else {
@@ -262,15 +284,60 @@ public struct Docker: Sendable {
         }
     }
 
+    // MARK: Its internet
+
+    /// A network with its rules in place, for `sandbox` to join: the ID of the helper that made it. `own`: this Mac's networks
+    /// with public addresses. The helper is new for each start and Docker forgets it when it ends, so a sandbox that Corral
+    /// doesn't start, after a restart of Docker for example, finds no network to join and doesn't run.
+    private func openNet(_ sandbox: UUID, own networks: [String]) async throws -> String {
+        try await closeNet(sandbox)
+        let name = Self.netName(sandbox), labels = ["--label", "\(Self.label)=\(sandbox.uuidString)", "--label", "\(Self.ownerLabel)=\(owner)"]
+        try await call(["network", "create"] + labels + [name])
+        do {
+            let helper = try await call(["container", "run", "--detach", "--rm", "--name", name, "--hostname", "sandbox"] + labels
+                + ["--label", "\(Self.foldersLabel)=[]", "--label", "\(Self.imageLabel)=\(netTag)", "--pull", "never", "--network", name]
+                + SandboxNet.names.flatMap { ["--dns", $0] }
+                + ["--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--security-opt", "no-new-privileges", "--read-only", "--pids-limit", "32",
+                   "--memory", "64m", "--memory-swap", "64m", "--log-driver", "none", netTag, "/corral/start"] + networks, timeout: 60)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let checked = try await run(["container", "exec", helper, "/corral/check"] + networks)
+            guard checked.status == 0, !checked.timedOut else { throw Failure.unblocked }
+            return helper
+        } catch {
+            // Its own task: this one may be cancelled.
+            await Task { try? await closeNet(sandbox) }.value
+            throw error
+        }
+    }
+
+    private func closeNet(_ sandbox: UUID) async throws {
+        for kind in [Thing.Kind.container, .network] { try await remove(Thing(kind: kind, name: Self.netName(sandbox), sandbox: sandbox.uuidString)) }
+    }
+
+    /// `networks` are blocked from now on too. If that fails, the sandbox loses its network.
+    public func block(_ networks: [String], for sandbox: UUID) async throws {
+        guard let helper = try await own(.container, Self.netName(sandbox), of: sandbox.uuidString)?["Id"] as? String else { return }
+        let r = try await run(["container", "exec", helper, "/corral/block"] + networks)
+        if r.status != 0 || r.timedOut { try await closeNet(sandbox) }
+    }
+
     // MARK: A sandbox
 
-    /// How its container is made, without its image: no rights, no network, nothing of the Mac but the folders chosen.
-    static func arguments(_ sandbox: UUID, _ s: SandboxSettings, owner: String, processors: Int = .max) -> [String] {
+    /// The CLI hands on the user's proxies, with their logins. They are for this Mac, and in its network.
+    private static let noProxies = ["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"].flatMap { ["--env", $0 + "=", "--env", $0.lowercased() + "="] }
+
+    /// How its container is made, without its image: no rights, nothing of the Mac but the folders chosen. `helper`: whose
+    /// network it joins (`openNet`), and has the name of.
+    static func arguments(_ sandbox: UUID, _ s: SandboxSettings, owner: String, processors: Int = .max, helper: String = "") -> [String] {
         let home = SandboxImage.home, user = "\(SandboxImage.uid):\(SandboxImage.uid)"
-        var a = ["--name", name(sandbox), "--hostname", "sandbox", "--label", "\(label)=\(sandbox.uuidString)", "--label", "\(ownerLabel)=\(owner)",
+        let network = switch s.internet {
+        case .everything: ["--network", "container:\(helper)"]
+        case .none: ["--network", "none", "--hostname", "sandbox"]
+        }
+        var a = ["--name", name(sandbox)] + network + noProxies + ["--label", "\(label)=\(sandbox.uuidString)", "--label", "\(ownerLabel)=\(owner)",
                  "--label", "\(agentsLabel)=\(s.agents.map(\.rawValue).joined(separator: ","))",
                  "--label", "\(foldersLabel)=\(label(folders: s.folders))", "--pull", "never", "--init", "--restart", "no", "--log-driver", "none", "--user", user, "--cap-drop", "ALL",
-                 "--security-opt", "no-new-privileges", "--read-only", "--network", "none", "--ipc", "private",
+                 "--security-opt", "no-new-privileges", "--read-only", "--ipc", "private",
                  // `exec`, which Docker leaves out: compilers and installers run programs there, as they can in the home folder.
                  "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=\(s.memory == 0 ? 1024 : max(64, s.memory / 4))m", "--tmpfs", "/run:rw,nosuid,nodev,noexec,size=16m",
                  "--pids-limit", String(s.processes)]
@@ -299,12 +366,20 @@ public struct Docker: Sendable {
         public var outdated: Bool
         /// It was ended for using more memory than it may.
         public var outOfMemory = false
+        /// It runs without the network it should have: its helper is gone.
+        public var cut = false
         public var image: String?
     }
 
     /// nil: it has no container (yet).
     public func state(_ sandbox: UUID, _ s: SandboxSettings, image: SandboxImage?) async throws -> State? {
-        try await own(.container, Self.name(sandbox), of: sandbox.uuidString).map { state($0, sandbox, s, image) }
+        guard let found = try await own(.container, Self.name(sandbox), of: sandbox.uuidString) else { return nil }
+        var now = state(found, sandbox, s, image)
+        if now.running, let joined = (found["HostConfig"] as? [String: Any])?["NetworkMode"] as? String, joined.hasPrefix("container:") {
+            let helper = try await own(.container, Self.netName(sandbox), of: sandbox.uuidString)
+            now.cut = helper.map { joined != "container:\($0["Id"] as? String ?? "")" || ($0["State"] as? [String: Any])?["Running"] as? Bool != true } ?? true
+        }
+        return now
     }
 
     private func state(_ found: [String: Any], _ sandbox: UUID, _ s: SandboxSettings, _ image: SandboxImage?) -> State {
@@ -314,39 +389,43 @@ public struct Docker: Sendable {
                      outOfMemory: now?["OOMKilled"] as? Bool == true, image: labels[Self.imageLabel])
     }
 
-    /// Runs it: its container made first, or anew when something else was chosen since. With `image` if it is built, else
-    /// with the one it had, if that has all agents. nil: it has to be built. One that runs stays as it is.
-    public func start(_ sandbox: UUID, _ s: SandboxSettings, image: SandboxImage) async throws -> State? {
+    /// Runs it, in a container made anew: its files are in its volume. With `image` if it is built, else with the one it had,
+    /// if that has all agents. nil: something has to be built. One that runs stays as it is. `own`: as in `openNet`.
+    public func start(_ sandbox: UUID, _ s: SandboxSettings, image: SandboxImage, own networks: [String] = []) async throws -> State? {
         let name = Self.name(sandbox), found = try await own(.container, name, of: sandbox.uuidString)
-        let labels = found.map(Self.labels) ?? [:], id = found?["Id"] as? String
+        let labels = found.map(Self.labels) ?? [:]
         if let now = found.map({ state($0, sandbox, s, image) }), now.running { return now }
+        if s.internet != .none, try await !hasNet() { return nil }
         var tag = image.tag
-        if labels[Self.imageLabel] != tag, try await !has(tag) {
+        if try await !has(tag) {
             let had = Set((labels[Self.agentsLabel] ?? "").split(separator: ",").map(String.init))
             guard let old = labels[Self.imageLabel], had.isSuperset(of: s.agents.map(\.rawValue)), try await has(old) else { return nil }
             tag = old
         }
-        let spec = Self.spec(sandbox, s, owner: owner), now = State(running: true, outdated: tag != image.tag, image: tag)
-        if let id, labels[Self.specLabel] == spec, labels[Self.imageLabel] == tag {
-            try await call(["container", "start", id], timeout: 60)
-            return now
-        }
-        if let id { try await call(["container", "rm", id], timeout: 60) }
         if try await own(.volume, name, of: sandbox.uuidString) == nil {
             try await call(["volume", "create", "--label", "\(Self.label)=\(sandbox.uuidString)", "--label", "\(Self.ownerLabel)=\(owner)", name])
         }
         // More processors than there are: Docker refuses.
         let most = s.processors > 0 ? try await machine().processors : .max
-        let made = try await call(["container", "create"] + Self.arguments(sandbox, s, owner: owner, processors: most)
-            + ["--label", "\(Self.specLabel)=\(spec)", "--label", "\(Self.imageLabel)=\(tag)", tag], timeout: 60)
-        try await call(["container", "start", made.trimmingCharacters(in: .whitespacesAndNewlines)], timeout: 60)
-        return now
+        let helper = s.internet == .none ? "" : try await openNet(sandbox, own: networks)
+        do {
+            if let id = found?["Id"] as? String { try await call(["container", "rm", id], timeout: 60) }
+            let made = try await call(["container", "create"] + Self.arguments(sandbox, s, owner: owner, processors: most, helper: helper)
+                + ["--label", "\(Self.specLabel)=\(Self.spec(sandbox, s, owner: owner))", "--label", "\(Self.imageLabel)=\(tag)", tag], timeout: 60)
+            try await call(["container", "start", made.trimmingCharacters(in: .whitespacesAndNewlines)], timeout: 60)
+        } catch {
+            await Task { try? await closeNet(sandbox) }.value
+            throw error
+        }
+        return State(running: true, outdated: tag != image.tag, image: tag)
     }
 
     /// Also one in which nothing answers: Docker ends it from outside.
     public func stop(_ sandbox: UUID) async throws {
-        guard let id = try await own(.container, Self.name(sandbox), of: sandbox.uuidString)?["Id"] as? String else { return }
-        try await call(["container", "stop", "--time", "3", id], timeout: 60)
+        if let id = try await own(.container, Self.name(sandbox), of: sandbox.uuidString)?["Id"] as? String {
+            try await call(["container", "stop", "--time", "3", id], timeout: 60)
+        }
+        try await closeNet(sandbox)
     }
 
     /// Removes it, if it is Corral's. An image that something uses stays.
@@ -356,14 +435,17 @@ public struct Docker: Sendable {
         case .container:
             guard let id = found["Id"] as? String else { return }
             try await call(["container", "rm", "--force", id], timeout: 60)
+        case .network: try await call(["network", "rm", thing.name], timeout: 60)
         case .volume: try await call(["volume", "rm", thing.name], timeout: 60)
         case .image: try await call(["image", "rm", thing.name], timeout: 60)
         }
     }
 
-    /// Its container and its files.
+    /// Its container, its network and its files.
     public func remove(_ sandbox: UUID) async throws {
-        for kind in [Thing.Kind.container, .volume] { try await remove(Thing(kind: kind, name: Self.name(sandbox), sandbox: sandbox.uuidString)) }
+        try await remove(Thing(kind: .container, name: Self.name(sandbox), sandbox: sandbox.uuidString))
+        try await closeNet(sandbox)
+        try await remove(Thing(kind: .volume, name: Self.name(sandbox), sandbox: sandbox.uuidString))
     }
 
     /// Copies a folder of this Mac into the home of a running sandbox, unless something of that name is there.

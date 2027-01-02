@@ -48,7 +48,7 @@ import Testing
         #expect(s.f.terminal(id)?.launch.command?.contains("Starting Box") == true, "its terminal says so")
         await s.until(.running)
         await s.connected()
-        #expect(s.fake.got("build").count == 1 && s.fake.got("container", "create").count == 1)
+        #expect(s.fake.got("build").count == 2 && s.fake.got("container", "create").count == 1, "its image and its helper's")
         _ = s.session()
         #expect(s.fake.got("container", "start").count == 1)
         #expect(!s.s.outdated.contains(s.id))
@@ -68,7 +68,7 @@ import Testing
         s.m.select(id)
         #expect(s.m.live[id] != nil)
         await s.until(.running)
-        #expect(s.fake.got("container", "create").count == 1)
+        #expect(s.fake.got("volume", "create").count == 1)
     }
 
     @Test func restartBringsItsSessionsBack() async throws {
@@ -164,6 +164,8 @@ import Testing
         await withCheckedContinuation { done in s.s.look { done.resume() } }
         guard case .failed(let why) = s.s.phase(s.id) else { Issue.record("\(s.s.phase(s.id))"); return }
         #expect(why.contains("memory") && s.m.isPendingRestore(id))
+        await waitUntil { s.fake.names(.container) == [Docker.name(s.id)] && s.fake.names(.network).isEmpty }
+        #expect(s.s.phase(s.id) == .failed(why), "its helper ends, and it still says why")
     }
 
     @Test func aStartThatFailsSaysWhy() async throws {
@@ -193,6 +195,32 @@ import Testing
         #expect(s.fake.got("container", "start").count == 1)
     }
 
+    /// This Mac comes into a network with public addresses while one runs.
+    @Test func aNewNetworkIsBlockedToo() async throws {
+        let s = try Setup()
+        defer { s.f.cleanup() }
+        var own: [String] = []
+        s.s.networks = { own }
+        s.s.start(s.id)
+        await s.until(.running)
+        func blocks() -> [[String]] { s.fake.log.filter { $0.contains("/corral/block") }.map { Array($0.suffix(from: 4)) } }
+        s.m.hosts.onNetwork()
+        own = ["141.20.0.0/21"]
+        s.m.hosts.onNetwork()
+        await waitUntil { blocks().count == 1 }
+        s.m.hosts.onNetwork()
+        own = ["141.20.0.0/21", "9.8.7.6/32"]
+        s.m.hosts.onNetwork()
+        await waitUntil { blocks().count == 2 }
+        #expect(blocks() == [["141.20.0.0/21"], ["9.8.7.6/32"]], "each once")
+        try s.fake.ends(s.id, name: Docker.netName(s.id))
+        await withCheckedContinuation { done in s.s.look { done.resume() } }
+        #expect(s.s.cut == [s.id] && s.s.phase(s.id) == .running)
+        s.s.restart(s.id)
+        await waitUntil { s.s.cut.isEmpty && s.s.phase(s.id) == .running }
+        #expect(s.fake.got("container", "run").last?.suffix(2) == ["141.20.0.0/21", "9.8.7.6/32"])
+    }
+
     @Test func aBuildCanBeStopped() async throws {
         let s = try Setup()
         defer { s.f.cleanup() }
@@ -211,10 +239,10 @@ import Testing
         await s.connected()
         s.s.servers = { ["aarch64": "b"] }
         s.s.update(s.id)
-        await waitUntil { s.fake.got("build").count == 2 && s.s.outdated.contains(s.id) && s.s.phase(s.id) == .running }
+        await waitUntil { s.fake.got("build").count == 3 && s.s.outdated.contains(s.id) && s.s.phase(s.id) == .running }
         #expect(s.m.live[id] != nil && s.fake.got("container", "create").count == 1)
         s.s.restart(s.id)
-        await waitUntil { s.fake.got("container", "create").count == 2 && s.s.phase(s.id) == .running && s.fake.names(.image).count == 1 }
+        await waitUntil { s.fake.got("container", "create").count == 2 && s.s.phase(s.id) == .running && s.fake.names(.image).count == 2 }
         #expect(!s.s.outdated.contains(s.id))
         #expect(s.fake.got("volume", "create").count == 1 && s.fake.got("volume", "rm").isEmpty, "its home stays")
     }
@@ -245,7 +273,7 @@ import Testing
         try s.fake.put(.container, "theirs")
         try s.fake.put(.volume, "another", labels: ["dev.corral.sandbox": UUID().uuidString, "dev.corral.owner": "another"])
         await withCheckedContinuation { done in s.s.look { done.resume() } }
-        #expect(Set(s.s.leftovers.map(\.kind)) == [.container, .volume] && s.s.leftovers.count == 2)
+        #expect(s.s.leftovers.map(\.kind) == [.container, .container, .network, .volume])
         #expect(await s.s.removeLeftovers(s.s.leftovers) == nil)
         #expect(s.s.leftovers.isEmpty)
         #expect(s.fake.names(.image).isEmpty && s.fake.names(.container) == ["theirs"] && s.fake.names(.volume) == ["another"])

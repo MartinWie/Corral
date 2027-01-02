@@ -398,6 +398,7 @@ final class SessionManager: TerminalActionHandler {
         h.onNetwork = { [weak self] in
             self?.schedulePhoneMachines()
             self?.bots.networkChanged()
+            self?.sandboxes.networkChanged()
         }
         h.onState = { [weak self] host, state in
             guard let self else { return }

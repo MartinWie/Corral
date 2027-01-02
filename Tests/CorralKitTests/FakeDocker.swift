@@ -17,13 +17,13 @@ struct FakeDocker {
         for n in os.listdir(d + "/" + kind):
             o = json.load(open(path(kind, n)))
             if name in (n, o.get("Id")): return o
-        fail("Error response from daemon: No such %s: %s" % (kind, name))
+        fail("Error response from daemon: " + ("network %s not found" % name if kind == "network" else "No such %s: %s" % (kind, name)))
     def save(kind, name, o):
         with open(path(kind, name) + ".new", "w") as f: json.dump(o, f)
         os.rename(path(kind, name) + ".new", path(kind, name))
     def labels(): return dict(a[i + 1].split("=", 1) for i, x in enumerate(a) if x == "--label")
     def value(flag): return a[a.index(flag) + 1]
-    word = a[0] if a[0] not in ("container", "volume", "image", "system") else a[0] + " " + a[1]
+    word = a[0] if a[0] not in ("container", "network", "volume", "image", "system") else a[0] + " " + a[1]
     try: wrong = json.load(open(d + "/fail"))
     except OSError: wrong = {}
     for k in (word, "*"):
@@ -46,10 +46,13 @@ struct FakeDocker {
                 line = re.sub(r"\{\{\.Label \"(.*?)\"\}\}", lambda m: l.get(m[1], ""), value("--format"))
                 out(line.replace("{{.Names}}", n).replace("{{.Name}}", n).replace("{{.Repository}}:{{.Tag}}", n)
                     .replace("{{.State}}", "running" if "State" in o and o["State"]["Running"] else "exited"))
-    elif word == "container create":
-        name, id = value("--name"), "id" + str(len(open(d + "/log").readlines()))
-        save("container", name, {"Id": id, "Config": {"Labels": labels()}, "State": {"Running": False, "OOMKilled": False}})
+    elif word in ("container create", "container run"):
+        name, id, net = value("--name"), "id" + str(len(open(d + "/log").readlines())), value("--network")
+        if net.startswith("container:") and not any(o["Id"] == net[10:] and o["State"]["Running"] for o in (json.load(open(path("container", n))) for n in os.listdir(d + "/container"))):
+            fail("Error response from daemon: No such container: " + net[10:])
+        save("container", name, {"Id": id, "Config": {"Labels": labels()}, "HostConfig": {"NetworkMode": net}, "State": {"Running": word.endswith("run"), "OOMKilled": False}})
         out(id)
+    elif word == "network create": save("network", a[-1], {"Name": a[-1], "Labels": labels()})
     elif word == "volume create": save("volume", a[-1], {"Name": a[-1], "Labels": labels()})
     elif word in ("container start", "container stop"):
         for n in os.listdir(d + "/container"):
@@ -60,6 +63,7 @@ struct FakeDocker {
             if a[-1] in (n, json.load(open(path(a[0], n))).get("Id")): os.remove(path(a[0], n))
     elif word == "stats": out("\n".join(n + "\t256MiB / 1GiB" for n in a[4:]))
     elif word == "system df": out("\n".join(n + "\t1.5GB" for n in os.listdir(d + "/volume")))
+    elif word == "container exec" and a[3].startswith("/corral/"): sys.exit(1 if os.path.exists(d + "/open") else 0)
     elif word == "container exec": sys.stdin.buffer.read() if "-i" in a else sys.exit(1)
     elif word == "exec":
         if not load("container", a[2])["State"]["Running"]: fail("Error response from daemon: container is not running")
@@ -69,7 +73,7 @@ struct FakeDocker {
 
     init(in parent: URL) throws {
         dir = parent.appendingPathComponent("fake-docker")
-        for k in ["container", "volume", "image"] { try FileManager.default.createDirectory(at: dir.appendingPathComponent(k), withIntermediateDirectories: true) }
+        for k in ["container", "network", "volume", "image"] { try FileManager.default.createDirectory(at: dir.appendingPathComponent(k), withIntermediateDirectories: true) }
         try Self.script.write(to: file, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
         // Its sandboxes' server.
@@ -93,8 +97,12 @@ struct FakeDocker {
         try JSONEncoder().encode(why.map { [command: $0] } ?? [:]).write(to: dir.appendingPathComponent("fail"))
     }
 
-    func slowBuild(_ on: Bool) throws {
-        let f = dir.appendingPathComponent("slow")
+    func slowBuild(_ on: Bool) throws { try mark("slow", on) }
+    /// The rules for the networks don't hold.
+    func open(_ on: Bool) throws { try mark("open", on) }
+
+    private func mark(_ name: String, _ on: Bool) throws {
+        let f = dir.appendingPathComponent(name)
         if on { try Data().write(to: f) } else { try FileManager.default.removeItem(at: f) }
     }
 
@@ -106,8 +114,8 @@ struct FakeDocker {
         try JSONSerialization.data(withJSONObject: object).write(to: dir.appendingPathComponent(kind.rawValue).appendingPathComponent(name))
     }
 
-    func ends(_ sandbox: UUID, outOfMemory: Bool = false) throws {
-        let f = dir.appendingPathComponent("container/\(Docker.name(sandbox))")
+    func ends(_ sandbox: UUID, name: String? = nil, outOfMemory: Bool = false) throws {
+        let f = dir.appendingPathComponent("container/\(name ?? Docker.name(sandbox))")
         var o = try JSONSerialization.jsonObject(with: Data(contentsOf: f)) as? [String: Any] ?? [:]
         o["State"] = ["Running": false, "OOMKilled": outOfMemory]
         try JSONSerialization.data(withJSONObject: o).write(to: f)

@@ -5,6 +5,9 @@ public struct SandboxSettings: Codable, Equatable, Sendable {
     /// `session`: removed `expiry` after its last session closed.
     public enum Keep: String, Codable, Sendable { case lasting, session }
 
+    /// `everything`: but never this Mac, its networks or Tailscale (`SandboxNet`).
+    public enum Internet: String, Codable, Sendable { case everything, none }
+
     /// A folder of this Mac. `copy`: copied in once, this Mac's stays as it is.
     public struct Folder: Codable, Equatable, Sendable {
         public enum Access: String, Codable, CaseIterable, Sendable { case copy, read, write }
@@ -22,6 +25,7 @@ public struct SandboxSettings: Codable, Equatable, Sendable {
     /// Installed in it, in the order of `AgentKind`.
     public var agents: [AgentKind] = []
     public var folders: [Folder] = []
+    public var internet = Internet.everything
     /// Megabytes; 0: no limit.
     public var memory = Self.standardMemory
     /// 0: no limit.
@@ -36,17 +40,25 @@ public struct SandboxSettings: Codable, Equatable, Sendable {
 
     public init(agents: [AgentKind] = []) { self.agents = Self.ordered(agents) }
 
+    /// For choices that can't be read at all.
+    static var unread: SandboxSettings {
+        var s = SandboxSettings()
+        s.internet = .none
+        return s
+    }
+
     public static func ordered(_ agents: [AgentKind]) -> [AgentKind] { AgentKind.allCases.filter { $0 != .shell && agents.contains($0) } }
 
-    private enum CodingKeys: String, CodingKey { case keep, agents, folders, memory, processors, processes, closedAt }
+    private enum CodingKeys: String, CodingKey { case keep, agents, folders, internet, memory, processors, processes, closedAt }
 
-    /// What this version can't read gets the default, which is the narrow one.
+    /// What this version can't read gets the default, and for the internet the narrow choice.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         func read<T: Decodable>(_ key: CodingKeys, _ standard: T) -> T { (try? c.decode(T.self, forKey: key)) ?? standard }
         keep = read(.keep, .lasting)
         agents = Self.ordered(read(.agents, [String]()).compactMap(AgentKind.init(rawValue:)))
         folders = read(.folders, [Kept<Folder>]()).compactMap(\.value)
+        internet = c.contains(.internet) ? read(.internet, .none) : .everything
         let (m, p, n) = (read(.memory, Self.standardMemory), read(.processors, 2), read(.processes, 256))
         memory = m == 0 ? 0 : max(m, Self.leastMemory)
         processors = max(p, 0)

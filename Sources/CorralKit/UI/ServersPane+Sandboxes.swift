@@ -3,7 +3,7 @@ import CorralCore
 
 /// Sandboxes among the servers: each is a row like theirs, made and edited in a sheet of its own.
 extension ServersPane {
-    static let newSandboxCaption = "Keep an agent away from this Mac: it runs in a container with its own files and no internet. Needs Docker."
+    static let newSandboxCaption = "Keep an agent away from this Mac: it runs in a container with its own files, out of reach of your home network. Needs Docker."
     static let newSandboxTitle = "New Sandbox…"
 
     private var sandboxes: SandboxManager { manager.sandboxes }
@@ -25,24 +25,26 @@ extension ServersPane {
     }
 
     /// What its row offers: the prominent button for what is new or stuck, the plain one for the rest.
-    static func actions(_ phase: SandboxManager.Phase, state: HostState, outdated: Bool, unbuilt: Bool) -> (main: SandboxAction?, other: SandboxAction?) {
+    static func actions(_ phase: SandboxManager.Phase, state: HostState, outdated: Bool, unbuilt: Bool, cut: Bool = false) -> (main: SandboxAction?, other: SandboxAction?) {
         switch phase {
         case .starting, .building, .copying: return (nil, .cancel)
         case .stopping, .removing: return (nil, nil)
         case .unknown, .stopped, .failed: return (unbuilt ? .update : nil, .start)
         case .running:
             if case .offline = state { return (.restart, .stop) }
+            if cut { return (.restart, .stop) }
             return (unbuilt ? .update : outdated ? .restart : nil, .stop)
         }
     }
 
     static func status(_ host: RemoteHost, _ phase: SandboxManager.Phase, state: HostState, sessions: Int, use: Docker.Use?,
-                       outdated: Bool, unbuilt: Bool, expiry: Date?, now: Date = Date()) -> String {
+                       outdated: Bool, unbuilt: Bool, cut: Bool = false, expiry: Date?, now: Date = Date()) -> String {
         var parts: [String] = []
         switch phase {
         case .unknown, .stopped: parts.append(sessions == 0 ? "Stopped, starts with its next session" : "Stopped, starts when you open one of its sessions")
         case .running:
             if case .offline = state { parts.append("Running, but it doesn't answer. Restart it") }
+            else if cut { parts.append("Running, but its internet is gone. Restart it") }
             else if case .needsUpdate = state { parts.append("Running, but it needs an update before you can use it here") } else {
                 parts += ["Running", sessions == 1 ? "1 session" : "\(sessions) sessions"]
             }
@@ -55,17 +57,17 @@ extension ServersPane {
             parts.append(days <= 1 ? "Removed within a day" : "Removed in \(days) days")
         } else if host.box?.keep == .session { parts.append("For one session") }
         if !phase.isBusy {
-            if unbuilt { parts.append("Update available") } else if outdated, phase == .running { parts.append("Restart it to use what is new") }
+            if unbuilt { parts.append("Update available") } else if outdated, !cut, phase == .running { parts.append("Restart it to use what is new") }
         }
         return parts.joined(separator: " · ")
     }
 
     func refresh(_ r: HostRow, sandbox host: RemoteHost, sessions: Int) {
         let phase = sandboxes.phase(host.id), s = state(host.id)
-        let outdated = sandboxes.outdated.contains(host.id), unbuilt = sandboxes.unbuilt.contains(host.id)
-        r.row.caption = Self.status(host, phase, state: s, sessions: sessions, use: sandboxes.use[host.id], outdated: outdated, unbuilt: unbuilt,
+        let outdated = sandboxes.outdated.contains(host.id), unbuilt = sandboxes.unbuilt.contains(host.id), cut = sandboxes.cut.contains(host.id)
+        r.row.caption = Self.status(host, phase, state: s, sessions: sessions, use: sandboxes.use[host.id], outdated: outdated, unbuilt: unbuilt, cut: cut,
                                     expiry: sandboxes.expiry(host))
-        let (main, other) = Self.actions(phase, state: s, outdated: outdated, unbuilt: unbuilt)
+        let (main, other) = Self.actions(phase, state: s, outdated: outdated, unbuilt: unbuilt, cut: cut)
         r.free.isHidden = true
         for (button, action) in [(r.action, main), (r.retry, other)] {
             button.title = action?.title ?? ""
@@ -107,7 +109,7 @@ extension ServersPane {
 
     func sandboxClicked(_ host: RemoteHost, main: Bool) {
         let (first, other) = Self.actions(sandboxes.phase(host.id), state: state(host.id), outdated: sandboxes.outdated.contains(host.id),
-                                          unbuilt: sandboxes.unbuilt.contains(host.id))
+                                          unbuilt: sandboxes.unbuilt.contains(host.id), cut: sandboxes.cut.contains(host.id))
         let n = manager.live.keys.filter { manager.workspace.sessions[$0]?.host == host.id }.count
         func ask(_ what: String, _ then: @escaping () -> Void) {
             guard n > 0 else { return then() }

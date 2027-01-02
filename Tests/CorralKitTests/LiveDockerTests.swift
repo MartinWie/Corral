@@ -126,11 +126,12 @@ struct LiveDockerTests {
 
         // What it may.
         #expect(await inspect(id, m, "{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}") == "2147483648 2147483648 2000000000 256")
-        #expect(await inspect(id, m, "{{.HostConfig.Privileged}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.NetworkMode}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.Config.User}}")
-            == "false true none [ALL] [no-new-privileges] 10001:10001")
+        #expect(await inspect(id, m, "{{.HostConfig.Privileged}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapAdd}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.Config.User}}")
+            == "false true [] [ALL] [no-new-privileges] 10001:10001")
+        #expect(await inspect(id, m, "{{.HostConfig.NetworkMode}}").hasPrefix("container:"))
         #expect(await run(host, m, "id -u; grep -E '^(CapEff|CapBnd|NoNewPrivs)' /proc/self/status | tr -d '\\t'").1 == "10001\nCapEff:0000000000000000\nCapBnd:0000000000000000\nNoNewPrivs:1")
         #expect(await run(host, m, "touch /opt/corral/x || touch /usr/x").0 != 0)
-        #expect(await run(host, m, "tail -n +2 /proc/net/route; ls /var/run/docker.sock 2>/dev/null").1 == "", "no way out")
+        #expect(await run(host, m, "ls /var/run/docker.sock 2>/dev/null; env | grep -i '^http.*proxy=.'").1 == "")
         #expect(await run(host, m, "find / -xdev -perm /6000 -type f 2>/dev/null | wc -l").1 == "0")
         // Its folders.
         #expect(await run(host, m, "cat ~/Mac/read/file ~/Mac/write*/file ~/copy/file").1 == "hellohellohello")
@@ -193,7 +194,7 @@ struct LiveDockerTests {
 
         // No limits, and a new image: a new container with the same home.
         var box = try #require(m.workspace.settings.hosts.first?.box)
-        (box.memory, box.processors) = (0, 0)
+        (box.memory, box.processors, box.internet) = (0, 0, .none)
         m.setSandbox(id, box)
         server = String(digest.reversed())
         s.update(id)
@@ -204,6 +205,8 @@ struct LiveDockerTests {
         await connected()
         #expect(await inspect(id, m, "{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}") == "0 0 256")
         #expect(await run(host, m, "cat ~/kept ~/copy/file").1 == "kept\nchanged")
+        #expect(await run(host, m, "tail -n +2 /proc/net/route").1 == "", "no internet: no way out at all")
+        #expect(try await s.docker().things().allSatisfy { $0.name != Docker.netName(id) })
         let use = await s.docker().use([id])
         #expect(use[id]?.memory ?? 0 > 0 && use[id]?.disk != nil)
 

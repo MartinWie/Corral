@@ -5,7 +5,7 @@ import CorralCore
 final class SandboxForm: BotForm {
     let name = BoxField()
     private(set) var agents: [(kind: AgentKind, box: NSButton)] = []
-    let keep = Dropdown()
+    let keep = Dropdown(), internet = Dropdown()
     let folder = Dropdown(), access = Dropdown()
     let add = NSButton(title: "Add…", target: nil, action: nil), remove = NSButton(title: "Remove", target: nil, action: nil)
     let memory = ChoiceField(), processors = ChoiceField(), processes = BoxField()
@@ -20,6 +20,7 @@ final class SandboxForm: BotForm {
 
     static let keepTitles: [(SandboxSettings.Keep, String)] = [(.lasting, "Until I remove it"), (.session, "For one session")]
     static let accessTitles: [(SandboxSettings.Folder.Access, String)] = [(.read, "Read only"), (.write, "Read and change"), (.copy, "Copy it in once")]
+    static let internetTitles: [(SandboxSettings.Internet, String)] = [(.everything, "Everything"), (.none, "None")]
     static let noLimit = "No limit", noFolders = "None"
 
     /// `machine`: what Docker has for all sandboxes together.
@@ -61,8 +62,10 @@ final class SandboxForm: BotForm {
         // Sized for the longest of its texts: an alert can't grow while it shows.
         folderNote.stringValue = Self.note(.write)
         caption(folderNote)
-        row("Internet", NSTextField(labelWithString: "None"))
-        note("Agents can't answer without it. For now, a sandbox is for commands, builds and tests.")
+        internet.addItems(withTitles: Self.internetTitles.map(\.1))
+        internet.selectItem(at: Self.internetTitles.firstIndex { $0.0 == box.internet } ?? 0)
+        row("Internet", internet)
+        note("It never reaches this Mac, your home network or Tailscale. Agents need the internet to answer.")
         if !new { limits(box, machine) }
         note("A sandbox runs Linux, so it can't build Mac or iPhone apps.")
         fit()
@@ -194,6 +197,7 @@ final class SandboxForm: BotForm {
         box.agents = agents.filter { $0.box.state == .on }.map(\.kind)
         box.keep = Self.keepTitles[max(0, keep.indexOfSelectedItem)].0
         if box.keep == .lasting { box.closedAt = nil }
+        box.internet = Self.internetTitles[max(0, internet.indexOfSelectedItem)].0
         for (i, f) in folders.enumerated() {
             if let why = SandboxFolders.conflict(f, beside(i), home: home) { return .failure(Invalid(why: why)) }
         }
