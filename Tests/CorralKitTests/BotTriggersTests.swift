@@ -302,9 +302,33 @@ import Testing
         let form = BotEditor(bots, bot: b)
         form.show(page: 1)
         form.fit()
-        let row = try #require(form.soulRule.superview as? NSStackView)
-        #expect(!form.versions.isHidden && form.soulRule.frame.maxX <= BotForm.width)
-        for v in row.arrangedSubviews + [form.versions] { #expect(v.frame.width >= v.intrinsicContentSize.width) }
+        for menu in [form.versions, form.soulRule] {
+            let row = try #require(menu.superview as? NSStackView)
+            #expect(menu.frame.maxX <= BotForm.width)
+            for v in row.arrangedSubviews { #expect(v.frame.width >= v.intrinsicContentSize.width) }
+        }
+    }
+
+    @Test func aReplacedSoulStaysWithItsDate() throws {
+        defer { f.cleanup() }
+        let (b, _) = try bot()
+        // Written by hand, so not kept yet.
+        let file = bots.store.home(b).appendingPathComponent("SOUL.md"), written = Date(timeIntervalSinceNow: 3600)
+        try "By hand.".write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: written], ofItemAtPath: file.path)
+        let form = BotEditor(bots, bot: b)
+        #expect(form.versions.numberOfItems == bots.store.soulVersions(b).count)
+        form.versions.selectItem(at: 1)
+        form.versionPicked()
+        #expect(form.soul.string == "You are Scout.")
+        form.versions.selectItem(at: 0)
+        form.versionPicked()
+        #expect(form.soul.string == "By hand.")
+        form.soul.string = "Mine."
+        #expect(form.save() == nil)
+        let all = bots.store.soulVersions(b)
+        #expect(all.map(\.text) == ["Mine.", "By hand.", "You are Scout."])
+        #expect(abs(all[1].date.timeIntervalSince(written)) < 1)
     }
 
     @Test func theFormEditsSoulAndMemory() throws {
@@ -314,7 +338,8 @@ import Testing
         try bots.store.writeSoul("Newer.", of: b)
         let memory = bots.store.home(b).appendingPathComponent("MEMORY.md")
         let form = BotEditor(bots, bot: b)
-        #expect(form.soul.string == "Newer." && form.versions.numberOfItems == 3 && !form.versions.isHidden)
+        #expect(form.soul.string == "Newer." && form.versions.numberOfItems == 3)
+        #expect(form.versions.indexOfSelectedItem == 0 && form.versions.itemTitles.map { $0.hasPrefix("Current (") } == [true, false, false])
         form.versions.selectItem(at: 1)
         form.versionPicked()
         #expect(form.soul.string == "Older.")

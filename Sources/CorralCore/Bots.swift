@@ -752,20 +752,33 @@ public final class BotStore {
 
     /// Every soul it has had, newest first: the first is the one that holds.
     public func soulVersions(_ bot: Bot) -> [Soul] {
-        soulFiles(bot).compactMap { f in
+        let kept = soulFiles(bot).compactMap { f in
             (try? String(contentsOf: f.url, encoding: .utf8)).map { Soul(date: Date(timeIntervalSince1970: Double(f.ms) / 1000), text: $0) }
         }
+        let now = read("SOUL.md", of: bot)
+        // Changed since the last one was kept, by hand say.
+        return now.isEmpty || now == kept.first?.text ? kept : [Soul(date: soulDate(bot), text: now)] + kept
+    }
+
+    private func soulDate(_ bot: Bot) -> Date {
+        (try? FileManager.default.attributesOfItem(atPath: home(bot).appendingPathComponent("SOUL.md").path)[.modificationDate]) as? Date ?? Date()
+    }
+
+    /// Before another takes its place: as of when it was written.
+    public func keepCurrentSoul(of bot: Bot) {
+        let now = read("SOUL.md", of: bot)
+        if !now.isEmpty { keepSoul(now, of: bot, date: soulDate(bot)) }
     }
 
     /// The soul that holds; nil: none was kept yet.
     public func heldSoul(_ bot: Bot) -> String? { soulFiles(bot).first.flatMap { try? String(contentsOf: $0.url, encoding: .utf8) } }
 
-    public func keepSoul(_ text: String, of bot: Bot) {
+    public func keepSoul(_ text: String, of bot: Bot, date: Date = Date()) {
         let newest = soulFiles(bot).first
         if let newest, (try? String(contentsOf: newest.url, encoding: .utf8)) == text { return }
         do {
             try FileManager.default.createDirectory(at: souls(bot), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let ms = max(Int(Date().timeIntervalSince1970 * 1000), (newest?.ms ?? 0) + 1)
+            let ms = max(Int(date.timeIntervalSince1970 * 1000), (newest?.ms ?? 0) + 1)
             try Data(text.utf8).write(to: souls(bot).appendingPathComponent("\(ms).md"), options: .atomic)
         } catch { Diag.log("Corral: keeping a bot's soul failed") }
     }
