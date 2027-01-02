@@ -9,7 +9,8 @@ final class PushDelivery {
 
     /// Until the user has left, or it is news no more.
     private struct Waiting {
-        let id = UUID()
+        /// Of the look planned next: an older one comes to nothing.
+        var id = UUID()
         var note: PushNote
         var bots: Bool
         var sound: Bool
@@ -106,7 +107,13 @@ final class PushDelivery {
     /// Asked once per note.
     func wasTold(_ collapse: String) -> Bool { elsewhere.removeValue(forKey: collapse).map { -$0.date.timeIntervalSinceNow < Self.remembered } ?? false }
 
-    private func lookAll() { for (key, w) in waiting { look(key, w.id) } }
+    private func lookAll() {
+        for key in Array(waiting.keys) {
+            let id = UUID()
+            waiting[key]?.id = id
+            look(key, id)
+        }
+    }
 
     private func look(_ key: String, _ id: UUID) {
         guard let w = waiting[key], w.id == id, !manager.terminating else { return }
