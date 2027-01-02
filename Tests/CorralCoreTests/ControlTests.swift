@@ -360,6 +360,8 @@ import Testing
             box.listener = connection
             connection.onClose = { box.closed += 1 }
         }
+        // Longer than an answer is waited for: one that came only once the listener was dropped would fail.
+        server.stallLimit = 600
         try server.start()
         defer { server.stop() }
         func listen() async throws -> Int32 {
@@ -374,18 +376,19 @@ import Testing
         defer { close(stalled) }
         // More than a socket takes, less than is kept for one.
         for _ in 0..<500 { box.listener?.push(["line": line]) }
-        let asked = Date()
         #expect(try await ask(["cmd": "list"], path).get()["ok"] as? Bool == true)
-        #expect(Date().timeIntervalSince(asked) < ControlServer.stallLimit / 2)
         #expect(box.closed == 0)
-        #expect(await comes { box.closed == 1 }, "dropped once it took nothing for that long")
         // So much that it isn't kept until then.
         let flooded = try await listen()
         defer { close(flooded) }
-        let started = Date()
         for _ in 0..<(2 * ControlServer.maxBacklog / 1000) { box.listener?.push(["line": line]) }
+        #expect(await comes { box.closed == 1 })
+        // As little as the first, but dropped once it took nothing for that long.
+        server.stallLimit = 0.3
+        let dropped = try await listen()
+        defer { close(dropped) }
+        for _ in 0..<500 { box.listener?.push(["line": line]) }
         #expect(await comes { box.closed == 2 })
-        #expect(Date().timeIntervalSince(started) < ControlServer.stallLimit)
     }
 
     /// One that reads late still gets every line, and an answer also after it said all it has to say.

@@ -21,11 +21,13 @@ public final class ControlServer {
         private var sent = 0
         private var stall: DispatchWorkItem?
         private let queue: DispatchQueue
+        private let stallLimit: TimeInterval
         public var onClose: (() -> Void)?
 
-        fileprivate init(fd: Int32, queue: DispatchQueue) {
+        fileprivate init(fd: Int32, queue: DispatchQueue, stallLimit: TimeInterval) {
             socket = SourceFD(fd)
             self.queue = queue
+            self.stallLimit = stallLimit
         }
 
         fileprivate func start(_ readable: @escaping () -> Void) {
@@ -98,7 +100,7 @@ public final class ControlServer {
             guard stall == nil else { return }
             let work = DispatchWorkItem { [weak self] in if let self { self.finish(closed: self.state == .open) } }
             stall = work
-            queue.asyncAfter(deadline: .now() + ControlServer.stallLimit, execute: work)
+            queue.asyncAfter(deadline: .now() + stallLimit, execute: work)
         }
 
         /// The client sends nothing more. One being answered may still read.
@@ -135,7 +137,8 @@ public final class ControlServer {
     public static let maxRequest = 1 << 20
     static let requestDeadline: TimeInterval = 10
     static let maxBacklog = 1 << 20
-    static let stallLimit: TimeInterval = 2
+    /// Of connections from now on.
+    var stallLimit: TimeInterval = 2
 
     private let listener: UnixListener
     private let queue = DispatchQueue(label: "corral.control")
@@ -152,7 +155,7 @@ public final class ControlServer {
     public func start() throws {
         try listener.start(queue: queue, nonBlocking: true) { [weak self] client in
             guard let self else { _ = close(client); return }
-            self.serve(Connection(fd: client, queue: self.queue))
+            self.serve(Connection(fd: client, queue: self.queue, stallLimit: self.stallLimit))
         }
     }
 
