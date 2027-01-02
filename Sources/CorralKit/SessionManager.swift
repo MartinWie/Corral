@@ -413,7 +413,6 @@ final class SessionManager: TerminalActionHandler {
                 self.phonesHostConnected(host)
                 self.recheckHolds(on: host)
             }
-            self.partAgain(host)
             self.offerServerUpdate(host)
         }
         h.restoreCloses(Dictionary(uniqueKeysWithValues: workspace.hostCloses.compactMap { key, ids in UUID(uuidString: key).map { ($0, Set(ids)) } }))
@@ -426,7 +425,6 @@ final class SessionManager: TerminalActionHandler {
             self.workspace.hostCloses = now
             self.scheduleSave()
         }
-        h.parting = { [weak self] host in self?.partFromPhones(host) }
         h.onPush = { [weak self] host, message in self?.hostControl(host, message) }
         h.onHook = { [weak self] host, message, held in
             guard let self else { return }
@@ -619,9 +617,7 @@ final class SessionManager: TerminalActionHandler {
         if !rewritten.isEmpty {
             var phones = workspace.settings.phones
             for i in phones.indices { phones[i].installed.removeAll(where: rewritten.contains) }
-            let order = PhoneReach.allCases
-            let narrower = list.filter { host in before[host.id].map { order.firstIndex(of: host.phoneReach)! < order.firstIndex(of: $0)! } == true }
-            setPhones(phones, removals: pendingRemovals(of: phones.map(\.id), on: Set(narrower.map(\.id))))
+            setPhones(phones, removals: workspace.settings.phoneRemovals)
             for id in rewritten.compactMap(UUID.init(uuidString:)) { syncPhoneKeys(host: id) }
         }
         scheduleSave()
@@ -1311,8 +1307,6 @@ final class SessionManager: TerminalActionHandler {
     func isHeld(_ id: UUID) -> Bool { if case .held? = parked[id] { true } else { false } }
     /// What each server was last told about a session for the paired iPhones (`syncPhoneMeta`).
     var metaSent: [UUID: [String: String]] = [:]
-    /// What each server that waits for its update last heard of iPhones (`partFromPhones`).
-    var phonesTold: [UUID: NSDictionary] = [:]
     /// Sessions whose meta may have changed; nil: all of them. Queued once per main-queue turn.
     var metaDirty: Set<UUID>? = []
     /// Retries of `meta` for sessions a server didn't know yet, growing apart; capped (`maxMetaRetries`)

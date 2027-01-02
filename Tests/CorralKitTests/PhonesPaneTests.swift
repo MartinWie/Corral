@@ -211,6 +211,50 @@ struct PhonesPaneTests {
         #expect(f.manager.workspace.settings.phones.first?.shared.count == 1, "nothing chosen changes nothing")
     }
 
+    /// Remove and Edit name the servers that can't hear of it now, and until when; with all connected, none. Removing such a
+    /// server says that the keys stay.
+    @Test(.ownsGlobals) func changesNameTheServersTheyWaitOn() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("cpn-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let f = fixture(home)
+        let m = f.manager!
+        defer { m.hosts.stopAll(); f.cleanup() }
+        var (box, lab) = (try FakeHost(in: f.dir).host, try FakeHost(in: f.dir, features: Array(RemoteHost.serverFeatures.dropLast())).host)
+        (box.name, lab.name) = ("box", "lab")
+        let nas = RemoteHost(name: "nas", target: "nas", via: "exit 1")
+        m.hosts.connects = true
+        m.setHosts([box])
+        await waitUntil(timeout: 15) { m.hosts.state(box.id).isConnected }
+        let phone = m.addPhone(key: try #require(PhoneKey(point: P256.Signing.PrivateKey().publicKey.x963Representation)), name: "Pocket")
+        var texts: [String] = []
+        let original = Presenter.alert
+        defer { Presenter.alert = original }
+        Presenter.alert = { a, _, done in texts.append(a.informativeText); done(.cancel) }
+        let pane = PhonesPane(manager: m), servers = ServersPane(manager: m)
+        func ask() throws {
+            texts = []
+            pane.refresh()
+            pane.removeClicked(try #require(pane.rows[phone.id]).remove)
+            pane.edit(phone)
+        }
+        try ask()
+        #expect(texts.count == 2 && texts[0] == "Corral deletes its key from this Mac and each connected server now.")
+        #expect(texts.last?.hasSuffix("A new key period starts today.") == true)
+
+        m.setHosts([box, lab, nas])
+        await waitUntil(timeout: 15) { m.hosts.state(lab.id) == .needsUpdate(nil) }
+        try ask()
+        let places = "on lab until you update it in Settings › Servers, on nas until it is connected again. Until then the iPhone keeps its access and notifications there."
+        #expect(texts.count == 2 && texts[0] == "Corral deletes its key from this Mac and each connected server now. This waits " + places)
+        #expect(texts.last?.hasSuffix("A new key period starts today. Changes wait " + places) == true)
+
+        texts = []
+        servers.refresh()
+        for host in [box, lab] { servers.removeClicked(try #require(servers.rows[host.id]).remove) }
+        #expect(texts.map { $0.contains("The keys of your iPhones stay on that server.") } == [false, true])
+        #expect(m.workspace.settings.phones.count == 1 && m.workspace.settings.hosts.count == 3)
+    }
+
     /// Pairing asks what Edit offers: access, key time and networks are set from the start.
     @Test(.ownsGlobals) func pairingAsksAccessAndKeyTime() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("cpa-\(UUID().uuidString)")

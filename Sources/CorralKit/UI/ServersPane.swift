@@ -412,7 +412,8 @@ final class ServersPane: NSObject {
         let a = NSAlert("Remove \(host.name)?", "Corral disconnects, and its sessions on that server end. “Uninstall and Remove” also deletes "
             + "Corral's files there." + (manager.bots.hasTriggers(on: host.id) && !manager.hosts.state(host.id).isConnected
                 ? " The server isn't connected, so triggers of its bots keep running. To stop them, connect it first." : "")
-            + (manager.push.isOn && !manager.hosts.state(host.id).isConnected ? " It can also keep notifying your iPhones until you connect it again." : ""),
+            + (manager.push.isOn && !manager.hosts.state(host.id).isConnected ? " It can also keep notifying your iPhones until you connect it again." : "")
+            + (!manager.workspace.settings.phones.isEmpty && !manager.hosts.state(host.id).isConnected ? " The keys of your iPhones stay on that server." : ""),
             buttons: ["Remove", "Uninstall and Remove", "Cancel"])
         let here = NSButton(checkboxWithTitle: "Remove its sessions from this Mac (Closed, search, copies)", target: nil, action: nil)
         let there = NSButton(checkboxWithTitle: "Delete its Claude and PI conversations on \(host.name)", target: nil, action: nil)

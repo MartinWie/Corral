@@ -505,7 +505,8 @@ final class PhonesPane: NSObject {
     func edit(_ p: PairedPhone) {
         let choices = Self.choiceGrid(access: p.access, expiryDays: p.expiryDays, person: p.person, lan: p.lan)
         let grid = choices.grid, access = choices.access
-        let a = NSAlert("Edit \(p.name)", "“Approve only”: it can watch sessions and answer their prompts.\n“Only some chats”: for another person.\n\nBots learn who uses this iPhone. A new key period starts today.",
+        let a = NSAlert("Edit \(p.name)", "“Approve only”: it can watch sessions and answer their prompts.\n“Only some chats”: for another person.\n\nBots learn who uses this iPhone. A new key period starts today."
+                            + waits("Changes wait"),
                         buttons: ["Save", "Cancel"])
         a.accessoryView = grid
         Presenter.alert(a, page.sheetWindow) { [weak self] r in
@@ -558,9 +559,21 @@ final class PhonesPane: NSObject {
         }
     }
 
+    /// Which servers can't hear of a change to an iPhone now, and until when; empty when all are connected.
+    private func waits(_ what: String) -> String {
+        let places = manager.workspace.settings.hosts.compactMap { host -> String? in
+            switch manager.hosts.state(host.id) {
+            case .connected: nil
+            case .needsUpdate: "on \(host.name) until you update it in Settings › Servers"
+            default: "on \(host.name) until it is connected again"
+            }
+        }
+        return places.isEmpty ? "" : " \(what) \(places.joined(separator: ", ")). Until then the iPhone keeps its access and notifications there."
+    }
+
     @objc func removeClicked(_ sender: NSButton) {
         guard let p = phone(for: sender, { $0.remove }) else { return }
-        Presenter.confirm("Remove \(p.name)?", "Corral deletes its key from this Mac now, and from each server at the next connection.",
+        Presenter.confirm("Remove \(p.name)?", "Corral deletes its key from this Mac and each connected server now." + waits("This waits"),
                           button: "Remove", on: page.sheetWindow) { [weak self] in
             self?.manager.removePhone(p.id)
             self?.refresh()

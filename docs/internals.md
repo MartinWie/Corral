@@ -874,10 +874,8 @@ question counts only sessions that end with the app (`endsWithApp`).
   beside the install and swaps it in; hello reports the `build` (`InstallManifest`). A server that lacks a
   `serverFeatures` entry isn't connected to (`HostState.needsUpdate(nil)`, decided once in `HostConnection.hello`; nothing
   else asks for single features): its sessions go on there, and rows, bots, chats and waiting messages stay here, as for
-  one out of reach. Before it is left it hears which iPhones' lines must go or say less (`HostConnection.parting`), if
-  any do. One with every feature but an older build (`HostManager.behind`) works on. Both get Update in
-  Settings › Servers and one question per run (Skip This Version, `skippedServerBuilds`, only for one that works);
-  Update installs, then
+  one out of reach. One with every feature but an older build (`HostManager.behind`) works on. Both get Update in
+  Settings › Servers and one question per run (Skip This Version: `skippedServerBuilds`); Update installs, then
   restarts the server (`restartHostServer`; agents running then resume, `Run.resumesAgent`), also one of
   another wire version, which gets `quit` right after its hello (`HostConnection.restartServer`). Restart Server shows
   when an install landed without the restart (`awaitsRestart`). `HostInstaller.Probe.platform` picks the build.
@@ -934,7 +932,8 @@ question counts only sessions that end with the app (`endsWithApp`).
   in as a QR (`PhoneQR`, camera via `PhoneScanner`, paste fallback); both sides show six EFF words from its SHA-256,
   Touch ID confirms (also edits that widen access), then `AuthorizedKeys` writes `restrict,command="<corral-server>
   stdio --phone <id>[ --approve-only]",from=<tailnet[+private]>,expiry-time=<local>` here (`env.phoneHome`, rewritten
-  at launch) and on servers (`phones` request; removals wait in `phoneRemovals` for offline ones). Where iPhones may
+  at launch) and on servers (`phones` request; removals wait in `phoneRemovals` for ones out of reach or
+  waiting for their update, which Remove and Edit name). Where iPhones may
   log in from is chosen per server (`RemoteHost.phones`: Tailscale only by default, local networks too, or any
   address, which drops `from=`); widening it takes Touch ID, and the pairing code lists a server's own address only
   when its setting isn't Tailscale only. The phone's own network choice is for this Mac (settings saved before
@@ -946,10 +945,6 @@ question counts only sessions that end with the app (`endsWithApp`).
   where this Mac's known_hosts, user and global, agrees and ssh checks them; others are left out and the Mac says so).
 - The app asks for the user's name first (skippable); it comes with the QR as a suggestion (`PhoneQR`). The Mac's user says
   whether the phone is theirs or someone else's; only that counts.
-- A phone removed, or allowed less (`PairedPhone.isNarrower`), while a server isn't connected waits in
-  `AppSettings.phoneRemovals` until that server confirms. One that waits for its update is connected to once for it
-  (`partFromPhones`: `phones`, nothing else); someone else's phone then has no line there until the update. An end
-  date needs no message: it is in the line.
 - **Shared chats** (`PairedPhone.Access.chats`, `shared`: rooms and since when): for someone else's phone. Its line runs
   `corral-server chats --phone <id>`, a command of its own, so an older binary lets it in nowhere instead of everywhere, and
   is written on this Mac and on servers where a bot shared with them runs (`guestRooms`, `BotServers.syncGuests`: it comes and

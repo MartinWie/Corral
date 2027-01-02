@@ -211,7 +211,8 @@ the iPhone app. Neither the relay nor Apple can read the texts.
 - **Agents keep their permission prompts** in sessions. Bots are different: with **Full access**, they don't ask.
 - **The `corral` command is off** until you turn it on. Then every program that runs as you can use it.
 - **iPhones** use an SSH key that can't leave the iPhone. It opens only Corral, not a normal shell login. To end its
-  access, remove the iPhone in **Settings › Mobile**.
+  access, remove the iPhone in **Settings › Mobile**. A server that isn't connected or waits for its update follows
+  later; Corral names it when you remove the iPhone.
 - **Passwords of servers** are kept in your Keychain, if you use passwords instead of keys.
 
 ## Servers

@@ -78,12 +78,6 @@ public struct PairedPhone: Codable, Equatable, Sendable {
     /// What its person may see from when; nil: everything.
     public var rooms: [UUID: Date]? { access == .chats ? Dictionary(shared.map { ($0.room, $0.since) }) { min($0, $1) } : nil }
 
-    /// It may do less than `old`, or not as long: a server must hear of that even while it waits for its update.
-    public func isNarrower(than old: PairedPhone) -> Bool {
-        access != old.access || (expires ?? .distantFuture) < (old.expires ?? .distantFuture)
-            || old.rooms?.contains { room, since in rooms?[room].map { $0 > since } ?? true } == true
-    }
-
     /// Its grant on a server: where the phone may log in from is the server's setting (Settings ›
     /// Servers), not the phone's, which is for this Mac.
     public func grant(on reach: PhoneReach) -> PhoneGrant {

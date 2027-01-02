@@ -18,8 +18,6 @@ final class HostManager {
     var onHook: (UUID, HookWire.Message, Bool) -> Void = { _, _, _ in }
     /// What else a host's server pushes: relayed `corral` requests (main queue).
     var onPush: (UUID, [String: Any]) -> Void = { _, _ in }
-    /// See `HostConnection.parting`.
-    var parting: (UUID) -> (message: [String: Any], answer: ([String: Any]?) -> Void)? = { _ in nil }
     /// Woke, or the network changed (this Mac's addresses may have too).
     var onNetwork: () -> Void = {}
     /// A session's close on its way to its host: `waiting` until the host connects, then `sent` until it
@@ -213,7 +211,6 @@ final class HostManager {
             }
             c.onHook = { [weak self] m, held in self?.onHook(id, m, held) }
             c.onPush = { [weak self] m in self?.onPush(id, m) }
-            c.parting = { [weak self] in self?.parting(id) }
             connections[id] = c
             c.start()
         }
