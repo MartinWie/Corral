@@ -1655,9 +1655,15 @@ final class Session {
         }
     }
 
-    private func reap() {
+    private func reap(retry delay: TimeInterval = 0.005) {
         var status: Int32 = 0
-        guard waitpid(pid, &status, WNOHANG) == pid else { return }
+        let reaped = waitpid(pid, &status, WNOHANG)
+        // macOS reports an exit a moment before the process can be reaped, and only once. Not waited for
+        // here: its exit may wait for us to read its terminal.
+        if reaped == 0 {
+            return queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.reap(retry: min(delay * 2, 1)) }
+        }
+        guard reaped == pid else { return }
         exitStatus = status & 0x7F == 0 ? (status >> 8) & 0xFF : 128 + (status & 0x7F)
         exitSource?.cancel()
         exitSource = nil

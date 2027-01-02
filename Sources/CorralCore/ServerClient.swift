@@ -46,7 +46,7 @@ public enum ServerLauncher {
         reapers.withLock {
             $0[pid] = ExitWatch(pid: pid, queue: .global(qos: .utility)) {
                 var status: Int32 = 0
-                waitpid(pid, &status, WNOHANG)
+                waitpid(pid, &status, 0)   // gone, but maybe not ready to be reaped yet
                 reapers.withLock { $0[pid]?.cancel(); $0[pid] = nil }
             }
         }

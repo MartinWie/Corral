@@ -5,6 +5,7 @@
 #include <signal.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <termios.h>
 #include <unistd.h>
 #ifdef __linux__
 #include <pty.h>
@@ -41,6 +42,7 @@ int corral_pty_spawn(const char *path, char *const argv[], char *const envp[], c
         (void)write(2, failed, sizeof failed - 1);
         (void)write(2, path, strlen(path));
         (void)write(2, "\r\n", 2);
+        tcdrain(2);  // macOS drops what nobody read by the time a process is gone
         _exit(127);
     }
     fcntl(master, F_SETFD, FD_CLOEXEC);
