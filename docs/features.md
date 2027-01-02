@@ -166,21 +166,11 @@ The iPhone app shows your sessions and bots, and lets you answer them.
 
 ### Get the iPhone app
 
-There is no public download. You can build the app yourself. You need Xcode, [xcodegen](https://github.com/yonaskolb/XcodeGen),
-an Apple developer account and an iPhone with iOS 26 or later.
+The app is in beta, by invitation only. To become a tester,
+[open an issue](https://github.com/MartinWie/Corral/issues/new?title=iPhone%20beta) and say that you want to join. You get
+a reply there. Issues are public, so leave out your email address.
 
-1. Run these in the repo:
-
-   ```sh
-   scripts/build-ghostty.sh   # once: Ghostty and its build tool
-   scripts/build-ios-vt.sh    # the terminal for the iPhone
-   scripts/ios-project.sh     # makes ios/Corral.xcodeproj
-   ```
-
-2. Enter your team ID in `ios/Local.xcconfig`.
-3. Apple gives each app ID to one developer only. Replace `dev.corral` with a prefix of your own everywhere in
-   `ios/project.yml`. Then run `scripts/ios-project.sh` again.
-4. Open the project in Xcode and run it on your iPhone. On the Home Screen it is called **Corral Mobile**.
+You need an iPhone with iOS 26 or later. On the Home Screen the app is called **Corral Mobile**.
 
 ### Pair it
 
