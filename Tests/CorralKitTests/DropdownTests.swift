@@ -110,7 +110,7 @@ final class DropdownTests: NSObject {
     }
 
     @Test func aPullDownListsAllButItsTitle() throws {
-        try offscreen {
+        offscreen {
             let d = Dropdown(frame: NSRect(x: 0, y: 0, width: 120, height: 28), pullsDown: true)
             d.addItems(withTitles: ["Earlier versions", "Monday", "Tuesday"])
             d.target = self

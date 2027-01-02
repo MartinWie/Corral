@@ -295,7 +295,7 @@ import Testing
         let server = ControlServer(path: path) { request, connection in
             switch request["cmd"] as? String {
             case "late":
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { connection.reply(["ok": true, "late": true]) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: DispatchWorkItem { connection.reply(["ok": true, "late": true]) })
                 return
             case "big": connection.reply(["ok": true, "text": big])
             default: connection.reply(["ok": true, "echo": request["cmd"] ?? ""])
@@ -319,10 +319,10 @@ import Testing
         let server = ControlServer(path: path) { _, connection in
             connection.onClose = { box.closed += 1 }
             for i in 0..<3 { connection.push(["n": i]) }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: DispatchWorkItem {
                 connection.push(["n": 3])
                 connection.reply(["n": 4])
-            }
+            })
         }
         try server.start()
         defer { server.stop() }
