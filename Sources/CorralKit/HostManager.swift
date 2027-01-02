@@ -91,11 +91,12 @@ final class HostManager {
 
     /// Whether `agent` may start on `id`: its server has it, or had it when last connected; yes when never connected.
     func mayRun(_ agent: AgentKind, on id: UUID) -> Bool {
-        if let box = wanted.first(where: { $0.id == id })?.box { return agent == .shell || box.agents.contains(agent) }
-        return Self.mayRun(agent, state(id), last: lastInfo[id])
+        Self.mayRun(agent, on: wanted.first { $0.id == id }, state(id), last: lastInfo[id])
     }
 
-    static func mayRun(_ agent: AgentKind, _ state: HostState, last: HostInfo?) -> Bool {
+    static func mayRun(_ agent: AgentKind, on host: RemoteHost?, _ state: HostState, last: HostInfo?) -> Bool {
+        // A sandbox has what was chosen, also before it is built.
+        if let box = host?.box { return agent == .shell || box.agents.contains(agent) }
         if case .connected(let info) = state { return info.has(agent) }
         return last?.has(agent) ?? true
     }

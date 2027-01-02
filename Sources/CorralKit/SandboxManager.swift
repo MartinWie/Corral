@@ -16,6 +16,20 @@ final class SandboxManager {
 
         struct Step: Equatable { var at: Int, of: Int }
 
+        /// For the user.
+        var text: String {
+            switch self {
+            case .unknown, .stopped: "Stopped"
+            case .starting: "Starting…"
+            case .running: "Running"
+            case .stopping: "Stopping…"
+            case .removing: "Removing…"
+            case .building(let step): "Building its image" + (step.map { ", step \($0.at) of \($0.of)" } ?? "") + "…"
+            case .copying(let name): "Copying “\(name)”…"
+            case .failed(let why): why
+            }
+        }
+
         /// Something is under way.
         var isBusy: Bool {
             switch self {
@@ -29,10 +43,10 @@ final class SandboxManager {
     private(set) var phases: [UUID: Phase] = [:]
     /// They run, or start next, with other choices or an older image than now.
     private(set) var outdated: Set<UUID> = []
+    /// Their image isn't built yet: `update` does that.
+    private(set) var unbuilt: Set<UUID> = []
     /// What carries Corral's label and belongs to no sandbox.
     private(set) var leftovers: [Docker.Thing] = []
-    /// Why Docker didn't answer last; nil: it did, or wasn't asked.
-    private(set) var problem: Docker.Failure?
     /// What all sandboxes together can have.
     private(set) var machine: Docker.Machine?
     private(set) var use: [UUID: Docker.Use] = [:]
@@ -98,16 +112,18 @@ final class SandboxManager {
         guard isOn, sleeps(id) else { return }
         switch phase(id) {
         case .starting, .building, .copying, .removing: return
-        default: start(id) { [weak self] in self?.ask(id, $0) }
+        // Its page tells how that goes (`waits`).
+        default: start(id)
         }
     }
 
-    /// It didn't start for a session: that one goes on waiting.
-    private func ask(_ id: UUID, _ why: Docker.Failure) {
-        guard let host = host(id), why != .cancelled else { return }
-        manager.ui?.choose(title: "Couldn't start \(host.name)", message: why.text, buttons: ["Try Again", "Not Now"]) { [weak self] in
-            if $0 == 0 { self?.need(id) }
-        }
+    /// The user wants this one now.
+    func need(session id: UUID) { manager.select(id) }
+
+    /// The sandbox that `session` waits for.
+    func waits(_ session: UUID) -> RemoteHost? {
+        guard let id = manager.workspace.sessions[session]?.host, sleeps(id) else { return nil }
+        return host(id)
     }
 
     /// A session opened or closed.
@@ -237,6 +253,7 @@ final class SandboxManager {
             let before = m.phase(id), docker = m.docker(), image = try m.image(box, docker)
             if try await !docker.has(image) { try await m.build(image, for: id, docker) }
             m.set(id, before)
+            m.unbuilt.remove(id)
             m.outdated.insert(id)
             if m.manager.hosts.awake.contains(id), !m.manager.live.keys.contains(where: { m.manager.workspace.sessions[$0]?.host == id }) { m.restart(id) }
             else { m.look() }
@@ -267,6 +284,7 @@ final class SandboxManager {
         manager.forgetHost(id)
         phases[id] = nil
         outdated.remove(id)
+        unbuilt.remove(id)
         idleSince[id] = nil
         use[id] = nil
         opened.remove(id)
@@ -316,10 +334,10 @@ final class SandboxManager {
             await Task { try? await docker.stop(id) }.value
             throw error is CancellationError ? Docker.Failure.cancelled : error
         }
-        problem = nil
         if state?.outdated == true { outdated.insert(id) } else { outdated.remove(id) }
-        set(id, .running)
+        if state?.image == image.tag { unbuilt.remove(id) } else { unbuilt.insert(id) }
         manager.hosts.wake(id)
+        set(id, .running)
         manager.sandboxRuns(id)
         if state?.outdated == false { await tidyImages() }
     }
@@ -383,12 +401,10 @@ final class SandboxManager {
     private func lookNow() async {
         let docker = docker(), things: [Docker.Thing]
         do { things = try await docker.things() } catch {
-            problem = error as? Docker.Failure ?? .failed(error.localizedDescription)
             // Its machine is gone, and all in it.
-            if problem == .off || problem == .missing { for h in hosts where !phase(h.id).isBusy { ended(h.id) } }
+            if let why = error as? Docker.Failure, why == .off || why == .missing { for h in hosts where !phase(h.id).isBusy { ended(h.id) } }
             return manager.emit(.hosts)
         }
-        problem = nil
         for h in hosts where !phase(h.id).isBusy {
             guard let box = h.box else { continue }
             let state: Docker.State?, why: Docker.Failure?
@@ -403,6 +419,8 @@ final class SandboxManager {
                 continue
             }
             if state?.outdated == true { outdated.insert(h.id) } else { outdated.remove(h.id) }
+            let tag = try? image(box, docker).tag
+            if state != nil, let tag, !things.contains(where: { $0.kind == .image && $0.name == tag }) { unbuilt.insert(h.id) } else { unbuilt.remove(h.id) }
             guard state?.running == true else { ended(h.id, outOfMemory: state?.outOfMemory == true); continue }
             set(h.id, .running)
             guard !manager.hosts.awake.contains(h.id) else { continue }
@@ -427,17 +445,28 @@ final class SandboxManager {
         set(id, .stopped)
     }
 
-    /// Removes what is left over. Why it couldn't, else nil.
+    /// Removes what is left over, as the user saw it. Why it couldn't, else nil.
     @MainActor
-    func removeLeftovers() async -> Docker.Failure? {
+    func removeLeftovers(_ seen: [Docker.Thing]) async -> Docker.Failure? {
         let docker = docker()
         do {
-            for thing in leftovers where thing.host.map({ host($0) == nil }) ?? true { try await docker.remove(thing) }
+            for thing in seen where thing.host.map({ host($0) == nil }) ?? true { try await docker.remove(thing) }
         } catch { return error as? Docker.Failure ?? .failed(error.localizedDescription) }
         // Images that only those used.
         await tidyImages()
         await lookNow()
         return nil
+    }
+
+    /// Whether Docker can be used: nil, or why not.
+    func check(_ done: @escaping @MainActor (Docker.Failure?) -> Void) {
+        Task { @MainActor [weak self] in
+            guard let docker = self?.docker() else { return }
+            do {
+                self?.machine = try await docker.machine()
+                done(nil)
+            } catch { done(error as? Docker.Failure ?? .failed(error.localizedDescription)) }
+        }
     }
 
     /// Memory and disk of each, and what Docker has in all (Settings shows them).

@@ -64,14 +64,14 @@ import Testing
         #expect(try await docker.start(id, s, image: image) == nil, "its image first")
         #expect(fake.names(.container).isEmpty && fake.names(.volume).isEmpty)
         try await docker.build(image, archive: archive) { _, _ in }
-        #expect(try await docker.start(id, s, image: image) == .init(running: true, outdated: false))
+        #expect(try await docker.start(id, s, image: image) == .init(running: true, outdated: false, image: image.tag))
         try await docker.stop(id)
-        #expect(try await docker.state(id, s, image: image) == .init(running: false, outdated: false))
+        #expect(try await docker.state(id, s, image: image) == .init(running: false, outdated: false, image: image.tag))
         _ = try await docker.start(id, s, image: image)
         #expect(fake.got("container", "create").count == 1)
 
         s.memory = 2048
-        #expect(try await docker.start(id, s, image: image) == .init(running: true, outdated: true), "what runs stays")
+        #expect(try await docker.start(id, s, image: image) == .init(running: true, outdated: true, image: image.tag), "what runs stays")
         try await docker.stop(id)
         #expect(try await docker.start(id, s, image: image)?.outdated == false)
         #expect(fake.got("container", "create").count == 2 && fake.got("volume", "create").count == 1, "its home stays")
@@ -80,7 +80,7 @@ import Testing
         // A new image that isn't built yet: the old one goes on.
         let newer = SandboxImage(agents: [.claude], servers: ["aarch64": "b"], owner: docker.owner)
         try await docker.stop(id)
-        #expect(try await docker.start(id, s, image: newer) == .init(running: true, outdated: true))
+        #expect(try await docker.start(id, s, image: newer) == .init(running: true, outdated: true, image: image.tag))
     }
 
     /// Something without Corral's label, or of another Corral, is never touched, whatever its name.

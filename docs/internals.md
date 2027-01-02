@@ -983,8 +983,8 @@ so a new message, request or command does nothing for a sandbox until it is adde
   per surface after each config load). Links lead to the web only.
 - Notifications name it: 20, then 2 a minute, here and on iPhones each. Continuing its conversation outside warns first.
 
-One with `RemoteHost.box` (`SandboxSettings`: what was chosen) is made and run by Corral, in Docker on this Mac. The app
-can't make one yet: the engine is there, its settings aren't.
+One with `RemoteHost.box` (`SandboxSettings`: what was chosen) is made and run by Corral, in Docker on this Mac.
+Bots can't be placed in one yet, and agents can't answer there without internet.
 
 - `Docker` (Core) is the only place that knows Docker's commands; another program can take its place. It runs the user's
   `docker` without a shell and never installs or starts Docker. Everything made carries `dev.corral.sandbox` (whose) and
@@ -1005,6 +1005,11 @@ can't make one yet: the engine is there, its settings aren't.
   Corral's start only what still runs is used. A lost connection asks Docker once; no answer isn't "stopped".
 - Restart is Docker's, from outside: it works with all processes taken. An update builds the new image; the container is
   replaced once nothing runs in it. Removing takes container, volume, unused images and what Corral keeps (`forgetHost`).
+- Settings › Servers (`ServersPane+Sandboxes`, `SandboxForm`): a row like a server's, its sheet, "New Sandbox…" (Docker is
+  asked first: without it that is said) and what is left over. Memory and disk are asked when the page shows and when one
+  starts or stops meanwhile (`measure`), never on a timer. The new-session window lists a sandbox with its chosen agents,
+  also before it is built. A session whose sandbox doesn't run shows a page over its terminal (`showSandbox`): how far
+  it is, why it didn't start, Start or Cancel.
 - `LiveDockerTests` (CORRAL_LIVE_DOCKER=<Corral-linux-aarch64.tar.gz>) go through all of it with real Docker. Never run a
   container with systemd in Docker Desktop: it replaces the emulation for Intel programs.
 
