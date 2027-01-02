@@ -110,7 +110,7 @@ public enum Spawn {
     /// Added last: file actions run in order, so a `dup2` from a descriptor past 2 must come first.
     public static func closeInherited(_ files: inout Files) {
         #if !canImport(Darwin)
-        posix_spawn_file_actions_addclosefrom_np(&files, 3)
+        _ = corral_spawn_closefrom(&files, 3)
         #endif
     }
     public static let setSigDefault: Int16 = 0x04

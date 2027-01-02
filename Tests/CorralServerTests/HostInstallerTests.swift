@@ -211,6 +211,26 @@ struct HostInstallerTests {
         #expect(!FileManager.default.fileExists(atPath: home.install.path))
     }
 
+    /// A system too old for it: said plainly, and the server that works there stays.
+    @Test func aServerThatDoesNotStartThereIsNotInstalled() async throws {
+        let home = try Home()
+        let installer = HostInstaller(host: host, environment: home.environment)
+        func payload(_ build: Int, _ script: String) throws -> HostInstaller.Payload {
+            let server = home.url.appendingPathComponent("server-\(build)"), part = home.url.appendingPathComponent("part")
+            try Data("#!/bin/sh\n\(script)\n".utf8).write(to: server)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: server.path)
+            try Data("x".utf8).write(to: part)
+            return .init(files: [(server, "bin/corral-server"), (part, "share/part")], manifest: .init(build: build, version: "1"))
+        }
+        try await installer.install(payload(1, "exit 0")).get()
+        let old = "echo \"$0: libc.so.6: version 'GLIBC_2.38' not found (required by $0)\" >&2; exit 1"
+        let result = await installer.install(try payload(2, old))
+        guard case .failure(let why) = result else { Issue.record("installed"); return }
+        #expect(why == .failed(HostInstaller.cantStart))
+        #expect(try await installer.probe().get().installed?.build == 1)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: home.install.path).sorted() == ["bin", "hooks", "share"])
+    }
+
     @Test func aFailedInstallSaysWhy() async throws {
         let home = try Home()
         FileManager.default.createFile(atPath: home.url.appendingPathComponent(".local").path, contents: nil)

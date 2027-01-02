@@ -157,6 +157,9 @@ public struct HostInstaller: Sendable {
     // Lock the shell's open description: a killed shell can't strand a pid-file lock.
     private static let lockInstall = "umask 077; mkdir -p \"${d%/*}\" || exit 1; exec 9>>\"$d.install-lock\"; if [ \"$(uname -s)\" = Darwin ]; then lockf 9; else flock -x 9; fi || exit 1"
 
+    /// What build-linux.sh checks the Linux server against.
+    static let cantStart = "Corral's server doesn't start there, so nothing was changed. On Linux it needs Ubuntu 22.04, Debian 12 or another system with at least glibc 2.35 and libstdc++ 12"
+
     func installArchive(_ archive: URL, timeout: TimeInterval) async -> Result<Void, Failure> {
         guard let bytes = try? archive.resourceValues(forKeys: [.fileSizeKey]).fileSize, bytes > 0 else {
             return .failure(.failed("Couldn't read the server archive"))
@@ -168,6 +171,8 @@ public struct HostInstaller: Sendable {
             #"recover; rm -rf "$d/.committed"; trap 'recover' EXIT; trap 'exit 1' HUP INT TERM; mkdir -p "$t"; cat > "$j/upload""#,
             #"[ "$(wc -c < "$j/upload")" -eq \#(bytes) ] || { echo 'Incomplete server upload' >&2; exit 1; }; tar -xzf "$j/upload" -C "$t""#,
             "[ -x \"$t/bin/corral-server\" ] && [ -f \"$t/bin/VERSION\" ] && [ -d \"$t/share\" ] || { echo 'Corral sent an incomplete package' >&2; exit 1; }",
+            // Before it replaces one that works. Its own words (the loader's) would read as "not installed".
+            "\"$t/bin/corral-server\" check >/dev/null 2>&1 9>&- || { echo \"\(Self.cantStart)\" >&2; exit 1; }",
             #"for x in share bin; do if [ -e "$d/$x" ]; then mv "$d/$x" "$j/$x"; else touch "$j/no-$x"; fi; mv "$t/$x" "$d/$x"; done"#,
             #"if [ ! -e "$d/hooks" ]; then touch "$j/no-hooks" "$d/hooks"; fi; mv "$j" "$d/.committed"; rm -rf "$d/.committed""#,
             // Claude's hooks there (agreed with the install), kept up by each connection.

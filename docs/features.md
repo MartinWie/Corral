@@ -218,7 +218,8 @@ the iPhone app. Neither the relay nor Apple can read the texts.
 ## Servers
 
 - **Add a server.** Open **Settings › Servers** and enter a host from your SSH settings, `user@host` or a computer in
-  your Tailscale network. It needs 64-bit Linux (ARM or Intel), or a Mac with Apple silicon. Corral asks before it
+  your Tailscale network. It needs 64-bit Linux (ARM or Intel), or a Mac with Apple silicon. Linux
+  works from Ubuntu 22.04 and Debian 12 on, and on other systems with at least glibc 2.35 and libstdc++ 12 (not Alpine). Corral asks before it
   installs its server part there.
 - **Copy files and use ports.** `corral cp` and `corral forward` use Corral's connection to a server. See [Agent
   orchestration](#copy-files-and-forward-ports).

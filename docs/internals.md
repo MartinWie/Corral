@@ -918,7 +918,9 @@ question counts only sessions that end with the app (`endsWithApp`).
   `RemoteHost.loginCommand` into a shell session).
 - Linux (aarch64, x86_64): `scripts/build-linux.sh [--test]` builds corral-server and corral-hook in a Swift
   container (image pinned per platform by digest, `--pull=never`) into `dist/linux-<arch>` and runs
-  CorralServerTests there. `bundle.sh` packages them with `bin/VERSION`, shell integration and Linux-compatible
+  CorralServerTests there. The image is Ubuntu 22.04, the oldest promised: nothing reaches `dist/` that asks for a newer
+  glibc or libstdc++ or doesn't start (`corral-server check`) on Ubuntu 22.04 and Debian 12. The installer runs the same
+  `check` on the host before it replaces anything, and says what Linux needs (`HostInstaller.cantStart`). `bundle.sh` packages them with `bin/VERSION`, shell integration and Linux-compatible
   terminfo in `$CORRAL_DIST/Corral-linux-<arch>.tar.gz`; only the hex digest `Contents/Resources/linux-<arch>.sha256`
   is in a release's signed app. A local build also carries the archives (`Resources/linux-servers`), as no release has them:
   `bundle.sh` builds the stale ones of `CORRAL_LINUX` (default aarch64) first when Docker runs. Installs use that copy, a
