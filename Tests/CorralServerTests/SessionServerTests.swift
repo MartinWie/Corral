@@ -472,6 +472,65 @@ struct SessionServerTests {
         #expect(s.sync { s.heldHooks.count } == 1 && app.pushed("hook").count == 3)
     }
 
+    /// Claude killed (no SessionEnd) and started again at the prompt: the phone follows the new one. What `claude -p` runs
+    /// below either says changes nothing, also as the first word after the end.
+    @Test func aNewAgentAfterAKilledOneTakesOver() throws {
+        let s = try hookServer()
+        defer { s.stop() }
+        let hooks = try #require(s.hookPath), c = try TestClient(path: s.path), id = try spawnShell(c)
+        let root = NSTemporaryDirectory() + "cn-\(UUID().uuidString)", dir = root + "/claude/versions"
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try FileManager.default.copyItem(atPath: "/bin/bash", toPath: dir + "/agent")
+        #if canImport(Darwin)
+        // macOS runs no copy of its own programs with their signature.
+        let sign = try Process.run(URL(fileURLWithPath: "/usr/bin/codesign"), arguments: ["-f", "-s", "-", dir + "/agent"])
+        sign.waitUntilExit()
+        #endif
+        // Says its pid in a file, runs the nested one, then waits (on a pipe of its own: no child left behind).
+        try """
+        cd '\(dir)'; echo $$ > $1.new; mv $1.new $1
+        [ -z "$2" ] || ./agent run $2 &
+        mkfifo $1.wait; read x <> $1.wait
+        """.write(toFile: dir + "/run", atomically: true, encoding: .utf8)
+        var started: [pid_t] = []
+        defer { started.forEach { kill($0, SIGKILL) } }
+        /// An agent in the session's terminal, and one it runs itself.
+        func start(_ name: String) throws -> (own: pid_t, nested: pid_t) {
+            c.send(ServerWire.input(session: id, bytes: Data("'\(dir)/agent' '\(dir)/run' \(name) \(name)-nested\n".utf8)))
+            func pid(_ name: String) throws -> pid_t {
+                let end = Date().addingTimeInterval(10)
+                while !FileManager.default.fileExists(atPath: dir + "/" + name), Date() < end { usleep(20_000) }
+                let pid = try #require(pid_t(String(contentsOfFile: dir + "/" + name, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+                started.append(pid)
+                return pid
+            }
+            return (try pid(name), try pid(name + "-nested"))
+        }
+        func hook(_ event: String, _ conversation: String, _ pid: pid_t) {
+            let line = #"{"surface":"\#(id.uuidString)","agent":"claude","event":"\#(event)","pid":\#(pid),"payload":"#
+                + #"{"session_id":"\#(conversation)","source":"startup","transcript_path":"/t/\#(conversation).jsonl"}}"# + "\n"
+            let count = s.sync { s.heldHooks.count }
+            #expect(EventClient.send(Data(line.utf8), to: hooks))
+            waitHeld(s, count + 1)
+        }
+        func now() -> [String?] { s.sync { [s.board.statuses[id]?.agentSessionId, s.board.statuses[id]?.activity.rawValue, s.board.transcripts[id]] } }
+        let first = try start("first")
+        hook("SessionStart", "one", first.own)
+        hook("UserPromptSubmit", "one", first.own)
+        hook("SessionStart", "nested", first.nested)
+        #expect(now() == ["one", "working", "/t/one.jsonl"])
+        kill(first.own, SIGKILL)
+        let second = try start("second")
+        for pid in [first.nested, second.nested] { hook("SessionStart", "nested", pid) }
+        #expect(now() == ["one", "working", "/t/one.jsonl"])
+        hook("SessionStart", "two", second.own)
+        #expect(now() == ["two", "idle", "/t/two.jsonl"])
+        hook("UserPromptSubmit", "two", second.own)
+        hook("Stop", "nested", second.nested)
+        #expect(now() == ["two", "working", "/t/two.jsonl"])
+    }
+
     /// The held hooks keep the newest `maxHeldHooks` bytes; hooks an app never got (it stopped reading
     /// and went) are held again, in front.
     @Test func heldHooksAreBoundedAndNotLost() throws {

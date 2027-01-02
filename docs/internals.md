@@ -569,7 +569,8 @@ Claude + 1,335 OpenCode sessions in ~9 s at 82 MB peak, queries 6–15 ms.
 - `StatusReducer.accepts` follows a new Claude/Codex conversation id from the session's own agent process
   (`LiveStatus.agentPid`; Claude continuing from a summary switches ids with no SessionStart, and every hook after it
   was dropped until 2026-12-14), and refuses other processes' ids (a nested `claude -p`) unless a SessionStart
-  resume/clear says a new agent took over.
+  resume/clear says a new agent took over. One killed or crashed sends no SessionEnd: the Mac app sees the shell in
+  front again once the command ends, the server lets a new agent at the prompt take over (`NestedAgents.replaces`).
 - Removing hooks (Settings › Agents › Remove): `Integrations.uninstall*`; `AppSettings.hooksRemoved` keeps the sidebar
   banner from offering them again; installing clears it.
 - Pages (a closed session's, a background job's) cover the selected session (`coveringPage`): it counts as unfocused,

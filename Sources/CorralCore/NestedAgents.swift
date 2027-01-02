@@ -23,6 +23,16 @@ public struct NestedAgents {
 
     public mutating func forget(_ session: UUID) { known[session] = nil }
 
+    /// A new agent at the prompt of the terminal `shell` runs in, where the one before is gone without a hook saying so
+    /// (killed, crashed). Not one the agent before left behind (no longer below the shell), nor a nested one of the new agent's.
+    public static func replaces(_ e: HookEvent, _ s: LiveStatus, shell: Int32) -> Bool {
+        guard e.event == "SessionStart", !e.isSubSession, !StatusReducer.accepts(s, e), let old = s.agentPid, let pid = e.agentPid,
+              kill(old, 0) != 0, errno == ESRCH else { return false }
+        let above = sequence(first: pid) { ProcessInspector.parent(of: $0) }.dropFirst().prefix(16).prefix { $0 > 1 }
+        guard let end = above.firstIndex(of: shell) else { return false }
+        return !above[..<end].contains { ProcessInspector.agent(pid: $0) == e.agent }
+    }
+
     /// Past the shells and wrappers in between (`codex` ← `node codex.js` ← `zsh -c` ← `claude`).
     static func runs(_ pid: Int32, below agent: AgentKind, parent: (Int32) -> Int32? = { ProcessInspector.parent(of: $0) },
                      kind: (Int32) -> AgentKind? = { ProcessInspector.agent(pid: $0) }) -> Bool {
