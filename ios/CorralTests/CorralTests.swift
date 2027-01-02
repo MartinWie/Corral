@@ -500,7 +500,7 @@ struct LastSeenTests {
         let bots = BotsModel(), again = BotsModel()
         bots.take(["rooms": [["id": UUID().uuidString, "name": "Scout", "unread": 2]], "sessions": []], m.pairing)
         #expect(bots.kept([UUID()]).isEmpty, "not a forgotten Mac's")
-        again.restore(bots.kept([m.pairing]))
+        again.restore(bots.kept([m.pairing]), [m.pairing.uuidString: date])
         #expect(again.rooms(m.pairing) == bots.rooms(m.pairing) && again.rooms(m.pairing).first?.unread == 2)
     }
 
@@ -845,19 +845,20 @@ struct ModelTests {
 
     /// Each answers only once all are asked: one after another they would wait for good.
     @Test func machinesAreAskedForTheirBotsAtOnce() async throws {
-        let remotes = ["a", "b", "c"].map { Remote(machine: machine($0)) }
+        let remotes = ["a", "b", "c", "d"].map { Remote(machine: machine($0)) }
         var asked = 0, got: [String: String] = [:]
         await BotsModel.ask(remotes) { r in
             asked += 1
-            for _ in 0..<200 where asked < 3 { try await Task.sleep(for: .milliseconds(10)) }
-            guard asked == 3 else { throw WireClient.Closed() }
+            for _ in 0..<200 where asked < 4 { try await Task.sleep(for: .milliseconds(10)) }
+            guard asked == 4 else { throw WireClient.Closed() }
             if r.id.contains("b") { throw WireClient.ServerError(message: "no") }
             if r.id.contains("c") { throw WireClient.Closed() }
+            if r.id.contains("d") { throw WireClient.ServerError(message: "no", isClosed: true) }
             return BotsModel.Home()
         } heard: { r, answer in
-            got[r.machine.info.id] = switch answer { case .home: "home"; case .refused: "refused"; case .away: "away" }
+            got[r.machine.info.id] = switch answer { case .home: "home"; case .refused: "refused"; case .closed: "closed"; case .away: "away" }
         }
-        #expect(got == ["a": "home", "b": "refused", "c": "away"])
+        #expect(got == ["a": "home", "b": "refused", "c": "away", "d": "closed"])
     }
 
     @Test func botsShowAsTheirChats() throws {
@@ -1164,6 +1165,14 @@ struct LinkTests {
         #expect(await eventually { screen.cols == 50 && screen.rows == 7 && screen.grid.count == 7 })
 
         _ = try await client.request("close", ["session": id.uuidString])
+    }
+
+    /// No Corral is open at the throwaway machine: its server says so, which is no refusal.
+    @Test(.enabled(if: configured)) func aClosedCorralIsNoRefusal() async throws {
+        let remote = Remote(machine: Machine(pairing: UUID(), info: Self.machine()))
+        await remote.connect()
+        defer { remote.disconnect() }
+        await #expect { _ = try await remote.app(["cmd": "bots"]) } throws: { ($0 as? WireClient.ServerError)?.isClosed == true }
     }
 
     /// Sent right after each other: each goes in with its own Return.

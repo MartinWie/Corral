@@ -40,7 +40,7 @@ enum PhoneIdentity {
     /// Face ID or the passcode comes before a connection.
     static var asks: Bool {
         #if targetEnvironment(simulator) && !SHARE
-        if Demo.refusesFace { return true }
+        if Demo.asksFace { return true }
         #endif
         return asking.key || asking.setting
     }

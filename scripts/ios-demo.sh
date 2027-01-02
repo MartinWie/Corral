@@ -5,7 +5,7 @@
 # Usage: scripts/ios-demo.sh [simulator name]
 # CORRAL_LIVE=<test>: no tour, only that one of GestureTests, in a chat that grows meanwhile (testALiveChatHoldsStill,
 # testAPhotoGoesAlong, testAConversationShowsItAll, testTheConnectionPage, testSharedChats: with a key that reaches only chats, and only the Mac,
-# testWritingWithoutAConnection, testReadingWithoutAConnection: take the Mac away), or TourTests/<test>. CORRAL_LOOK=dark: in dark mode.
+# testWritingWithoutAConnection, testReadingWithoutAConnection: take the Mac away, testBotsStayWhileCorralIsClosed, testTheLockIsAboveWhatIsOpen), or TourTests/<test>. CORRAL_LOOK=dark: in dark mode.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SIM=${1:-iPhone 17}
@@ -66,8 +66,8 @@ export TEST_RUNNER_CORRAL_SHOTS=$OUT
 [[ -z ${CORRAL_SWIPES:-} ]] || export TEST_RUNNER_CORRAL_SWIPES=1
 status=0
 # The test makes this file, and the Mac is out of reach while it is there.
+export TEST_RUNNER_CORRAL_AWAY=$T/away TEST_RUNNER_CORRAL_CLOSED=$T/closed
 if [[ ${CORRAL_LIVE:-} == *WithoutAConnection ]]; then
-    export TEST_RUNNER_CORRAL_AWAY=$T/away
     (while sleep 0.2; do
         if [[ -f $T/away && -f $T/mac/sshd.pid ]]; then
             kill "$(cat "$T/mac/sshd.pid")"; rm -f "$T/mac/sshd.pid"

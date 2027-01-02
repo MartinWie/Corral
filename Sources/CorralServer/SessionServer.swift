@@ -559,7 +559,7 @@ public final class SessionServer {
             if client.isPhone, client.reach != .watching, let answer = desk.phone(request, client.phone, guest: client.reach == .chats) { return reply(answer) }
             // Corral's own connection, never a phone's.
             guard let app = clients.values.first(where: { $0.subscribed && $0.isApp && !$0.isPhone }) else {
-                guard client.reach == .everything, let answer = standIn(request) else { return fail("Corral on your Mac isn't connected here right now.") }
+                guard client.reach == .everything, let answer = standIn(request) else { return reply(Self.closed("Corral on your Mac isn't connected here right now.")) }
                 return reply(answer)
             }
             guard phoneAsks.count < Self.maxControls else { return fail("Too many requests at once.") }
@@ -1192,10 +1192,13 @@ public final class SessionServer {
         for (n, ask) in phoneAsks where ask.asker == id || ask.app == id {
             phoneAsks[n] = nil
             if ask.app == id {
-                clients[ask.asker]?.send(ServerWire.json(["t": "error", "id": ask.id, "error": "Corral on your Mac disconnected."]))
+                clients[ask.asker]?.send(ServerWire.json(Self.closed("Corral on your Mac disconnected.").merging(["id": ask.id]) { $1 }))
             }
         }
     }
+
+    /// Nobody was there to answer. The phone keeps what it has, unlike after a refusal by the app.
+    private static func closed(_ error: String) -> [String: Any] { ["t": "error", "error": error, "closed": true] }
 
     private func appLeft() {
         guard !clients.values.contains(where: \.subscribed) else { return }

@@ -16,7 +16,7 @@ struct CorralApp: App {
             RootView()
                 .task { startPush() }
                 .environment(model)
-                .overlay { PrivacyCover(phase: phase) }
+                .modifier(Locking(model: model, phase: phase))
                 .onChange(of: Push.shared.tapped, initial: true) { _, note in
                     guard let note else { return }
                     Push.shared.tapped = nil
@@ -106,7 +106,7 @@ final class AppModel {
         guard !seen.isRead, let was = seen.list() else { return }
         for r in remotes { if let m = was.machines[r.id] { r.restore(m) } }
         let known = Set(machines.all.map(\.pairing.uuidString))
-        bots.restore(was.homes.filter { known.contains($0.key) })
+        bots.restore(was.homes.filter { known.contains($0.key) }, was.heard)
     }
 
     private func unlockedByUser() {
@@ -116,7 +116,8 @@ final class AppModel {
 
     func keepList() {
         let machines = Dictionary(uniqueKeysWithValues: remotes.compactMap { r in r.kept.map { (r.id, $0) } })
-        seen.keep(SeenList(machines: machines, homes: bots.kept(Set(self.machines.all.map(\.pairing)))))
+        let pairings = Set(self.machines.all.map(\.pairing))
+        seen.keep(SeenList(machines: machines, homes: bots.kept(pairings), heard: bots.heard(pairings, self)))
     }
 
     @ObservationIgnored private var isAway = false
@@ -189,6 +190,8 @@ final class AppModel {
 
     /// Connecting waits for the pairing sheet to close (Face ID over a closing sheet).
     func paired(_ info: PairingInfo) {
+        // The first one: there was nothing to lock yet.
+        if machines.all.isEmpty, !machines.isLocked { isLocked = false }
         let ids = machines.add(info)
         drafts.rename(ids)
         for (old, new) in ids { if let name = nicknames.removeValue(forKey: old) { nicknames[new] = name } }
@@ -327,28 +330,6 @@ final class AppModel {
     }
 }
 
-/// With Face ID required, the app switcher's snapshot shows no terminal. Not over Face ID's own sheet (the app is inactive
-/// then too), but always once in the background, even if Face ID was still up. Comes at once, fades away.
-private struct PrivacyCover: View {
-    let phase: ScenePhase
-
-    private var covered: Bool {
-        phase != .active && PhoneIdentity.asks && (phase == .background || !PhoneIdentity.Prompt.shared.showing)
-    }
-
-    var body: some View {
-        ZStack {
-            if covered {
-                Rectangle().fill(.regularMaterial).ignoresSafeArea()
-                    .overlay { Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(.secondary).accessibilityIdentifier("privacyCover") }
-                    .transition(.asymmetric(insertion: .identity, removal: .opacity))
-            }
-        }
-        .animation(covered ? nil : .easeOut(duration: 0.15), value: covered)
-        .allowsHitTesting(covered)
-    }
-}
-
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @State private var pairing = false
@@ -357,7 +338,6 @@ struct RootView: View {
     @State private var renewing = false
     /// Pairing waits for the settings sheet to go.
     @State private var pairAfterSettings = false
-    private var isLocked: Bool { model.isLocked && !model.machines.all.isEmpty }
 
     var body: some View {
         @Bindable var model = model
@@ -401,17 +381,6 @@ struct RootView: View {
                 renewing = $0
                 pairAfterSettings = true
             } }
-        }
-        .accessibilityHidden(isLocked)
-        .overlay {
-            if isLocked {
-                ContentUnavailableView {
-                    Label("Corral Is Locked", systemImage: "lock.fill")
-                } actions: {
-                    Button("Unlock") { model.connectAll() }.buttonStyle(.glassProminent).tint(Theme.accentFill)
-                }
-                .background(Color(.systemBackground))
-            }
         }
         // Not the list's: a tapped note opens above it.
         .task { model.connectAll() }

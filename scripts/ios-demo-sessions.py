@@ -270,11 +270,20 @@ def bots_app():
             lines.append(say(new(), "Stopped.", now - time.time(), notice=True))
         return {"ok": True}
     replies = []
-    app = Client(sock_path)
-    app.request({"t": "hello", "client": "app"})
-    app.request({"t": "subscribe"})
-    app.s.settimeout(0.5)
+    # Corral is closed there while this file is there.
+    closed = os.path.join(os.path.dirname(os.path.dirname(sock_path)), "closed")
+    def opened():
+        app = Client(sock_path)
+        app.request({"t": "hello", "client": "app"})
+        app.request({"t": "subscribe"})
+        app.s.settimeout(0.5)
+        return app
+    app = opened()
     while True:
+        if os.path.exists(closed):
+            app.s.close()
+            while os.path.exists(closed): time.sleep(0.2)
+            app = opened()
         for r in [r for r in replies if r[0] < time.time()]:
             replies.remove(r)
             n += 1

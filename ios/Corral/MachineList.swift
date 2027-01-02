@@ -122,21 +122,25 @@ extension MachineList {
     private func listed(_ r: Remote) -> [SessionStatus] { r.listed.filter { !model.bots.hides($0, r.machine.pairing) } }
 
     private func bots(_ rooms: [BotRoom]) -> some View {
-        Section {
+        let old = Set(rooms.filter { model.bots.door($0.link, model) == nil }.map(\.id)), all = old.count == rooms.count
+        return Section {
             if !model.folded.contains(Self.botsFold) {
                 ForEach(rooms) { r in
-                    NavigationLink(value: r.link) { BotRoomRow(room: r, unsent: model.unsent(in: r)) }
-                        .opacity(model.bots.door(r.link, model) != nil ? 1 : 0.5)
+                    NavigationLink(value: r.link) {
+                        BotRoomRow(room: r, unsent: model.unsent(in: r), date: !all && old.contains(r.id) ? model.bots.date(r.pairing, model) : nil)
+                    }
                 }
             }
         } header: {
-            FoldButton(title: "Bots", key: Self.botsFold, note: rooms.contains { model.bots.door($0.link, model) != nil } ? nil : botsSeen).textCase(nil)
+            FoldButton(title: "Bots", key: Self.botsFold, note: all ? botsSeen : nil).textCase(nil)
         }
     }
 
     /// While nobody answers for any of them.
     private var botsSeen: String? {
-        model.remotes.filter { $0.machine.info.isMac && $0.state != .ready }.compactMap(\.updated).max().map { "Last updated \($0.seen)" }
+        let macs = model.remotes.filter { $0.machine.info.isMac }
+        if let mac = macs.first(where: model.bots.isClosed) { return model.bots.notLive(mac.machine.pairing, model.bots.date(mac.machine.pairing, model), model) }
+        return macs.filter { $0.state != .ready }.compactMap { model.bots.date($0.machine.pairing, model) }.max().map { "Last updated \($0.seen)" }
     }
 
     static let botsFold = "bots"
@@ -333,10 +337,9 @@ private struct SessionItem: View {
     var body: some View {
         let link = SessionLink(machine: remote.id, session: session.id)
         NavigationLink(value: link) {
-            SessionRow(session: session, machine: showsMachine ? remote.name : nil)
+            SessionRow(session: session, machine: showsMachine ? remote.name : nil, isLive: remote.state == .ready)
                 .padding(.leading, CGFloat(depth) * FolderRow.indent)
         }
-        .opacity(remote.state == .ready ? 1 : 0.5)
         .contextMenu {
             // As closing it on the Mac: an agent's conversation stays in Closed and Search.
             if remote.canType, model.relay(for: remote.machine) != nil {
@@ -448,7 +451,7 @@ private struct MachineSection: View {
                     Failure(why: why, updated: remote.updated, connection: { open(.connection) }) { Task { await remote.connect() } }
                         .disabled(remote.state == .connecting)
                 }
-                // Rows stay through reconnects, dimmed, until the new list comes.
+                // Rows stay through reconnects, a little lighter, until the new list comes.
                 ForEach(SessionStatus.rows(sessions) { model.folded.contains(remote.id + "|" + $0) }) { row in
                     switch row {
                     case .folder(let path, let name, let depth, let count):
@@ -593,14 +596,16 @@ private struct ConnectionDot: View {
 struct SessionRow: View {
     let session: SessionStatus
     var machine: String?
+    var isLive = true
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         HStack(spacing: 12) {
-            StatusGlyph(session: session)
+            StatusGlyph(session: session).opacity(isLive ? 1 : 0.5)
             VStack(alignment: .leading, spacing: 2) {
                 Text(session.name)
                     .font(.body.weight(.medium))
+                    .foregroundStyle(.primary.opacity(isLive ? 1 : 0.75))
                     .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                 Text(machine.map { "\($0) · \(session.subtitle)" } ?? session.subtitle)
                     .font(.subheadline)

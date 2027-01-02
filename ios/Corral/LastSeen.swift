@@ -12,6 +12,8 @@ nonisolated struct SeenList: Codable {
     var machines: [String: Machine] = [:]
     /// By pairing.
     var homes: [String: BotsModel.Home] = [:]
+    /// When each of those Macs told of its bots last.
+    var heard: [String: Date] = [:]
 }
 
 /// A chat that can lose its oldest messages.
