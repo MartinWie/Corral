@@ -534,7 +534,10 @@ extension SessionManager {
         }
         // Wanted there: a close still waiting for the host must not end it.
         hosts.cancelClose(record.id, on: host)
-        var pane = "\(shellQuote(binary)) attach --socket \(shellQuote(hosts.relayPath(host))) --session \(record.id.uuidString) --wait"
+        let waits = sandboxes.sleeps(host)
+        sandboxes.need(host)
+        var pane = waits ? "printf '%s\\n' \(shellQuote("Starting \(Sandbox.clip(serverName(host), 60))…")); " : ""
+        pane += "\(shellQuote(binary)) attach --socket \(shellQuote(hosts.relayPath(host))) --session \(record.id.uuidString) --wait"
         if !attachOnly {
             pane += " --terminal"
             let dir = record.launchDirectory(resuming: resuming)
@@ -555,7 +558,7 @@ extension SessionManager {
     func pumpRestores() {
         for id in pendingRestore {
             // Started meanwhile, with the session whose card it shares.
-            guard case .queued(let attaches)? = parked[id], awaitsFolder(id) == nil else { continue }
+            guard case .queued(let attaches)? = parked[id], awaitsFolder(id) == nil, !sandboxes.sleeps(workspace.sessions[id]?.host) else { continue }
             // One still running in the server only attaches: nothing to replay, nothing to wait for.
             let resumes = !attaches && workspace.sessions[id]?.restoreInput != nil && AgentLaunch.supportsDirect(shell: env.loginShell)
             if !resumes || launchingCount < env.restoreConcurrency { restore(id) }
@@ -1137,6 +1140,14 @@ extension SessionManager {
         return workspace.settings.formerHosts[host.uuidString].map { "\($0) (removed)" } ?? HostManager.removedName
     }
 
+    /// What was chosen for a sandbox.
+    func setSandbox(_ host: UUID, _ box: SandboxSettings) {
+        guard let i = workspace.settings.hosts.firstIndex(where: { $0.id == host }), workspace.settings.hosts[i].box != box else { return }
+        workspace.settings.hosts[i].box = box
+        scheduleSave()
+        emit(.hosts)
+    }
+
     /// Removed servers' names go once nothing listed is theirs.
     func dropUnusedFormerHosts() {
         guard !workspace.settings.formerHosts.isEmpty else { return }
@@ -1313,7 +1324,8 @@ extension SessionManager {
         drop(workspace.sessions.values.filter { $0.host == host }.map(\.id))
         index.removeHost(host)
         mirrors.delete(host)
-        workspace.settings.formerSandboxes.remove(host)
+        // A bot that ran there still has what was written there.
+        if !bots.bots.contains(where: { $0.host == host }) { workspace.settings.formerSandboxes.remove(host) }
         emit(.structure)
         scheduleSave()
     }

@@ -966,7 +966,7 @@ question counts only sessions that end with the app (`endsWithApp`).
 
 ## Sandboxes
 
-A server marked `RemoteHost.sandbox` is treated as hostile; there is no way to make one yet. The mark is stored here,
+A server marked `RemoteHost.sandbox` is treated as hostile. The mark is stored here,
 never read from what the host says; one this version can't read counts, and a removed sandbox stays one for what is left
 of it (`AppSettings.formerSandboxes`). `Sandbox` (Core) is the one place that says what is allowed. All else is refused,
 so a new message, request or command does nothing for a sandbox until it is added there.
@@ -983,6 +983,54 @@ so a new message, request or command does nothing for a sandbox until it is adde
   per surface after each config load). Links lead to the web only.
 - Notifications name it: 20, then 2 a minute, here and on iPhones each. Continuing its conversation outside warns first, and so
   does moving a bot out (`leavingSandbox`: in Settings, in its sheet and for `corral bot edit`, whatever its gate says).
+
+One with `RemoteHost.box` (`SandboxSettings`: what was chosen) is made and run by Corral, in Docker on this Mac.
+Bots can't be placed in one yet.
+
+- `Docker` (Core) is the only place that knows Docker's commands; another program can take its place. It runs the user's
+  `docker` without a shell and never installs or starts Docker. Everything made carries `dev.corral.sandbox` (whose) and
+  `dev.corral.owner` (which Corral, from its support folder). Both are read before each change, then the ID is used; a
+  thing without them gives `Failure.foreign`. What has them and belongs to no sandbox is a leftover (`leftovers`).
+- Container: user 10001, no capabilities, `no-new-privileges`, read-only system, no swap, no restart by
+  Docker, none of the Mac's proxies; 2 GB, 2 processors and 256 processes unless chosen otherwise. Its home is a volume, the only
+  thing that stays: the container is made anew at each start. `dev.corral.spec` and `dev.corral.image` tell whether one that runs
+  still fits what is chosen.
+- Internet (`SandboxSettings.internet`): `everything` or `none`, never this Mac, its networks or Tailscale (`SandboxNet`).
+  A helper container (`Docker.openNet`, `<name>-net`) has a network of its own, sets the rules in it (nftables, one table, drop
+  unless allowed) and is asked whether they hold (`check`: the kernel has to refuse one address of each kind); only then is
+  the sandbox started in the helper's network, without NET_ADMIN and NET_RAW. Anything else ends in `Failure.unblocked`.
+  The helper has its own pinned image and gets nothing of the sandbox.
+  - Each start makes a new helper, run with `--rm`, and Docker keeps its ID in the sandbox's container. So whatever
+    Docker starts again by itself or by hand finds no network to join. A helper that ends takes the network with it (`State.cut`).
+  - Rules go by the address of each packet, not by connection. All of IPv6 is blocked: devices at home have public addresses
+    there. Names come from public name services (`names`), as Docker's own asks the Mac's, which knows the names at home.
+  - Networks with public addresses that the Mac is in itself (`own`) are added at the start and when the Mac's network changes
+    (`networkChanged`). Not covered: networks with public addresses behind a VPN or a Tailscale subnet router, the router's public
+    address, and whatever at home is open to the whole internet.
+  - Its test: `scripts/sandbox-net.sh` (real Docker, opt-in, about 2 minutes; `LiveSandboxNetTests`, `sandbox-net.py`). Run it after
+    each change to `SandboxNet`, `openNet` or `arguments`. Each target must be reached without the rules, else it proves nothing.
+- Folders: at `/mac/<name>` (`~/Mac`), or copied into the home once, if nothing of that name is there.
+  `SandboxFolders` refuses the home folder, logins, macOS's and Corral's own. A folder is kept with its links followed
+  (`choose`) and used only while it still leads there. One that lies in or holds a folder that any sandbox may change is
+  refused too; the very same one can be shared, but not copied in while another may change it. All of it is asked when a
+  folder is chosen and before each start, then also of what running containers really have (`Docker.mounted`, from the
+  label `dev.corral.folders`: Docker Desktop tells other paths once one runs).
+- Image (`SandboxImage`): Debian, Corral's server in `/opt/corral` (`RemoteHost.sandboxServer`; read-only, so it is
+  updated only with the image) and the chosen agents, pinned by version and digest. Its tag is a digest of all that. Moving
+  a pin on: the new version and both digests in `pins`, as the maker's release names them; PI's own dependencies float.
+- `SandboxManager` (Kit): one job at a time per sandbox. A session's pane starts it (`remotePane` → `need`); 30 minutes after
+  the last open session it stops, by one timer for the next due; one for a session goes 7 days after its last one closed.
+  A stopped one has no connection (`HostManager.awake`) and its sessions wait (`parkSessions`) until one is selected. At
+  Corral's start only what still runs is used. A lost connection asks Docker once; no answer isn't "stopped".
+- Restart is Docker's, from outside: it works with all processes taken. An update builds the new image; the container is
+  replaced once nothing runs in it. Removing takes container, volume, unused images and what Corral keeps (`forgetHost`).
+- Settings › Servers (`ServersPane+Sandboxes`, `SandboxForm`): a row like a server's, its sheet, "New Sandbox…" (Docker is
+  asked first: without it that is said) and what is left over. Memory and disk are asked when the page shows and when one
+  starts or stops meanwhile (`measure`), never on a timer. The new-session window lists a sandbox with its chosen agents,
+  also before it is built. A session whose sandbox doesn't run shows a page over its terminal (`showSandbox`): how far
+  it is, why it didn't start, Start or Cancel.
+- `LiveDockerTests` (CORRAL_LIVE_DOCKER=<Corral-linux-aarch64.tar.gz>) go through all of it with real Docker. Never run a
+  container with systemd in Docker Desktop: it replaces the emulation for Intel programs.
 
 ## iPhone
 

@@ -99,10 +99,11 @@ final class LaunchPickerController: NSWindowController, NSTextFieldDelegate, NST
             switch state {
             case .connected: status = "Connected"
             case .connecting: status = "Connecting…"
+            case _ where host.box != nil: status = "Sandbox, starts with the session"
             default: status = "Not connected"
             }
             // A shell always; agents only where their command is there (unknown: all).
-            for a in agents where HostManager.mayRun(a, state, last: last[host.id]) {
+            for a in agents where HostManager.mayRun(a, on: host, state, last: last[host.id]) {
                 out.append(.agent(a, host: host.id, place: host.name, status: status))
             }
         }

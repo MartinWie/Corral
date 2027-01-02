@@ -398,6 +398,7 @@ final class SessionManager: TerminalActionHandler {
         h.onNetwork = { [weak self] in
             self?.schedulePhoneMachines()
             self?.bots.networkChanged()
+            self?.sandboxes.networkChanged()
         }
         h.onState = { [weak self] host, state in
             guard let self else { return }
@@ -414,6 +415,7 @@ final class SessionManager: TerminalActionHandler {
                 self.recheckHolds(on: host)
             }
             self.offerServerUpdate(host)
+            self.sandboxes.connection(host, state)
         }
         h.restoreCloses(Dictionary(uniqueKeysWithValues: workspace.hostCloses.compactMap { key, ids in UUID(uuidString: key).map { ($0, Set(ids)) } }))
         h.onLeaving = { [weak self] waiting in
@@ -439,6 +441,7 @@ final class SessionManager: TerminalActionHandler {
         }
         return h
     }()
+    private(set) lazy var sandboxes = SandboxManager(self)
     /// Bots and their chats.
     private(set) lazy var bots = BotManager(manager: self, store: BotStore(
         root: env.store.url.deletingLastPathComponent().appendingPathComponent("bots", isDirectory: true)))
@@ -510,7 +513,9 @@ final class SessionManager: TerminalActionHandler {
         }
         switch c {
         case .status(let id): schedulePhoneMeta(id)
-        case .structure: schedulePhoneMeta(nil)
+        case .structure:
+            schedulePhoneMeta(nil)
+            sandboxes.sessionsChanged()
         default: break
         }
         observers.forEach { $0(c) }
@@ -924,7 +929,8 @@ final class SessionManager: TerminalActionHandler {
         bots.start(alive: alive)
         // Before the restores: host panes attach through relays bound here.
         if !workspace.settings.hosts.isEmpty { hosts.sync(workspace.settings.hosts) }
-        if let sel = workspace.selected, order.contains(sel) { restore(sel) }
+        sandboxes.begin()
+        if let sel = workspace.selected, order.contains(sel), !sandboxes.sleeps(workspace.sessions[sel]?.host) { restore(sel) }
         pumpRestores()
         // After the restores: hooks held while Corral was closed reach sessions that are there.
         if let launchInstance { ensureSubscribed(instance: launchInstance) }
@@ -1065,6 +1071,7 @@ final class SessionManager: TerminalActionHandler {
         }
         saveNow(wait: true)
         eventServer?.stop()
+        sandboxes.end()
         hosts.stopAll()
     }
 
@@ -1290,6 +1297,36 @@ final class SessionManager: TerminalActionHandler {
     /// Folders being looked at right now.
     var folderLooks: Set<String> = []
 
+    /// Its sandbox stopped: its sessions wait, as at the start.
+    func parkSessions(on host: UUID) {
+        let ids = live.keys.filter { workspace.sessions[$0]?.host == host }
+        for id in ids {
+            guard let ls = live[id] else { continue }
+            syncRecord(id, from: ls.status)
+            rememberState(id, ls.status)
+            ls.terminal.destroy()
+            ls.terminal.view.removeFromSuperview()
+            ls.run = LiveSession.Run()
+            live[id] = nil
+            parked[id] = .queued(attaches: false)
+        }
+        guard !ids.isEmpty else { return }
+        let known = Set(restoreOrder)
+        restoreOrder += ids.filter { !known.contains($0) }
+        scheduleSave()
+        emit(.structure)
+        emit(.selection)
+    }
+
+    /// Its sandbox runs: what waits for it goes on.
+    func sandboxRuns(_ host: UUID) {
+        if let id = workspace.selected, workspace.sessions[id]?.host == host, isPendingRestore(id) {
+            restore(id)
+            emit(.selection)
+        }
+        pumpRestores()
+    }
+
     func isPendingRestore(_ id: UUID) -> Bool { if case .queued? = parked[id] { true } else { false } }
 
     // MARK: Session server (state; the rest in SessionManager+Servers.swift)
@@ -1496,6 +1533,9 @@ final class SessionManager: TerminalActionHandler {
         if let id, isPendingRestore(id) {
             restore(id)
             if awaitsFolder(id) != nil { recheckFolders() }
+        } else if let id, live[id] != nil, let host = workspace.sessions[id]?.host {
+            // Its sandbox couldn't start before.
+            sandboxes.need(host)
         }
         let changed = workspace.selected != id
         if changed, let prev = workspace.selected {

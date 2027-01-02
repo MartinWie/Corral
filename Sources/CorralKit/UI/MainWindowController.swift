@@ -142,6 +142,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
                 // Agents on servers; the picker's places and statuses follow.
                 self.toolbarDelegate.showInstalledAgents()
                 if self.launchPickerLoaded { self.launchPicker.refresh() }
+                self.container.sandboxChanged()
             case .settings:
                 self.placeSidebar(onRight: self.manager.workspace.settings.sidebarOnRight)
             case .reveal:

@@ -30,11 +30,13 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
     /// Nothing it says or sends is trusted (`Sandbox`). Set here only, never by what the host says.
     public var sandbox: Bool?
     public var isSandbox: Bool { sandbox == true }
+    /// One that Corral makes and runs itself: what was chosen for it.
+    public var box: SandboxSettings?
     /// Tests on a real host: every remote command runs with HOME at this folder under the login's home
     /// (XDG locations cleared), so install, socket and hooks stay out of the user's own. Never saved.
     public var sandboxHome: String?
 
-    private enum CodingKeys: String, CodingKey { case id, name, target, via, identityFile, port, password, phones, sandbox }
+    private enum CodingKeys: String, CodingKey { case id, name, target, via, identityFile, port, password, phones, sandbox, box }
 
     public init(id: UUID = UUID(), name: String, target: String, via: String? = nil, identityFile: String? = nil, port: Int? = nil,
                 password: Bool? = nil, sandbox: Bool? = nil) {
@@ -61,6 +63,8 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
         phones = (try? c.decodeIfPresent(PhoneReach.self, forKey: .phones)) ?? nil
         // Marked in a way this version can't read: still a sandbox.
         sandbox = c.contains(.sandbox) ? (try? c.decode(Bool.self, forKey: .sandbox)) ?? true : nil
+        box = c.contains(.box) ? (try? c.decode(SandboxSettings.self, forKey: .box)) ?? .unread : nil
+        if box != nil { sandbox = true }
     }
 
     public var usesPassword: Bool { password == true }
@@ -90,10 +94,23 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
         return p.contains("password") && !p.contains("passphrase") && !p.contains("yes/no")
     }
 
-    /// Same connection, whatever the name.
+#if os(macOS)
+    /// A new sandbox that Corral makes.
+    public static func sandbox(name: String, _ change: (inout SandboxSettings) -> Void = { _ in }) -> RemoteHost {
+        var box = SandboxSettings(agents: [.claude])
+        change(&box)
+        let id = UUID()
+        var host = RemoteHost(id: id, name: name, target: Docker.name(id), via: Docker.wayIn(id))
+        (host.sandbox, host.box) = (true, box)
+        return host
+    }
+#endif
+
+    /// Same connection, whatever the name and what a sandbox may use.
     public func reaches(like other: RemoteHost) -> Bool {
         var me = self
         me.name = other.name
+        me.box = other.box
         return me == other
     }
 
@@ -123,10 +140,12 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
     /// Whether the server that said `hello` can all this app needs.
     public static func serves(_ hello: [String: Any]) -> Bool { Set(serverFeatures).isSubset(of: hello["features"] as? [String] ?? []) }
     public static let remoteServer = installDir + "/bin/corral-server"
+    /// In a sandbox it comes with the image, where nothing in there can change it.
+    public static let sandboxServer = "/opt/corral/bin/corral-server"
 
     /// The connection's process.
     public var command: [String] {
-        through("exec \(Self.remoteServer) stdio") ?? ssh(Self.remoteServer + " stdio")
+        through("exec \(box == nil ? Self.remoteServer : Self.sandboxServer) stdio") ?? ssh(Self.remoteServer + " stdio")
     }
 
     /// A one-shot command on the host, run by `sh` whatever the login shell (fish reads POSIX differently).

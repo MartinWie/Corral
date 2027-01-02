@@ -59,6 +59,9 @@ public enum Sandbox {
     /// Links from its terminals: on the web. Paths and other apps' links are about this Mac.
     public static func opens(_ url: URL) -> Bool { ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") }
 
+    /// Why its connection ended, in Corral's words: what was printed may come from inside, and goes into terminals.
+    static let unreachable = HostState.offline("The sandbox doesn't answer")
+
     // MARK: What Corral sends there
 
     private static let requests: Set<String> = [

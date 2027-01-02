@@ -65,7 +65,7 @@ final class ConnectedBotEditor: BotForm {
         self.bots = bots
         self.kind = kind
         self.bot = bot ?? Bot(name: "")
-        let hosts = bots.manager.workspace.settings.hosts
+        let hosts = bots.manager.workspace.settings.hosts.filter { $0.box == nil }
         let host = bot?.host
         let all: [(host: UUID?, name: String)] = [(nil, "This Mac")] + hosts.map { ($0.id, $0.name) }
         places = all.contains { $0.host == host } ? all : all + [(host, host.map(bots.manager.serverName) ?? "")]
