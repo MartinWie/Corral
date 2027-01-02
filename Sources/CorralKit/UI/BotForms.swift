@@ -367,6 +367,9 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
 
     private var chosenHost: UUID? { places.indices.contains(place.indexOfSelectedItem) ? places[place.indexOfSelectedItem].host : bot.host }
 
+    /// The question to ask before this is saved.
+    var leavingSandbox: (title: String, text: String)? { bots.manager.leavingSandbox(bots.bot(bot.id), to: chosenHost) }
+
     private func fillAgents(_ selected: AgentKind) {
         let offered = bots.agents(on: chosenHost)
         // The bot's own stays while its place is the same: it may come back there.

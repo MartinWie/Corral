@@ -980,7 +980,8 @@ so a new message, request or command does nothing for a sandbox until it is adde
   and 4 MB at once, then 8 MB a day. A mention there starts no bot outside. Files they send stay there.
 - Terminals (`LaunchSpec.confined`): Ghostty refuses programs the clipboard and pictures (`GhosttyDefaults.confined`, set
   per surface after each config load). Links lead to the web only.
-- Notifications name it: 20, then 2 a minute, here and on iPhones each. Continuing its conversation outside warns first.
+- Notifications name it: 20, then 2 a minute, here and on iPhones each. Continuing its conversation outside warns first, and so
+  does moving a bot out (`leavingSandbox`: in Settings, in its sheet and for `corral bot edit`, whatever its gate says).
 
 ## iPhone
 

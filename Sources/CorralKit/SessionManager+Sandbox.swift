@@ -51,4 +51,11 @@ extension SessionManager {
                     message: "The new session can do more than the sandbox could, and it reads what was written there. Text from a sandbox can trick an agent. Only go on if you trust this conversation.",
                     button: "Continue") { if $0 { go() } }
     }
+
+    /// The question before a bot moves out of a sandbox; nil: nothing to ask. (A connected one brings nothing along.)
+    func leavingSandbox(_ bot: Bot?, to host: UUID?) -> (title: String, text: String)? {
+        guard let bot, bot.connection == nil, let from = bot.host, from != host, isSandbox(from) else { return nil }
+        return ("Move \(bot.name) out of \(serverName(from))?",
+                "Its soul, memory and conversations move too, and outside it can do more than the sandbox could. Text from a sandbox can trick an agent. Only go on if you trust what was written there.")
+    }
 }
