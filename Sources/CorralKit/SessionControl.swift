@@ -462,8 +462,7 @@ extension SessionManager {
             case .failure(let error): return fail(error.message)
             case .success(let match): host = match
             }
-            guard case .connected(let info) = hosts.state(host.id) else { return fail("\(host.name) is not connected.") }
-            guard info.features.contains(RemoteIO.feature) else { return fail("Update \(host.name)'s Corral server in Settings › Servers.") }
+            guard hosts.state(host.id).isConnected else { return fail("\(host.name) isn't connected: \(ServersPane.status(hosts.state(host.id)))") }
             var message: [String: Any] = ["t": RemoteIO.feature]
             for key in ["op", "channel", "parent", "path", "leaf", "data", "port", "fin", "receive"] { message[key] = request[key] }
             hosts.request(host.id, message, timeout: 8) { answer in

@@ -35,7 +35,7 @@ public enum ServerLauncher {
     private static let reapers = Mutex<[pid_t: ExitWatch]>([:])
 
     /// The instance of the server answering at `socket` (started now if none does); nil when none
-    /// answers after `wait`, or the one there speaks another wire version (an update left it running).
+    /// answers after `wait`, or the one there speaks another wire version or lacks a feature (an update left it running).
     @discardableResult
     public static func ensureRunning(binary: String, socket: String, wait: TimeInterval = 3) -> String? {
         if UnixSocket.answers(socket) { return usable(socket) }
@@ -60,7 +60,7 @@ public enum ServerLauncher {
 
     private static func usable(_ socket: String) -> String? {
         guard let hello = ServerClient.request(["t": "hello", "version": ServerWire.version], path: socket),
-              hello["version"] as? Int == ServerWire.version else { return nil }
+              hello["version"] as? Int == ServerWire.version, RemoteHost.serves(hello) else { return nil }
         return hello["instance"] as? String
     }
 }
@@ -70,7 +70,8 @@ public enum ServerLauncher {
 public final class ServerSubscription: @unchecked Sendable {
     /// The server run this is connected to (`hello`).
     public private(set) var instance = ""
-    public private(set) var features: Set<String> = []
+    /// New sessions may start in it (`RemoteHost.serves`).
+    public private(set) var serves = false
     private let fd: Int32
     private let queue = DispatchQueue(label: "corral.server-subscription")
     private var source: DispatchSourceRead?
@@ -107,7 +108,7 @@ public final class ServerSubscription: @unchecked Sendable {
                 for m in frames.compactMap({ $0.kind == .json ? ServerWire.parseJSON($0.payload) : nil }) {
                     if m["id"] as? Int == 1 {
                         instance = m["instance"] as? String
-                        features = Set(m["features"] as? [String] ?? [])
+                        serves = RemoteHost.serves(m)
                     }
                     if m["id"] as? Int == 2, m["t"] as? String == "subscribed" { subscribed = true }
                     take(m)

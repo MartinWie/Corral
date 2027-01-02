@@ -3,12 +3,12 @@ import Foundation
 
 /// A host that speaks just enough of the wire for `HostConnection`: says hello, answers everything, and
 /// leaves without an answer at the first `close`, or for good at `quit` (its next connection then says the
-/// current version, as an updated server would).
+/// current version and features, as an updated server would).
 struct FakeHost {
     let host: RemoteHost
     private let log: URL
 
-    init(in dir: URL, version: Int = ServerWire.version) throws {
+    init(in dir: URL, version: Int = ServerWire.version, features: [String] = RemoteHost.serverFeatures) throws {
         let dir = dir.appendingPathComponent("fake-host-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let script = dir.appendingPathComponent("host.py")
@@ -35,14 +35,14 @@ struct FakeHost {
             if m["t"] == "bot-home":
                 r.update(path="/fake/home", files={"SOUL.md": "", "MEMORY.md": "", **m.get("put", {})}, hooks=True)
             if m["t"] == "hello":
-                r.update(version=current if got("quit") else old, instance="i%d" % got("quit"), features=sys.argv[5].split(","), sessions=0)
+                r.update(version=current if got("quit") else old, instance="i%d" % got("quit"), features=sys.argv[6 if got("quit") else 5].split(","), sessions=0)
             send(r)
             if m["t"] == "quit": break
         """#.write(to: script, atomically: true, encoding: .utf8)
-        let features = HostConnection.required.union(RemoteHost.serverFeatures).sorted().joined(separator: ",")
         let marker = ServerWire.stdioMarker.map { String(format: "%02x", $0) }.joined()
         host = RemoteHost(name: "fake", target: "fake", via: "exec /usr/bin/python3 "
-            + [script.path, log.path, marker, "\(version)", "\(ServerWire.version)", features].map(shellQuote).joined(separator: " "))
+            + [script.path, log.path, marker, "\(version)", "\(ServerWire.version)", features.joined(separator: ","),
+               RemoteHost.serverFeatures.joined(separator: ",")].map(shellQuote).joined(separator: " "))
     }
 
     /// Messages of kind `t` it received so far.

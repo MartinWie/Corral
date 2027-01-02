@@ -108,12 +108,13 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
 
     /// Where the installer puts Corral on a host (`~` is the remote login's home).
     public static let installDir = "~/.local/share/corral"
-    /// What a current server reports on every platform (`hello`); one lacking any is behind even with the
-    /// same build number (builds between commits share it).
+    /// What a current server reports on every platform (`hello`); one lacking any isn't used until it is updated (`serves`).
     public static let serverFeatures = ["codex", "terminal", "watch", "ls", "transcripts", "control", "skills", "observe", "phones",
                                         "viewport", "ping", "media", "machines", "app", "conversation", "pi-confirm", "phone-anywhere", "bot-home", BotWire.feature,
                                         RemoteIO.feature, AttachedFile.feature, AttachedFile.chatFeature, PushOrder.feature, BotAuthor.feature, BotFiles.feature, BotCopy.feature,
                                         BotReader.feature]
+    /// Whether the server that said `hello` can all this app needs.
+    public static func serves(_ hello: [String: Any]) -> Bool { Set(serverFeatures).isSubset(of: hello["features"] as? [String] ?? []) }
     public static let remoteServer = installDir + "/bin/corral-server"
 
     /// The connection's process.
@@ -204,8 +205,6 @@ public struct HostInfo: Equatable, Sendable {
     public var app: String?
     /// Logging out of the host ends its sessions (Linux: logind's KillUserProcesses without linger).
     public var logoutEnds = false
-    /// What its server does beyond the basics (`hello`'s features).
-    public var features: Set<String> = []
     /// Agent commands found there; nil: unknown (offer all).
     public var agents: [String]?
     /// Its sshd's public host keys ("type base64"), pinned in an iPhone's pairing code.
@@ -229,7 +228,6 @@ public struct HostInfo: Equatable, Sendable {
         build = m["build"] as? Int
         app = m["app"] as? String
         logoutEnds = m["logoutEnds"] as? Bool ?? false
-        features = Set(m["features"] as? [String] ?? [])
         agents = m["agents"] as? [String]
         hostKeys = (m["hostKeys"] as? [String] ?? []).filter { SSHFingerprint.of($0) != nil }
         tailnet = (m["tailnet"] as? [String] ?? []).filter { AddressKind($0) == .tailscale }

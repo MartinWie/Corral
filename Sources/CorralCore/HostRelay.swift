@@ -91,7 +91,7 @@ final class HostRelay {
         case .offline(let reason): why = Self.sentence(reason) + " Reconnecting…"
         case .needsLogin(let reason): why = Self.sentence(reason) + " Log in from Settings › Servers."
         case .needsInstall: why = "Corral's server isn't installed there."
-        case .needsUpdate: why = "Corral's server there needs an update."
+        case .needsUpdate: why = "Corral's server there needs an update. Update it in Settings › Servers."
         case .connecting, .connected, .stopped: return
         }
         guard why != notice else { return }

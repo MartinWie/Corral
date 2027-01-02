@@ -13,10 +13,10 @@ struct HostManagerTests {
         deinit { try? FileManager.default.removeItem(at: url) }
 
         /// A host whose "server" says hello as `instance`, then waits.
-        func host(_ instance: String, id: UUID = UUID(), agents: [String]? = nil) throws -> RemoteHost {
+        func host(_ instance: String, id: UUID = UUID(), agents: [String]? = nil, features: [String] = RemoteHost.serverFeatures) throws -> RemoteHost {
             let file = url.appendingPathComponent("\(instance).bin")
             var hello: [String: Any] = ["t": "hello", "id": "hello", "version": ServerWire.version, "instance": instance,
-                                        "features": Array(HostConnection.required)]
+                                        "features": features]
             if let agents { hello["agents"] = agents }
             try (ServerWire.stdioMarker + ServerWire.json(hello)).write(to: file)
             return RemoteHost(id: id, name: instance, target: instance, via: "cat '\(file.path)'; exec sleep 30")

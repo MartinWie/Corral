@@ -142,7 +142,7 @@ public struct BotPlace: Codable, Hashable, Sendable {
 
 /// Another person than the user, known by their iPhone's key and named on the Mac.
 public struct BotAuthor: Codable, Equatable, Sendable {
-    /// Servers that name them to their bots: an older one takes them for the user.
+    /// Servers that name them to their bots.
     public static let feature = "bot-people"
     /// Their iPhone; nil: one that can't be told.
     public var id: UUID?

@@ -276,6 +276,63 @@ struct HostSessionTests {
         #expect(hosts.state(id).info?.instance == "i1" && fake.got("quit") == 1 && !hosts.awaitsRestart(id))
     }
 
+    /// A server that lacks a feature isn't used, whatever its build; its sessions and what waits for it stay, and its
+    /// update, asked for first, makes it usable again.
+    @Test(.ownsGlobals) func aServerLackingAFeatureWaitsForItsUpdate() async throws {
+        let f = Fixture.withHooks { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
+        let fake = try FakeHost(in: f.dir, features: Array(RemoteHost.serverFeatures.dropLast()))
+        let id = fake.host.id, hosts = f.manager.hosts, bots = f.manager.bots
+        defer { hosts.stopAll(); f.cleanup() }
+        hosts.bundledBuild = 0  // the fake one names no build
+        f.manager.setHosts([fake.host])
+        // Skipped while it still worked: asked all the same now.
+        f.manager.workspace.settings.skippedServerBuilds[id.uuidString] = 0
+        let session = f.manager.newSession(agent: .claude, host: id)
+        try bots.save(Bot(name: "Ada", host: id), soul: "x")
+        let place = BotPlace(room: bots.bots[0].id)
+        bots.post("hi", in: place)
+        hosts.connects = true
+        hosts.sync([fake.host])
+        await waitUntil(timeout: 15) { hosts.state(id) == .needsUpdate(nil) }
+        #expect(hosts.state(id) == .needsUpdate(nil) && fake.got("subscribe") == 0 && fake.got("bot-home") == 0)
+        #expect(f.ui.choices == ["Update Corral's server on fake?"] && f.ui.buttons == [["Update", "Not Now"]])
+        #expect(f.ui.messages.last?.contains("Sessions on fake restart with it.") == true)
+        #expect(f.manager.workspace.sessions[session]?.closedAt == nil && f.manager.live[session] != nil)
+        #expect(bots.seats(place).first.flatMap(bots.work) == .offline("fake") && bots.messages(place).map(\.text) == ["hi"])
+
+        // Settings › Servers: Update, then Restart, which says what ends.
+        let pane = ServersPane(manager: f.manager)
+        pane.refresh()
+        let row = try #require(pane.rows[id])
+        #expect(row.kind == .update && !row.retry.isHidden && row.row.caption.contains("needs an update"))
+        _ = await hosts.copyServer(to: id) { .success(()) }
+        pane.refresh()
+        #expect(row.kind == .restart)
+        var said: [String] = []
+        Presenter.alert = { a, _, done in said.append(a.informativeText); done(.alertFirstButtonReturn) }
+        pane.actionClicked(row.action)
+        #expect(said.first?.hasPrefix("Its session there ends") == true, "\(said)")
+        await waitUntil(timeout: 20) { hosts.state(id).isConnected && bots.seats(place).first?.session != nil }
+        #expect(hosts.state(id).isConnected && fake.got("quit") == 1 && !hosts.awaitsRestart(id))
+        #expect(bots.seats(place).first?.session != nil && f.manager.workspace.sessions[session]?.closedAt == nil)
+    }
+
+    /// Only features count: an older build that has them all works and is offered the update.
+    @Test func anOlderBuildWithEveryFeatureStaysInUse() async throws {
+        let f = fixture()
+        defer { f.cleanup() }
+        let fake = try FakeHost(in: f.dir)
+        let id = fake.host.id, hosts = f.manager.hosts
+        hosts.bundledBuild = 99
+        hosts.connects = true
+        f.manager.setHosts([fake.host])
+        defer { hosts.stopAll() }
+        await waitUntil(timeout: 15) { hosts.state(id).isConnected }
+        #expect(hosts.state(id).isConnected && hosts.behind(id) && f.ui.choices == ["Update Corral's server on fake?"])
+        #expect(f.ui.buttons == [["Update", "Not Now", "Skip This Version"]])
+        #expect(ServersPane.action(hosts.state(id), host: fake.host, behind: true) == .update)
+    }
+
     /// A restart asked for while the connection still comes up isn't lost.
     @Test func aRestartWhileConnectingHappens() async throws {
         let f = fixture()

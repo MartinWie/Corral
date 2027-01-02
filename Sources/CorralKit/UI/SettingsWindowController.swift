@@ -1064,10 +1064,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    static func serverCaption(_ state: (sessions: Int, memoryMB: Double)?) -> String {
+    static func serverCaption(_ state: (sessions: Int, memoryMB: Double, outdated: Bool)?) -> String {
         guard let state else { return "Not running. It starts with your first background session and stops one minute after the last one ends." }
         let n = state.sessions
         let running = "Running: \(n) session\(n == 1 ? "" : "s"), \(max(1, Int(state.memoryMB.rounded()))) MB."
+            + (state.outdated ? " It is from an earlier version of Corral. Restart it to run new sessions in the background again." : "")
         return n == 0 ? running : running + " If you restart it, \(n == 1 ? "this session starts" : "these sessions start") again. Agents continue their conversation."
     }
 

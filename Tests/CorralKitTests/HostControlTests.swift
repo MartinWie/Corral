@@ -216,7 +216,7 @@ struct HostControlTests {
 
     @Test func remoteIORequiresBothPermissionsAndServerFeature() async throws {
         let dir = try HostManagerTests.Dir()
-        let host = try dir.host("older") // Only the required features.
+        let host = try dir.host("older", features: RemoteHost.serverFeatures.filter { $0 != RemoteIO.feature })
         let f = Fixture(start: true)
         defer { f.cleanup() }
         let m: SessionManager = f.manager
@@ -234,9 +234,9 @@ struct HostControlTests {
         m.setControl(true)
         m.hosts.connects = true
         m.setHosts([host])
-        await waitUntil { if case .connected = m.hosts.state(host.id) { return true }; return false }
+        await waitUntil { m.hosts.state(host.id) == .needsUpdate(nil) }
         for local in [request, asAgent] {
-            #expect(await ask(f, local)["error"] as? String == "Update older's Corral server in Settings › Servers.")
+            #expect((await ask(f, local)["error"] as? String)?.hasPrefix("older isn't connected: Corral on this server needs an update") == true)
         }
     }
 

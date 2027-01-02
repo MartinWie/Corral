@@ -1,6 +1,7 @@
 import CorralCore
 @testable import CorralServer
 import Foundation
+import Synchronization
 import Testing
 
 /// A host's connection, run through `via` instead of ssh: the real bridge and server, or a command that
@@ -128,6 +129,23 @@ struct HostConnectionTests {
         #expect(await eventually { c.shown == .needsUpdate(99) }, "\(c.shown)")
     }
 
+    /// This Mac's own: one that lacks a feature takes no new sessions.
+    @Test func onlyAServerWithEveryFeatureIsUsable() throws {
+        let path = socketPath(), features = Mutex(RemoteHost.serverFeatures)
+        let listener = UnixListener(path: path)
+        try listener.start(queue: DispatchQueue(label: "fake-server"), nonBlocking: false) { fd in
+            defer { close(fd) }
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            guard read(fd, &buffer, buffer.count) > 0 else { return }
+            _ = UnixSocket.write(ServerWire.json(["t": "hello", "id": 1, "version": ServerWire.version, "instance": "x", "build": 1,
+                                                  "features": features.withLock { $0 }]), to: fd)
+        }
+        defer { listener.stop() }
+        #expect(ServerLauncher.ensureRunning(binary: "/usr/bin/false", socket: path) == "x", "an old build with every feature")
+        features.withLock { _ = $0.removeLast() }
+        #expect(ServerLauncher.ensureRunning(binary: "/usr/bin/false", socket: path) == nil)
+    }
+
     @Test func noHelloIsOffline() async throws {
         let c = connection(via: "sleep 5", delays: [10], helloTimeout: 0.2)
         c.start()
@@ -142,7 +160,7 @@ struct HostConnectionTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let reply = dir.appendingPathComponent("hello.bin")
         try (ServerWire.stdioMarker + ServerWire.json(["t": "hello", "id": "hello", "version": ServerWire.version, "instance": "x",
-                                                      "features": Array(HostConnection.required)])).write(to: reply)
+                                                      "features": RemoteHost.serverFeatures])).write(to: reply)
         // Says hello, then never answers.
         let c = connection(via: "cat '\(reply.path)'; sleep 5")
         c.start()

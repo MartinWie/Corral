@@ -207,7 +207,7 @@ final class PushDelivery {
 
     /// Leaving Settings while still connected: it forgets the phones, whose keys it knew.
     func removing(_ hosts: Set<UUID>) {
-        for host in hosts where manager.hosts.state(host).info?.features.contains(PushOrder.feature) == true {
+        for host in hosts {
             manager.hosts.request(host, ["t": PushOrder.feature, "owner": manager.bots.store.owner.uuidString]) { _ in }
         }
     }
@@ -246,7 +246,7 @@ final class PushDelivery {
             sent[nil] = order
             return
         }
-        guard manager.hosts.state(host).info?.features.contains(PushOrder.feature) == true else { return }
+        guard manager.hosts.state(host).isConnected else { return }
         sent[host] = order
         manager.hosts.request(host, m) { [weak self] reply in
             guard let self else { return }
