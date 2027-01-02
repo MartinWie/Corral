@@ -966,7 +966,7 @@ question counts only sessions that end with the app (`endsWithApp`).
 
 ## Sandboxes
 
-A server marked `RemoteHost.sandbox` is treated as hostile; there is no way to make one yet. The mark is stored here,
+A server marked `RemoteHost.sandbox` is treated as hostile. The mark is stored here,
 never read from what the host says; one this version can't read counts, and a removed sandbox stays one for what is left
 of it (`AppSettings.formerSandboxes`). `Sandbox` (Core) is the one place that says what is allowed. All else is refused,
 so a new message, request or command does nothing for a sandbox until it is added there.
@@ -982,6 +982,23 @@ so a new message, request or command does nothing for a sandbox until it is adde
 - Terminals (`LaunchSpec.confined`): Ghostty refuses programs the clipboard and pictures (`GhosttyDefaults.confined`, set
   per surface after each config load). Links lead to the web only.
 - Notifications name it: 20, then 2 a minute, here and on iPhones each. Continuing its conversation outside warns first.
+
+One with `RemoteHost.box` (`SandboxSettings`: what was chosen) is made and run by Corral, in Docker on this Mac. Nothing
+in the app uses this yet.
+
+- `Docker` (Core) is the only place that knows Docker's commands; another program can take its place. It runs the user's
+  `docker` without a shell and never installs or starts Docker. Everything made carries `dev.corral.sandbox` (whose) and
+  `dev.corral.owner` (which Corral, from its support folder). Both are read before each change, then the ID is used; a
+  thing without them gives `Failure.foreign`. What has them and belongs to no sandbox is a leftover (`leftovers`).
+- Container: user 10001, no capabilities, `no-new-privileges`, read-only system, no network, no swap, no restart by
+  Docker; 1 GB, 2 processors and 256 processes unless chosen otherwise. Its home is a volume, the only thing that stays.
+  `dev.corral.spec` and `dev.corral.image` tell whether it still fits what is chosen; if not, it is made anew at its next start.
+- Folders: at `/mac/<name>` (`~/Mac`), or copied into the home once, if nothing of that name is there.
+  `SandboxFolders.problem` refuses the home folder, logins, macOS's and Corral's own. It is asked before each start: a
+  sandbox that may change a folder can put a link into it.
+- Image (`SandboxImage`): Debian, Corral's server in `/opt/corral` (`RemoteHost.sandboxServer`; read-only, so it is
+  updated only with the image) and the chosen agents, pinned by version and digest. Its tag is a digest of all that. Moving
+  a pin on: the new version and both digests in `pins`, as the maker's release names them; PI's own dependencies float.
 
 ## iPhone
 
