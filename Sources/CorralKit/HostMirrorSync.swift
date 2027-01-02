@@ -116,9 +116,9 @@ final class HostMirrorSync {
                     if let manager = self.manager, self.passes[host] != .dropping { manager.addFoundConversations(on: host) }
                     return self.finish(host, started, copied)
                 }
-                manager.index.refreshMirror(claude: claude, pi: pi, piRemote: piRemote, host: host) { [weak self] in
-                    self?.manager?.addFoundConversations(on: host)
-                    self?.finish(host, started, copied)
+                manager.index.refreshMirror(claude: claude, pi: pi, piRemote: piRemote, host: host) {
+                    self.manager?.addFoundConversations(on: host)
+                    self.finish(host, started, copied)
                 }
             }
         }

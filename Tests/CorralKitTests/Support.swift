@@ -202,7 +202,7 @@ final class Fixture {
         env.userIdle = { fx.away ? .infinity : fx.idle }
         env.pushSender = PushSender { url, body in
             await MainActor.run { fx.pushes.append((try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]) }
-            return .success(await fx.pushStatus)
+            return .success(fx.pushStatus)
         }
         // Deterministic launch path regardless of the machine's shell (zsh = direct agent launch).
         env.loginShell = "/bin/zsh"

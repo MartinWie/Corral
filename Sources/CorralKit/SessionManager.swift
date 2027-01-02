@@ -1033,7 +1033,7 @@ final class SessionManager: TerminalActionHandler {
     }
 
     func refreshIndex(_ sources: Set<SearchIndex.Source>, changed: [String]? = nil,
-                      completion: (@Sendable () -> Void)? = nil) {
+                      completion: (() -> Void)? = nil) {
         index.refresh(sources, roots: env.roots, changed: changed, completion: completion)
     }
 

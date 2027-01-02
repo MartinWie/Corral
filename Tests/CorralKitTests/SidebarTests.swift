@@ -940,7 +940,7 @@ struct SidebarTests {
             init(_ target: NSView) { self.target = target }
             func sidebarShowClosed(_ id: UUID) {}
             func sidebarShowBackground(_ agent: BackgroundAgent) {}
-            func sidebarFocusTerminal() { target.window?.makeFirstResponder(target) }
+            func sidebarFocusTerminal() { MainActor.assumeIsolated { _ = target.window?.makeFirstResponder(target) } }
             func sidebarNewSession(_ agent: AgentKind, folder: UUID) {}
             func showBots(_ place: BotPlace?, focus: Bool) {}
             func sidebarEditRoom(_ room: UUID) {}

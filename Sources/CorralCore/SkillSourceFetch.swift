@@ -206,11 +206,16 @@ public enum SkillSourceFetch {
                                       "sh", file.path, dest.path],
                                      environment: ["PATH": "/usr/bin:/bin"], timeout: 60)
         guard r.status == 0, !r.timedOut else { throw Failure("Couldn't unpack \(name).") }
+        guard fits(dest) else { throw Failure("\(name) unpacks to more than \(maxUnpacked >> 20) MB.") }
+    }
+
+    private static func fits(_ folder: URL) -> Bool {
         var total: Int64 = 0
-        for case let url as URL in FileManager.default.enumerator(at: dest, includingPropertiesForKeys: [.fileSizeKey]) ?? .init() {
+        for case let url as URL in FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey]) ?? .init() {
             total += Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-            if total > maxUnpacked { throw Failure("\(name) unpacks to more than \(maxUnpacked >> 20) MB.") }
+            if total > maxUnpacked { return false }
         }
+        return true
     }
 
     /// Entries and bytes in `tar -tv` output (size is the fifth column).

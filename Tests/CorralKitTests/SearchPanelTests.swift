@@ -6,7 +6,7 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct SearchPanelTests {
-    static let snapshotDir = ProcessInfo.processInfo.environment["CORRAL_SNAPSHOTS"]
+    nonisolated static let snapshotDir = ProcessInfo.processInfo.environment["CORRAL_SNAPSHOTS"]
 
     static func hit(_ key: String, agent: AgentKind = .claude, sessionId: String = "s", cwd: String = "/r",
                     title: String = "T", updated: Date? = Date(), snippets: [SearchSnippet] = []) -> SearchHit {

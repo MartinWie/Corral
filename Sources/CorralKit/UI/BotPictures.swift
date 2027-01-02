@@ -6,18 +6,18 @@ import ImageIO
 /// user picked.
 @MainActor
 enum BotPictures {
-    static let creatures = ["octopus", "shark", "crab", "pufferfish", "jellyfish", "seahorse", "whale", "turtle", "anglerfish", "manta", "lobster", "walrus"]
+    nonisolated static let creatures = ["octopus", "shark", "crab", "pufferfish", "jellyfish", "seahorse", "whale", "turtle", "anglerfish", "manta", "lobster", "walrus"]
     /// Shipped ones that belong together.
-    struct Mood { let title: String, pictures: [String?] }
+    struct Mood: Sendable { let title: String, pictures: [String?] }
     /// The friendly ones first: a new bot gets one of them.
-    static let moods = ["Happy", "Calm", "Curious"].map { m in Mood(title: m, pictures: creatures.map { "art:\(m.lowercased())-\($0)" }) }
+    nonisolated static let moods = ["Happy", "Calm", "Curious"].map { m in Mood(title: m, pictures: creatures.map { "art:\(m.lowercased())-\($0)" }) }
         + [Mood(title: "Cool", pictures: creatures.map { "art:\($0)" }), Mood(title: "Pixel art", pictures: creatures.map { "art:\($0)-pixel" })]
     static let shipped = moods.flatMap(\.pictures).compactMap { $0 }
     /// Of these a bot without a picture has one by its id: adding to them would change it.
     private static let standIns = creatures.map { "art:\($0)" } + creatures.map { "art:\($0)-pixel" }
     /// Where the shipped ones are (tests set the repo's).
     static var folder = Bundle.main.resourceURL?.appendingPathComponent("avatars", isDirectory: true)
-    static let side = 256
+    nonisolated static let side = 256
 
     private static var cache: [String: NSImage] = [:]
     private static let cacheCap = 128

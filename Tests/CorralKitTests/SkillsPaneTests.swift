@@ -205,7 +205,7 @@ struct SkillsPaneTests {
         var sha = String(repeating: "a", count: 40)
         var pages = ["https://api.github.com/repos/acme/skills/commits/HEAD": Data(sha.utf8),
                      "https://codeload.github.com/acme/skills/tar.gz/\(sha)": try Self.tarball(src.deletingLastPathComponent(), top: "acme-skills-1")]
-        m.load = { request in try await Self.serve(pages)(request) }
+        m.load = Self.serve(pages)
         pane.appeared()
         await ready(pane)
 
@@ -240,6 +240,7 @@ struct SkillsPaneTests {
         sha = String(repeating: "b", count: 40)
         pages = ["https://api.github.com/repos/acme/skills/commits/HEAD": Data(sha.utf8),
                  "https://codeload.github.com/acme/skills/tar.gz/\(sha)": try Self.tarball(src.deletingLastPathComponent(), top: "acme-skills-1")]
+        m.load = Self.serve(pages)
         m.checkSources()
         #expect(m.source(s.id)?.updateAvailable == false, "checked within the hour: not again")
         m.checkSources(force: true)
