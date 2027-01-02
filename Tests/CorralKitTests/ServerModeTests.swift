@@ -1,6 +1,7 @@
 import AppKit
 @testable import CorralCore
 @testable import CorralKit
+import Synchronization
 import Testing
 
 /// Settings › Run sessions in the background: sessions run in the session server; the app's pane runs the
@@ -133,6 +134,40 @@ struct ServerModeTests {
         await waitUntil { f.terminal(kept) !== pane }
         #expect(f.terminal(kept)?.launch.command?.contains("--spawn") == true && f.manager.workspace.sessions[kept]?.serverHosted == true)
         #expect(f.manager.workspace.sessions[f.manager.newSession(agent: .codex, cwd: f.dir.path)]?.serverHosted == true)
+    }
+
+    /// Not Now: once the old server ends by itself (its last session closed), new sessions run in the new one.
+    @Test func anOutdatedServerThatEndsMakesRoomForTheNewOne() async throws {
+        let server = FakeServer()
+        let path = NSTemporaryDirectory() + "cs-\(UUID().uuidString.prefix(8)).sock"
+        let listener = UnixListener(path: path)
+        defer { listener.stop() }
+        // The old server's side of the app's connection.
+        let connection = Mutex<Int32?>(nil)
+        try listener.start(queue: DispatchQueue(label: "old-server"), nonBlocking: false) { fd in
+            _ = UnixSocket.write(ServerWire.json(["t": "hello", "id": 1, "version": ServerWire.version, "instance": "first", "features": []])
+                + ServerWire.json(["t": "subscribed", "id": 2]), to: fd)
+            connection.withLock { $0 = fd }
+        }
+        let f = fixture(server) { $0.serverSubscribe = { _, handler in ServerSubscription(path: path, handler: handler) } }
+        defer { f.cleanup() }
+        let kept = f.manager.newSession(agent: .claude, cwd: f.dir.path)
+        server.alive = [kept]
+        server.features.removeLast()
+        f.ui.chooseAnswer = 1
+        f.relaunch()
+        await waitUntil { !f.ui.choices.isEmpty }
+        let inApp = f.manager.newSession(agent: .claude, cwd: f.dir.path)
+        #expect(f.manager.workspace.sessions[inApp]?.serverHosted == nil && !f.manager.usesServer)
+
+        f.manager.close(kept)
+        server.down = true
+        listener.stop()
+        Sys.close(try #require(connection.withLock { fd in defer { fd = nil }; return fd }))
+        await waitUntil { f.manager.usesServer }
+        let next = f.manager.newSession(agent: .claude, cwd: f.dir.path)
+        #expect(f.manager.workspace.sessions[next]?.serverHosted == true && server.instance != "first")
+        #expect(f.manager.workspace.sessions[inApp]?.serverHosted == nil, "the one in the app stays there")
     }
 
     /// Without sessions nothing is lost: it is replaced unasked.
@@ -537,21 +572,46 @@ struct ServerModeTests {
         #expect(f.terminal(kept)?.launch.command?.contains("--spawn") == false)
     }
 
-    /// A server that won't start is tried once, not for every session; changing the setting tries again.
-    @Test func aServerThatWontStartIsTriedOnce() throws {
+    /// A server that won't start holds up one session; later tries run in the background, one at a time.
+    /// Changing the setting tries again at once.
+    @Test func aServerThatWontStartHoldsUpOneSession() throws {
         let server = FakeServer()
         server.startable = false
-        let f = fixture(server)
+        var later: [() -> Void] = []
+        let f = fixture(server) { $0.serverAsync = { work, done in later.append { done(work()) } } }
         defer { f.cleanup() }
+        later = []
         f.manager.newSession(agent: .shell, cwd: f.dir.path)
         f.manager.newSession(agent: .shell, cwd: f.dir.path)
-        #expect(server.starts == 1 && !f.manager.usesServer)
+        #expect(server.starts == 1 && later.count == 1 && !f.manager.usesServer)
+        later.removeFirst()()
+        #expect(server.starts == 2 && !f.manager.usesServer)
         f.manager.setKeepSessionsRunning(false)
         f.manager.setKeepSessionsRunning(true)
         server.startable = true
         f.manager.newSession(agent: .shell, cwd: f.dir.path)
         let hosted = try #require(f.selected)
-        #expect(server.starts == 2 && f.manager.workspace.sessions[hosted]?.serverHosted == true)
+        #expect(server.starts == 3 && f.manager.workspace.sessions[hosted]?.serverHosted == true)
+    }
+
+    /// It starts after all (the Mac was busy): found when Corral comes to the front, or after the next session.
+    @Test(arguments: [true, false]) func aServerThatStartsLateIsFound(activated: Bool) throws {
+        let server = FakeServer()
+        server.startable = false
+        let f = fixture(server)
+        defer { f.cleanup() }
+        f.manager.newSession(agent: .shell, cwd: f.dir.path)
+        #expect(!f.manager.usesServer)
+        server.startable = true
+        if activated {
+            NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        } else {
+            f.manager.newSession(agent: .shell, cwd: f.dir.path)
+            #expect(f.manager.workspace.sessions[try #require(f.selected)]?.serverHosted == nil)
+        }
+        #expect(f.manager.usesServer)
+        f.manager.newSession(agent: .shell, cwd: f.dir.path)
+        #expect(f.manager.workspace.sessions[try #require(f.selected)]?.serverHosted == true)
     }
 
     /// Corral restarts: a session the server still runs gets a pane that only attaches (no resume, no

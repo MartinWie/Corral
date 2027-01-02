@@ -832,7 +832,9 @@ question counts only sessions that end with the app (`endsWithApp`).
   launch a server of another version gets its sessions closed; they resume) and with every feature
   (`RemoteHost.serves`). One an update left running that lacks a feature keeps its sessions, attached and with their hooks,
   but gets no new ones: those run in the app until it restarts, which Corral offers at launch and in Settings › Sessions.
-  Without sessions it is replaced unasked. Launch asks `list` once
+  Without sessions it is replaced unasked, and when it ends by itself (its last session closed) the next session starts the
+  new one. After a failed start sessions run in the app; `retryServer` tries again off the main thread, with the next
+  session and when Corral comes forward. Launch asks `list` once
   (`Parked.queued(attaches:)`): alive ones only attach, dead ones resume into the server again, ones without an open record are
   closed. `recoverServerPane` asks the server and reattaches, resumes or closes, at most 3 times in 30 s. Close sends
   `close` (async, `askServer`); quitting only detaches.
