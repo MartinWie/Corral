@@ -283,6 +283,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
 
     public func applicationWillTerminate(_ notification: Notification) {
         manager?.prepareForTermination()
+        // After the save above, which would make it again.
+        if benchOutput != nil { try? FileManager.default.removeItem(at: BenchRunner.benchDirectory) }
         if relaunchOnQuit { openAgain(updater.map { $0.installsOnQuit || $0.installing } ?? false) }
     }
 

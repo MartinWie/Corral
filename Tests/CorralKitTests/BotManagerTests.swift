@@ -186,7 +186,7 @@ extension Fixture {
             $0.watchExit = { _, _ in NSObject() }
             $0.backgroundGrace = 0.01
         }
-        defer { f.cleanup() }
+        defer { f.cleanup(); self.f.cleanup() }
         _ = try? Integrations.installClaude(settingsURL: f.env.integrationPaths.claudeSettings)
         f.manager.refreshIntegrations()
         let b = Bot(name: "Scout"), place = BotPlace(room: b.id)
@@ -237,7 +237,7 @@ extension Fixture {
             $0.watchExit = { _, _ in NSObject() }
             $0.backgroundGrace = 0.01
         }
-        defer { f.cleanup() }
+        defer { f.cleanup(); self.f.cleanup() }
         f.manager.newSession(agent: .claude, cwd: f.dir.path)
         let id = try #require(f.selected)
         f.manager.launchReady(id)
