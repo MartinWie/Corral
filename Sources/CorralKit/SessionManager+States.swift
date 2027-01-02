@@ -70,9 +70,11 @@ struct StateList: Equatable {
 }
 
 extension SessionManager {
+    typealias ListedRow = (kind: SidebarNode.Kind, state: ListState)
+
     /// Every row the sidebar has for something open, with its state.
-    var listedRows: [(kind: SidebarNode.Kind, state: ListState)] {
-        let rooms = (bots.bots.map(\.id) + bots.channels.map(\.id)).map { id -> (kind: SidebarNode.Kind, state: ListState) in
+    var listedRows: [ListedRow] {
+        let rooms = (bots.bots.map(\.id) + bots.channels.map(\.id)).map { id -> ListedRow in
             let state: ListState = switch bots.activity(id) {
             case .needsInput: .needsYou
             case .working, .background: .working
@@ -101,9 +103,9 @@ extension SessionManager {
     /// None chosen shows all.
     var shownStates: Set<ListState> { Set(workspace.settings.shownStates.compactMap(ListState.init)) }
 
-    /// The list as it should be now; nil: nothing chosen, so folders and devices.
-    func currentStateList() -> StateList? {
+    /// `rows` as they should be listed now; nil: nothing chosen, so folders and devices.
+    func currentStateList(_ rows: [ListedRow]) -> StateList? {
         let chosen = shownStates
-        return chosen.isEmpty ? nil : StateList(listedRows, chosen: chosen, shown: shownRow, before: stateList)
+        return chosen.isEmpty ? nil : StateList(rows, chosen: chosen, shown: shownRow, before: stateList)
     }
 }
