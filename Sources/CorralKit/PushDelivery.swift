@@ -92,8 +92,11 @@ final class PushDelivery {
 
     /// A server told the phones already.
     func toldElsewhere(_ collapse: String, _ mark: String?) {
-        // What waited was this one: nothing else comes of it.
-        if let w = waiting.removeValue(forKey: collapse), w.note.mark == mark { return }
+        // What waited was this one: nothing else comes of it. A newer one still waits.
+        if let w = waiting[collapse], mark == nil || w.note.mark == mark {
+            waiting[collapse] = nil
+            return
+        }
         elsewhere[collapse] = (Date(), mark ?? "")
     }
 

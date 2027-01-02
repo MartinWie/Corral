@@ -133,6 +133,23 @@ struct PushTests {
         #expect(open(f).map(\.body) == ["Bash: one", "Bash: three"])
     }
 
+    /// The server's word about a note may come after the next one about the same session.
+    @Test(.ownsGlobals) func aNewerNoteOutlivesWordOfTheOneBefore() async throws {
+        PushDelivery.settle = 0.2
+        defer { PushDelivery.settle = 8 }
+        let (f, _) = fixture()
+        defer { f.cleanup() }
+        let (a, _) = try notes.twoSessions(f), push = f.manager.push
+        f.effects.away = true
+        push.willSleep()
+        push.didWake()
+        ask(f, a, "Bash: one")
+        ask(f, a, "Bash: two")
+        push.toldElsewhere(a.uuidString, PushNote(title: "", body: "Bash: one").mark)
+        await waitUntil { !f.effects.pushes.isEmpty }
+        #expect(open(f).map(\.body) == ["Bash: two"])
+    }
+
     @Test func anExpiredPhoneHearsNothingAndAKnownKeyIsReplaced() async throws {
         let (f, id) = fixture()
         defer { f.cleanup() }
