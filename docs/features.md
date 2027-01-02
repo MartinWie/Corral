@@ -158,6 +158,11 @@ The iPhone app shows your sessions and bots, and lets you answer them.
 - **Bots.** Chat with your bots and channels. If the Mac is off, you can still chat with the bots on your servers.
   Channels need the Mac.
 - **Dictation.** Speak a message instead of typing it. It is never sent by itself.
+- **Messages to bots without a connection.** Write to a bot or channel even if its computer can't be reached. The
+  message shows as **Not sent yet** and is sent once the computer can be reached again and the app is open. Until then,
+  touch and hold it to delete or edit it. If a message is refused, you see why and can send it again. You can also
+  delete a message that reached the Mac but still waits there. Messages to sessions aren't sent later: they stay in the
+  field.
 - **Photos, videos and documents.** Send them with a message, and open what an agent or a bot made. Swipe down to
   close an image.
 - **Sessions.** See all sessions on your Mac and servers, and filter them by state. Agents show as a chat, shells as a

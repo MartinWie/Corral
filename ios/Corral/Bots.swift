@@ -88,6 +88,26 @@ struct BotLine: Identifiable, Equatable {
     let author: String?
     let replies: Int
     let files: [ChatFile]
+    /// Not with its bots yet; nil: it is.
+    let delivery: Delivery?
+
+    enum Delivery: Equatable {
+        /// On this iPhone.
+        case unsent, sending, refused(String)
+        /// One before it was refused.
+        case behind
+        /// On the Mac, where it can still be deleted.
+        case waits
+    }
+
+    /// Still on this iPhone.
+    var isHere: Bool { delivery != nil && delivery != .waits }
+
+    init(_ m: Unsent, in outbox: Outbox, _ delivery: Delivery) {
+        (id, text, date, self.delivery) = (m.id, m.text, m.date, delivery)
+        files = m.files.map { ChatFile($0, at: outbox.url($0)) }
+        (bot, name, notice, trigger, author, replies) = (nil, "", false, nil, nil, 0)
+    }
 
     init?(_ m: [String: Any]) {
         guard let id = (m["id"] as? String).flatMap(UUID.init(uuidString:)), let text = m["text"] as? String else { return nil }
@@ -102,6 +122,7 @@ struct BotLine: Identifiable, Equatable {
         trigger = m["trigger"] as? String
         author = m["author"] as? String
         replies = m["replies"] as? Int ?? 0
+        delivery = m["waits"] as? Bool == true ? .waits : nil
     }
 }
 
@@ -233,6 +254,11 @@ final class BotsModel {
         return link.thread == nil ? model.remotes.first { $0.servesBots && served[$0.id]?.home.rooms.contains { $0.id == link.room } == true } : nil
     }
 
+    /// The same, and it said so itself: what is written goes there. Corral may be closed on a Mac that is connected.
+    func answering(_ link: BotLink, _ model: AppModel) -> Remote? {
+        door(link, model).flatMap { $0.machine.info.isMac && !reached.contains(link.pairing) ? nil : $0 }
+    }
+
     private func isServed(_ room: UUID, _ model: AppModel) -> Bool {
         model.remotes.contains { $0.servesBots && served[$0.id]?.home.rooms.contains { $0.id == room } == true }
     }
@@ -282,6 +308,7 @@ final class BotsModel {
         if reached != now { reached = now }
         if served != there { served = there }
         share(model)
+        model.sender.deliver()
         Task { await keepFaces(model) }
         return answered
     }
@@ -444,6 +471,8 @@ struct BotAvatar: View {
 /// A chat in the list: who, the last thing said, and whether it's news.
 struct BotRoomRow: View {
     let room: BotRoom
+    /// Written here and not sent yet.
+    var unsent: Unsent?
 
     var body: some View {
         HStack(spacing: 12) {
@@ -475,6 +504,7 @@ struct BotRoomRow: View {
     }
 
     private var subtitle: String {
+        if let m = unsent { return "Not sent yet: " + (m.text.isEmpty ? m.files.map(\.name).joined(separator: ", ") : AgentText.line(m.text)) }
         guard let last = room.last else { return room.about.isEmpty ? "No messages yet" : room.about }
         let text = AgentText.line(last.text)
         return room.channel || last.name == "You" ? "\(last.name): \(text)" : text

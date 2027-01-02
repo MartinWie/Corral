@@ -111,7 +111,7 @@ extension MachineList {
 
     /// Every Mac's chats, those with an unread answer or a question first.
     private var allRooms: [BotRoom] {
-        let all = Set(model.remotes.map(\.machine.pairing)).sorted { $0.uuidString < $1.uuidString }.flatMap(model.bots.rooms)
+        let all = Set(model.remotes.map(\.machine.pairing)).sorted { $0.uuidString < $1.uuidString }.flatMap(model.rooms)
         func isNews(_ r: BotRoom) -> Bool { r.unread > 0 || r.activity == "needsInput" }
         return all.filter(isNews) + all.filter { !isNews($0) }
     }
@@ -125,7 +125,7 @@ extension MachineList {
         Section {
             if !model.folded.contains(Self.botsFold) {
                 ForEach(rooms) { r in
-                    NavigationLink(value: r.link) { BotRoomRow(room: r) }
+                    NavigationLink(value: r.link) { BotRoomRow(room: r, unsent: model.unsent(in: r)) }
                         .opacity(model.bots.door(r.link, model) != nil ? 1 : 0.5)
                 }
             }

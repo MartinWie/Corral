@@ -18,20 +18,35 @@ struct BotChatView: View {
     static let page = 60
 
     private var mac: Remote? { model.mac(link.pairing) }
-    private var room: BotRoom? { model.bots.room(link) }
+    private var room: BotRoom? { model.rooms(link.pairing).first { $0.id == link.room } }
     /// Who answers: the Mac or the bot's server.
     private var door: Remote? { model.bots.door(link, model) }
     private var ready: Bool { door != nil }
+    /// Written here and not in the chat yet.
+    private var unsent: [BotLine] {
+        guard let mac else { return [] }
+        let known = Set(chat?.lines.map(\.id) ?? []), here = (model.drafts.unsent[mac.id] ?? []).filter { $0.room == link.room && !$0.isDeleted }
+        let arrived = model.drafts.arrived.filter { $0.room == link.room }, stuck = here.firstIndex { $0.refused != nil } ?? here.count
+        func delivery(_ i: Int) -> BotLine.Delivery {
+            if let why = here[i].refused { return .refused(why) }
+            return model.sender.sending.contains(here[i].id) ? .sending : i > stuck ? .behind : .unsent
+        }
+        return (arrived.map { ($0, .sending) } + here.indices.map { (here[$0], delivery($0)) })
+            .filter { $0.0.thread == link.thread && !known.contains($0.0.id) }.map { BotLine($0, in: model.drafts.outbox, $1) }
+    }
 
     var body: some View {
+        let unsent = unsent
         Group {
-            if let chat {
-                if chat.lines.isEmpty, chat.work.isEmpty {
+            if chat != nil || !unsent.isEmpty {
+                if chat?.lines.isEmpty != false, chat?.work.isEmpty != false, unsent.isEmpty {
                     ContentUnavailableView("Say Hello", systemImage: "bubble.left.and.bubble.right",
                                            description: Text(room?.channel == true ? "Mention a bot with @ to ask it." : "Write a message to get started."))
                 } else {
-                    messages(chat)
+                    messages((chat?.lines ?? []) + unsent)
                 }
+            } else if !ready {
+                ContentUnavailableView("Not Connected", systemImage: "wifi.slash", description: Text("You can still write. Your message is sent once your Mac can be reached again, while this app is open."))
             } else if let failure {
                 ContentUnavailableView("Can’t Load the Chat", systemImage: "exclamationmark.bubble", description: Text(failure))
             } else {
@@ -39,9 +54,10 @@ struct BotChatView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .opacity(chat == nil || ready && !refused ? 1 : 0.45)
-        .overlay(alignment: .top) {
-            if !ready || refused && chat != nil {
+        .opacity(chat == nil || !refused ? 1 : 0.45)
+        // Takes its room: a short chat begins at the top.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !ready && (chat != nil || !unsent.isEmpty) || refused && chat != nil {
                 Label(ready ? failure ?? "Can’t load the chat" : "Not connected to your Mac", systemImage: ready ? "exclamationmark.bubble" : "wifi.exclamationmark")
                     .font(.footnote.weight(.medium))
                     .padding(.horizontal, 12)
@@ -53,10 +69,11 @@ struct BotChatView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: ready)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let mac, let door, chat != nil {
-                BotComposer(mac: door, attaches: door.takesFiles, draft: draft(mac), members: room?.channel == true ? chat?.bots ?? [] : [],
-                            working: chat?.work.contains { $0.state != .background } == true, placeholder: link.thread == nil ? "Message" : "Reply",
-                            send: { try await tell("bot-post", ["text": $0, "id": $1.uuidString]) }, stop: { try await tell("bot-stop") })
+            // Not where this iPhone may only watch, or the chat is gone.
+            if let mac, mac.state != .ready || mac.reach != .watching, chat != nil || !refused {
+                BotComposer(mac: door ?? mac, attaches: door?.takesFiles ?? true, draft: draft(mac), members: room?.channel == true ? chat?.bots ?? [] : [],
+                            working: ready && chat?.work.contains { $0.state != .background } == true, placeholder: link.thread == nil ? "Message" : "Reply",
+                            send: { send(mac) }, stop: { try await tell("bot-stop") })
             }
         }
         .pushThread((link.thread ?? link.room).uuidString)
@@ -91,22 +108,48 @@ struct BotChatView: View {
         let told: Int
     }
 
-    private func messages(_ chat: BotChat) -> some View {
-        MessageScroll(messages: chat.lines) {
-            if chat.more {
+    private func messages(_ lines: [BotLine]) -> some View {
+        MessageScroll(messages: lines) {
+            if let chat, chat.more {
                 ProgressView().frame(maxWidth: .infinity).padding(.vertical, 6)
                     .task(id: chat.lines.first?.id) { count = max(count, chat.lines.count) + Self.page }
             }
         } row: { line in
-            BotLineRow(line: line, face: chat.bots.first { $0.id == line.bot }, link: link,
-                       thread: room?.channel == true && !chat.served && link.thread == nil && !line.notice ? BotLink(pairing: link.pairing, room: link.room, thread: line.id) : nil)
+            BotLineRow(line: line, face: chat?.bots.first { $0.id == line.bot }, link: link,
+                       thread: room?.channel == true && chat?.served == false && link.thread == nil && !line.notice && !line.isHere ? BotLink(pairing: link.pairing, room: link.room, thread: line.id) : nil,
+                       act: act)
         } bottom: {
-            ForEach(chat.work) { w in
-                BotWorkRow(work: w, face: chat.bots.first { $0.id == w.bot }, pairing: link.pairing, session: w.session.flatMap(sessionLink)) { allow, prompt, pick in
+            ForEach(chat?.work ?? []) { w in
+                BotWorkRow(work: w, face: chat?.bots.first { $0.id == w.bot }, pairing: link.pairing, session: w.session.flatMap(sessionLink)) { allow, prompt, pick in
                     try await tell("bot-answer", ["prompt": prompt, "allow": allow].merging(pick.map { ["pick": $0] } ?? [:]) { $1 })
+                }
+                .disabled(!ready)
+                .opacity(ready ? 1 : 0.45)
+            }
+        }
+    }
+
+    private func send(_ mac: Remote) -> Bool {
+        let went = model.drafts.queue(mac.id, link, name: room?.name ?? "Chat", isChannel: room?.channel == true || link.thread != nil,
+                                      isReachable: model.bots.answering(link, model) != nil)
+        model.sender.deliver()
+        return went
+    }
+
+    /// From the menu of a message that isn't with its bots yet.
+    private func act(_ line: BotLine, _ act: BotLineRow.Act) {
+        withAnimation(reduceMotion ? nil : .snappy) {
+            switch act {
+            case .again: model.drafts.sendAgain(line.id)
+            case .edit: if let mac { model.drafts.takeBack(line.id, mac.id) }
+            case .delete where line.isHere: model.drafts.delete(line.id)
+            case .delete:
+                Task {
+                    do { try await tell("bot-delete", ["id": line.id.uuidString]) } catch { model.notice = .init(text: error.localizedDescription, failed: true) }
                 }
             }
         }
+        model.sender.deliver()
     }
 
     private func sessionLink(_ s: BotSession) -> SessionLink? {
@@ -135,9 +178,11 @@ struct BotChatView: View {
             ask["count"] = count
             ask["seen"] = true
             if let v = chat?.version { ask["since"] = v }
+            let arrived = Set(model.drafts.arrived.map(\.id))
             let r = try await door.app(ask)
             failure = nil
             refused = false
+            defer { model.drafts.settle(arrived) }
             guard let next = BotChat(r.fields, from: door.machine.info.id) else { return }
             let slides = !reduceMotion && chat != nil && chat?.lines.last?.id != next.lines.last?.id
             withAnimation(slides ? .snappy : nil) { chat = next }
@@ -164,10 +209,21 @@ private struct BotLineRow: View {
     let face: BotFace?
     let link: BotLink
     let thread: BotLink?
+    enum Act { case again, edit, delete }
+    let act: (BotLine, Act) -> Void
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if line.notice {
+        if line.delivery != nil {
+            VStack(alignment: .trailing, spacing: 4) {
+                sent
+                delivery
+                threadLink
+            }
+            .contentShape(.rect)
+            .contextMenu { menu }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        } else if line.notice {
             Text(line.name.isEmpty ? line.text : "\(line.name): \(line.text)")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -219,7 +275,31 @@ private struct BotLineRow: View {
     /// A person's: their files on top, as they were picked.
     @ViewBuilder private var sent: some View {
         if !line.files.isEmpty { ChatFilesView(files: line.files, link: link).frame(maxWidth: 260) }
-        if !line.text.isEmpty { UserBubble(text: line.text) }
+        if !line.text.isEmpty { UserBubble(text: line.text, selects: line.delivery == nil) }
+    }
+
+    @ViewBuilder private var delivery: some View {
+        Group {
+            switch line.delivery {
+            case .unsent: Label("Not sent yet", systemImage: "clock").foregroundStyle(.secondary)
+            case .behind: Label("Waits for the message before it", systemImage: "clock").foregroundStyle(.secondary)
+            case .sending: Label("Sending…", systemImage: "arrow.up").foregroundStyle(.secondary)
+            case .refused(let why):
+                VStack(alignment: .trailing, spacing: 6) {
+                    Text("Not sent: \(why)").foregroundStyle(Theme.failed).multilineTextAlignment(.trailing)
+                    Button("Send Again") { act(line, .again) }.fontWeight(.medium).foregroundStyle(Theme.accent).buttonStyle(.plain)
+                }
+            case .waits, nil: EmptyView()
+            }
+        }
+        .font(.footnote)
+        .accessibilityIdentifier("delivery")
+    }
+
+    @ViewBuilder private var menu: some View {
+        if !line.text.isEmpty { Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = line.text } }
+        if line.isHere, line.delivery != .sending { Button("Edit", systemImage: "pencil") { act(line, .edit) } }
+        Button("Delete", systemImage: "trash", role: .destructive) { act(line, .delete) }
     }
 
     private var time: some View {
@@ -362,8 +442,8 @@ private struct BotComposer: View {
     let members: [BotFace]
     let working: Bool
     let placeholder: String
-    /// The id is the message's: sent again after a lost answer, it isn't said twice.
-    let send: (String, UUID) async throws -> Void
+    /// Takes the draft; false: it stays in the field.
+    let send: () -> Bool
     let stop: () async throws -> Void
     @State private var composing = Composing()
 
@@ -399,22 +479,9 @@ private struct BotComposer: View {
         composing.dictation.edited(draft.text, caret: draft.text.utf16.count)
     }
 
-    /// Cleared at once; back in the field when it didn't get there.
     private func submit() {
-        let sent = draft
-        guard !sent.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        draft = Drafts.Draft()
-        composing.taps += 1
-        let id = sent.unsure.flatMap { $0.text == sent.message ? $0.id : nil } ?? UUID()
-        Task { [$draft] in
-            do {
-                try await send(sent.message, id)
-            } catch {
-                // An answer that never came may mean it arrived.
-                composing.bring(back: sent, to: $draft, notice: error is WireClient.ServerError ? error.localizedDescription : Composing.dropped)
-                $draft.wrappedValue.unsure = .init(text: sent.message, id: id)
-            }
-        }
+        guard !draft.files.isEmpty || !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if send() { composing.taps += 1 } else { composing.failed += 1 }
     }
 
     private func halt() {

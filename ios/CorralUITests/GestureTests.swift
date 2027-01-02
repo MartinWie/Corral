@@ -720,6 +720,50 @@ import XCTest
         settledShot("bots-thread")
     }
 
+    /// Written while the Mac is away, kept while the app is closed, sent once it is back, in order.
+    func testWritingWithoutAConnection() throws {
+        try needsDemo("CORRAL_LIVE")
+        let away = URL(fileURLWithPath: try XCTUnwrap(env["CORRAL_AWAY"])), look = env["CORRAL_SHOT_PREFIX"] ?? ""
+        app.launchEnvironment["CORRAL_DEMO_HOME"] = UUID().uuidString
+        app.launch()
+        let field = app.textViews["Message"], waiting = app.staticTexts.matching(NSPredicate(format: "label == %@", "Not sent yet"))
+        func write(_ text: String) {
+            field.tap()
+            field.typeText(text)
+            app.buttons["sendMessage"].tap()
+        }
+        XCTAssertTrue(bot("Scout").waitForExistence(timeout: 20))
+        bot("Scout").tap()
+        XCTAssertTrue(app.staticTexts["Fixed the login page. Before and after:"].waitForExistence(timeout: 10))
+        try Data().write(to: away)
+        XCTAssertTrue(app.staticTexts["Not connected to your Mac"].waitForExistence(timeout: 20))
+        write("First, is the build still green?")
+        write("A typo")
+        write("Then tag the release.")
+        XCTAssertTrue(waiting.element(boundBy: 2).waitForExistence(timeout: 5))
+        settledShot(look + "unsent-message")
+        app.staticTexts["A typo"].press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Delete"].waitForExistence(timeout: 5) && app.buttons["Edit"].exists)
+        settledShot(look + "unsent-menu")
+        app.buttons["Delete"].tap()
+        XCTAssertTrue(app.staticTexts["A typo"].waitForNonExistence(timeout: 5))
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(bot("Scout").waitForExistence(timeout: 20))
+        settledShot(look + "unsent-list")
+        bot("Scout").tap()
+        XCTAssertTrue(app.staticTexts["Then tag the release."].waitForExistence(timeout: 10))
+        settledShot(look + "unsent-after-restart")
+        try FileManager.default.removeItem(at: away)
+        XCTAssertTrue(app.staticTexts["Fixed the login page. Before and after:"].waitForExistence(timeout: 60))
+        XCTAssertTrue(waiting.firstMatch.waitForNonExistence(timeout: 20))
+        let first = app.staticTexts["First, is the build still green?"], then = app.staticTexts["Then tag the release."]
+        XCTAssertTrue(first.waitForExistence(timeout: 5) && then.exists && first.frame.minY < then.frame.minY)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "Then tag the release.")).count, 1)
+        settledShot(look + "unsent-sent")
+    }
+
     func testTheListNarrowsToAState() throws {
         try needsDemo("CORRAL_SWIPES")
         app.launch()

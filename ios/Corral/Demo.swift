@@ -49,7 +49,8 @@ enum Demo {
         env["CORRAL_DEMO_PAIRING"].map { $0.split(separator: "\n").compactMap { PairingInfo(qr: String($0)) } }
     }
 
-    nonisolated static let directory = FileManager.default.temporaryDirectory.appending(path: "demo-\(UUID().uuidString)")
+    /// `CORRAL_DEMO_HOME`: the same after the app was ended.
+    nonisolated static let directory = FileManager.default.temporaryDirectory.appending(path: "demo-" + (env["CORRAL_DEMO_HOME"] ?? UUID().uuidString))
 
     static func machines() -> Machines? {
         guard let pairings else { return nil }
