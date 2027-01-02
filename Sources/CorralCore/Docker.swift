@@ -250,7 +250,8 @@ public struct Docker: Sendable {
         var a = ["--name", name(sandbox), "--hostname", "sandbox", "--label", "\(label)=\(sandbox.uuidString)", "--label", "\(ownerLabel)=\(owner)",
                  "--pull", "never", "--init", "--restart", "no", "--log-driver", "none", "--user", user, "--cap-drop", "ALL",
                  "--security-opt", "no-new-privileges", "--read-only", "--network", "none", "--ipc", "private",
-                 "--tmpfs", "/tmp:rw,nosuid,nodev,size=\(s.memory == 0 ? 1024 : max(64, s.memory / 4))m", "--tmpfs", "/run:rw,nosuid,nodev,noexec,size=16m",
+                 // `exec`, which Docker leaves out: compilers and installers run programs there, as they can in the home folder.
+                 "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=\(s.memory == 0 ? 1024 : max(64, s.memory / 4))m", "--tmpfs", "/run:rw,nosuid,nodev,noexec,size=16m",
                  "--pids-limit", String(s.processes)]
         // The same for both: no swap on top.
         if s.memory > 0 { a += ["--memory", "\(s.memory)m", "--memory-swap", "\(s.memory)m"] }
