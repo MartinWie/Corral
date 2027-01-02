@@ -48,6 +48,13 @@ final class PushDesk {
         save()
     }
 
+    /// A phone has it, or will have it from here: word for its Mac, now or once that is back.
+    private func keep(_ note: Told, for owner: String) {
+        guard server.botClient(owner) == nil else { return sayTold(note, owner) }
+        guard orders[owner] != nil else { return }
+        away[owner] = ((away[owner] ?? []).filter { $0.collapse != note.collapse } + [note]).suffix(Self.maxAway)
+    }
+
     private func sayTold(_ note: Told, _ owner: String) {
         server.botClient(owner)?.send(ServerWire.json(["t": "push-sent", "collapse": note.collapse, "said": note.mark]))
     }
@@ -127,7 +134,14 @@ final class PushDesk {
 
     /// `isNews`: still worth telling, if it had to wait.
     private func offer(_ note: PushNote, _ owner: String, bots: Bool, said: Bool = false, sound: Bool, isNews: @escaping () -> Bool) {
-        let send = { [weak self] in self?.deliver(note, owner, bots: bots, said: said, sound: sound, since: Date(), isNews: isNews) }
+        let send = { [weak self] in
+            var heard = false
+            self?.deliver(note, owner, bots: bots, said: said, sound: sound, since: Date(), isNews: isNews) { [weak self] in
+                // Its Mac doesn't tell the phones again. Once: the next with the same words is another.
+                if !heard { self?.keep((note.collapse, note.mark), for: owner) }
+                heard = true
+            }
+        }
         guard let mac = server.botClient(owner) else {
             guard let left = leftAt[owner], case let wait = grace + left.timeIntervalSinceNow, wait > 0 else { send(); return }
             return server.queue.asyncAfter(deadline: .now() + wait) { [weak self] in
@@ -139,8 +153,6 @@ final class PushDesk {
         count += 1
         let n = count, work = DispatchWorkItem { [weak self] in
             self?.offers[n] = nil
-            // It hears of it when it wakes, and doesn't tell the phones again.
-            self?.sayTold((note.collapse, note.mark), owner)
             send()
         }
         offers[n] = work
@@ -148,34 +160,33 @@ final class PushDesk {
         server.queue.asyncAfter(deadline: .now() + offerTime, execute: work)
     }
 
-    /// On the Mac itself, with Corral closed: once the user has left it.
-    private func deliver(_ note: PushNote, _ owner: String, bots: Bool, said: Bool, sound: Bool, since: Date, isNews: @escaping () -> Bool) {
+    /// On the Mac itself, with Corral closed: once the user has left it. `told`: it need not come from the Mac.
+    private func deliver(_ note: PushNote, _ owner: String, bots: Bool, said: Bool, sound: Bool, since: Date, isNews: @escaping () -> Bool, told: @escaping () -> Void) {
         guard let order = orders[owner] else { return }
         // Whether the user sits here is nothing to those a chat is shared with.
-        if said { send(note, owner, to: order.guests(of: note), sound: sound) }
+        if said { send(note, owner, to: order.guests(of: note), sound: sound, told: told) }
         let idle = userIdle()
         guard order.machine == PairingInfo.Machine.thisMac, !order.settings.always, idle < Presence.limit else {
-            return send(note, owner, to: order.targets(bots: bots), sound: sound)
+            return send(note, owner, to: order.targets(bots: bots), sound: sound, told: told)
         }
         guard -since.timeIntervalSinceNow < Presence.patience else { return }
+        // It waits here: not in a Corral that hangs too.
+        if server.botClient(owner) != nil { told() }
         server.queue.asyncAfter(deadline: .now() + Presence.next(idle)) { [weak self] in
-            if isNews() { self?.deliver(note, owner, bots: bots, said: false, sound: sound, since: since, isNews: isNews) }
+            if isNews() { self?.deliver(note, owner, bots: bots, said: false, sound: sound, since: since, isNews: isNews, told: told) }
         }
     }
 
     func taken(_ n: Int) { offers.removeValue(forKey: n)?.cancel() }
 
-    private func send(_ note: PushNote, _ owner: String, to targets: [UUID: PushTarget], sound: Bool) {
+    private func send(_ note: PushNote, _ owner: String, to targets: [UUID: PushTarget], sound: Bool, told: @escaping () -> Void) {
         // As it is ordered now.
         guard let order = orders[owner], !targets.isEmpty else { return }
-        if server.botClient(owner) == nil {
-            away[owner] = ((away[owner] ?? []).filter { $0.collapse != note.collapse } + [(note.collapse, note.mark)]).suffix(Self.maxAway)
-        }
         var note = note
         if !order.settings.details { note.body = note.room == nil ? "" : "New message" }
         queue.send(note, to: targets, relay: order.relay, sound: sound, on: server.queue) { [weak self] phone, target, outcome in
             switch outcome {
-            case .sent: break
+            case .sent: told()
             case .failed(let why): Diag.log("corral-server: a notification wasn't sent: \(why)")
             case .gone:
                 guard var order = self?.orders[owner] else { return }

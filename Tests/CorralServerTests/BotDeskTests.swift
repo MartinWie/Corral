@@ -882,4 +882,60 @@ struct BotDeskTests {
         idle.seconds = 500
         #expect(await eventually(5) { relay.all.count == 1 })
     }
+
+    /// The Mac leaves out what it hears was told: it hears so only of notes a phone got, and of each once.
+    @Test func theMacHearsOnlyOfNotesThatWentOut() async throws {
+        let b = try Box()
+        defer { b.stop() }
+        final class Answers: @unchecked Sendable {
+            private let lock = NSLock()
+            private var code = 400, count = 0
+            var tries: Int { lock.withLock { count } }
+            func answer(_ code: Int) { lock.withLock { self.code = code } }
+            func next() -> Int { lock.withLock { count += 1; return code } }
+        }
+        let relay = Answers()
+        var settings = PushSettings()
+        settings.on = true
+        func phone(_ expires: Date? = nil) -> PushOrder.Phone {
+            .init(id: UUID(), target: .init(token: String(repeating: "ab", count: 32), sandbox: false, key: PushSeal.newKey()), full: true, expires: expires)
+        }
+        func order(_ phones: PushOrder.Phone...) -> PushOrder { PushOrder(relay: URL(string: "https://push.example.com")!, settings: settings, machine: "box", phones: phones) }
+        b.server.sync {
+            b.server.pushSender = PushSender { _, _ in .success(relay.next()) }
+            (b.server.pushDesk.offerTime, b.server.pushDesk.grace) = (0.1, 0)
+        }
+        func set(_ c: TestClient, _ o: PushOrder) { _ = c.waitReply(c.request(["t": "push", "owner": b.owner, "order": BotWire.object(o)!])) }
+        func write(_ text: String) { b.server.sync { b.server.pushDesk.wrote(b.bot, text, room: b.bot.id, channel: nil, owner: b.owner) } }
+        func said(_ c: TestClient) -> [String?] { c.pushed("push-sent").map { $0["said"] as? String } }
+        func mark(_ text: String) -> String { PushNote(title: "", body: text).mark }
+
+        // Connected, but it takes nothing (asleep, or the app hangs). The relay refuses, then nobody may hear it, then it goes out.
+        var c: TestClient? = try b.mac()
+        set(c!, order(phone()))
+        write("refused")
+        #expect(await eventually(5) { relay.tries == 1 })
+        set(c!, order(phone(.distantPast)))
+        write("for nobody")
+        #expect(c!.until { _ in c!.pushed("push-offer").count == 2 })
+        try await Task.sleep(nanoseconds: 300_000_000)
+        relay.answer(200)
+        set(c!, order(phone(), phone()))
+        write("sent")
+        #expect(c!.until { _ in !c!.pushed("push-sent").isEmpty })
+        #expect(await eventually(5) { relay.tries == 3 })
+        #expect(said(c!) == [mark("sent")])
+        // Away: the same, once it is back.
+        c = nil
+        #expect(await eventually(5) { b.server.sync { b.server.botClient(b.owner) == nil } })
+        relay.answer(400)
+        write("refused again")
+        #expect(await eventually(5) { relay.tries == 5 })
+        let back = try b.mac()
+        set(back, order(phone(), phone()))
+        relay.answer(200)
+        write("sent again")
+        #expect(back.until { _ in !back.pushed("push-sent").isEmpty })
+        #expect(said(back) == [mark("sent again")])
+    }
 }
