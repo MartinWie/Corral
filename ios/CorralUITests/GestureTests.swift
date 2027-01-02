@@ -764,7 +764,7 @@ final class GestureTests: XCTestCase {
         let share = photos.buttons["Share"].firstMatch
         XCTAssertTrue(share.waitForExistence(timeout: 5), photos.debugDescription)
         share.tap()
-        let corral = photos.cells["Corral"].firstMatch
+        let corral = photos.cells["Corral Mobile"].firstMatch
         XCTAssertTrue(corral.waitForExistence(timeout: 15), photos.debugDescription)
         corral.tap()
         let send = photos.buttons["shareSend"].firstMatch
