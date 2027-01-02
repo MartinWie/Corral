@@ -188,7 +188,9 @@ final class SandboxManager {
             if let host = self.host(id) {
                 do { try await work(self, host) } catch {
                     let why = error as? Docker.Failure ?? .failed(error.localizedDescription)
-                    self.set(id, why == .cancelled ? (self.manager.hosts.awake.contains(id) ? .running : .stopped) : .failed(why.text))
+                    // Cancelled for a job that comes next: that one tells.
+                    if why != .cancelled { self.set(id, .failed(why.text)) }
+                    else if self.jobs[id]?.id == job { self.set(id, self.manager.hosts.awake.contains(id) ? .running : .stopped) }
                     failed(why)
                 }
             }
