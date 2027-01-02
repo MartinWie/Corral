@@ -1,0 +1,117 @@
+@testable import CorralCore
+@testable import CorralKit
+import Foundation
+import Testing
+
+/// Against the Docker of this Mac, by hand: CORRAL_LIVE_DOCKER=<Corral-linux-aarch64.tar.gz> scripts/test.sh --filter
+/// LiveDockerTests. It makes its own sandbox and image and removes them again; nothing else is touched.
+@MainActor
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["CORRAL_LIVE_DOCKER"] != nil))
+struct LiveDockerTests {
+    /// Runs `script` in the sandbox as Corral does: its output, and how it ended.
+    private func run(_ host: RemoteHost, _ m: SessionManager, _ script: String) async -> (Int32, String) {
+        let r = await Subprocess.run(host.command(running: script), environment: m.hosts.environment(for: host), timeout: 60)
+        return (r.status, String(decoding: r.out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private func inspect(_ id: UUID, _ m: SessionManager, _ format: String) async -> String {
+        let r = await Subprocess.run(["/usr/bin/env", "docker", "container", "inspect", "--format", format, Docker.name(id)],
+                                     environment: m.sandboxes.docker().connectionEnvironment, timeout: 30)
+        return String(decoding: r.out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    @Test func aWholeLife() async throws {
+        let archive = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CORRAL_LIVE_DOCKER"] ?? "")
+        let digest = try LinuxArtifact.digest(archive)
+        let f = Fixture { $0.serverBinary = "/bin/true" }, m = f.manager!, s = m.sandboxes
+        defer { f.cleanup() }
+        // Docker shares the user's folders, so the project is in this checkout.
+        let base = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("tmp/live-docker-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: base) }
+        for d in ["read", "write, \"odd\"", "copy"] {
+            try FileManager.default.createDirectory(at: base.appendingPathComponent(d), withIntermediateDirectories: true)
+            try Data("hello".utf8).write(to: base.appendingPathComponent("\(d)/file"))
+        }
+        let host = RemoteHost.sandbox(name: "Box") {
+            $0.agents = []
+            $0.folders = [.init(path: base.appendingPathComponent("read").path, access: .read),
+                          .init(path: base.appendingPathComponent("write, \"odd\"").path, access: .write),
+                          .init(path: base.appendingPathComponent("copy").path, access: .copy)]
+        }
+        let id = host.id
+        var server = digest
+        s.servers = { ["aarch64": server] }
+        s.archive = { _, dir in
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let file = dir.appendingPathComponent("server.tar.gz")
+            try FileManager.default.copyItem(at: archive, to: file)
+            return file
+        }
+        m.hosts.connects = true
+        m.setHosts([host])
+        func connected() async { await waitUntil(timeout: 60) { if case .connected = m.hosts.state(id) { true } else { false } } }
+        func phase(_ p: SandboxManager.Phase) async { await waitUntil(timeout: 120) { s.phase(id) == p } }
+
+        var t = Date()
+        func took(_ what: String) { print("LIVE", what, Int(Date().timeIntervalSince(t) * 1000), "ms"); t = Date() }
+        let session = m.newSession(agent: .shell, cwd: "/home/agent", host: .some(id))
+        await phase(.running)
+        await connected()
+        took("first start with its image")
+
+        // What it may.
+        #expect(await inspect(id, m, "{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}") == "1073741824 1073741824 2000000000 256")
+        #expect(await inspect(id, m, "{{.HostConfig.Privileged}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.NetworkMode}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.Config.User}}")
+            == "false true none [ALL] [no-new-privileges] 10001:10001")
+        #expect(await run(host, m, "id -u; grep -E '^(CapEff|CapBnd|NoNewPrivs)' /proc/self/status | tr -d '\\t'").1 == "10001\nCapEff:0000000000000000\nCapBnd:0000000000000000\nNoNewPrivs:1")
+        #expect(await run(host, m, "touch /opt/corral/x || touch /usr/x").0 != 0)
+        #expect(await run(host, m, "tail -n +2 /proc/net/route; ls /var/run/docker.sock 2>/dev/null").1 == "", "no way out")
+        #expect(await run(host, m, "find / -xdev -perm /6000 -type f 2>/dev/null | wc -l").1 == "0")
+        // Its folders.
+        #expect(await run(host, m, "cat ~/Mac/read/file ~/Mac/write*/file ~/copy/file").1 == "hellohellohello")
+        #expect(await run(host, m, "echo x > ~/Mac/read/file").0 != 0)
+        #expect(await run(host, m, "for f in ~/Mac/write*/file ~/copy/file; do echo changed > \"$f\" || exit; done; echo kept > ~/kept").0 == 0)
+        #expect(try String(contentsOf: base.appendingPathComponent("write, \"odd\"/file"), encoding: .utf8) == "changed\n")
+        #expect(try String(contentsOf: base.appendingPathComponent("copy/file"), encoding: .utf8) == "hello")
+        took("checks")
+
+        // No process is left for anything: Restart still works.
+        _ = await run(host, m, "for i in $(seq 400); do sleep 600 & done 2>/dev/null; true")
+        #expect(await run(host, m, "true").0 != 0, "full")
+        t = Date()
+        s.restart(id)
+        await waitUntil(timeout: 60) { m.live[session] == nil }
+        await phase(.running)
+        await connected()
+        took("restart with all processes taken")
+        #expect(await run(host, m, "cat ~/kept").1 == "kept")
+
+        t = Date()
+        s.stop(id)
+        await phase(.stopped)
+        took("stop")
+        m.select(session)
+        await phase(.running)
+        await connected()
+        took("start again")
+
+        // No limits, and a new image: a new container with the same home.
+        var box = try #require(m.workspace.settings.hosts.first?.box)
+        (box.memory, box.processors) = (0, 0)
+        m.setSandbox(id, box)
+        server = String(digest.reversed())
+        s.update(id)
+        await waitUntil(timeout: 120) { s.outdated.contains(id) && s.phase(id) == .running }
+        #expect(m.live[session] != nil, "what runs goes on")
+        s.restart(id)
+        await waitUntil(timeout: 60) { !s.outdated.contains(id) && s.phase(id) == .running }
+        await connected()
+        #expect(await inspect(id, m, "{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}") == "0 0 256")
+        #expect(await run(host, m, "cat ~/kept ~/copy/file").1 == "kept\nchanged")
+        let use = await s.docker().use([id])
+        #expect(use[id]?.memory ?? 0 > 0 && use[id]?.disk != nil)
+
+        #expect(await s.remove(id) == nil)
+        #expect(try await s.docker().things().isEmpty)
+    }
+}

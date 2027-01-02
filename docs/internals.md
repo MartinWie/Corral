@@ -983,8 +983,8 @@ so a new message, request or command does nothing for a sandbox until it is adde
   per surface after each config load). Links lead to the web only.
 - Notifications name it: 20, then 2 a minute, here and on iPhones each. Continuing its conversation outside warns first.
 
-One with `RemoteHost.box` (`SandboxSettings`: what was chosen) is made and run by Corral, in Docker on this Mac. Nothing
-in the app uses this yet.
+One with `RemoteHost.box` (`SandboxSettings`: what was chosen) is made and run by Corral, in Docker on this Mac. The app
+can't make one yet: the engine is there, its settings aren't.
 
 - `Docker` (Core) is the only place that knows Docker's commands; another program can take its place. It runs the user's
   `docker` without a shell and never installs or starts Docker. Everything made carries `dev.corral.sandbox` (whose) and
@@ -999,6 +999,14 @@ in the app uses this yet.
 - Image (`SandboxImage`): Debian, Corral's server in `/opt/corral` (`RemoteHost.sandboxServer`; read-only, so it is
   updated only with the image) and the chosen agents, pinned by version and digest. Its tag is a digest of all that. Moving
   a pin on: the new version and both digests in `pins`, as the maker's release names them; PI's own dependencies float.
+- `SandboxManager` (Kit): one job at a time per sandbox. A session's pane starts it (`remotePane` → `need`); 30 minutes after
+  the last open session it stops, by one timer for the next due; one for a session goes 7 days after its last one closed.
+  A stopped one has no connection (`HostManager.awake`) and its sessions wait (`parkSessions`) until one is selected. At
+  Corral's start only what still runs is used. A lost connection asks Docker once; no answer isn't "stopped".
+- Restart is Docker's, from outside: it works with all processes taken. An update builds the new image; the container is
+  replaced once nothing runs in it. Removing takes container, volume, unused images and what Corral keeps (`forgetHost`).
+- `LiveDockerTests` (CORRAL_LIVE_DOCKER=<Corral-linux-aarch64.tar.gz>) go through all of it with real Docker. Never run a
+  container with systemd in Docker Desktop: it replaces the emulation for Intel programs.
 
 ## iPhone
 
