@@ -130,21 +130,7 @@ extension MachineList {
                 }
             }
         } header: {
-            Button {
-                withAnimation(.snappy) { model.toggleFold(Self.botsFold) }
-            } label: {
-                HStack(spacing: 6) {
-                    Text("Bots").font(.headline).foregroundStyle(Color.primary)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(model.folded.contains(Self.botsFold) ? 0 : 90))
-                }
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .textCase(nil)
-            .accessibilityValue(model.folded.contains(Self.botsFold) ? "Folded" : "Open")
+            FoldButton(title: "Bots", key: Self.botsFold).textCase(nil)
         }
     }
 
@@ -458,29 +444,8 @@ private struct MachineSection: View {
             }
         } header: {
             HStack(spacing: 6) {
-                Button {
-                    withAnimation(.snappy) { model.toggleFold(remote.id) }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(remote.name)
-                            .font(.headline)
-                            .foregroundStyle(Color.primary)
-                        ConnectionDot(state: remote.state)
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.tertiary)
-                            .rotationEffect(.degrees(foldedMachine ? 0 : 90))
-                        if remote.state == .connecting, !sessions.isEmpty {
-                            Text("Reconnecting…").font(.caption).foregroundStyle(.secondary)
-                        } else if foldedMachine, !sessions.isEmpty {
-                            Text("\(sessions.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                    }
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityElement(children: .combine)
-                .accessibilityValue(foldedMachine ? "Folded" : "Open")
+                FoldButton(title: remote.name, key: remote.id, state: remote.state,
+                           note: sessions.isEmpty ? nil : remote.state == .connecting ? "Reconnecting…" : foldedMachine ? "\(sessions.count)" : nil)
                 Spacer()
                 Menu {
                     Button("Rename", systemImage: "pencil") {
@@ -524,6 +489,36 @@ private struct MachineSection: View {
         }
         .animation(.snappy, value: sessions.map { "\($0.id)\($0.asksPermission)" })
         .animation(.easeInOut(duration: 0.2), value: ready)
+    }
+}
+
+/// A section's title: a tap folds or opens it.
+private struct FoldButton: View {
+    @Environment(AppModel.self) private var model
+    let title: String
+    let key: String
+    var state: Remote.State?
+    var note: String?
+
+    var body: some View {
+        let folded = model.folded.contains(key)
+        Button {
+            withAnimation(.snappy) { model.toggleFold(key) }
+        } label: {
+            HStack(spacing: 6) {
+                Text(title).font(.headline).foregroundStyle(Color.primary)
+                if let state { ConnectionDot(state: state) }
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(folded ? 0 : 90))
+                if let note { Text(note).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(folded ? "Folded" : "Open")
     }
 }
 
