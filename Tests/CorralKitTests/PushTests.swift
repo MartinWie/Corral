@@ -13,8 +13,8 @@ struct PushTests {
     var theirs: PushTarget { PushTarget(token: String(repeating: "cd", count: 32), sandbox: false, key: target.key) }
 
     /// One phone that gets notes.
-    func fixture(_ access: PairedPhone.Access = .full, _ change: (inout PushSettings) -> Void = { _ in }) -> (Fixture, UUID) {
-        let f = Fixture { $0.notifications = true }
+    func fixture(_ access: PairedPhone.Access = .full, env: @escaping (inout ManagerEnvironment) -> Void = { _ in }, _ change: (inout PushSettings) -> Void = { _ in }) -> (Fixture, UUID) {
+        let f = Fixture { $0.notifications = true; env(&$0) }
         let phone = f.manager.addPhone(key: PhoneTests.key(1), name: "P", access: access)
         var n = f.manager.workspace.settings.notifications
         (n.push.on, n.push.relay) = (true, "push.example.com")
@@ -205,6 +205,24 @@ struct PushTests {
         let push = f.manager.push.settings, phones = f.manager.workspace.settings.phones
         #expect(NotificationsPane.phonesCaption(push, phones, [id: .failed("No route.")], unable: ["box"])
                 == "P: the last notification failed. No route. Install curl on box to get notifications from there.")
+    }
+
+    /// With the user at the Mac a waiting note is looked at again and again: by one timer, however often all are looked at meanwhile.
+    @Test(.ownsGlobals) func aWaitingNoteHasOneTimer() async throws {
+        (PushDelivery.settle, PushDelivery.pause) = (0.01, 0.2)
+        defer { (PushDelivery.settle, PushDelivery.pause) = (8, nil) }
+        nonisolated(unsafe) var looks = 0
+        let (f, _) = fixture(env: { $0.userIdle = { looks += 1; return 0 } })
+        defer { f.cleanup() }
+        let (a, _) = try notes.twoSessions(f)
+        ask(f, a)
+        for _ in 0..<4 {
+            f.manager.push.didWake()
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        looks = 0
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        #expect((1...6).contains(looks) && f.effects.pushes.isEmpty, "\(looks) looks")
     }
 
     @Test func aBotsMessage() async throws {
