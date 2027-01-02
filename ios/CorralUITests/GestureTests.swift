@@ -235,10 +235,10 @@ final class GestureTests: XCTestCase {
             ("fast down", { app.swipeDown(velocity: .fast) }),
             ("short flick down", { drag(at(0.5, 0.5), at(0.5, 0.6), 1500) }),
             ("slanted down", { drag(at(0.4, 0.45), at(0.65, 0.7), .default) }),
-            ("up", { drag(at(0.5, 0.55), at(0.5, 0.25), .default) }),
-            ("fast up", { app.swipeUp(velocity: .fast) }),
             ("shorter flick down", { drag(at(0.5, 0.5), at(0.5, 0.56), 1500) }),
             ("quick flick down", { drag(at(0.5, 0.5), at(0.5, 0.6), 3000) }),
+            ("up", { drag(at(0.5, 0.55), at(0.5, 0.25), .default) }),
+            ("fast up", { app.swipeUp(velocity: .fast) }),
             ("down after a slight pinch", {
                 app.images["Image"].firstMatch.pinch(withScale: 1.04, velocity: 0.5)
                 Thread.sleep(forTimeInterval: 0.6)
@@ -268,7 +268,7 @@ final class GestureTests: XCTestCase {
         XCTAssertTrue(app.buttons["media"].waitForExistence(timeout: 10))
         app.buttons["media"].tap()
         all(app.buttons["media-settings-dark.png"], "session", Array(ways.dropLast()))
-        all(app.buttons["media-settings-switch.mp4"], "video", [ways[0], ways[3]])
+        all(app.buttons["media-settings-switch.mp4"], "video", [ways[0], ways[5]])
     }
 
     /// Another icon, as iOS confirms it.
