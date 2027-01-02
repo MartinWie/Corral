@@ -685,7 +685,7 @@ enum ListRow: Identifiable {
 }
 
 extension SessionStatus {
-    /// Its place in the Mac's sidebar (older Macs send none).
+    /// Its place in the Mac's sidebar; the Mac tells it a moment after a session starts.
     var sidebarPlace: Int? { meta["order"].flatMap(Int.init) }
 
     /// In the sidebar's order (status order for sessions without one, after the rest), grouped under

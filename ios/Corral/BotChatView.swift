@@ -54,8 +54,7 @@ struct BotChatView: View {
         .animation(.easeInOut(duration: 0.2), value: ready)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let mac, let door, chat != nil {
-                // Files go through the Mac.
-                BotComposer(mac: door, attaches: door.takesFiles && (door.machine.info.isMac || door.features.contains(AttachedFile.chatFeature)), draft: draft(mac), members: room?.channel == true ? chat?.bots ?? [] : [],
+                BotComposer(mac: door, attaches: door.takesFiles, draft: draft(mac), members: room?.channel == true ? chat?.bots ?? [] : [],
                             working: chat?.work.contains { $0.state != .background } == true, placeholder: link.thread == nil ? "Message" : "Reply",
                             send: { try await tell("bot-post", ["text": $0, "id": $1.uuidString]) }, stop: { try await tell("bot-stop") })
             }

@@ -258,7 +258,7 @@ final class BotsModel {
         let macs = model.remotes.filter { $0.machine.info.isMac && $0.state == .ready }
         // Narrowed to approve-only since.
         for mac in macs where mac.reach == .watching { homes[mac.machine.pairing] = nil }
-        // One that refuses (an older Corral, not running) shows none; one out of reach keeps its own.
+        // One that refuses (Corral isn't running there) shows none; one out of reach keeps its own.
         await Self.ask(macs.filter { $0.reach != .watching }, Self.home(of:)) { mac, answer in
             switch answer {
             case .home(let home):
@@ -383,7 +383,7 @@ extension Remote {
     /// The Mac itself, unless the phone only watches.
     var hasBots: Bool { machine.info.isMac && reach != .watching && reachesApp }
     /// A server that answers for the bots on it while their Mac is away.
-    var servesBots: Bool { !machine.info.isMac && state == .ready && reach != .watching && features.contains("bot-chats") }
+    var servesBots: Bool { !machine.info.isMac && state == .ready && reach != .watching }
 }
 
 extension AppModel {

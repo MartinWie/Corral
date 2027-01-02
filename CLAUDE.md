@@ -211,7 +211,7 @@ default; zsh logins only). Details: docs/internals.md › Session server and ›
 - New abilities go in hello's `features`; bumping `ServerWire.version` makes the app close a running server's
   sessions. No compatibility paths for older servers or phones: a wire change older ones would get wrong adds a feature
   to `RemoteHost.serverFeatures` (the Mac then offers the update, `HostManager.behind`) and to the phone's
-  `Remote.requiredFeatures` (`OutdatedServer`).
+  `WireClient.requiredFeatures` (`OutdatedServer`).
 - Snapshots send only the palette entries a program set (`VTScreen.changedPalette`) and wait until output sits between
   sequences (`SequenceTracker`). A slow client loses backlog past `maxBacklog`, never its connection.
 - Never trust the attach client's exit code: a pane that ends goes through `recoverServerPane` (reattach, resume or
