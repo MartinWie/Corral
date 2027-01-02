@@ -89,9 +89,10 @@ struct WireTests {
         defer { server.stop() }
         // One byte every 300 ms for 6 s: the connection is cut after 2 s, what it sent so far delivered.
         let slow = try #require(UnixSocket.connect(path))
-        defer { close(slow) }
         let trickle = Task.detached {
-            for _ in 0..<20 { _ = UnixSocket.write(Data("x".utf8), to: slow); try? await Task.sleep(for: .milliseconds(300)) }
+            for _ in 0..<20 where !Task.isCancelled { _ = UnixSocket.write(Data("x".utf8), to: slow); try? await Task.sleep(for: .milliseconds(300)) }
+            // Only after its last write: the number may be another file's by then.
+            close(slow)
         }
         defer { trickle.cancel() }
         try await Task.sleep(for: .milliseconds(100))
@@ -101,6 +102,8 @@ struct WireTests {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(got.withLock { $0.contains(Data("fast".utf8)) } && Date().timeIntervalSince(start) < 3)
+        trickle.cancel()
+        await trickle.value
     }
 
     @Test func socketRoundTrip() async throws {
