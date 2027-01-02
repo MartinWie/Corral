@@ -144,7 +144,7 @@ public struct Workspace: Codable, Equatable, Sendable {
     public func listed(_ items: [TreeItem]) -> [TreeItem] {
         items.compactMap { item in
             switch item {
-            case .session(let id): return sessions[id]?.bot == nil ? item : nil
+            case .session(let id): return isListed(id) ? item : nil
             case .folder(let id, let children):
                 let kept = listed(children)
                 return kept.isEmpty && !children.isEmpty ? nil : .folder(id, kept)
@@ -152,7 +152,10 @@ public struct Workspace: Codable, Equatable, Sendable {
         }
     }
 
-    public var listedSessionsInOrder: [UUID] { openSessionsInOrder.filter { sessions[$0]?.bot == nil } }
+    public var listedSessionsInOrder: [UUID] { openSessionsInOrder.filter(isListed) }
+
+    /// Not a bot's. Read in place: `sessions[id]?.bot` copies the whole record, for every session on each status change.
+    private func isListed(_ id: UUID) -> Bool { sessions.index(forKey: id).map { sessions.values[$0].bot == nil } ?? true }
 
     /// Open sessions as the sidebar shows them: sessions inside collapsed folders are skipped.
     /// Cmd+1…9 count these, so the number always matches a visible row.
@@ -161,7 +164,7 @@ public struct Workspace: Codable, Equatable, Sendable {
         func walk(_ items: [TreeItem]) {
             for item in items {
                 switch item {
-                case .session(let id): if sessions[id]?.bot == nil { out.append(id) }
+                case .session(let id): if isListed(id) { out.append(id) }
                 case .folder(let id, let children): if folders[id]?.expanded ?? true { walk(children) }
                 }
             }
