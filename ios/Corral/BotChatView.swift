@@ -126,7 +126,8 @@ struct BotChatView: View {
     private var name: String { link.room.uuidString + (link.thread.map { "_" + $0.uuidString } ?? "") }
 
     private func keep() {
-        guard let chat, let updated, updated != kept else { return }
+        // Not one that isn't shared any more.
+        guard let chat, let updated, updated != kept, model.bots.room(link) != nil else { return }
         kept = updated
         model.seen.keep(chat.kept, updated, .bots(link.pairing), name)
     }

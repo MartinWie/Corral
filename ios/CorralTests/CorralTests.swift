@@ -499,7 +499,8 @@ struct LastSeenTests {
 
         let bots = BotsModel(), again = BotsModel()
         bots.take(["rooms": [["id": UUID().uuidString, "name": "Scout", "unread": 2]], "sessions": []], m.pairing)
-        again.restore(bots.kept)
+        #expect(bots.kept([UUID()]).isEmpty, "not a forgotten Mac's")
+        again.restore(bots.kept([m.pairing]))
         #expect(again.rooms(m.pairing) == bots.rooms(m.pairing) && again.rooms(m.pairing).first?.unread == 2)
     }
 
@@ -582,11 +583,11 @@ struct LastSeenTests {
         let sessions = (0..<60).map { i in SessionStatus(["session": UUID().uuidString, "agent": "claude", "activity": "idle", "detail": String(repeating: "d", count: 120),
                                                           "cwd": "/work/project/\(i)", "meta": ["name": "Session \(i)", "folder": "Work/API", "order": "\(i)"]])!.kept }
         let rooms = (0..<20).map { ["id": UUID().uuidString, "name": "Bot \($0)", "last": ["text": String(repeating: "t", count: 200), "ts": 1.0, "name": "Bot"]] as [String: Any] }
-        let bots = BotsModel()
-        bots.take(["rooms": rooms, "sessions": []], UUID())
+        let bots = BotsModel(), pairing = UUID()
+        bots.take(["rooms": rooms, "sessions": []], pairing)
         func ms(_ d: Duration) -> Double { Double(d.components.attoseconds) / 1e15 + Double(d.components.seconds) * 1000 }
         let clock = ContinuousClock()
-        let asked = clock.measure { seen.keep(SeenList(machines: ["a": .init(date: .now, sessions: sessions)], homes: bots.kept)) }
+        let asked = clock.measure { seen.keep(SeenList(machines: ["a": .init(date: .now, sessions: sessions)], homes: bots.kept([pairing]))) }
         await seen.rest()
         var list: SeenList?
         let read = clock.measure { list = LastSeen(directory: dir).list() }

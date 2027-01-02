@@ -156,7 +156,11 @@ extension MachineList {
             Section {
                 ForEach(item.sessions) { SessionItem(remote: item.remote, session: $0) }
             } header: {
-                Text(item.remote.name).font(.headline).foregroundStyle(Color.primary).textCase(nil)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.remote.name).font(.headline).foregroundStyle(Color.primary)
+                    if item.remote.state != .ready, let updated = item.remote.updated { Text(item.remote.notLive(updated)).font(.caption) }
+                }
+                .textCase(nil)
             }
         }
     }

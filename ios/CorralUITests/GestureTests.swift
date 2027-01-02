@@ -778,10 +778,17 @@ import XCTest
         app.launchEnvironment["CORRAL_DEMO_HOME"] = UUID().uuidString
         app.launch()
         XCTAssertTrue(app.buttons["filter-all"].waitForExistence(timeout: 20))
+        // A run before may have left another filter.
+        app.buttons["filter-all"].tap()
+        // There once the bots are.
+        XCTAssertTrue(app.buttons["filter-menu"].waitForExistence(timeout: 20))
         let old = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Not connected. Last updated'")).firstMatch
         func scrollTo(_ e: XCUIElement) -> XCUIElement {
             // Not under the search field either.
-            for _ in 0..<12 where !e.waitForExistence(timeout: 2) || !e.isHittable || e.frame.maxY > app.frame.maxY - 110 { app.swipeUp(velocity: .slow) }
+            for _ in 0..<25 where !e.waitForExistence(timeout: 1) || !e.isHittable || e.frame.maxY > app.frame.maxY - 110 {
+                let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+                from.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)), withVelocity: .slow, thenHoldForDuration: 0.1)
+            }
             return e
         }
         func back() { app.navigationBars.buttons.firstMatch.tap() }
@@ -809,7 +816,7 @@ import XCTest
         XCTAssertFalse(app.textViews["Message"].exists || app.staticTexts["Working…"].exists)
         settledShot(look + "offline-session")
         back()
-        for _ in 0..<5 { app.swipeDown() }
+        for _ in 0..<5 { app.collectionViews.firstMatch.swipeDown() }
         scrollTo(bot("Scout")).tap()
         XCTAssertTrue(said.waitForExistence(timeout: 10) && old.exists)
         settledShot(look + "offline-chat")

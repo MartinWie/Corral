@@ -346,7 +346,7 @@ final class BotsModel {
     }
 
     /// To look at while no Mac answers.
-    var kept: [String: Home] { Dictionary(uniqueKeysWithValues: homes.map { ($0.key.uuidString, $0.value) }) }
+    func kept(_ pairings: Set<UUID>) -> [String: Home] { Dictionary(uniqueKeysWithValues: homes.filter { pairings.contains($0.key) }.map { ($0.key.uuidString, $0.value) }) }
 
     func restore(_ was: [String: Home]) {
         for (id, home) in was { if let pairing = UUID(uuidString: id), homes[pairing] == nil, !reached.contains(pairing) { homes[pairing] = home } }

@@ -116,7 +116,7 @@ final class AppModel {
 
     func keepList() {
         let machines = Dictionary(uniqueKeysWithValues: remotes.compactMap { r in r.kept.map { (r.id, $0) } })
-        seen.keep(SeenList(machines: machines, homes: bots.kept))
+        seen.keep(SeenList(machines: machines, homes: bots.kept(Set(self.machines.all.map(\.pairing)))))
     }
 
     @ObservationIgnored private var isAway = false
