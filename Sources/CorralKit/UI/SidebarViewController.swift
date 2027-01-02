@@ -496,8 +496,15 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         if backgroundIds.count > jobs.count { backgroundIds = backgroundIds.filter { jobs.contains($0.key) } }
     }
 
+    /// The cells on screen before a reload, for the rows after it: AppKit drops the views it could reuse, and new ones
+    /// cost most of a reload. Never more than were on screen at once: new rows take from here first.
+    private var spare: [NSUserInterfaceItemIdentifier: [NSView]] = [:]
+
     private func fullReload() {
         let offset = scroll.contentView.bounds.origin
+        outline.enumerateAvailableRowViews { [self] rv, _ in
+            if let cell = (rv as? SidebarRowView)?.cellView, let id = cell.identifier { spare[id, default: []].append(cell) }
+        }
         outline.reloadData()
         outline.resetHover()
         restoring = true
@@ -1086,6 +1093,10 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     private func reuse<T: NSTableCellView>(_ type: T.Type, _ ov: NSOutlineView) -> T {
         let ident = NSUserInterfaceItemIdentifier(String(describing: type))
         if let v = ov.makeView(withIdentifier: ident, owner: self) as? T { return v }
+        if let v = spare[ident]?.popLast() as? T {
+            v.prepareForReuse()
+            return v
+        }
         let v = T(frame: .zero)
         v.identifier = ident
         return v
