@@ -7,17 +7,8 @@ import Testing
 /// a session of its own, beside the first.
 @MainActor
 struct SplitPaneTests {
-    func setup() -> (Fixture, MainWindowController, UUID) {
-        let f = Fixture()
-        let w = MainWindowController(manager: f.manager)
-        f.manager.newSession(agent: .claude, cwd: f.dir.path)
-        let id = f.selected!
-        f.manager.launchReady(id)
-        return (f, w, id)
-    }
-
     @Test func splitRightAndDownBuildNestedPanes() throws {
-        let (f, w, id) = setup()
+        let (f, w, id) = Fixture.withWindow()
         defer { f.cleanup() }
         let m = f.manager!
         w.splitRight(nil)
@@ -58,7 +49,7 @@ struct SplitPaneTests {
     }
 
     @Test(.ownsGlobals) func panesCloseByCommandExitAndWithTheirSession() async throws {
-        let (f, w, id) = setup()
+        let (f, w, id) = Fixture.withWindow()
         defer { f.cleanup() }
         let m = f.manager!
         w.splitRight(nil)
@@ -112,7 +103,7 @@ struct SplitPaneTests {
 
     /// Find and Clear Screen act on the focused pane; ⌘D only splits the terminal on screen.
     @Test func findClearAndSplitFollowTheFocusedPane() throws {
-        let (f, w, id) = setup()
+        let (f, w, id) = Fixture.withWindow()
         defer { f.cleanup() }
         let m = f.manager!
         w.splitRight(nil)
@@ -137,7 +128,7 @@ struct SplitPaneTests {
     }
 
     @Test func panesStayQuietAndForwardGeneralActions() throws {
-        let (f, w, id) = setup()
+        let (f, w, id) = Fixture.withWindow()
         defer { f.cleanup() }
         let m = f.manager!
         w.splitRight(nil)
@@ -158,7 +149,7 @@ struct SplitPaneTests {
     }
 
     @Test func anAgentStartedInAPaneBecomesASessionBesideTheFirst() throws {
-        let (f, w, id) = setup()
+        let (f, w, id) = Fixture.withWindow()
         defer { f.cleanup() }
         let m = f.manager!
         m.newSession(agent: .shell, cwd: f.dir.path)

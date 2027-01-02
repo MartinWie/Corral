@@ -24,6 +24,19 @@ struct HostRestartTests {
         await withCheckedContinuation { done in f.manager.hosts.request(host, m) { done.resume(returning: $0) } }
     }
 
+    /// Connected to a test server of its own. The test ends that one (`quit` on the socket), also when an expectation throws.
+    func connected(name: String = "box", bundledBuild: Int? = nil) async throws -> (Fixture, RemoteHost, socket: String) {
+        let binary = try #require(Self.server)
+        let socket = NSTemporaryDirectory() + "chr-\(UInt32.random(in: 0...UInt32.max)).sock"
+        let host = RemoteHost(name: name, target: "box", via: "exec \(shellQuote(binary.path)) stdio --socket \(shellQuote(socket))")
+        let f = Fixture(start: true) { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
+        f.manager.hosts.connects = true
+        if let bundledBuild { f.manager.hosts.bundledBuild = bundledBuild }
+        f.manager.setHosts([host])
+        await waitUntil(timeout: 30) { instance(f, host.id) != nil }
+        return (f, host, socket)
+    }
+
     /// `id` started on the host, as its pane would.
     func start(_ f: Fixture, _ host: UUID, _ id: UUID) async throws {
         let r = await ask(f, host, ["t": "spawn", "session": id.uuidString, "terminal": [:] as [String: Any], "cwd": "/tmp",
@@ -39,15 +52,8 @@ struct HostRestartTests {
     }
 
     @Test func shellsComeBackAfterTheServerRestarts() async throws {
-        let binary = try #require(Self.server)
-        let socket = NSTemporaryDirectory() + "chr-\(UInt32.random(in: 0...UInt32.max)).sock"
-        let host = RemoteHost(name: "box", target: "box", via: "exec \(shellQuote(binary.path)) stdio --socket \(shellQuote(socket))")
-        let f = Fixture(start: true) { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
-        // Its own test server only, also when an expectation throws.
+        let (f, host, socket) = try await connected()
         defer { _ = ServerClient.request(["t": "quit"], path: socket) }
-        f.manager.hosts.connects = true
-        f.manager.setHosts([host])
-        await waitUntil(timeout: 30) { instance(f, host.id) != nil }
         let first = try #require(instance(f, host.id))
 
         f.manager.newSession(agent: .shell, cwd: "/srv/app", host: host.id)
@@ -93,15 +99,8 @@ struct HostRestartTests {
 
     /// Restarting a host's server (Update) resumes its agents, even when its shutdown read as the agent exiting.
     @Test func restartResumesAgents() async throws {
-        let binary = try #require(Self.server)
-        let socket = NSTemporaryDirectory() + "chr-\(UInt32.random(in: 0...UInt32.max)).sock"
-        let host = RemoteHost(name: "box", target: "box", via: "exec \(shellQuote(binary.path)) stdio --socket \(shellQuote(socket))")
-        let f = Fixture(start: true) { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
-        // Its own test server only, also when an expectation throws.
+        let (f, host, socket) = try await connected()
         defer { _ = ServerClient.request(["t": "quit"], path: socket) }
-        f.manager.hosts.connects = true
-        f.manager.setHosts([host])
-        await waitUntil(timeout: 30) { instance(f, host.id) != nil }
         let first = try #require(instance(f, host.id))
 
         f.manager.newSession(agent: .pi, cwd: "/srv/app", agentSessionId: "/srv/.pi/a.jsonl", host: host.id)
@@ -127,15 +126,8 @@ struct HostRestartTests {
     /// A host's server that crashes takes its agents along: their panes end like any exit, yet they
     /// resume, and come back so after the next restart too.
     @Test func agentsResumeAfterTheServerCrashes() async throws {
-        let binary = try #require(Self.server)
-        let socket = NSTemporaryDirectory() + "chr-\(UInt32.random(in: 0...UInt32.max)).sock"
-        let host = RemoteHost(name: "box", target: "box", via: "exec \(shellQuote(binary.path)) stdio --socket \(shellQuote(socket))")
-        let f = Fixture(start: true) { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
-        // Its own test server only, also when an expectation throws.
+        let (f, host, socket) = try await connected()
         defer { _ = ServerClient.request(["t": "quit"], path: socket) }
-        f.manager.hosts.connects = true
-        f.manager.setHosts([host])
-        await waitUntil(timeout: 30) { instance(f, host.id) != nil }
         var last = try #require(instance(f, host.id))
 
         f.manager.newSession(agent: .pi, cwd: "/srv/app", agentSessionId: "/srv/.pi/a.jsonl", host: host.id)
@@ -163,15 +155,8 @@ struct HostRestartTests {
     /// What runs on a host shows up in the sidebar by itself, attached (nothing new started there), in a
     /// folder named after the host; one closed here but still running there opens again.
     @Test func hostSessionsComeIntoTheSidebar() async throws {
-        let binary = try #require(Self.server)
-        let socket = NSTemporaryDirectory() + "chr-\(UInt32.random(in: 0...UInt32.max)).sock"
-        let host = RemoteHost(name: "Hetzner", target: "box", via: "exec \(shellQuote(binary.path)) stdio --socket \(shellQuote(socket))")
-        let f = Fixture(start: true) { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
-        // Its own test server only, also when an expectation throws.
+        let (f, host, socket) = try await connected(name: "Hetzner")
         defer { _ = ServerClient.request(["t": "quit"], path: socket) }
-        f.manager.hosts.connects = true
-        f.manager.setHosts([host])
-        await waitUntil(timeout: 30) { instance(f, host.id) != nil }
         let shell = UUID(), agent = UUID()
         try await start(f, host.id, shell)
         let r = await ask(f, host.id, ["t": "spawn", "session": agent.uuidString, "terminal": [:] as [String: Any], "cwd": "/tmp",
@@ -203,15 +188,8 @@ struct HostRestartTests {
     /// A close sent while a list is out isn't undone by its answer; one closed only here comes back attached,
     /// without taking the selection.
     @Test func syncRespectsClosesAndSelection() async throws {
-        let binary = try #require(Self.server)
-        let socket = NSTemporaryDirectory() + "chr-\(UInt32.random(in: 0...UInt32.max)).sock"
-        let host = RemoteHost(name: "box", target: "box", via: "exec \(shellQuote(binary.path)) stdio --socket \(shellQuote(socket))")
-        let f = Fixture(start: true) { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
-        // Its own test server only, also when an expectation throws.
+        let (f, host, socket) = try await connected()
         defer { _ = ServerClient.request(["t": "quit"], path: socket) }
-        f.manager.hosts.connects = true
-        f.manager.setHosts([host])
-        await waitUntil(timeout: 30) { instance(f, host.id) != nil }
         let shell = UUID()
         try await start(f, host.id, shell)
         f.manager.newSession(agent: .claude, cwd: "/tmp", host: host.id)
@@ -244,16 +222,8 @@ struct HostRestartTests {
     /// A host with an older server asks when it connects, once per run and without a session there; Skip This
     /// Version stops it for that build, a newer one asks again.
     @Test func olderServerAsksUntilSkipped() async throws {
-        let binary = try #require(Self.server)
-        let socket = NSTemporaryDirectory() + "chr-\(UInt32.random(in: 0...UInt32.max)).sock"
-        let host = RemoteHost(name: "box", target: "box", via: "exec \(shellQuote(binary.path)) stdio --socket \(shellQuote(socket))")
-        let f = Fixture(start: true) { $0.serverBinary = "/Apps/Corral.app/Contents/MacOS/corral-server" }
-        // Its own test server only, also when an expectation throws.
+        let (f, host, socket) = try await connected(bundledBuild: 99)
         defer { _ = ServerClient.request(["t": "quit"], path: socket) }
-        f.manager.hosts.connects = true
-        f.manager.hosts.bundledBuild = 99
-        f.manager.setHosts([host])
-        await waitUntil(timeout: 30) { instance(f, host.id) != nil }
         #expect(f.manager.hosts.behind(host.id))
         // The same build with every current feature isn't behind (one lacking some would be).
         if case .connected(let info) = f.manager.hosts.state(host.id) {

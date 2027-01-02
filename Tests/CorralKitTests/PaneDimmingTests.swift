@@ -7,15 +7,6 @@ import Testing
 /// unfocused splits (`unfocused-split-opacity`, `unfocused-split-fill`).
 @MainActor
 struct PaneDimmingTests {
-    func setup() -> (Fixture, MainWindowController, UUID) {
-        let f = Fixture()
-        let w = MainWindowController(manager: f.manager)
-        f.manager.newSession(agent: .claude, cwd: f.dir.path)
-        let id = f.selected!
-        f.manager.launchReady(id)
-        return (f, w, id)
-    }
-
     /// The overlay's alpha over `t`, nil when it isn't dimmed (or not on a split card).
     func dimmed(_ t: TerminalSurface?) -> CGFloat? {
         guard let overlay = (t?.view.superview as? PaneCell)?.overlay, !overlay.isHidden else { return nil }
@@ -30,7 +21,7 @@ struct PaneDimmingTests {
     }
 
     @Test func theUnfocusedPaneDimsAndTheDimFollowsFocus() throws {
-        let (f, w, id) = setup()
+        let (f, w, id) = Fixture.withWindow()
         defer { f.cleanup() }
         let m = f.manager!
         let main = try #require(m.live[id]?.terminal)
@@ -54,7 +45,7 @@ struct PaneDimmingTests {
     }
 
     @Test func sessionsSideBySideDimLikePanes() throws {
-        let (f, _, a) = setup()
+        let (f, _, a) = Fixture.withWindow()
         defer { f.cleanup() }
         let m = f.manager!
         m.newSession(agent: .claude, cwd: f.dir.path)
@@ -72,7 +63,7 @@ struct PaneDimmingTests {
     }
 
     @Test(.ownsGlobals) func theFillAndOpacityComeFromTheConfigAndFollowAReload() throws {
-        let (f, w, id) = setup()
+        let (f, w, id) = Fixture.withWindow()
         defer { f.cleanup() }
         let m = f.manager!
         f.factory.backgroundColor = NSColor(srgbRed: 0, green: 0.17, blue: 0.21, alpha: 1)
@@ -96,7 +87,7 @@ struct PaneDimmingTests {
     }
 
     @Test func theOverlayNeverTakesTheMouse() throws {
-        let (f, w, id) = setup()
+        let (f, w, id) = Fixture.withWindow()
         defer { f.cleanup() }
         let m = f.manager!
         w.splitRight(nil)

@@ -923,14 +923,6 @@ struct SearchPanelTests {
 
     // MARK: Gallery (CORRAL_SNAPSHOTS only)
 
-    static func render(_ view: NSView, to url: URL) {
-        view.layoutSubtreeIfNeeded()
-        view.displayIfNeeded()
-        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
-        view.cacheDisplay(in: view.bounds, to: rep)
-        try? rep.representation(using: .png, properties: [:])?.write(to: url)
-    }
-
     @Test(.ownsGlobals, .enabled(if: snapshotDir != nil)) func gallery() throws {
         let out = URL(fileURLWithPath: Self.snapshotDir!)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
@@ -980,12 +972,12 @@ struct SearchPanelTests {
             p.styleFieldEditor()
             RunLoop.main.run(until: Date().addingTimeInterval(0.2))
             p.table.setHovered(2)
-            Self.render(panel.contentView!, to: out.appendingPathComponent("search-gallery-\(name).png"))
+            SnapshotTests.render(panel.contentView!, to: out.appendingPathComponent("search-gallery-\(name).png"))
 
             p.filter.selectedSegment = 2
             p.filterChanged()
             RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-            Self.render(panel.contentView!, to: out.appendingPathComponent("search-scope-\(name).png"))
+            SnapshotTests.render(panel.contentView!, to: out.appendingPathComponent("search-scope-\(name).png"))
 
             // Empty query: recents, placeholder, a different selected row.
             let recents = p.hits.map { h -> SearchHit in
@@ -999,20 +991,20 @@ struct SearchPanelTests {
             p.applyFilter()
             p.table.selectRowIndexes([2], byExtendingSelection: false)
             RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-            Self.render(panel.contentView!, to: out.appendingPathComponent("search-recent-\(name).png"))
+            SnapshotTests.render(panel.contentView!, to: out.appendingPathComponent("search-recent-\(name).png"))
 
             p.hits = Array(recents.prefix(2))   // only Corral sessions
             p.filter.selectedSegment = 3
             p.filterChanged()
             RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-            Self.render(panel.contentView!, to: out.appendingPathComponent("search-recent-scope-\(name).png"))
+            SnapshotTests.render(panel.contentView!, to: out.appendingPathComponent("search-recent-scope-\(name).png"))
             p.filter.selectedSegment = 0
 
             p.field.stringValue = "zebra stripes"
             p.hits = []
             p.applyFilter()
             RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-            Self.render(panel.contentView!, to: out.appendingPathComponent("search-empty-\(name).png"))
+            SnapshotTests.render(panel.contentView!, to: out.appendingPathComponent("search-empty-\(name).png"))
         }
     }
 }
