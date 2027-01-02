@@ -13,7 +13,7 @@ struct PushTests {
     var theirs: PushTarget { PushTarget(token: String(repeating: "cd", count: 32), sandbox: false, key: target.key) }
 
     /// One phone that gets notes.
-    func fixture(_ access: PairedPhone.Access = .full, env: @escaping (inout ManagerEnvironment) -> Void = { _ in }, _ change: (inout PushSettings) -> Void = { _ in }) -> (Fixture, UUID) {
+    func fixture(_ access: PairedPhone.Access = .full, _ change: (inout PushSettings) -> Void = { _ in }, env: @escaping (inout ManagerEnvironment) -> Void = { _ in }) -> (Fixture, UUID) {
         let f = Fixture { $0.notifications = true; env(&$0) }
         let phone = f.manager.addPhone(key: PhoneTests.key(1), name: "P", access: access)
         var n = f.manager.workspace.settings.notifications
