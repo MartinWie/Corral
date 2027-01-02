@@ -220,6 +220,9 @@ default; zsh logins only). Details: docs/internals.md › Session server and ›
   server came back as a shell).
 - The server takes hooks only for sessions it runs (CORRAL_SURFACE_ID = the session; a closed one's dying process
   can't reach a reopened id), holds them while no app is subscribed and forwards them; status logic stays in the app.
+- Start after a restart (`Autostart`): only the file is written, never loaded or started; off until the user turns it on;
+  no KeepAlive/Restart. Its state is asked from the server each time, never saved. Tests give it a folder and never touch
+  a login item.
 - Same-uid is the socket's trust boundary (as tmux). Panes (⌘D) stay in the app.
 - Remote hosts: ssh with BatchMode and `ControlMaster=no` (a master it started would hold the app's pipes open), pipe
   fds close-on-exec (else terminals hold ssh open), everything multiplexed on one channel (sshd allows 10 sessions per

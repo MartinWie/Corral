@@ -714,7 +714,8 @@ this Mac or on a server, and need Corral running to pass messages on.
   (`forget`). A turn going on there shows as `BotSeat.Phase.onServer`. Kept in `bot-homes/.triggers.json`; a server
   with a trigger doesn't exit when idle. Sessions it started close `idleClose` after their last turn. Not there:
   @mentions of other bots (passed on once the Mac is back), what an agent adds after a background command ends,
-  putting a chat in order, and a start after a reboot, which waits for Corral to connect.
+  putting a chat in order. After a reboot they wait for a connection, unless the server starts by itself (Servers ›
+  Start after a restart).
 - iPhones and a bot on a server, with the Mac away (feature `bot-chats`): `BotServers.copy` gives the server each of its
   bots' chats (`BotCopy`: the newest 60 messages, 128 KB, what they look like) and the full-access iPhones that have a key
   there (`BotReader`), a few chats per request, only those that changed, after `set`; the server asks for the pictures it
@@ -879,6 +880,35 @@ question counts only sessions that end with the app (`endsWithApp`).
   restarts the server (`restartHostServer`; agents running then resume, `Run.resumesAgent`), also one of
   another wire version, which gets `quit` right after its hello (`HostConnection.restartServer`). Restart Server shows
   when an install landed without the restart (`awaitsRestart`). `HostInstaller.Probe.platform` picks the build.
+- Start after a restart (`Autostart`, request and feature `startup`): a switch per server, off until the user turns it on,
+  asked once after a first install. The server says what is set there (`status`), read each time from the system, so
+  changes by hand show; Settings asks when it connects and when the page or its window comes forward. The file starts the
+  install's binary (`RemoteHost.installDir`, never an app's) with `--socket`, once: no KeepAlive, no Restart, and the
+  server leaves after `idleExit` as always.
+  - Environment: launchd and systemd give a bare one, so the file carries what the ssh login set (`Autostart.keys`, no
+    secrets) and the server asks the login shell for PATH as ever. Each unrestricted `stdio` connection rewrites a file
+    that is on and differs (an update, a moved home, a new PATH), never one that is off. Uninstall deletes it, removing a
+    connected server turns it off (also for another Mac that uses that server).
+  - Mac: `~/Library/LaunchAgents/dev.corral.server.plist`, only written, never loaded: the running server stays. launchd
+    loads it at the next login in the GUI; with FileVault or without automatic login nothing of the user's runs before
+    (macOS 26 can unlock FileVault over ssh after a restart, which is no GUI login). Off also when turned off in System
+    Settings (`SMAppService.statusForLegacyPlist`; only there can it come back) or with `launchctl disable`. macOS tells
+    the user there that a background item was added. To run before a login it would take a LaunchDaemon: root to write
+    `/Library/LaunchDaemons` (with `UserName`), still after FileVault is unlocked, and without the login keychain.
+  - Linux: `~/.config/systemd/user/corral-server.service` and its link in `default.target.wants`. At boot only while the
+    user lingers; turning it on does that first (`enableLinger`, after saying so), turning it off leaves it on, as Keep
+    Running and other programs may need it. polkit is asked beforehand (`pkcheck`); `OOMPolicy=continue`, else one process
+    out of memory ends every session.
+  - Started at the same moment as one over ssh: `UnixSocket.listen` locks the socket's folder from its check to its bind,
+    the later one exits with 0.
+  - Keychain: a process keeps the login session of what started it. Apple documents that LaunchAgents run in the GUI
+    login's session and ssh logins get one of their own; Claude Code documents that the Keychain can be locked over ssh
+    (it then saves its login in `~/.claude/.credentials.json`). So agents under a server started at login should reach
+    what they keep there, under one started over ssh only what is unlocked. Not tried on a real Mac. A server restarted
+    by an update is one started over ssh again, until the next login.
+  - Permissions: under a LaunchAgent macOS may ask on that Mac's screen for folders such as Documents, and for the local
+    network, which programs over ssh get unasked (TN3179).
+  - Not restarted: sessions. Their records are the Mac's, which resumes them when it connects.
 - What runs on a host shows in the sidebar by itself (`syncHostSessions`: on connect, activation and a hook from an
   unknown session; no timer): unknown ones attach-only into a folder bound to the host, else the top of its device
   group; ones closed only here reopen attached without taking the selection, except panes that gave up recovering.

@@ -186,6 +186,7 @@ public struct HostInstaller: Sendable {
             "d=\(Self.dir)", Self.lockInstall,
             // First: a connection starting meanwhile would add the hooks again while the marker is there.
             "rm -f \"$d/hooks\"",
+            "rm -f " + Autostart.files.map { "\"$HOME/\($0)\"" }.joined(separator: " "),
             "if [ \"$(uname -s)\" = Linux ] && [ -x \"$d/bin/corral-server\" ]; then \"$d/bin/corral-server\" hooks remove 9>&- >/dev/null 2>&1 || true; fi",
             // Also the resolved path: a server started through a symlinked ~/.local runs under that one.
             "r=$(cd \"$d\" 2>/dev/null && pwd -P || echo \"$d\")",

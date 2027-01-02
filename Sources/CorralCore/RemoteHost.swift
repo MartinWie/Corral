@@ -112,7 +112,7 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
     public static let serverFeatures = ["codex", "terminal", "watch", "ls", "transcripts", "control", "skills", "observe", "phones",
                                         "viewport", "ping", "media", "machines", "app", "conversation", "pi-confirm", "phone-anywhere", "bot-home", BotWire.feature,
                                         RemoteIO.feature, AttachedFile.feature, AttachedFile.chatFeature, PushOrder.feature, BotAuthor.feature, BotFiles.feature, BotCopy.feature,
-                                        BotReader.feature]
+                                        BotReader.feature, Autostart.feature]
     /// Whether the server that said `hello` can all this app needs.
     public static func serves(_ hello: [String: Any]) -> Bool { Set(serverFeatures).isSubset(of: hello["features"] as? [String] ?? []) }
     public static let remoteServer = installDir + "/bin/corral-server"
