@@ -1029,7 +1029,7 @@ question counts only sessions that end with the app (`endsWithApp`).
   box-line rule in the body can look like the top border, so `request` tries each border above. Old hooks stay
   terminal-only (Update PI hooks and reload PI).
 - `app` requests (`search` open/closed/all, `places`, `new`, `close`, `open`) are relayed by the server to a client
-  whose hello said `client: app` (`phone` push, `phoneReply`; `phoneAsks` fail when either side leaves) or over the
+  whose hello said `client: app` (`phone` push, `phoneReply`; `phoneAsks` fail when either side leaves; with no app there the error has `closed`) or over the
   host connection (`hostControl`). `SessionManager+PhoneRequests`: approve-only phones may only search; what a saved
   server relays acts on that server only; on this Mac `new`, `open` and reopening need what the phone can see; nothing
   takes the Mac's selection. `machines-set` (debounced `schedulePhoneMachines`) hands the server each phone's current
@@ -1073,7 +1073,9 @@ question counts only sessions that end with the app (`endsWithApp`).
   file dates, active keyboards) without a reason in it. A new one of these gets its reason there.
 - `PhoneIdentity`: Secure Enclave key, usable only while the phone is unlocked, replaced only on evidence it's gone (`gone`,
   then `IdentityError.voided`); the simulator gets a software key. Require Face ID (Settings, off) is the app's own check,
-  good for 5 min; turning it off takes one too. Only with it on does a cover hide the app in the app switcher (`PrivacyCover`). The setting is a keychain item, and what can't be read counts as on. Keys from before the setting have `.userPresence` built in and always ask:
+  good for 5 min; turning it off takes one too. Only with it on is there a lock (`LockWindow`), in a window of its own, as sheets and full-screen
+  covers lie above any overlay: opaque, other windows hidden from VoiceOver, the keyboard put away (iOS draws it above every window) and back after. It
+  locks when the app is left (`AppModel.isLocked`) and only covers while the app is inactive. `CORRAL_LIVE=testTheLockIsAboveWhatIsOpen scripts/ios-demo.sh` tries it. The setting is a keychain item, and what can't be read counts as on. Keys from before the setting have `.userPresence` built in and always ask:
   turning it off there pairs again with a new key (`publicPoint(next:)`), which replaces the old one once the Mac's code is saved (`adopt`).
 - Terminal: attaches ask for `viewport` (no scrollback, 1 MB backlog); libghostty-vt runs on its own queue
   (`VTEngine`), handing the main actor changed rows (`Frame`) at most every 33 ms under load; key encoding there too.
@@ -1121,8 +1123,12 @@ question counts only sessions that end with the app (`endsWithApp`).
   Written when a chat or the app is left, off the main thread; only the list is read at the start (60 sessions and 20 bots: 29 KB, under 1 ms in the
   simulator). `Remote.updated`, `readAt` and the chat's `updated` say from when it is. It goes with its machine, when the Mac refuses the key
   (removed or expired), when the phone may only approve (bots) or only chat (sessions), and with a chat that isn't shared or a session that isn't there
-  any more: as soon as the phone hears of it, so not while it is offline. With Face ID required a cover (`AppModel.isLocked`) hides everything
-  until it passed, and the list isn't read before. `CORRAL_LIVE=testReadingWithoutAConnection scripts/ios-demo.sh` tries it.
+  any more: as soon as the phone hears of it, so not while it is offline. With Face ID required nothing shows until it
+  passed (`LockWindow`), and the list isn't read before. `CORRAL_LIVE=testReadingWithoutAConnection scripts/ios-demo.sh` tries it.
+- Corral closed on a Mac that is connected (`BotsModel.closed`): its bots stay as they were last and what is written waits, as when the Mac is off.
+  Only the server's own `closed` in an error says so, as it sends that with no app there to ask. Any other refusal comes from the app (access over,
+  chats no longer shared) and takes the bots away. A server without `closed` (older) counts as refusing. While it lasts the phone asks every 20 s, as nothing
+  tells when Corral opens. `CORRAL_LIVE=testBotsStayWhileCorralIsClosed scripts/ios-demo.sh` tries it.
 - Files from bots are kept on the phone for 10 minutes after they were opened, up to 500 MB, the one opened last longer
   (`ChatFiles.trim`, after each fetch and when the app goes to the background; the rest at the next start). They, a session's
   media and opened images can't be opened while the iPhone is locked (`MediaStore.protection`).

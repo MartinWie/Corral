@@ -155,20 +155,23 @@ with any other bot.
 
 The iPhone app shows your sessions and bots, and lets you answer them.
 
-- **App icon and Face ID.** Choose an icon and turn on **Require Face ID** in the app's settings. With it on, the app
-  switcher hides what Corral shows.
+- **App icon and Face ID.** Choose an icon and turn on **Require Face ID** in the app's settings. Corral then
+  locks when you leave it, and covers everything until Face ID passes, also in the app switcher. What was open is
+  still open after that.
 - **Bots.** Chat with your bots and channels. If the Mac is off, you can still chat with the bots on your servers.
   Channels need the Mac.
 - **Dictation.** Speak a message instead of typing it. It is never sent by itself.
 - **Messages to bots without a connection.** Write to a bot or channel even if its computer can't be reached. The
-  message shows as **Not sent yet** and is sent once the computer can be reached again and the app is open. Until then,
+  message shows as **Not sent yet** and is sent once the computer can be reached again and the app is open. The same
+  goes for a Mac that is on while Corral is closed there. Until then,
   touch and hold it to delete or edit it. If a message is refused, you see why and can send it again. You can also
   delete a message that reached the Mac but still waits there. Messages to sessions aren't sent later: they stay in the
   field.
 - **Offline reading.** If a computer can't be reached, you still see its sessions and bots as they were last, and can
   read the conversations you opened before. Corral says when they were last updated. Answering, writing to sessions,
   **Stop** and **New Session** need the connection. The copies stay on the iPhone, aren't part of its iCloud backup and
-  go when you forget the computer. With **Require Face ID**, nothing shows before it.
+  go when you forget the computer. With **Require Face ID**, nothing shows before it. If only Corral is closed on the
+  Mac, its sessions stay live, and its bots show as they were last.
 - **Photos, videos and documents.** Send them with a message, and open what an agent or a bot made. Swipe down to
   close an image.
 - **Sessions.** See all sessions on your Mac and servers, and filter them by state. Agents show as a chat, shells as a

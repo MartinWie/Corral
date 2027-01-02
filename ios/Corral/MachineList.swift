@@ -533,7 +533,7 @@ private struct FoldButton: View {
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.tertiary)
                     .rotationEffect(.degrees(folded ? 0 : 90))
-                if let note { Text(note).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                if let note { Text(note).font(.caption.monospacedDigit()).foregroundStyle(Color(.secondaryLabel)).multilineTextAlignment(.leading) }
             }
             .contentShape(.rect)
         }

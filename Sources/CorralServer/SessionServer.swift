@@ -54,7 +54,7 @@ import Foundation
 ///   machines-set {lists: [{phone, code, known}]} (the app, never a phone) · machines → machines {code?, known}: the
 ///   asking phone's current pairing code and the machine ids it may keep (servers added or removed since it scanned)
 ///   app {request} → app {…} (the app's answer): a phone's request for Corral on the Mac, pushed to the subscribed app as
-///   phone {phone, request, restricted}, answered with phoneReply {phone, reply} · conversation {session, since?} →
+///   phone {phone, request, restricted}, answered with phoneReply {phone, reply}; with no app there an error {closed} · conversation {session, since?} →
 ///   conversation {agent, messages: [{role, text, title?, images?, ts?}] | unchanged, queued?, size?, note?, missing?}: the transcript's end
 ///   (`Conversation`), and what the agent has yet to read · conversation-image {session, file, at, n, pixels?} →
 ///   conversation-image {data (base64)}: the `n`th image of the message at `at`; full connections only
