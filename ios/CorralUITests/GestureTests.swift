@@ -727,13 +727,19 @@ import XCTest
         app.launchEnvironment["CORRAL_DEMO_HOME"] = UUID().uuidString
         app.launch()
         let field = app.textViews["Message"], waiting = app.staticTexts.matching(NSPredicate(format: "label == %@", "Not sent yet"))
+        /// Below the fold on a small iPhone with large text.
+        func scout() -> XCUIElement {
+            let row = bot("Scout")
+            for _ in 0..<8 where !row.waitForExistence(timeout: 3) || !row.isHittable { app.swipeUp(velocity: .slow) }
+            return row
+        }
         func write(_ text: String) {
             field.tap()
             field.typeText(text)
             app.buttons["sendMessage"].tap()
         }
-        XCTAssertTrue(bot("Scout").waitForExistence(timeout: 20))
-        bot("Scout").tap()
+        XCTAssertTrue(app.buttons["filter-all"].waitForExistence(timeout: 20))
+        scout().tap()
         XCTAssertTrue(app.staticTexts["Fixed the login page. Before and after:"].waitForExistence(timeout: 10))
         try Data().write(to: away)
         XCTAssertTrue(app.staticTexts["Not connected to your Mac"].waitForExistence(timeout: 20))
@@ -750,9 +756,10 @@ import XCTest
 
         app.terminate()
         app.launch()
-        XCTAssertTrue(bot("Scout").waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["filter-all"].waitForExistence(timeout: 20))
+        let row = scout()
         settledShot(look + "unsent-list")
-        bot("Scout").tap()
+        row.tap()
         XCTAssertTrue(app.staticTexts["Then tag the release."].waitForExistence(timeout: 10))
         settledShot(look + "unsent-after-restart")
         try FileManager.default.removeItem(at: away)
