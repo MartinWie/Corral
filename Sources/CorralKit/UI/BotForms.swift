@@ -305,10 +305,8 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         intro(Self.soulIntro)
         soulBox.setAccessibilityLabel("Soul")
         wide(soulBox)
+        wide(versions)
         let rule = NSStackView(views: [NSTextField(labelWithString: "The bot may change it"), soulRule])
-        let space = NSView()
-        space.setContentHuggingPriority(.init(1), for: .horizontal)
-        for v in [space, versions] { rule.addArrangedSubview(v) }
         soulRule.setAccessibilityLabel("The bot may change it")
         wide(rule)
         intro(Self.soulNote)

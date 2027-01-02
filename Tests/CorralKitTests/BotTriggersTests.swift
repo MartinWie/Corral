@@ -295,6 +295,18 @@ import Testing
         #expect(again.triggers.isEmpty && !again.remove.isEnabled && again.problem() == nil)
     }
 
+    @Test func theSoulPageCutsNothingOff() throws {
+        defer { f.cleanup() }
+        let (b, _) = try bot()
+        for soul in ["Older.", "Newer."] { try bots.store.writeSoul(soul, of: b) }
+        let form = BotEditor(bots, bot: b)
+        form.show(page: 1)
+        form.fit()
+        let row = try #require(form.soulRule.superview as? NSStackView)
+        #expect(!form.versions.isHidden && form.soulRule.frame.maxX <= BotForm.width)
+        for v in row.arrangedSubviews + [form.versions] { #expect(v.frame.width >= v.intrinsicContentSize.width) }
+    }
+
     @Test func theFormEditsSoulAndMemory() throws {
         defer { f.cleanup() }
         let (b, _) = try bot()
