@@ -175,6 +175,24 @@ public struct Docker: Sendable {
         return all
     }
 
+    /// The folders of this Mac that running sandboxes have, of each Corral here: what one was started with may not be what is
+    /// chosen for it now.
+    public func mounted() async throws -> [(sandbox: String, folder: SandboxSettings.Folder)] {
+        let ids = try await call(["container", "ls", "--format", "{{.ID}}", "--filter", "label=\(Self.label)"])
+            .split(separator: "\n").map { String($0.prefix { $0 != "\t" }) }
+        guard !ids.isEmpty else { return [] }
+        let r = try await run(["container", "inspect", "--format", "{{json .}}"] + ids)
+        // One may have ended meanwhile: the rest is told all the same.
+        guard !r.timedOut, r.status == 0 || String(decoding: r.err, as: UTF8.self).lowercased().contains("no such") else { throw Self.failure(r) }
+        return try r.out.split(separator: 0x0A).flatMap { line -> [(sandbox: String, folder: SandboxSettings.Folder)] in
+            guard let found = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { throw Failure.failed("Docker answered something Corral doesn't understand.") }
+            let mounts = (found["HostConfig"] as? [String: Any])?["Mounts"] as? [[String: Any]] ?? []
+            return mounts.filter { $0["Type"] as? String == "bind" }.compactMap { m in
+                (m["Source"] as? String).map { (Self.labels(found)[Self.label] ?? "", .init(path: $0, access: m["ReadOnly"] as? Bool == true ? .read : .write)) }
+            }
+        }
+    }
+
     /// Bytes: `memory` while it runs, `disk` of its own files. What Docker can't say is left out.
     public struct Use: Equatable, Sendable { public var memory: Int64?, disk: Int64? }
 
@@ -258,7 +276,7 @@ public struct Docker: Sendable {
         if s.processors > 0 { a += ["--cpus", String(min(s.processors, processors))] }
         a += ["--mount", mount(["type=volume", "source=\(name(sandbox))", "target=\(home)"])]
         for (folder, name) in s.places where folder.access != .copy {
-            a += ["--mount", mount(["type=bind", "source=\(Beneath.real(folder.path) ?? folder.path)", "target=\(folders)/\(name)"] + (folder.access == .read ? ["readonly"] : []))]
+            a += ["--mount", mount(["type=bind", "source=\(folder.path)", "target=\(folders)/\(name)"] + (folder.access == .read ? ["readonly"] : []))]
         }
         return a
     }

@@ -991,11 +991,13 @@ in the app uses this yet.
   `dev.corral.owner` (which Corral, from its support folder). Both are read before each change, then the ID is used; a
   thing without them gives `Failure.foreign`. What has them and belongs to no sandbox is a leftover (`leftovers`).
 - Container: user 10001, no capabilities, `no-new-privileges`, read-only system, no network, no swap, no restart by
-  Docker; 1 GB, 2 processors and 256 processes unless chosen otherwise. Its home is a volume, the only thing that stays.
+  Docker; 2 GB, 2 processors and 256 processes unless chosen otherwise. Its home is a volume, the only thing that stays.
   `dev.corral.spec` and `dev.corral.image` tell whether it still fits what is chosen; if not, it is made anew at its next start.
 - Folders: at `/mac/<name>` (`~/Mac`), or copied into the home once, if nothing of that name is there.
-  `SandboxFolders.problem` refuses the home folder, logins, macOS's and Corral's own. It is asked before each start: a
-  sandbox that may change a folder can put a link into it.
+  `SandboxFolders` refuses the home folder, logins, macOS's and Corral's own. A folder is kept with its links followed
+  (`choose`) and used only while it still leads there. One that lies in or holds a folder that any sandbox may change is
+  refused too; the very same one can be shared, but not copied in while another may change it. All of it is asked when a
+  folder is chosen and before each start, then also of what running containers really have (`Docker.mounted`).
 - Image (`SandboxImage`): Debian, Corral's server in `/opt/corral` (`RemoteHost.sandboxServer`; read-only, so it is
   updated only with the image) and the chosen agents, pinned by version and digest. Its tag is a digest of all that. Moving
   a pin on: the new version and both digests in `pins`, as the maker's release names them; PI's own dependencies float.

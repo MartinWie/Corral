@@ -33,9 +33,9 @@ import Testing
         func has(_ words: String...) -> Bool { a.indices.contains { a[$0...].starts(with: words) } }
         #expect(has("--cap-drop", "ALL") && has("--security-opt", "no-new-privileges") && has("--read-only") && has("--network", "none"))
         #expect(has("--user", "10001:10001") && has("--restart", "no") && has("--pull", "never") && has("--pids-limit", "256"))
-        #expect(has("--memory", "1024m") && has("--memory-swap", "1024m") && has("--cpus", "2"))
+        #expect(has("--memory", "2048m") && has("--memory-swap", "2048m") && has("--cpus", "2"))
         #expect(a.filter { $0 == "--mount" }.count == 1, "only its own home")
-        #expect(has("--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=256m"), "compilers run programs there")
+        #expect(has("--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m"), "compilers run programs there")
         #expect(!a.contains { $0.contains("docker.sock") || $0.contains("privileged") && $0 != "no-new-privileges" })
         #expect(Docker.arguments(id, s, owner: "me", processors: 1).contains("1"), "no more processors than there are")
         (s.memory, s.processors) = (0, 0)
@@ -46,12 +46,13 @@ import Testing
 
     @Test func oddPathsStayOneArgument() async throws {
         defer { done() }
-        let odd = dir.appendingPathComponent(#"a,readonly "b" $(touch x) ;'c"#)
+        var odd = dir.appendingPathComponent(#"a,readonly "b" $(touch x) ;'c"#)
         try FileManager.default.createDirectory(at: odd, withIntermediateDirectories: true)
+        odd = URL(fileURLWithPath: try #require(Beneath.real(odd.path)))
         var s = SandboxSettings(agents: [.claude])
         s.folders = [.init(path: odd.path, access: .write), .init(path: odd.path, access: .read), .init(path: odd.path, access: .copy)]
         _ = try await made(s)
-        let create = try #require(fake.got("container", "create").first), real = try #require(Beneath.real(odd.path))
+        let create = try #require(fake.got("container", "create").first), real = odd.path
         let mounts = create.indices.filter { create[$0] == "--mount" }.map { create[$0 + 1] }.dropFirst()
         #expect(Array(mounts) == [Docker.mount(["type=bind", "source=\(real)", "target=/mac/\(odd.lastPathComponent)"]),
                                   Docker.mount(["type=bind", "source=\(real)", "target=/mac/\(odd.lastPathComponent)-2", "readonly"])])
@@ -71,7 +72,7 @@ import Testing
         _ = try await docker.start(id, s, image: image)
         #expect(fake.got("container", "create").count == 1)
 
-        s.memory = 2048
+        s.memory = 4096
         #expect(try await docker.start(id, s, image: image) == .init(running: true, outdated: true), "what runs stays")
         try await docker.stop(id)
         #expect(try await docker.start(id, s, image: image)?.outdated == false)
@@ -194,18 +195,107 @@ import Testing
     @Test func foldersWithLoginsAreRefused() throws {
         defer { done() }
         let fm = FileManager.default, home = dir.appendingPathComponent("Home"), own = home.appendingPathComponent("Work/State")
-        for p in ["Work/app", "Work/State/x", "Library/x", ".ssh", "Work/.aws/x", ".hidden"] {
+        for p in ["Work/app", "Work/State/x", "Library/x", ".ssh", "Work/.aws/x", "Work/.aws/\u{301}x", ".hidden"] {
             try fm.createDirectory(at: home.appendingPathComponent(p), withIntermediateDirectories: true)
         }
         try Data().write(to: home.appendingPathComponent("Work/file"))
-        func ok(_ p: String) -> Bool { SandboxFolders.problem(p.hasPrefix("/") ? p : home.appendingPathComponent(p).path, home: home.path, own: [own.path]) == nil }
+        func ok(_ p: String) -> Bool {
+            let path = p.hasPrefix("/") ? p : home.appendingPathComponent(p).path
+            return (try? SandboxFolders.choose(path, access: .read, home: home.path, own: [own.path], beside: []).get()) != nil
+        }
         #expect(ok("Work/app"))
         for p in ["", "Work", "Work/State", "Work/State/x", "WORK/STATE", "Library", "library/x", ".ssh", ".hidden", "Work/.aws", "Work/.aws/x",
-                  "Work/file", "Work/none", "Work/app/../../.ssh", dir.path, "/", "/Users", "/Users/nobody-here", "/System", "/Library", "/etc", "/private/var/db", "/private"] {
+                  "Work/file", "Work/none", "Work/app/../../.ssh", "Work/.aws/\u{301}x", dir.path, "/", "/Users", "/Users/nobody-here", "/System", "/Library", "/etc", "/private/var/db", "/private"] {
             #expect(!ok(p), "\(p)")
         }
         try fm.createSymbolicLink(at: home.appendingPathComponent("Work/app/link"), withDestinationURL: home.appendingPathComponent(".ssh"))
         #expect(!ok("Work/app/link"))
+    }
+
+    /// A home with folders in it, its links followed.
+    private func home(_ folders: String...) throws -> URL {
+        let home = dir.appendingPathComponent("Home")
+        for p in folders { try FileManager.default.createDirectory(at: home.appendingPathComponent(p), withIntermediateDirectories: true) }
+        return URL(fileURLWithPath: try #require(Beneath.real(home.path)))
+    }
+
+    /// Kept with its links followed, and used only while it still leads there: also when a folder above it was swapped.
+    @Test(arguments: SandboxSettings.Folder.Access.allCases) func aFolderStaysTheOneChosen(access: SandboxSettings.Folder.Access) throws {
+        defer { done() }
+        let home = try home("code/group/web", "other/web"), fm = FileManager.default
+        func at(_ p: String) -> URL { home.appendingPathComponent(p) }
+        func problem(_ f: SandboxSettings.Folder) -> String? { SandboxFolders.problem(f, home: home.path, own: [], beside: []) }
+        try fm.createSymbolicLink(at: at("short"), withDestinationURL: at("code/group"))
+        let folder = try SandboxFolders.choose(at("short/web").path, access: access, home: home.path, own: [], beside: []).get()
+        #expect(folder == .init(path: at("code/group/web").path, access: access) && problem(folder) == nil)
+        try fm.removeItem(at: at("short"))
+        #expect(problem(folder) == nil, "the link it was found by doesn't matter any more")
+
+        for swapped in ["code/group/web", "code/group", "code"] {
+            try fm.moveItem(at: at(swapped), to: at("kept"))
+            #expect(problem(folder)?.contains("isn't there") == true)
+            try fm.createDirectory(at: at("other/group/web"), withIntermediateDirectories: true)
+            try fm.createSymbolicLink(at: at(swapped), withDestinationURL: at(swapped == "code/group/web" ? "other/web" : "other"))
+            #expect(problem(folder)?.contains("leads somewhere else now") == true, "\(swapped)")
+            try fm.removeItem(at: at(swapped))
+            try fm.moveItem(at: at("kept"), to: at(swapped))
+            #expect(problem(folder) == nil)
+        }
+    }
+
+    @Test func nothingMayChangeWhatIsAboveOrBelowAFolder() throws {
+        defer { done() }
+        typealias F = SandboxSettings.Folder
+        func refused(_ f: F, _ other: F) -> Bool { SandboxFolders.conflict(f, [.init(other, who: "the sandbox “A”")], home: "/h") != nil }
+        for (a, b) in [("/h/code", "/h/code/web"), ("/h/Code", "/h/code/group/web")] {
+            for x in F.Access.allCases {
+                for y in F.Access.allCases {
+                    // Whichever was there first.
+                    #expect(refused(F(path: a, access: x), F(path: b, access: y)) == (x == .write || y == .write), "\(x) \(y)")
+                    #expect(refused(F(path: b, access: y), F(path: a, access: x)) == (x == .write || y == .write), "\(x) \(y)")
+                    #expect(!refused(F(path: a, access: x), F(path: a + "-2", access: y)), "only a name that begins the same")
+                    // The very same folder: not while it is copied.
+                    #expect(refused(F(path: a, access: x), F(path: a, access: y)) == (Set([x, y]) == [.copy, .write]))
+                }
+            }
+        }
+        // An accent at the start of a name.
+        #expect(refused(F(path: "/h/code/\u{301}x", access: .read), F(path: "/h/code", access: .write)))
+        #expect(SandboxFolders.way("/h/a/../code/\u{301}x").last == "/h/code/\u{301}x")
+        let why = SandboxFolders.conflict(F(path: "/h/code/web", access: .read), [.init(F(path: "/h/code", access: .write), who: "the sandbox “A”")], home: "/h")
+        #expect(why == "“web” lies in “~/code”, which the sandbox “A” can change. Choose another folder, or make “~/code” read only there.")
+    }
+
+    @Test func aFolderIsntFoundThroughOneThatASandboxMayChange() throws {
+        defer { done() }
+        let home = try home("code", "private/web"), fm = FileManager.default
+        func at(_ p: String) -> URL { home.appendingPathComponent(p) }
+        try fm.createSymbolicLink(at: at("code/web"), withDestinationURL: at("private/web"))
+        try fm.createSymbolicLink(atPath: at("way").path, withDestinationPath: "code/../code/web")
+        func choose(_ p: String, _ access: SandboxSettings.Folder.Access) -> SandboxSettings.Folder? {
+            try? SandboxFolders.choose(at(p).path, access: .read, home: home.path, own: [], beside: [.init(.init(path: at("code").path, access: access), who: "x")]).get()
+        }
+        for p in ["code/web", "way"] {
+            #expect(choose(p, .write) == nil && choose(p, .read)?.path == at("private/web").path, "\(p)")
+        }
+        #expect(choose("private/web", .write) != nil && choose("code", .write) != nil)
+        try fm.createSymbolicLink(at: at("loop"), withDestinationURL: at("loop"))
+        #expect(SandboxFolders.way(at("loop").path).count < 2000, "it ends")
+        #expect(choose("loop", .read) == nil)
+    }
+
+    @Test func whatRunningSandboxesHaveIsRead() async throws {
+        defer { done() }
+        var s = SandboxSettings(agents: [.claude])
+        s.folders = [.init(path: "/p/a, \"b\"", access: .write), .init(path: "/p/c", access: .read), .init(path: "/p/d", access: .copy)]
+        let id = try await made(s), other = UUID().uuidString, stopped = try await made(s)
+        try await docker.stop(stopped)
+        try fake.put(.container, "another", labels: [Docker.label: other, Docker.ownerLabel: "another"], folders: [.init(path: "/p/e", access: .write)])
+        try fake.put(.container, "theirs", folders: [.init(path: "/p/f", access: .write)])
+        let all = try await docker.mounted()
+        #expect(Set(all.map { "\($0.sandbox) \($0.folder.access) \($0.folder.path)" }) == ["\(id) write /p/a, \"b\"", "\(id) read /p/c", "\(other) write /p/e"])
+        try fake.fail("container inspect", "Error response from daemon: timeout")
+        await #expect(throws: Docker.Failure.self) { try await docker.mounted() }
     }
 
     @Test func settingsReadWhatTheyCan() throws {
@@ -218,7 +308,8 @@ import Testing
         let read = try JSONDecoder().decode(SandboxSettings.self, from: Data(odd.utf8))
         #expect(read.keep == .lasting && read.agents == [.claude] && read.folders == [.init(path: "/b", access: .read)])
         #expect(read.memory == 256 && read.processes == 64 && read.processors == 0)
+        #expect(try JSONDecoder().decode(SandboxSettings.self, from: Data(#"{"memory":"x"}"#.utf8)).memory == 2048)
         let host = try JSONDecoder().decode(RemoteHost.self, from: Data(#"{"id":"\#(UUID())","name":"x","target":"x","box":7}"#.utf8))
-        #expect(host.box == SandboxSettings() && host.isSandbox, "one that can't be read stays a sandbox")
+        #expect(host.box == SandboxSettings() && host.box?.memory == 2048 && host.isSandbox, "one that can't be read stays a sandbox")
     }
 }
