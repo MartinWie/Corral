@@ -99,6 +99,8 @@ A bot is an agent you chat with. It needs the status hooks of its agent.
   Bots**, or for one in its own settings.
 - **Channels and threads.** Put several bots in a channel and mention one with `@Name`. Bots can hand work to each
   other the same way. Reply in a thread to keep a topic together.
+- **Delete a message that waits.** Right-click it and choose **Delete**, as long as no bot has started on it. It waits
+  while the bot is busy with an earlier message, or while the bot's server isn't connected.
 - **Files.** Paste, drop or attach files. Bots can send pictures, videos and documents back.
 - **Hermes and OpenClaw.** You can connect one that already runs. See [Hermes and OpenClaw](#hermes-and-openclaw).
 - **Let a bot write first.** It can then message you while it still works. Turn it on in **Settings › Bots**. It needs
@@ -230,7 +232,8 @@ Corral trusts a server like this Mac, so add only servers you control. It accept
 sessions and bots there, and sends it what they need, such as messages and what it takes to notify your iPhone.
 
 - **Add a server.** Open **Settings › Servers** and enter a host from your SSH settings, `user@host` or a computer in
-  your Tailscale network. It needs 64-bit Linux (ARM or Intel), or a Mac with Apple silicon. Corral asks before it
+  your Tailscale network. It needs 64-bit Linux (ARM or Intel), or a Mac with Apple silicon. Linux
+  works from Ubuntu 22.04 and Debian 12 on, and on other systems with at least glibc 2.35 and libstdc++ 12 (not Alpine). Corral asks before it
   installs its server part there.
 - **Copy files and use ports.** `corral cp` and `corral forward` use Corral's connection to a server. See [Agent
   orchestration](#copy-files-and-forward-ports).

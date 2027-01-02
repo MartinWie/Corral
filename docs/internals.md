@@ -652,7 +652,7 @@ this Mac or on a server, and need Corral running to pass messages on.
 
 - Core `Bots.swift`: `Bot`, `BotChannel`, `BotMessage`, `BotPlace` (a room or a thread in it), `BotSeat` (a bot's session
   in one place, its running turn and queue), `BotTalk` (who answers, what is typed: pure, tested) and `BotStore`. Files in
-  `bots/` of the support folder: `bots.json`, `rooms/<id>.jsonl` (append only), `home/<name>/{SOUL,MEMORY}.md`. Deleting
+  `bots/` of the support folder: `bots.json`, `rooms/<id>.jsonl` (append only, but for a deleted message), `home/<name>/{SOUL,MEMORY}.md`. Deleting
   moves things to `bots/removed`.
 - `BotManager` (Kit): each seat is an ordinary Corral session (`SessionRecord.bot`) in a "Bots" folder per device, so
   terminals, approvals, restarts and the iPhone work as for any other. The sidebar lists the room instead
@@ -661,6 +661,11 @@ this Mac or on a server, and need Corral running to pass messages on.
   goes on the command line of a new or resumed session, else is typed once the running one is idle. A seat's session
   closes after `idleClose` (30 min; put in order first, below) and resumes with the next message, as does one whose setup changed since (access, model, job:
   `setup`), `restartDelay` after a close so the old process's exit report can't reach it.
+- A message that waits can be deleted (`BotManager.delete`, the row's right click, `bot-delete` from an iPhone): only while it is in a
+  queue and no bot has begun on it, was told of it with a later message, or has a thread below it (`deletable`, asked again at the
+  click). It leaves the room's file, every queue and, with its files, `attachments/`. `BotStore.State.deleted` keeps the last
+  200 ids, so an iPhone that sends one again doesn't bring it back. `bot-chat` marks those the iPhone may delete (`waits`).
+  Not there: messages that wait on a server while this Mac is away.
 - `BotsPage` covers the main card: the room's chat and a thread beside it. `BotHeader` sits above it and above a bot's
   terminal; its right button swaps the two. `BotManager.shown` reads which is up (what is on screen is read and doesn't
   notify). A bot's terminal closed while shown goes back to the chat.
@@ -918,7 +923,9 @@ question counts only sessions that end with the app (`endsWithApp`).
   `RemoteHost.loginCommand` into a shell session).
 - Linux (aarch64, x86_64): `scripts/build-linux.sh [--test]` builds corral-server and corral-hook in a Swift
   container (image pinned per platform by digest, `--pull=never`) into `dist/linux-<arch>` and runs
-  CorralServerTests there. `bundle.sh` packages them with `bin/VERSION`, shell integration and Linux-compatible
+  CorralServerTests there. The image is Ubuntu 22.04, the oldest promised: nothing reaches `dist/` that asks for a newer
+  glibc or libstdc++ or doesn't start (`corral-server check`) on Ubuntu 22.04 and Debian 12. The installer runs the same
+  `check` on the host before it replaces anything, and says what Linux needs (`HostInstaller.cantStart`). `bundle.sh` packages them with `bin/VERSION`, shell integration and Linux-compatible
   terminfo in `$CORRAL_DIST/Corral-linux-<arch>.tar.gz`; only the hex digest `Contents/Resources/linux-<arch>.sha256`
   is in a release's signed app. A local build also carries the archives (`Resources/linux-servers`), as no release has them:
   `bundle.sh` builds the stale ones of `CORRAL_LINUX` (default aarch64) first when Docker runs. Installs use that copy, a

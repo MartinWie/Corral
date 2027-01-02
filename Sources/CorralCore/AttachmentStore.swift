@@ -4,7 +4,8 @@ import Glibc
 #endif
 
 /// Files sent along with messages, kept in Corral's folder on this machine (`attach-file` requests). They come in
-/// parts and in order; one cut short goes on where it stopped. Nothing here is deleted but uploads left unfinished.
+/// parts and in order; one cut short goes on where it stopped. Nothing here is deleted but uploads
+/// left unfinished and what came with a message taken back.
 public struct AttachmentStore: Sendable {
     public let root: URL
     static let part = ".part"
@@ -90,6 +91,12 @@ public struct AttachmentStore: Sendable {
 
     /// Forgets what an earlier try brought: it may be of another version.
     public func startOver(_ file: AttachedFile) { unlink(partial(file)) }
+
+    public func remove(_ file: AttachedFile) {
+        // Its folder comes from a checked id.
+        guard AttachedFile(root: root, id: file.id, name: file.name) != nil else { return }
+        try? FileManager.default.removeItem(at: root.appendingPathComponent(file.id, isDirectory: true))
+    }
 
     /// The file here, if it is all here. Its place comes from its id, never from a path in a message.
     public func find(_ file: AttachedFile) -> AttachedFile? {

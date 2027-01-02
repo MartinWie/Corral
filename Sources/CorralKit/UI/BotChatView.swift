@@ -24,6 +24,13 @@ final class BotMessageRow: NSView {
             }
         }
     }
+    /// Set while the message still waits for its bots.
+    var onDelete: (() -> Void)? {
+        didSet {
+            guard (onDelete == nil) != (oldValue == nil) else { return }
+            setAccessibilityCustomActions(onDelete == nil ? nil : [NSAccessibilityCustomAction(name: "Delete", target: self, selector: #selector(deleteMessage))])
+        }
+    }
     private let avatar = NSImageView()
     let mark = NSImageView()
     private let bot: Bot?
@@ -167,6 +174,32 @@ final class BotMessageRow: NSView {
     }
 
     @objc private func openThread() { onThread?() }
+
+    /// The text and the files have menus of their own: while it can be deleted, a right click is the row's.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        guard onDelete != nil, hit != nil, let e = NSApp.currentEvent,
+              e.type == .rightMouseDown || e.type == .leftMouseDown && e.modifierFlags.contains(.control) else { return hit }
+        return self
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard onDelete != nil else { return super.menu(for: event) }
+        let menu = tiles.first { $0.bounds.contains($0.convert(event.locationInWindow, from: nil)) }?.menu(for: event) ?? NSMenu()
+        if menu.items.isEmpty, !text.isEmpty { menu.addItem(withTitle: "Copy", action: #selector(copyText), keyEquivalent: "").target = self }
+        menu.addItem(withTitle: "Delete", action: #selector(deleteMessage), keyEquivalent: "").target = self
+        return menu
+    }
+
+    @objc private func copyText() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    @objc private func deleteMessage() -> Bool {
+        onDelete?()
+        return true
+    }
     @objc func pictureClicked() { onPicture?() }
 
     override func updateTrackingAreas() {
@@ -471,11 +504,20 @@ final class BotChatView: NSView, NSTextViewDelegate {
             rows = next
             if let read { hold(read) }
         }
+        let waiting = bots.deletable(place)
+        for row in rows {
+            let id = row.message.id
+            row.onDelete = waiting.contains(id) ? { [weak self] in self?.delete(id, in: place) } : nil
+        }
         refreshActivity(place)
         refreshMentions(place)
         if follows { scrollToEnd() }
         // Rows that don't fill the view leave nothing to scroll.
         moved()
+    }
+
+    private func delete(_ id: UUID, in place: BotPlace) {
+        if let why = bots.delete(id, in: place) { Presenter.tell("This message wasn’t deleted", why, on: window) }
     }
 
     private func state(_ file: AttachedFile) -> BotFileTile.State {
