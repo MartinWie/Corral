@@ -35,6 +35,7 @@ import Testing
         #expect(has("--user", "10001:10001") && has("--restart", "no") && has("--pull", "never") && has("--pids-limit", "256"))
         #expect(has("--memory", "1024m") && has("--memory-swap", "1024m") && has("--cpus", "2"))
         #expect(a.filter { $0 == "--mount" }.count == 1, "only its own home")
+        #expect(has("--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=256m"), "compilers run programs there")
         #expect(!a.contains { $0.contains("docker.sock") || $0.contains("privileged") && $0 != "no-new-privileges" })
         #expect(Docker.arguments(id, s, owner: "me", processors: 1).contains("1"), "no more processors than there are")
         (s.memory, s.processors) = (0, 0)
