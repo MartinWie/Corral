@@ -29,7 +29,8 @@ public struct NestedAgents {
         guard e.event == "SessionStart", !e.isSubSession, !StatusReducer.accepts(s, e), let old = s.agentPid, let pid = e.agentPid,
               kill(old, 0) != 0, errno == ESRCH else { return false }
         let above = sequence(first: pid) { ProcessInspector.parent(of: $0) }.dropFirst().prefix(16).prefix { $0 > 1 }
-        guard let end = above.firstIndex(of: shell) else { return false }
+        // What runs in tmux is below its server, not the shell.
+        guard let end = above.firstIndex(where: { $0 == shell || ProcessInspector.executablePath(pid: $0)?.hasSuffix("/tmux") == true }) else { return false }
         return !above[..<end].contains { ProcessInspector.agent(pid: $0) == e.agent }
     }
 

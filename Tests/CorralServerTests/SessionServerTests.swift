@@ -474,7 +474,7 @@ struct SessionServerTests {
 
     /// Claude killed (no SessionEnd) and started again at the prompt: the phone follows the new one. What `claude -p` runs
     /// below either says changes nothing, also as the first word after the end.
-    @Test func aNewAgentAfterAKilledOneTakesOver() throws {
+    @Test(arguments: [false, true]) func aNewAgentAfterAKilledOneTakesOver(inTmux: Bool) throws {
         let s = try hookServer()
         defer { s.stop() }
         let hooks = try #require(s.hookPath), c = try TestClient(path: s.path), id = try spawnShell(c)
@@ -487,6 +487,8 @@ struct SessionServerTests {
         let sign = try Process.run(URL(fileURLWithPath: "/usr/bin/codesign"), arguments: ["-f", "-s", "-", dir + "/agent"])
         sign.waitUntilExit()
         #endif
+        // Stands in for tmux's server, which has let go of the shell it was started from.
+        try FileManager.default.copyItem(atPath: dir + "/agent", toPath: dir + "/tmux")
         // Says its pid in a file, runs the nested one, then waits (on a pipe of its own: no child left behind).
         try """
         cd '\(dir)'; echo $$ > $1.new; mv $1.new $1
@@ -497,7 +499,8 @@ struct SessionServerTests {
         defer { started.forEach { kill($0, SIGKILL) } }
         /// An agent in the session's terminal, and one it runs itself.
         func start(_ name: String) throws -> (own: pid_t, nested: pid_t) {
-            c.send(ServerWire.input(session: id, bytes: Data("'\(dir)/agent' '\(dir)/run' \(name) \(name)-nested\n".utf8)))
+            let agent = "'\(dir)/agent' '\(dir)/run' \(name) \(name)-nested"
+            c.send(ServerWire.input(session: id, bytes: Data((inTmux ? "( '\(dir)/tmux' -c \"\(agent); true\" & )\n" : agent + "\n").utf8)))
             func pid(_ name: String) throws -> pid_t {
                 let end = Date().addingTimeInterval(10)
                 while !FileManager.default.fileExists(atPath: dir + "/" + name), Date() < end { usleep(20_000) }
