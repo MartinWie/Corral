@@ -69,7 +69,7 @@ import Testing
     /// Two sessions in one folder: each lists its own, the transcript is read on as it grows.
     @Test func sessionsThatShareAFolderListTheirOwn() throws {
         let fm = FileManager.default
-        let top = URL(fileURLWithPath: try #require(SessionMedia.real(NSTemporaryDirectory()))).appendingPathComponent("mentions-\(UUID().uuidString)")
+        let top = URL(fileURLWithPath: try #require(Beneath.real(NSTemporaryDirectory()))).appendingPathComponent("mentions-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: top) }
         let git = top.appendingPathComponent("Git").path, logs = top.appendingPathComponent("logs").path
         for d in [git + "/shop/shots", git + "/game", logs] { try fm.createDirectory(atPath: d, withIntermediateDirectories: true) }

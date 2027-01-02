@@ -44,16 +44,10 @@ enum SessionMedia {
 
     static func kind(_ path: String) -> String? { kinds[(path as NSString).pathExtension.lowercased()] }
 
-    static func real(_ path: String) -> String? {
-        guard let r = realpath(path, nil) else { return nil }
-        defer { free(r) }
-        return String(cString: r)
-    }
-
     /// The folder, resolved; never `/`, home or a folder holding it (everything recent there isn't the agent's).
     static func folder(_ root: String, home: String) -> Result<String, Failure> {
-        guard let base = real(root) else { return .failure(.unreadable) }
-        let home = real(home) ?? home
+        guard let base = Beneath.real(root) else { return .failure(.unreadable) }
+        let home = Beneath.real(home) ?? home
         if base == "/" || base == home || home.hasPrefix(base + "/") { return .failure(.tooBroad) }
         return .success(base)
     }
@@ -75,7 +69,7 @@ enum SessionMedia {
 
     /// Where paths that matter begin: home, and what a folder outside it is in.
     private static func tops(_ roots: [String], home: String) -> [String] {
-        let homes = [home, real(home) ?? home]
+        let homes = [home, Beneath.real(home) ?? home]
         let others = roots.filter { r in !homes.contains { r.hasPrefix($0 + "/") } }.map { "/" + $0.split(separator: "/")[0] }
         return Array(Set(homes + others))
     }

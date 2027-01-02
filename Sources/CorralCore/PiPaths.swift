@@ -9,10 +9,7 @@ public enum PiPaths {
     public static func canonical(_ path: String) -> String {
         var head = URL(fileURLWithPath: path), tail: [String] = []
         while head.path != "/" {
-            if let r = realpath(head.path, nil) {
-                defer { free(r) }
-                return ([String(cString: r)] + tail.reversed()).joined(separator: "/")
-            }
+            if let r = Beneath.real(head.path) { return ([r] + tail.reversed()).joined(separator: "/") }
             tail.append(head.lastPathComponent)
             head.deleteLastPathComponent()
         }
