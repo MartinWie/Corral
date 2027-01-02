@@ -531,7 +531,7 @@ public enum BotTalk {
     }
 }
 
-/// Bots, channels and seats in `bots.json`, each room's messages in `rooms/<id>.jsonl` (append only) and
+/// Bots, channels and seats in `bots.json`, each room's messages in `rooms/<id>.jsonl` (append only, but for `delete`) and
 /// each bot's folder, all below `bots/` in the support folder.
 public final class BotStore {
     public struct State: Codable, Equatable, Sendable {
@@ -553,6 +553,8 @@ public final class BotStore {
         public var incoming: [BotIncoming] = []
         /// Up to where people with shared chats have read them: by phone, then room.
         public var seenBy: [String: [String: Date]] = [:]
+        /// Messages the user took back, the newest: an iPhone that sends one again doesn't bring it back.
+        public var deleted: [UUID] = []
         public init() {}
 
         public init(from decoder: Decoder) throws {
@@ -568,6 +570,7 @@ public final class BotStore {
             owner = try c.decodeIfPresent(UUID.self, forKey: .owner)
             incoming = try c.decodeIfPresent([BotIncoming].self, forKey: .incoming) ?? []
             seenBy = try c.decodeIfPresent([String: [String: Date]].self, forKey: .seenBy) ?? [:]
+            deleted = try c.decodeIfPresent([UUID].self, forKey: .deleted) ?? []
         }
     }
 
@@ -686,6 +689,37 @@ public final class BotStore {
     }
 
     public func drop(_ message: UUID, from room: UUID) { rooms[room]?.removeAll { $0.id == message } }
+
+    static let maxDeleted = 200
+
+    /// Takes a message out of the room's file and every queue; false: the file can't be written, and all stays as it is.
+    public func delete(_ message: UUID, from room: UUID) -> Bool {
+        let url = file(room), name = Data(message.uuidString.utf8)
+        do {
+            var data = try Data(contentsOf: url), end = data.endIndex
+            // From the end, where one that waits is. Threads name it too.
+            while let hit = data.range(of: name, options: .backwards, in: 0..<end) {
+                let from = data[..<hit.lowerBound].lastIndex(of: 0x0A).map { $0 + 1 } ?? 0
+                let to = data[hit.upperBound...].firstIndex(of: 0x0A).map { $0 + 1 } ?? data.endIndex
+                if (try? WorkspaceStore.decoder.decode(BotMessage.self, from: data.subdata(in: from..<to)))?.id == message {
+                    data.removeSubrange(from..<to)
+                    try data.write(to: url, options: .atomic)
+                    break
+                }
+                end = from
+            }
+        } catch {
+            Diag.log("Corral: deleting a chat message failed")
+            return false
+        }
+        drop(message, from: room)
+        ends[room] = nil
+        change { s in
+            for i in s.seats.indices where s.seats[i].place.room == room { s.seats[i].queue.removeAll { $0.message == message } }
+            s.deleted = (s.deleted + [message]).suffix(Self.maxDeleted)
+        }
+        return true
+    }
 
     // MARK: Bot folders
 

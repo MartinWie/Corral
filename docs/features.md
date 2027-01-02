@@ -99,6 +99,8 @@ A bot is an agent you chat with. It needs the status hooks of its agent.
   Bots**, or for one in its own settings.
 - **Channels and threads.** Put several bots in a channel and mention one with `@Name`. Bots can hand work to each
   other the same way. Reply in a thread to keep a topic together.
+- **Delete a message that waits.** Right-click it and choose **Delete**, as long as no bot has started on it. It waits
+  while the bot is busy with an earlier message, or while the bot's server isn't connected.
 - **Files.** Paste, drop or attach files. Bots can send pictures, videos and documents back.
 - **Hermes and OpenClaw.** You can connect one that already runs. See [Hermes and OpenClaw](#hermes-and-openclaw).
 - **Let a bot write first.** It can then message you while it still works. Turn it on in **Settings › Bots**. It needs

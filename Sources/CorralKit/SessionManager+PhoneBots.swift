@@ -61,6 +61,10 @@ extension SessionManager {
             let text = (request["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if let no = BotTalk.refusal(text) { return fail(no) }
             bots.post(text, in: place, author: viewer.author, id: id("id") ?? UUID())
+        case "bot-delete":
+            guard let m = bots.messages(place).first(where: { $0.id == id("id") }) else { break }
+            guard viewer.rooms == nil || viewer.writes(m) else { return fail("Only who wrote it can delete it.") }
+            if let no = bots.delete(m.id, in: place) { return fail(no) }
         case "bot-stop":
             bots.stop(place)
         case "bot-answer":
@@ -144,6 +148,7 @@ extension SessionManager {
             for m in bots.store.messages(place.room) { if let t = m.thread { replies[t, default: 0] += 1 } }
         }
         var messages: [[String: Any]] = [], size = 0, full = false
+        let waiting = bots.deletable(place)
         for m in all.suffix(min(max(1, count), Self.maxPhoneMessages)).reversed() {
             size += m.text.utf8.count
             // The newest one always, cut if it alone is too long.
@@ -155,6 +160,8 @@ extension SessionManager {
                 if let size = bots.attachments.find(f).flatMap({ AttachmentStore.size($0.path) }) { ["size": size] } else { bots.inbox.isComing(f) ? ["coming": true] : [:] }
             }
             if let n = replies[m.id] { o["replies"] = n }
+            // `bot-delete` takes it back. Only a Mac that knows that says so, so it needs no feature of its own.
+            if waiting.contains(m.id), viewer.rooms == nil || viewer.writes(m) { o["waits"] = true }
             messages.append(o)
         }
         messages.reverse()
