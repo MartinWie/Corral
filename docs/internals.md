@@ -867,9 +867,10 @@ question counts only sessions that end with the app (`endsWithApp`).
 
 ## Servers (remote hosts)
 
-- `RemoteHost` (system ssh with BatchMode, or `via` for tests), `HostConnection` (one process per host, hello only
-  after `ServerWire.stdioMarker`, subscribe only after hello passes, backoff only while `.offline`; login, install
-  and update wait for the user), `HostRelay` (a local socket the host's panes attach to, multiplexed on one channel;
+- `RemoteHost` (system ssh with BatchMode, or `via`: a shell command that runs its arguments on the host; the connection
+  and every setup script go through it, never straight on this Mac; tests use it), `HostConnection` (one process per
+  host, hello only after `ServerWire.stdioMarker`, subscribe only after hello passes, backoff only while `.offline`;
+  login, install and update wait for the user), `HostRelay` (a local socket the host's panes attach to, multiplexed on one channel;
   only attach, detach, resize and `terminal` spawns pass; a drop keeps panes open with a notice, then re-sends what
   was unanswered and re-attaches each session once). `HostManager` (`SessionManager.hosts`) keeps one connection per
   `AppSettings.hosts` entry, relay sockets in `hosts/<8 hex>.sock` (a new connection waits for the old one's `stop`

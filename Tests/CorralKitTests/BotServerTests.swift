@@ -38,7 +38,9 @@ import Testing
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: claude.path)
         if hooks { _ = try Integrations.installClaude(settingsURL: home.appendingPathComponent(".claude/settings.json")) }
         let env = "env -i HOME=\(shellQuote(home.path)) CORRAL_SUPPORT_DIR=\(shellQuote(home.path + "/support")) SHELL=/bin/sh PATH=/usr/bin:/bin"
-        let host = RemoteHost(name: "box", target: "box", via: "exec \(env) \(shellQuote(binary.path)) stdio --socket \(shellQuote(socket))")
+        // The server on a socket of its own, every other script as given.
+        let host = RemoteHost(name: "box", target: "box", via: "case \"$3\" in *'/corral-server stdio') "
+            + "exec \(env) \(shellQuote(binary.path)) stdio --socket \(shellQuote(socket));; *) exec \(env) \"$@\";; esac")
         f.manager.setHosts([host])
         return Box(f: f, host: host, home: home, socket: socket)
     }
