@@ -1126,7 +1126,7 @@ Off by default, on the Mac (Settings › Notifications › iPhone, `PushSettings
   Kinds: `NotificationKind(before:after:)`, the same on servers.
 - **Servers** get a `PushOrder` (request `push`, kept in `.push.json`, 0600, next to the bots' folders) and tell the
   phones themselves (`PushDesk`): a connected Mac is offered each note (`push-offer`) and takes it at once
-  (`push-taken`); one that doesn't within 10 s sleeps, the server sends, and the Mac hears so (`push-sent`, with a hash of what it `said`, so another
+  (`push-taken`); one that doesn't within 10 s sleeps, the server sends, and the Mac hears so once a phone has it (`push-sent`, with a hash of what it `said`, so another
   message about the same thing still goes out; kept for a Mac that is away and told when it is back). A Mac that
   just disconnected has 30 s to come back (`grace`). This Mac's own server, with Corral closed, waits for the user to
   leave like the app. `meta` says whose session it is (`owner`), which bot's chat (`bot`, `botId`, `room`, `thread`) and
