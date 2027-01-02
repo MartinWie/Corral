@@ -244,6 +244,13 @@ final class Fixture {
         try? FileManager.default.removeItem(at: dir)
     }
 
+    /// Quits, and starts again with what was saved.
+    func relaunch() {
+        manager.prepareForTermination()
+        makeManager()
+        manager.start()
+    }
+
     var selected: UUID? { manager.workspace.selected }
 
     func terminal(_ id: UUID?) -> FakeTerminal? { id.flatMap { factory.terminal($0) } }

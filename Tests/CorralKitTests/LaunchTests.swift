@@ -389,9 +389,7 @@ struct LaunchTests {
         f.manager.newSession(agent: .claude, cwd: f.dir.path, agentSessionId: "s1")
         let id = f.selected!
         for _ in 0..<2 {
-            f.manager.prepareForTermination()
-            f.makeManager()
-            f.manager.start()
+            f.relaunch()
             #expect(f.manager.live[id] == nil && f.manager.workspace.sessions[id]?.restoreInput != nil)
         }
         let m = f.manager!
@@ -455,9 +453,7 @@ struct LaunchTests {
             f.manager.newSession(agent: .claude, cwd: f.dir.path, agentSessionId: "s\(i)")
             return f.selected!
         }
-        f.manager.prepareForTermination()
-        f.makeManager()
-        f.manager.start()
+        f.relaunch()
         exit(ids[0], 1)
         exit(ids[1], 0)
         exit(ids[2], 130)

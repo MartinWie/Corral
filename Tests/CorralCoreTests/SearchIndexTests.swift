@@ -599,13 +599,18 @@ struct StreamingIndexTests {
     }
 }
 
+/// An open index and the folder it is in.
+private func emptyIndex() throws -> (SearchIndex, URL) {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let index = SearchIndex(path: dir.appendingPathComponent("i.sqlite").path)
+    try index.open()
+    return (index, dir)
+}
+
 struct SearchFillTests {
     @Test func manyShortDocsDoNotCrowdOutOtherSessions() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let (index, dir) = try emptyIndex()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let index = SearchIndex(path: dir.appendingPathComponent("i.sqlite").path)
-        try index.open()
         try index.queue.sync {
             let db = index.db!
             try db.transaction {
@@ -636,11 +641,8 @@ struct SearchFillTests {
 
 struct SearchDetailTests {
     @Test func detailListsEveryMatchChronologicallyWithContext() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let (index, dir) = try emptyIndex()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let index = SearchIndex(path: dir.appendingPathComponent("i.sqlite").path)
-        try index.open()
         let key = "claude:s1"
         try index.queue.sync {
             let db = index.db!
@@ -676,11 +678,8 @@ struct SearchDetailTests {
 struct SearchProseFirstTests {
     /// Commands are short and win bm25; the row's line should still be what was said about it.
     @Test func promptsAndAnswersLeadCommands() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let (index, dir) = try emptyIndex()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let index = SearchIndex(path: dir.appendingPathComponent("i.sqlite").path)
-        try index.open()
         try index.queue.sync {
             let db = index.db!
             try db.transaction {

@@ -1074,10 +1074,7 @@ import Testing
         #expect(f.manager.workspace.sessions[boss]?.unreported == nil)
 
         // Corral restarts: the child is resumed and shows its end again (unread).
-        f.manager.saveNow(wait: true)
-        f.manager.prepareForTermination()
-        f.makeManager()
-        f.manager.start()
+        f.relaunch()
         #expect(f.manager.controlState(child) == "done" && f.manager.workspace.sessions[child]?.unreported == "done")
         #expect(f.manager.status(child)?.unread == true)
         // Used once: a crash later doesn't bring it back.

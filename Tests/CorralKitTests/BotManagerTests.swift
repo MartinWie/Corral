@@ -29,6 +29,23 @@ extension Fixture {
         return bots.bot(b.id)!
     }
 
+    /// A bot that was written to in its own chat, and the session that runs for it.
+    func asked(_ text: String = "one", _ change: (inout Bot) -> Void = { _ in }) throws -> (Bot, BotPlace, UUID) {
+        let b = try bot("Scout", change), place = BotPlace(room: b.id)
+        bots.post(text, in: place)
+        return (b, place, try #require(bots.seats(place).first?.session))
+    }
+
+    /// One that answered "first" and, as nobody writes, puts its conversation in order.
+    func tidying(compactStart: TimeInterval? = nil) async throws -> (Bot, BotPlace, UUID) {
+        bots.idleClose = 0.05
+        if let compactStart { bots.compactStart = compactStart }
+        let (b, place, id) = try asked()
+        try await answer(b, place, "first")
+        await waitUntil { bots.seat(session: id)?.tidying != nil }
+        return (b, place, id)
+    }
+
     func hook(_ id: UUID, _ event: String, text: String? = nil) {
         var e = HookEvent(agent: .claude, event: event)
         e.sessionId = m.workspace.sessions[id]?.agentSessionId
@@ -138,12 +155,7 @@ extension Fixture {
 
     @Test func aMessageGoesBeforeTheRestOfTheTidying() async throws {
         defer { f.cleanup() }
-        let b = try bot("Scout"), place = BotPlace(room: b.id)
-        bots.idleClose = 0.05
-        bots.post("one", in: place)
-        try await answer(b, place, "first")
-        let id = try #require(bots.seats(place).first?.session)
-        await waitUntil { bots.seat(session: id)?.tidying != nil }
+        let (b, place, id) = try await tidying()
         await sent(id)
         bots.idleClose = 60
         hook(id, "UserPromptSubmit")
@@ -159,12 +171,7 @@ extension Fixture {
     /// Written while the memory was brought up to date, then Corral quit: no agent got it, so it goes on the next start.
     @Test func aMessageDuringTidyingOutlivesAQuit() async throws {
         defer { f.cleanup() }
-        let b = try bot("Scout"), place = BotPlace(room: b.id)
-        bots.idleClose = 0.05
-        bots.post("one", in: place)
-        try await answer(b, place, "first")
-        let id = try #require(bots.seats(place).first?.session)
-        await waitUntil { bots.seat(session: id)?.tidying != nil }
+        let (b, place, id) = try await tidying()
         await sent(id)
         hook(id, "UserPromptSubmit")
         bots.post("two", in: place)
@@ -210,9 +217,7 @@ extension Fixture {
         }
         if state != "interrupted" { server.alive = [id] }
         let before = (unread: f.manager.bots.unread(b.id), activity: f.manager.bots.activity(b.id))
-        f.manager.prepareForTermination()
-        f.makeManager()
-        f.manager.start()
+        f.relaunch()
         await settle()
         switch state {
         case "answered": #expect(before.unread == 1 && f.manager.bots.unread(b.id) == 1 && f.manager.bots.activity(b.id) == .idle)
@@ -256,12 +261,7 @@ extension Fixture {
     /// The user opened its terminal meanwhile: nothing more is typed there.
     @Test func tidyingLeavesAnOpenTerminalAlone() async throws {
         defer { f.cleanup() }
-        let b = try bot("Scout"), place = BotPlace(room: b.id)
-        bots.idleClose = 0.05
-        bots.post("one", in: place)
-        try await answer(b, place, "first")
-        let id = try #require(bots.seats(place).first?.session)
-        await waitUntil { bots.seat(session: id)?.tidying != nil }
+        let (_, _, id) = try await tidying()
         await sent(id)
         bots.idleClose = 60
         hook(id, "UserPromptSubmit")
@@ -274,12 +274,7 @@ extension Fixture {
     /// An agent that never begins to compact, or a session closed meanwhile, holds nothing up.
     @Test func tidyingEndsByItself() async throws {
         defer { f.cleanup() }
-        let b = try bot("Scout"), place = BotPlace(room: b.id)
-        (bots.idleClose, bots.compactStart) = (0.05, 0.5)
-        bots.post("one", in: place)
-        try await answer(b, place, "first")
-        let id = try #require(bots.seats(place).first?.session)
-        await waitUntil { bots.seat(session: id)?.tidying != nil }
+        let (b, place, id) = try await tidying(compactStart: 0.5)
         await sent(id)
         hook(id, "UserPromptSubmit")
         hook(id, "Stop", text: BotTalk.silent)
@@ -297,12 +292,7 @@ extension Fixture {
     /// the session still closes once it is idle.
     @Test func aLateKeyLeavesTheNextRoundAlone() async throws {
         defer { f.cleanup() }
-        let b = try bot("Scout"), place = BotPlace(room: b.id)
-        (bots.idleClose, bots.compactStart) = (0.05, 0.01)
-        bots.post("one", in: place)
-        try await answer(b, place, "first")
-        let id = try #require(bots.seats(place).first?.session)
-        await waitUntil { bots.seat(session: id)?.tidying != nil }
+        let (_, place, id) = try await tidying(compactStart: 0.01)
         await sent(id)
         hook(id, "UserPromptSubmit")
         hook(id, "Stop", text: BotTalk.silent)
@@ -428,9 +418,7 @@ extension Fixture {
     /// Answering the trust question reads as working, then the agent's start as idle: the turn hasn't begun.
     @Test func theTrustQuestionDoesNotEndTheTurn() async throws {
         defer { f.cleanup() }
-        let b = try bot("Scout"), place = BotPlace(room: b.id)
-        bots.post("hi", in: place)
-        let id = try #require(bots.seats(place).first?.session)
+        let (b, place, id) = try asked("hi")
         m.launchReady(id)
         m.apply(.userSubmitted, to: id)
         hook(id, "SessionStart")
@@ -497,9 +485,7 @@ extension Fixture {
 
     @Test func stopInterruptsAndDropsTheQueue() async throws {
         defer { f.cleanup() }
-        let b = try bot("Scout"), place = BotPlace(room: b.id)
-        bots.post("one", in: place)
-        let id = try #require(bots.seats(place).first?.session)
+        let (_, place, id) = try asked()
         m.launchReady(id)
         hook(id, "UserPromptSubmit")
         bots.post("two", in: place)
@@ -515,9 +501,7 @@ extension Fixture {
     @Test func afterStopTheNextMessageGetsThrough() async throws {
         defer { f.cleanup() }
         bots.stopGrace = 0.05
-        let b = try bot("Scout"), place = BotPlace(room: b.id)
-        bots.post("one", in: place)
-        let id = try #require(bots.seats(place).first?.session)
+        let (_, place, id) = try asked()
         f.transcripts(try #require(m.workspace.sessions[id]?.agentSessionId))
         m.launchReady(id)
         hook(id, "UserPromptSubmit")
@@ -529,9 +513,7 @@ extension Fixture {
 
     @Test func aCommandLeftRunningDoesNotHoldTheAnswer() async throws {
         defer { f.cleanup() }
-        let b = try bot("Scout"), place = BotPlace(room: b.id)
-        bots.post("start the server", in: place)
-        let id = try #require(bots.seats(place).first?.session)
+        let (b, place, id) = try asked("start the server")
         m.launchReady(id)
         hook(id, "UserPromptSubmit")
         func stop(_ text: String) {
@@ -578,9 +560,7 @@ extension Fixture {
     /// A message typed while a background command runs: Claude going on because that ended isn't its turn yet.
     @Test func workBeforeItsOwnTurnIsNotTheAnswer() async throws {
         defer { f.cleanup() }
-        let b = try bot("Scout"), place = BotPlace(room: b.id)
-        bots.post("start the server", in: place)
-        let id = try #require(bots.seats(place).first?.session)
+        let (b, place, id) = try asked("start the server")
         try await answer(b, place, "It runs.")
         m.apply(.backgroundCommands, to: id)
         bots.post("and now?", in: place)
@@ -610,9 +590,7 @@ extension Fixture {
     /// Typed, but the agent is at its prompt and began nothing: the messages behind it get their turn.
     @Test func aMessageThatStartsNothingMakesWay() async throws {
         defer { f.cleanup() }
-        let b = try bot("Scout"), place = BotPlace(room: b.id)
-        bots.post("one", in: place)
-        let id = try #require(bots.seats(place).first?.session)
+        let (b, place, id) = try asked()
         try await answer(b, place, "1")
         let usual = bots.startNotice
         bots.startNotice = 0.4
@@ -630,9 +608,7 @@ extension Fixture {
     /// A prompt that comes up between the text and its Return: not answered, and the chat says so.
     @Test func aWithheldMessageEndsItsTurn() async throws {
         defer { f.cleanup() }
-        let b = try bot("Scout"), place = BotPlace(room: b.id)
-        bots.post("one", in: place)
-        let id = try #require(bots.seats(place).first?.session)
+        let (b, place, id) = try asked()
         try await answer(b, place, "1")
         bots.post("two", in: place)
         hook(id, "PermissionRequest")
@@ -656,9 +632,7 @@ extension Fixture {
 
     @Test func changedAccessReachesAnOpenChat() async throws {
         defer { f.cleanup() }
-        let b = try bot("Scout"), place = BotPlace(room: b.id)
-        bots.post("one", in: place)
-        let id = try #require(bots.seats(place).first?.session)
+        let (b, place, id) = try asked()
         f.transcripts(try #require(m.workspace.sessions[id]?.agentSessionId))
         try await answer(b, place, "ok")
         m.setBotAccess(.ask)
@@ -678,9 +652,7 @@ extension Fixture {
 
     @Test func aRestartedSessionEndsTheTurn() async throws {
         defer { f.cleanup() }
-        let b = try bot("Scout"), place = BotPlace(room: b.id)
-        bots.post("one", in: place)
-        let id = try #require(bots.seats(place).first?.session)
+        let (_, place, id) = try asked()
         m.resumeAgain(try #require(m.workspace.sessions[id]), showing: LiveStatus())
         #expect(bots.seats(place).first?.running == nil)
         #expect(texts(place).last?.hasPrefix("Interrupted") == true)
@@ -688,9 +660,7 @@ extension Fixture {
 
     @Test func reopenClosedSkipsBots() async throws {
         defer { f.cleanup() }
-        let b = try bot("Scout"), place = BotPlace(room: b.id)
-        bots.post("one", in: place)
-        let id = try #require(bots.seats(place).first?.session)
+        let (b, place, id) = try asked()
         f.transcripts(try #require(m.workspace.sessions[id]?.agentSessionId))
         try await answer(b, place, "ok")
         m.close(id)
@@ -701,9 +671,7 @@ extension Fixture {
 
     @Test func aClosedSessionResumesWithTheNextMessage() async throws {
         defer { f.cleanup() }
-        let b = try bot("Scout"), place = BotPlace(room: b.id)
-        bots.post("one", in: place)
-        let id = try #require(bots.seats(place).first?.session)
+        let (b, place, id) = try asked()
         try await answer(b, place, "ok")
         f.transcripts(try #require(m.workspace.sessions[id]?.agentSessionId))
         m.close(id)
@@ -733,9 +701,7 @@ extension Fixture {
 
     @Test func permissionPromptsShowAndCanBeAnswered() async throws {
         defer { f.cleanup() }
-        let b = try bot("Scout") { $0.access = .ask }, place = BotPlace(room: b.id)
-        bots.post("one", in: place)
-        let id = try #require(bots.seats(place).first?.session)
+        let (_, place, id) = try asked { $0.access = .ask }
         m.launchReady(id)
         hook(id, "UserPromptSubmit")
         hook(id, "PermissionRequest")
@@ -772,9 +738,7 @@ extension Fixture {
 
     @Test func aStricterSpawnGateKeepsAskFirst() throws {
         defer { f.cleanup() }
-        let b = try bot("Scout") { $0.access = .ask }, place = BotPlace(room: b.id)
-        bots.post("one", in: place)
-        let id = try #require(bots.seats(place).first?.session)
+        let (_, _, id) = try asked { $0.access = .ask }
         m.setUnrestrictedSpawn(m.workspace.settings.unrestrictedSpawn == .off ? .ask : .off)
         m.setUnrestrictedSpawn(.off)
         #expect(m.workspace.sessions[id]?.extra?.contains("manual") == true)
