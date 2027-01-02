@@ -1101,6 +1101,29 @@ struct LinkTests {
     }
 }
 
+@Suite struct SessionPlacesTests {
+    /// The machine chosen before answers after the one chosen now.
+    @Test func aLateAnswerIsLeftOut() async throws {
+        let places = SessionPlaces(), (late, answer) = AsyncStream.makeStream(of: Void.self)
+        var asked = false
+        let before = Task {
+            await places.load {
+                asked = true
+                // As a request does: called off, it still waits for its answer.
+                await Task { for await _ in late { break } }.value
+                return Message(fields: ["agents": ["codex"], "dirs": ["/old"]])
+            }
+        }
+        #expect(await eventually { asked })
+        before.cancel()
+        let now = Task { await places.load { Message(fields: ["agents": ["claude"], "dirs": ["/new"]]) } }
+        await now.value
+        answer.yield()
+        await before.value
+        #expect(places.agents == ["claude"] && places.dirs == ["/new"] && places.agent == "claude" && !places.loading)
+    }
+}
+
 @Suite struct MessageScrollTests {
     struct Line: Identifiable, Equatable { let id: Int; var height: CGFloat = 0 }
     @Observable final class Log {

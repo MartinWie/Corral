@@ -235,18 +235,44 @@ private struct ResultRow: View {
     }
 }
 
+/// The agents and folders a machine offers for a new session.
+@Observable
+final class SessionPlaces {
+    private(set) var agents: [String] = []
+    private(set) var dirs: [String] = []
+    private(set) var loading = false
+    var agent: String?
+    var failure: String?
+
+    /// Called off once another machine is chosen: an answer that still comes is the wrong machine's.
+    func load(_ ask: () async throws -> Message) async {
+        loading = true
+        // Another machine's mustn't stay up meanwhile.
+        agents = []
+        dirs = []
+        do {
+            let r = try await ask()
+            guard !Task.isCancelled else { return }
+            agents = r["agents"] as? [String] ?? []
+            dirs = r["dirs"] as? [String] ?? []
+            if agent.map({ !agents.contains($0) }) ?? true { agent = agents.first }
+            failure = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            failure = error.localizedDescription
+        }
+        loading = false
+    }
+}
+
 /// "+": a session on one of the machines, with an agent and folder the Mac offers.
 struct NewSessionView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var machineId: String?
-    @State private var agents: [String] = []
-    @State private var dirs: [String] = []
-    @State private var agent: String?
+    @State private var places = SessionPlaces()
     @State private var folder = ""
-    @State private var loading = false
     @State private var starting = false
-    @State private var failure: String?
 
     /// Machines this phone may start sessions on, that reach their Mac.
     private var machines: [Remote] {
@@ -272,19 +298,19 @@ struct NewSessionView: View {
                         }
                     }
                     Section("Agent") {
-                        if loading, agents.isEmpty {
+                        if places.loading {
                             ProgressView().frame(maxWidth: .infinity)
                         } else {
-                            AgentGrid(agents: agents, selection: $agent)
+                            AgentGrid(agents: places.agents, selection: $places.agent)
                         }
                     }
-                    if !agents.isEmpty {
+                    if !places.agents.isEmpty {
                         Section {
                             TextField("Path on \(target?.name ?? "the machine")", text: $folder)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .font(.body.monospaced())
-                            ForEach(dirs, id: \.self) { d in
+                            ForEach(places.dirs, id: \.self) { d in
                                 Button { folder = d } label: {
                                     HStack {
                                         Text(Self.short(d)).font(.callout.monospaced()).lineLimit(1).truncationMode(.head)
@@ -301,7 +327,7 @@ struct NewSessionView: View {
                             Text("Empty: the agent’s default folder. ~ is the home folder there.")
                         }
                     }
-                    if let failure {
+                    if let failure = places.failure {
                         Section { Text(failure).foregroundStyle(Theme.failed) }
                     }
                 }
@@ -312,7 +338,7 @@ struct NewSessionView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", systemImage: "xmark") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Start", systemImage: "checkmark") { start() }
-                        .disabled(agent == nil || target == nil || starting)
+                        .disabled(places.agent == nil || target == nil || starting)
                 }
             }
             .task(id: machineId) { await loadPlaces() }
@@ -327,24 +353,11 @@ struct NewSessionView: View {
 
     private func loadPlaces() async {
         guard let target, let relay = model.relay(for: target.machine) else { return }
-        loading = true
-        defer { loading = false }
-        // Another machine's agents and folders mustn't stay up meanwhile.
-        agents = []
-        dirs = []
-        do {
-            let r = try await relay.app(["cmd": "places", "machine": target.machine.info.id])
-            agents = r["agents"] as? [String] ?? []
-            dirs = r["dirs"] as? [String] ?? []
-            if agent.map({ !agents.contains($0) }) ?? true { agent = agents.first }
-            failure = nil
-        } catch {
-            failure = error.localizedDescription
-        }
+        await places.load { try await relay.app(["cmd": "places", "machine": target.machine.info.id]) }
     }
 
     private func start() {
-        guard let target, let agent, let relay = model.relay(for: target.machine) else { return }
+        guard let target, let agent = places.agent, let relay = model.relay(for: target.machine) else { return }
         starting = true
         Task {
             defer { starting = false }
@@ -353,13 +366,13 @@ struct NewSessionView: View {
                 let r = try await relay.app(["cmd": "new", "agent": agent, "cwd": path, "machine": target.machine.info.id], timeout: .seconds(20))
                 guard let s = (r["session"] as? String).flatMap(UUID.init(uuidString:)) else { return }
                 guard await target.waitForSession(s) else {
-                    failure = "It started on the Mac but didn’t show up here."
+                    places.failure = "It started on the Mac but didn’t show up here."
                     return
                 }
                 dismiss()
                 model.stack.append(SessionLink(machine: target.id, session: s))
             } catch {
-                failure = error.localizedDescription
+                places.failure = error.localizedDescription
             }
         }
     }
