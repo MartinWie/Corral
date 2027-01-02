@@ -217,6 +217,9 @@ the iPhone app. Neither the relay nor Apple can read the texts.
 
 ## Servers
 
+Corral trusts a server like this Mac, so add only servers you control. It accepts what a server reports about your
+sessions and bots there, and sends it what they need, such as messages and what it takes to notify your iPhone.
+
 - **Add a server.** Open **Settings › Servers** and enter a host from your SSH settings, `user@host` or a computer in
   your Tailscale network. It needs 64-bit Linux (ARM or Intel), or a Mac with Apple silicon. Corral asks before it
   installs its server part there.
