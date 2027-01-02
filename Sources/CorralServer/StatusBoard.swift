@@ -73,11 +73,14 @@ final class StatusBoard {
     func apply(_ signal: Signal, to id: UUID) {
         guard var s = statuses[id] else { return }
         let before = s
-        if case .hook(let e) = signal, let path = e.transcriptPath, !path.isEmpty {
-            if let before = transcripts[id], before != path { earlier[id] = ((earlier[id] ?? []).filter { $0 != before && $0 != path } + [before]).suffix(Self.maxEarlier) }
-            transcripts[id] = path
+        // Not a nested run's (`claude -p` from the agent's own Bash tool): its conversation isn't the session's.
+        if case .hook(let e) = signal, StatusReducer.accepts(s, e) {
+            if let path = e.transcriptPath, !path.isEmpty {
+                if let before = transcripts[id], before != path { earlier[id] = ((earlier[id] ?? []).filter { $0 != before && $0 != path } + [before]).suffix(Self.maxEarlier) }
+                transcripts[id] = path
+            }
+            if e.event == "SessionStart" { if e.source == "resume" { resumed.insert(id) } else if e.source != "compact" { resumed.remove(id) } }
         }
-        if case .hook(let e) = signal, e.event == "SessionStart" { if e.source == "resume" { resumed.insert(id) } else if e.source != "compact" { resumed.remove(id) } }
         StatusReducer.reduce(&s, signal, focused: false)
         if s.activity != .needsInput {
             asked[id] = nil

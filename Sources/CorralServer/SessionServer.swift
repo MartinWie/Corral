@@ -1220,8 +1220,12 @@ public final class SessionServer {
     /// (its id may already be running again there).
     private func hooked(_ hooks: [(line: Data, surface: UUID, event: HookEvent?)]) {
         let subscribers = clients.values.filter(\.subscribed)
-        for (line, surface, event) in hooks where sessions[surface] != nil {
+        for (line, surface, event) in hooks {
+            guard let shell = sessions[surface]?.pid else { continue }
             if let event {
+                if let s = board.statuses[surface], NestedAgents.replaces(event, s, shell: shell) {
+                    board.apply(.hook(HookEvent(agent: .shell, event: AgentLaunch.exitEvent)), to: surface)
+                }
                 if let s = board.statuses[surface], board.nested.covers(event, in: surface, running: s) { continue }
                 desk.note(event, in: surface)
                 if !holdEnd(event, of: surface) {
