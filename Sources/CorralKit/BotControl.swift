@@ -291,6 +291,9 @@ struct BotControl {
                 gated.append("run this command of the bot “\(name)” again and again on \(machine(new.bot)):\n\(shown(command, limit: 1_000))")
             }
         }
+        if let old, let ask = manager.leavingSandbox(old, to: new.bot.host) {
+            confirm.append("move the bot “\(shown(old.name))” out of the sandbox “\(machine(old))”. \(ask.text)")
+        }
         if isBot || old.map({ !owns($0.madeBy) }) == true { confirm.append(old == nil ? "make the bot “\(name)”" : "change the bot “\(shown(old!.name))”") }
         if !gated.isEmpty || !confirm.isEmpty { describe(new, old, into: &confirm, or: &gated) }
         return try allowed(gated: gated, confirm: confirm) { _ in

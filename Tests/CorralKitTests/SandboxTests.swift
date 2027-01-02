@@ -1,3 +1,4 @@
+import AppKit
 @testable import CorralCore
 @testable import CorralKit
 import Foundation
@@ -251,5 +252,62 @@ import Testing
         f.manager.workspace.addFound([record])
         take([], places: [.init(bot: there.id, room: there.id, session: record.id, conversation: "c", setup: "s", alive: true, cwd: "/")])
         #expect((f.manager.workspace.sessions[record.id]?.closedAt != nil) == sandbox)
+    }
+
+    /// In Settings, in its sheet and for `corral bot`: a no leaves it there.
+    @Test(.ownsGlobals, arguments: [false, true]) func aBotThatLeavesWarnsFirst(sandbox: Bool) async throws {
+        let f = Fixture.withHooks(), alert = Presenter.alert
+        defer { f.cleanup(); Presenter.alert = alert }
+        let box = RemoteHost(name: "Box", target: "box", via: "cat", sandbox: sandbox ? true : nil), bots = f.manager.bots
+        f.manager.setHosts([box])
+        f.manager.setControl(true)
+        try bots.save(Bot(name: "Ada", host: box.id), soul: "x")
+        let id = bots.bots[0].id
+        var asked: [String] = [], yes = false
+        Presenter.alert = { a, _, done in
+            if let form = a.accessoryView as? BotEditor {
+                // Its sheet comes back after a no: closed then.
+                let again = asked.contains("sheet")
+                asked.append("sheet")
+                if !again { form.choose(place: nil) }
+                return done(again ? .alertSecondButtonReturn : .alertFirstButtonReturn)
+            }
+            asked.append(a.messageText)
+            done(yes ? .alertFirstButtonReturn : .alertSecondButtonReturn)
+        }
+        func back() throws { var b = bots.bots[0]; b.host = box.id; try bots.save(b) }
+        func control() -> Bool? {
+            var answer: [String: Any] = [:]
+            _ = f.manager.handleControl(["cmd": "bot", "action": "edit", "name": "Ada", "host": "mac"]) { answer = $0 }
+            return answer["ok"] as? Bool
+        }
+        let question = "Move Ada out of Box?", pane = BotsPane(manager: f.manager)
+        let popup = NSPopUpButton()
+        popup.identifier = .init(id.uuidString)
+        popup.addItem(withTitle: "This Mac")
+        for answer in [false, true] {
+            yes = answer
+            let moves = answer || !sandbox
+            asked = []
+            pane.placeChanged(popup)
+            #expect((bots.bots[0].host == nil) == moves && asked == (sandbox ? [question] : []))
+            try back()
+            asked = []
+            pane.editing.edit(room: id)
+            await waitUntil { asked.count >= (!sandbox ? 1 : answer ? 2 : 3) }
+            await settle()
+            #expect((bots.bots[0].host == nil) == moves && asked == (!sandbox ? ["sheet"] : answer ? ["sheet", question] : ["sheet", question, "sheet"]))
+            try back()
+            f.ui.choices = []
+            f.ui.chooseAnswer = answer ? 1 : 0
+            f.manager.setUnrestrictedSpawn(.allow)
+            #expect(control() == moves && f.ui.choices.count == (sandbox ? 1 : 0) && (bots.bots[0].host == nil) == moves)
+            #expect(!sandbox || f.ui.messages.last?.contains("out of the sandbox “Box”") == true)
+            try back()
+        }
+        // Within it nothing changes hands, and a removed sandbox stays one.
+        #expect(f.manager.leavingSandbox(bots.bots[0], to: box.id) == nil)
+        f.manager.setHosts([])
+        #expect((f.manager.leavingSandbox(bots.bots[0], to: nil) != nil) == sandbox)
     }
 }

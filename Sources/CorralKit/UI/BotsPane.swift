@@ -168,7 +168,17 @@ final class BotsPane: NSObject {
             refresh()
             return editing.edit(room: id, place: .some(host))
         }
-        do { try bots.move(id, to: host) } catch {
+        guard let ask = manager.leavingSandbox(bot, to: host) else { return move(bot, to: host) }
+        Presenter.alert(NSAlert(ask.title, ask.text, buttons: ["Move", "Cancel"]), page.sheetWindow) { [weak self] r in
+            guard let self else { return }
+            if r == .alertFirstButtonReturn { return self.move(bot, to: host) }
+            self.shown = nil
+            self.refresh()
+        }
+    }
+
+    private func move(_ bot: Bot, to host: UUID?) {
+        do { try bots.move(bot.id, to: host) } catch {
             shown = nil
             refresh()
             Presenter.tell("Couldn't move \(bot.name)", error.localizedDescription, on: page.sheetWindow)

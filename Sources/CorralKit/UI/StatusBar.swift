@@ -81,97 +81,30 @@ final class StatusBar: NSObject, NSMenuDelegate {
         }
     }
 
-    /// The coral (18 pt, drawn in the menu bar's text color): the app icon's branches around its `>_` box.
-    static func coral(badge: Bool) -> NSImage {
-        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
-            // labelColor is translucent: drawn opaque in one layer, overlapping strokes don't darken.
-            let label = NSColor.labelColor.usingColorSpace(.deviceRGB) ?? .black
-            let cg = NSGraphicsContext.current?.cgContext
-            cg?.setAlpha(label.alphaComponent)
-            cg?.beginTransparencyLayer(auxiliaryInfo: nil)
-            let ink = label.withAlphaComponent(1)
-            ink.setStroke()
-            ink.setFill()
-            let trunk = NSBezierPath()
-            trunk.move(to: NSPoint(x: 6.6, y: 17.4))
-            trunk.curve(to: NSPoint(x: 8.1, y: 13.2), controlPoint1: NSPoint(x: 8.2, y: 16.8), controlPoint2: NSPoint(x: 8.1, y: 15.6))
-            trunk.line(to: NSPoint(x: 9.9, y: 13.2))
-            trunk.curve(to: NSPoint(x: 11.4, y: 17.4), controlPoint1: NSPoint(x: 9.9, y: 15.6), controlPoint2: NSPoint(x: 9.8, y: 16.8))
-            trunk.close()
-            trunk.fill()
-            let arms = roundPath(1.5), twigs = roundPath(1.1)
-            for side: CGFloat in [1, -1] {
-                let x = { (v: CGFloat) in 9 + side * (v - 9) }
-                smooth(arms, Self.arm, x)
-                for twig in Self.twigs { smooth(twigs, twig, x) }
-            }
-            arms.move(to: NSPoint(x: 9, y: 5.8))
-            arms.line(to: NSPoint(x: 9, y: 3.4))
-            for side: CGFloat in [1, -1] {
-                arms.move(to: NSPoint(x: 9, y: 3.6))
-                arms.curve(to: NSPoint(x: 9 - side * 1.6, y: 1.6), controlPoint1: NSPoint(x: 9, y: 2.6), controlPoint2: NSPoint(x: 9 - side * 0.9, y: 2.1))
-            }
-            arms.stroke()
-            twigs.stroke()
-            // The `>_` box, cut free of the branches, its prompt cut out of it.
-            let box = NSRect(x: 5.7, y: 6.5, width: 6.6, height: 4.8)
-            clear { NSBezierPath(roundedRect: box.insetBy(dx: -0.8, dy: -0.8), xRadius: 2, yRadius: 2).fill() }
-            NSBezierPath(roundedRect: box, xRadius: 1.2, yRadius: 1.2).fill()
-            clear {
-                let prompt = roundPath(1)
-                prompt.move(to: NSPoint(x: 7, y: 7.6))
-                prompt.line(to: NSPoint(x: 8.3, y: 8.9))
-                prompt.line(to: NSPoint(x: 7, y: 10.2))
-                prompt.move(to: NSPoint(x: 9.4, y: 10.2))
-                prompt.line(to: NSPoint(x: 11.1, y: 10.2))
-                prompt.stroke()
-            }
-            if badge { clear { NSBezierPath(ovalIn: NSRect(x: 15 - 4.1, y: 14.4 - 4.1, width: 8.2, height: 8.2)).fill() } }
-            cg?.endTransparencyLayer()
-            cg?.setAlpha(1)
+    /// The app icon's coral without its terminal (18 pt, in the menu bar's text color; scripts/make-phone-icons.swift).
+    /// `folder`: tests name the repo's.
+    static func coral(badge: Bool, from folder: URL? = nil) -> NSImage {
+        let art = (folder ?? MainActor.assumeIsolated { DockIcon.folder }).flatMap { NSImage(contentsOf: $0.appendingPathComponent("menu-bar.png")) }
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { r in
+            guard let cg = NSGraphicsContext.current?.cgContext else { return false }
+            cg.beginTransparencyLayer(auxiliaryInfo: nil)
+            NSGraphicsContext.current?.imageInterpolation = .high
+            art?.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            NSColor.labelColor.set()
+            r.fill(using: .sourceIn)
+            func dot(_ radius: CGFloat) -> NSBezierPath { NSBezierPath(ovalIn: NSRect(x: 15 - radius, y: 14.4 - radius, width: 2 * radius, height: 2 * radius)) }
             if badge {
+                cg.setBlendMode(.clear)
+                dot(4.1).fill()
+                cg.setBlendMode(.normal)
                 NSColor.systemOrange.setFill()
-                NSBezierPath(ovalIn: NSRect(x: 15 - 3.2, y: 14.4 - 3.2, width: 6.4, height: 6.4)).fill()
+                dot(3.2).fill()
             }
+            cg.endTransparencyLayer()
             return true
         }
         image.accessibilityDescription = "Corral"
         return image
-    }
-
-    /// Left half (traced from the app icon); the right half mirrors it.
-    private static let arm: [NSPoint] = [(9, 14.2), (7, 12.4), (5.8, 9.6), (5.4, 6.6), (5.0, 4.4), (4.5, 2.7)].map(point)
-    private static let twigs: [[NSPoint]] = [
-        [(5.1, 4.9), (6.2, 3.0)], [(5.3, 6.2), (3.9, 5.2), (3.0, 4.2)],
-        [(5.6, 8.6), (3.8, 8.3), (2.1, 8.6)], [(3.4, 8.35), (2.6, 7.0)], [(4.5, 8.4), (4.2, 6.9)],
-        [(6.6, 11.8), (4.4, 11.8), (2.1, 11.6)], [(3.0, 11.65), (2.6, 10.3)], [(4.6, 11.8), (4.4, 10.6)], [(4.0, 11.85), (3.3, 13.2)],
-    ].map { $0.map(point) }
-
-    private static func point(_ p: (CGFloat, CGFloat)) -> NSPoint { NSPoint(x: p.0, y: p.1) }
-
-    private static func roundPath(_ width: CGFloat) -> NSBezierPath {
-        let p = NSBezierPath()
-        p.lineWidth = width
-        p.lineCapStyle = .round
-        p.lineJoinStyle = .round
-        return p
-    }
-
-    /// Catmull-Rom curve through `points`, x mapped by `x`.
-    private static func smooth(_ path: NSBezierPath, _ points: [NSPoint], _ x: (CGFloat) -> CGFloat) {
-        let pts = points.map { NSPoint(x: x($0.x), y: $0.y) }
-        path.move(to: pts[0])
-        for i in 1..<pts.count {
-            let p0 = pts[max(i - 2, 0)], p1 = pts[i - 1], p2 = pts[i], p3 = pts[min(i + 1, pts.count - 1)]
-            path.curve(to: p2, controlPoint1: NSPoint(x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6),
-                       controlPoint2: NSPoint(x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6))
-        }
-    }
-
-    private static func clear(_ draw: () -> Void) {
-        NSGraphicsContext.current?.compositingOperation = .clear
-        draw()
-        NSGraphicsContext.current?.compositingOperation = .sourceOver
     }
 
     // MARK: Menu

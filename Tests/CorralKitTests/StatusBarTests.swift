@@ -61,11 +61,16 @@ struct StatusBarTests {
         #expect(!bar.enabled && !f.manager.workspace.settings.menuBarIcon)
     }
 
-    @Test func coralDraws() {
+    @Test func coralDraws() throws {
+        let icons = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/app/icons")
         for badge in [false, true] {
-            let image = StatusBar.coral(badge: badge)
+            let image = StatusBar.coral(badge: badge, from: icons)
             #expect(image.size == NSSize(width: 18, height: 18))
-            #expect(image.cgImage(forProposedRect: nil, context: nil, hints: nil) != nil)
+            let drawn = try #require(image.cgImage(forProposedRect: nil, context: nil, hints: nil)), rep = NSBitmapImageRep(cgImage: drawn)
+            func alpha(_ x: CGFloat, _ y: CGFloat) -> CGFloat { rep.colorAt(x: Int(x / 18 * CGFloat(drawn.width)), y: Int(y / 18 * CGFloat(drawn.height)))?.alphaComponent ?? -1 }
+            // Its stem, the gap beside it, and the mark.
+            #expect(alpha(9, 15) > 0.5 && alpha(1, 1) == 0)
+            #expect((alpha(15, 14.4) == 1) == badge)
         }
         #expect(StatusBar.dot(.working).size.width == 8)
     }
