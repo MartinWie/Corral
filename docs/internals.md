@@ -682,7 +682,9 @@ this Mac or on a server, and need Corral running to pass messages on.
   the bot wrote the same file meanwhile. `Bot.soulRule` says whether it may change its soul: when asked (default), by itself,
   or never. After each turn `reviewSoul` compares it with the newest kept version (`bots/souls/<name>/<ms>.md`): a change is
   kept as a new version and said in the chat, or undone when it may never (the bot's text goes to `bots/removed`, the held one to its server at
-  once: `sendSoul`). Saving the form or moving the bot isn't a yes to a soul the user didn't write. An edited
+  once: `sendSoul`). A soul the form replaces
+  is kept first if it wasn't yet, dated by its file (`keepCurrentSoul`). Saving the form or moving the bot isn't a yes to a
+  soul the user didn't write. An edited
   memory (`memoryEdited`) restarts its sessions, one the bot wrote doesn't.
 - Putting a chat in order (`BotManager.tidy`, `BotSeat.Tidy`): before a session quiet for `idleClose` closes, it gets a turn
   to bring MEMORY.md up to date (`BotTalk.tidy`, its answer isn't posted), then `/compact`. Only when something was said

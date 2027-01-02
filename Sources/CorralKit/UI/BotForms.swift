@@ -221,11 +221,12 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
     let name = BoxField()
     let model = ModelField()
     let soul: NSTextView, memory: NSTextView
-    let soulRule = Dropdown(), versions = Dropdown(frame: .zero, pullsDown: true)
+    let soulRule = Dropdown(), versions = Dropdown()
     let triggers: BotTriggersForm
     /// The files as last read here: the bot may write them meanwhile.
     private var opened: [String: String] = [:]
-    private var earlier: [BotStore.Soul] = []
+    /// Newest first: the current one leads.
+    private var souls: [BotStore.Soul] = []
     let agent = Dropdown(), access = Dropdown(), place = Dropdown()
     let accessNote = NSTextField(wrappingLabelWithString: "")
     let folder: BotFolderField
@@ -278,17 +279,13 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         access.action = #selector(refreshNote)
         if let bot {
             for file in BotHomes.files { opened[file] = bots.store.read(file, of: bot) }
-            earlier = Array(bots.store.soulVersions(bot).dropFirst())
         }
         soul.string = opened["SOUL.md"] ?? ""
         memory.string = opened["MEMORY.md"] ?? ""
         soulRule.addItems(withTitles: Self.rules.map(\.1))
         soulRule.selectItem(at: Self.rules.firstIndex { $0.0 == self.bot.soulRule ?? .asked } ?? 0)
-        versions.addItem(withTitle: "Earlier versions")
-        for v in earlier { versions.menu?.addItem(NSMenuItem(title: Self.date.string(from: v.date), action: nil, keyEquivalent: "")) }
         versions.target = self
         versions.action = #selector(versionPicked)
-        versions.isHidden = earlier.isEmpty
         page("Profile")
         row("Name", name)
         row("Picture", picture)
@@ -305,10 +302,11 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         intro(Self.soulIntro)
         soulBox.setAccessibilityLabel("Soul")
         wide(soulBox)
-        wide(versions)
-        let rule = NSStackView(views: [NSTextField(labelWithString: "The bot may change it"), soulRule])
-        soulRule.setAccessibilityLabel("The bot may change it")
-        wide(rule)
+        if bot != nil {
+            wide(Self.line("Version", versions))
+            fillVersions()
+        }
+        wide(Self.line("The bot may change it", soulRule))
         intro(Self.soulNote)
         page("Memory")
         intro(Self.memoryIntro)
@@ -332,13 +330,29 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
         return f
     }()
 
-    /// An earlier soul goes into the editor, to be saved or undone.
+    private static func line(_ title: String, _ menu: Dropdown) -> NSStackView {
+        menu.setAccessibilityLabel(title)
+        return NSStackView(views: [NSTextField(labelWithString: title), menu])
+    }
+
+    private func fillVersions() {
+        souls = bots.store.soulVersions(bot)
+        versions.removeAllItems()
+        // Items, not titles: two may be from the same second.
+        for (i, v) in souls.enumerated() {
+            let date = Self.date.string(from: v.date)
+            versions.menu?.addItem(NSMenuItem(title: i == 0 ? "Current (\(date))" : date, action: nil, keyEquivalent: ""))
+        }
+        versions.selectItem(at: 0)
+    }
+
+    /// That soul goes into the editor, to be saved or undone.
     @objc func versionPicked() {
-        let i = versions.indexOfSelectedItem - 1
-        guard earlier.indices.contains(i) else { return }
+        let i = versions.indexOfSelectedItem
+        guard souls.indices.contains(i) else { return }
         let all = NSRange(location: 0, length: (soul.string as NSString).length)
-        guard soul.shouldChangeText(in: all, replacementString: earlier[i].text) else { return }
-        soul.replaceCharacters(in: all, with: earlier[i].text)
+        guard soul.shouldChangeText(in: all, replacementString: souls[i].text) else { return }
+        soul.replaceCharacters(in: all, with: souls[i].text)
         soul.didChangeText()
     }
 
@@ -421,6 +435,7 @@ final class BotEditor: BotForm, NSTextFieldDelegate {
             guard now != opened[file] else { continue }
             let edited = text.string != opened[file]
             opened[file] = now
+            if page == 1 { fillVersions() }
             if edited {
                 show(page: page)
                 return "\(clean) changed its \(page == 1 ? "soul" : "memory") while this was open. Save again to replace that with yours."

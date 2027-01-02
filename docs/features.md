@@ -108,7 +108,8 @@ A bot is an agent you chat with. It needs the status hooks of its agent.
 - **New bot.** Press ⇧⌘B and click **New Bot**. Once you have a bot, right-click **Bots** in the sidebar or open
   **Settings › Bots** to make more. A bot runs on Claude Code, Codex, OpenCode or PI, on this Mac or on a server.
 - **Soul and memory.** The soul is a text that says who the bot is and what it does. In the memory it writes down what
-  it learns. You can read and change both. You also decide if the bot may change its soul.
+  it learns. You can read and change both. Corral keeps earlier versions of the soul with their dates, so you can go back
+  to one. You also decide if the bot may change its soul.
 - **Terminal of a bot.** The button at the top right of a chat switches to the bot's terminal.
 
 ## Full-text search

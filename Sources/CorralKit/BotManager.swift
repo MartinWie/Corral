@@ -303,7 +303,10 @@ final class BotManager {
         // Not the user's: a soul the bot wrote stays for `reviewSoul` to judge.
         let edited = [soul.map { $0 != store.read("SOUL.md", of: bot) } == true ? "SOUL.md" : nil, memory == nil ? nil : "MEMORY.md"].compactMap { $0 }
         bot.unsent = bot.connection == nil ? Self.unsent(bot, before: old, edited: edited) : nil
-        if let soul { try store.writeSoul(soul, of: bot) }
+        if let soul {
+            store.keepCurrentSoul(of: bot)
+            try store.writeSoul(soul, of: bot)
+        }
         if let memory {
             try store.writeMemory(memory, of: bot)
             bot.memoryEdited = Date()
