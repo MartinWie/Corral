@@ -1176,9 +1176,23 @@ struct LinkTests {
         window.isHidden = false
         try await settle()
     }
-    func settle() async throws { try await Task.sleep(for: .milliseconds(350)) }
+    /// Until nothing moved for 8 frames: a change is laid out with the next one or two.
+    func settle() async throws {
+        var last: [CGFloat] = [], quiet = 0
+        for _ in 0..<120 where quiet < 8 {
+            try await Task.sleep(for: .milliseconds(16))
+            let s = scroll, now = [s.contentSize.height, s.contentOffset.y, s.contentInset.bottom, s.bounds.height]
+            quiet = now == last ? quiet + 1 : 0
+            last = now
+        }
+    }
     var scroll: UIScrollView {
-        func find(_ v: UIView) -> UIScrollView? { v as? UIScrollView ?? v.subviews.lazy.compactMap(find).first }
+        // Not `lazy.compactMap(find).first`: that looks twice at each level, 3 ms in all.
+        func find(_ v: UIView) -> UIScrollView? {
+            if let s = v as? UIScrollView { return s }
+            for u in v.subviews { if let s = find(u) { return s } }
+            return nil
+        }
         return find(window)!
     }
     var below: CGFloat { scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.contentOffset.y - scroll.bounds.height }
@@ -1188,8 +1202,9 @@ struct LinkTests {
         let s = scroll
         s.delegate?.scrollViewWillBeginDragging?(s)
         for _ in 0..<300 where by > 0 ? below < by : below > 1 {
-            s.contentOffset.y -= by > 0 ? max(100, by / 200) : -min(max(100, below / 20), below)
-            try await Task.sleep(for: .milliseconds(16))
+            // Less than a screen, so every row on the way is laid out.
+            s.contentOffset.y -= by > 0 ? 300 : -min(300, below)
+            try await Task.sleep(for: .milliseconds(8))
         }
         s.delegate?.scrollViewDidEndDragging?(s, willDecelerate: false)
         try await settle()
@@ -1239,10 +1254,17 @@ struct LinkTests {
         // In the ones laid out at once, then far up in the lazy ones.
         for (round, way) in [CGFloat(1500), 15000].enumerated() {
             try await up(way)
-            let before = shot()
+            // What fades in with the scrolling is there.
+            var before = shot(), quiet = 0
+            for _ in 0..<120 where quiet < 8 {
+                try await Task.sleep(for: .milliseconds(16))
+                let now = shot()
+                quiet = now == before ? quiet + 1 : 0
+                before = now
+            }
             #expect(below >= way, "round \(round): \(below)")
             var other = 0, looked = 0
-            let frames = Frames { looked += 1; if shot() != before { other += 1 } }
+            let still = before, frames = Frames { looked += 1; if shot() != still { other += 1 } }
             let link = CADisplayLink(target: frames, selector: #selector(Frames.tick))
             link.add(to: .main, forMode: .common)
             defer { link.invalidate() }
