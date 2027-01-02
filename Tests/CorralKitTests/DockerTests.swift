@@ -82,6 +82,10 @@ import Testing
         let newer = SandboxImage(agents: [.claude], servers: ["aarch64": "b"], owner: docker.owner)
         try await docker.stop(id)
         #expect(try await docker.start(id, s, image: newer) == .init(running: true, outdated: true))
+        // Not for an agent it doesn't have.
+        try await docker.stop(id)
+        s.agents = [.claude, .codex]
+        #expect(try await docker.start(id, s, image: newer) == nil)
     }
 
     /// Something without Corral's label, or of another Corral, is never touched, whatever its name.
