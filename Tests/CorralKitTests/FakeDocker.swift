@@ -7,7 +7,7 @@ struct FakeDocker {
 
     private static let script = #"""
     #!/usr/bin/python3 -IS
-    import json, os, sys
+    import json, os, re, sys
     d, a = os.path.dirname(os.path.realpath(__file__)), sys.argv[1:]
     with open(d + "/log", "a") as f: f.write(json.dumps(a) + "\n")
     def out(s): sys.stdout.write(s + "\n")
@@ -22,12 +22,6 @@ struct FakeDocker {
         with open(path(kind, name) + ".new", "w") as f: json.dump(o, f)
         os.rename(path(kind, name) + ".new", path(kind, name))
     def labels(): return dict(a[i + 1].split("=", 1) for i, x in enumerate(a) if x == "--label")
-    def mounts():
-        import csv
-        for i, x in enumerate(a):
-            if x == "--mount":
-                f = next(csv.reader([a[i + 1]])); m = dict(y.split("=", 1) for y in f if "=" in y)
-                yield {"Type": m["type"], "Source": m["source"], "Target": m["target"], "ReadOnly": "readonly" in f}
     def value(flag): return a[a.index(flag) + 1]
     word = a[0] if a[0] not in ("container", "volume", "image", "system") else a[0] + " " + a[1]
     try: wrong = json.load(open(d + "/fail"))
@@ -41,8 +35,7 @@ struct FakeDocker {
         if os.path.exists(d + "/slow"):
             import time; time.sleep(30)
         save("image", value("--tag"), {"Id": "sha256:" + value("--tag"), "Config": {"Labels": labels()}})
-    elif word.endswith(" inspect"):
-        for n in a[4:]: out(json.dumps(load(a[0], n)))
+    elif word.endswith(" inspect"): out(json.dumps(load(a[0], a[-1])))
     elif word.endswith(" ls"):
         f = [a[i + 1][6:].split("=", 1) for i, x in enumerate(a) if x == "--filter"]
         for n in sorted(os.listdir(d + "/" + a[0])):
@@ -50,10 +43,12 @@ struct FakeDocker {
             l = o.get("Labels") or o.get("Config", {}).get("Labels") or {}
             if a[0] == "container" and "--all" not in a and not o["State"]["Running"]: continue
             if all(k[0] in l and (len(k) < 2 or l[k[0]] == k[1]) for k in f):
-                out("\t".join([n, l["dev.corral.sandbox"]] + (["running" if o["State"]["Running"] else "exited", l.get("dev.corral.image", "")] if a[0] == "container" else [])))
+                line = re.sub(r"\{\{\.Label \"(.*?)\"\}\}", lambda m: l.get(m[1], ""), value("--format"))
+                out(line.replace("{{.Names}}", n).replace("{{.Name}}", n).replace("{{.Repository}}:{{.Tag}}", n)
+                    .replace("{{.State}}", "running" if "State" in o and o["State"]["Running"] else "exited"))
     elif word == "container create":
         name, id = value("--name"), "id" + str(len(open(d + "/log").readlines()))
-        save("container", name, {"Id": id, "Config": {"Labels": labels()}, "State": {"Running": False, "OOMKilled": False}, "HostConfig": {"Mounts": list(mounts())}})
+        save("container", name, {"Id": id, "Config": {"Labels": labels()}, "State": {"Running": False, "OOMKilled": False}})
         out(id)
     elif word == "volume create": save("volume", a[-1], {"Name": a[-1], "Labels": labels()})
     elif word in ("container start", "container stop"):
@@ -106,9 +101,8 @@ struct FakeDocker {
     func names(_ kind: Docker.Thing.Kind) -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent(kind.rawValue).path)) ?? []).sorted() }
 
     /// Something the user has, or that another Corral made.
-    func put(_ kind: Docker.Thing.Kind, _ name: String, labels: [String: String] = [:], running: Bool = true, folders: [SandboxSettings.Folder] = []) throws {
-        let object: [String: Any] = ["Id": "foreign-\(name)", "Name": name, "Labels": labels, "Config": ["Labels": labels], "State": ["Running": running, "OOMKilled": false],
-                                     "HostConfig": ["Mounts": folders.map { ["Type": "bind", "Source": $0.path, "ReadOnly": $0.access == .read] }]]
+    func put(_ kind: Docker.Thing.Kind, _ name: String, labels: [String: String] = [:], running: Bool = true) throws {
+        let object: [String: Any] = ["Id": "foreign-\(name)", "Name": name, "Labels": labels, "Config": ["Labels": labels], "State": ["Running": running, "OOMKilled": false]]
         try JSONSerialization.data(withJSONObject: object).write(to: dir.appendingPathComponent(kind.rawValue).appendingPathComponent(name))
     }
 

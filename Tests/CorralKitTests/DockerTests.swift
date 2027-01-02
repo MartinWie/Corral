@@ -290,12 +290,15 @@ import Testing
         s.folders = [.init(path: "/p/a, \"b\"", access: .write), .init(path: "/p/c", access: .read), .init(path: "/p/d", access: .copy)]
         let id = try await made(s), other = UUID().uuidString, stopped = try await made(s)
         try await docker.stop(stopped)
-        try fake.put(.container, "another", labels: [Docker.label: other, Docker.ownerLabel: "another"], folders: [.init(path: "/p/e", access: .write)])
-        try fake.put(.container, "theirs", folders: [.init(path: "/p/f", access: .write)])
+        try fake.put(.container, "another", labels: [Docker.label: other, Docker.ownerLabel: "another", "dev.corral.folders": #"[{"access":"write","path":"/p/e\n"}]"#])
+        try fake.put(.container, "theirs")
         let all = try await docker.mounted()
-        #expect(Set(all.map { "\($0.sandbox) \($0.folder.access) \($0.folder.path)" }) == ["\(id) write /p/a, \"b\"", "\(id) read /p/c", "\(other) write /p/e"])
-        try fake.fail("container inspect", "Error response from daemon: timeout")
+        #expect(Set(all.map { "\($0.sandbox) \($0.folder.access) \($0.folder.path)" }) == ["\(id) write /p/a, \"b\"", "\(id) read /p/c", "\(other) write /p/e\n"])
+        try fake.fail("container ls", "Error response from daemon: timeout")
         await #expect(throws: Docker.Failure.self) { try await docker.mounted() }
+        try fake.fail("*", nil)
+        try fake.put(.container, "another", labels: [Docker.label: other])
+        await #expect(throws: Docker.Failure.self, "one that can't be told isn't one without folders") { try await docker.mounted() }
     }
 
     @Test func settingsReadWhatTheyCan() throws {

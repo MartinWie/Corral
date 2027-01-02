@@ -28,7 +28,8 @@ public struct Docker: Sendable {
     }
 
     public static let label = "dev.corral.sandbox", ownerLabel = "dev.corral.owner"
-    private static let specLabel = "dev.corral.spec", imageLabel = "dev.corral.image", agentsLabel = "dev.corral.agents"
+    private static let specLabel = "dev.corral.spec", imageLabel = "dev.corral.image", agentsLabel = "dev.corral.agents",
+                       foldersLabel = "dev.corral.folders"
     /// `label` of an image: it belongs to no single sandbox.
     public static let imageMark = "image"
     /// Where folders of the Mac are in a sandbox.
@@ -176,21 +177,22 @@ public struct Docker: Sendable {
     }
 
     /// The folders of this Mac that running sandboxes have, of each Corral here: what one was started with may not be what is
-    /// chosen for it now.
+    /// chosen for it now. From Corral's own label, as Docker's programs name the paths each in their way.
     public func mounted() async throws -> [(sandbox: String, folder: SandboxSettings.Folder)] {
-        let ids = try await call(["container", "ls", "--format", "{{.ID}}", "--filter", "label=\(Self.label)"])
-            .split(separator: "\n").map { String($0.prefix { $0 != "\t" }) }
-        guard !ids.isEmpty else { return [] }
-        let r = try await run(["container", "inspect", "--format", "{{json .}}"] + ids)
-        // One may have ended meanwhile: the rest is told all the same.
-        guard !r.timedOut, r.status == 0 || String(decoding: r.err, as: UTF8.self).lowercased().contains("no such") else { throw Self.failure(r) }
-        return try r.out.split(separator: 0x0A).flatMap { line -> [(sandbox: String, folder: SandboxSettings.Folder)] in
-            guard let found = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { throw Failure.failed("Docker answered something Corral doesn't understand.") }
-            let mounts = (found["HostConfig"] as? [String: Any])?["Mounts"] as? [[String: Any]] ?? []
-            return mounts.filter { $0["Type"] as? String == "bind" }.compactMap { m in
-                (m["Source"] as? String).map { (Self.labels(found)[Self.label] ?? "", .init(path: $0, access: m["ReadOnly"] as? Bool == true ? .read : .write)) }
+        let format = "{{.Names}}\t{{.Label \"\(Self.label)\"}}\t{{.Label \"\(Self.foldersLabel)\"}}"
+        return try await call(["container", "ls", "--format", format, "--filter", "label=\(Self.label)"]).split(separator: "\n").flatMap { line in
+            let f = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+            guard f.count == 3, let folders = try? JSONDecoder().decode([SandboxSettings.Folder].self, from: Data(f[2].utf8)) else {
+                throw Failure.failed("Corral can't tell which folders \(f[0]) has in Docker. Stop or remove it there, then try again.")
             }
+            return folders.map { (f[1], $0) }
         }
+    }
+
+    private static func label(folders: [SandboxSettings.Folder]) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(folders.filter { $0.access != .copy })).map { String(decoding: $0, as: UTF8.self) } ?? ""
     }
 
     /// Bytes: `memory` while it runs, `disk` of its own files. What Docker can't say is left out.
@@ -266,7 +268,8 @@ public struct Docker: Sendable {
     static func arguments(_ sandbox: UUID, _ s: SandboxSettings, owner: String, processors: Int = .max) -> [String] {
         let home = SandboxImage.home, user = "\(SandboxImage.uid):\(SandboxImage.uid)"
         var a = ["--name", name(sandbox), "--hostname", "sandbox", "--label", "\(label)=\(sandbox.uuidString)", "--label", "\(ownerLabel)=\(owner)",
-                 "--label", "\(agentsLabel)=\(s.agents.map(\.rawValue).joined(separator: ","))", "--pull", "never", "--init", "--restart", "no", "--log-driver", "none", "--user", user, "--cap-drop", "ALL",
+                 "--label", "\(agentsLabel)=\(s.agents.map(\.rawValue).joined(separator: ","))",
+                 "--label", "\(foldersLabel)=\(label(folders: s.folders))", "--pull", "never", "--init", "--restart", "no", "--log-driver", "none", "--user", user, "--cap-drop", "ALL",
                  "--security-opt", "no-new-privileges", "--read-only", "--network", "none", "--ipc", "private",
                  // `exec`, which Docker leaves out: compilers and installers run programs there, as they can in the home folder.
                  "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=\(s.memory == 0 ? 1024 : max(64, s.memory / 4))m", "--tmpfs", "/run:rw,nosuid,nodev,noexec,size=16m",
