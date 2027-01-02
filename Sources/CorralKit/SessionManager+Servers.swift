@@ -686,7 +686,7 @@ extension SessionManager {
         for id in workspace.openSessionsInOrder {
             guard var r = workspace.sessions[id], r.agent == .claude, r.agentSessionId == nil, r.bgJobId == nil, r.host == nil else { continue }
             let titles = [r.customName, r.autoTitle].compactMap { $0 }
-            guard let found = titles.lazy.compactMap(index.claudeSession(titled:)).first,
+            guard let found = titles.firstMap(index.claudeSession(titled:)),
                   !held.contains(found.sessionId) else { continue }
             r.agentSessionId = found.sessionId
             r.agentCwd = found.cwd.isEmpty ? r.cwd : found.cwd
