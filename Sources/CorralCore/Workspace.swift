@@ -490,7 +490,7 @@ public struct WorkspaceStore: Sendable {
 }
 
 /// A list's element, nil when it can't be decoded: one bad entry doesn't take the rest along.
-private struct Kept<T: Decodable>: Decodable {
+struct Kept<T: Decodable>: Decodable {
     let value: T?
     init(from decoder: Decoder) { value = try? T(from: decoder) }
 }
