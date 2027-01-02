@@ -58,7 +58,7 @@ struct RemoteIOServiceTests {
         for c in [a, b] { _ = c.waitReply(c.request(["t": "subscribe"])) }
         let open = ["t": RemoteIO.feature, "op": "get", "channel": channel, "path": #filePath]
         a.request(open)
-        try #require(entered.wait(timeout: .now() + 1) == .success)
+        try #require(entered.wait(timeout: .now() + 10) == .success)
         let reads = (0..<32).map { _ in a.request(["t": RemoteIO.feature, "op": "read", "channel": channel]) }
         let start = ProcessInfo.processInfo.systemUptime
         try #require(a.waitReply(a.request(["t": "list"]))?["t"] as? String == "list")
@@ -97,7 +97,7 @@ struct RemoteIOServiceTests {
         for _ in 0..<6 {
             let owner = UUID()
             submit("get", ["path": #filePath], who: owner)
-            try #require(entered.wait(timeout: .now() + 1) == .success)
+            try #require(entered.wait(timeout: .now() + 10) == .success)
             for _ in 0..<5 { submit("read", ["padding": data], who: owner) }
             p.queue.sync { p.service.disconnected(owner) }
         }
@@ -120,7 +120,7 @@ struct RemoteIOServiceTests {
         }
         #expect(p.call("forward", id: listener))
         done.enter(); p.submit("put", ["path": path.path, "leaf": "test"]) { _ in done.leave() }
-        try #require(entered.wait(timeout: .now() + 1) == .success)
+        try #require(entered.wait(timeout: .now() + 10) == .success)
         let data = Data(repeating: 1, count: RemoteIO.chunk).base64EncodedString()
         var busy = 0
         for _ in 0..<80 {

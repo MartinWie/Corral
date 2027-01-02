@@ -398,7 +398,7 @@ the full record is); the old agent is never asked anything.
 ## Quality gates
 
 ```sh
-scripts/test.sh        # all tests: core, session manager + UI with fake terminals, C hook
+scripts/test.sh        # all tests side by side: core, server, session manager + UI with fake terminals, C hook
 scripts/coverage.sh    # line coverage gate ≥ 90% on CorralCore + CorralKit (currently 95%)
 scripts/perf.sh        # release perf budgets in isolation; --app also runs the real app headless
                        # (--check: scripts/perf-budgets.json + last release, the release gate)
