@@ -227,10 +227,12 @@ private final class KeepOpen: UIPanGestureRecognizer, UIGestureRecognizerDelegat
     }
 }
 
-/// The zoom transition closes a viewer on a swipe straight down only. This pan takes the others a thumb makes, upwards and
-/// slanted: the page follows the finger, then the viewer closes or it goes back.
+/// The zoom transition closes a viewer on a swipe straight down only, and not when that is over at once. This pan takes the
+/// others a thumb makes, upwards, slanted and quick: the page follows the finger, then the viewer closes or it goes back.
 private final class SwipeAway: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
     private let close: () -> Void
+    /// Points per second. iOS's own gesture drops a flick this fast that ends within about 90 points.
+    private static let quick: CGFloat = 600
 
     init(_ close: @escaping () -> Void) {
         self.close = close
@@ -242,7 +244,7 @@ private final class SwipeAway: UIPanGestureRecognizer, UIGestureRecognizerDelega
 
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         let v = velocity(in: view?.superview)
-        return abs(v.y) > abs(v.x) && (v.y < 0 || abs(v.x) > v.y * 0.2)
+        return abs(v.y) > abs(v.x) && (v.y < 0 || v.y > Self.quick || abs(v.x) > v.y * 0.2)
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
