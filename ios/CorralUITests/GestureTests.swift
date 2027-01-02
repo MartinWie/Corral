@@ -2,11 +2,34 @@ import XCTest
 
 /// The phone's hands-on checks. Images: swipes through a session's images every way a thumb does: each stop shows one whole image. All need the demo
 /// machines and CORRAL_SWIPES (skipped without).
-final class GestureTests: XCTestCase {
+@MainActor final class GestureTests: XCTestCase {
+    private let env = ProcessInfo.processInfo.environment
+    private lazy var app = XCUIApplication()
+
+    /// The app gets the demo machines; skipped without them or `flag`.
+    private func needsDemo(_ flag: String) throws {
+        guard env[flag] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else { throw XCTSkip("no demo environment") }
+        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
+        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+    }
+
+    private func shot(_ name: String) {
+        guard let dir = env["CORRAL_SHOTS"] else { return }
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+    }
+
+    /// Once transitions are over.
+    private func settledShot(_ name: String) {
+        Thread.sleep(forTimeInterval: 0.8)
+        shot(name)
+    }
+
+    private func bot(_ name: String) -> XCUIElement { app.descendants(matching: .any)["bot-" + name].firstMatch }
+
     /// One arriving while the app is open, then one tapped: tapping ended the app once. Needs a fresh install: the notes count from "Allow".
-    @MainActor func testNotificationTap() throws {
+    func testNotificationTap() throws {
         guard ProcessInfo.processInfo.environment["CORRAL_NOTES"] != nil else { throw XCTSkip("CORRAL_NOTES=1 runs it") }
-        let app = XCUIApplication(), home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         app.launchEnvironment["CORRAL_NOTES"] = "1"
         // With a machine (CORRAL_LIVE=testNotificationTap scripts/ios-demo.sh) the tap also opens the session's page.
         for key in ["CORRAL_DEMO_KEY", "CORRAL_DEMO_PAIRING"] { app.launchEnvironment[key] = ProcessInfo.processInfo.environment[key] }
@@ -32,7 +55,7 @@ final class GestureTests: XCTestCase {
     }
 
     /// A session's row, scrolled to (Needs You and Bots come first).
-    private func row(_ name: String, in app: XCUIApplication) -> XCUIElement {
+    private func row(_ name: String) -> XCUIElement {
         let row = app.staticTexts[name].firstMatch
         _ = app.buttons["filter-all"].waitForExistence(timeout: 20)
         // Clear of the search field, a short way at a time: a swipe can carry it past.
@@ -45,16 +68,10 @@ final class GestureTests: XCTestCase {
 
     /// Typed, not sent: still there after a look at another session, and after the app was away.
     func testADraftStays() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["CORRAL_SWIPES"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
-            throw XCTSkip("no demo environment")
-        }
-        let app = XCUIApplication()
-        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
-        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        try needsDemo("CORRAL_SWIPES")
         app.launch()
         func open(_ name: String) -> XCUIElement {
-            row(name, in: app).tap()
+            row(name).tap()
             let field = app.textViews["Message"]
             XCTAssertTrue(field.waitForExistence(timeout: 15))
             return field
@@ -79,18 +96,8 @@ final class GestureTests: XCTestCase {
 
     /// A session at work opens with its latest messages at once, and scrolling back always shows what came before.
     func testAWorkingSessionOpensWithItsHistory() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["CORRAL_SWIPES"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
-            throw XCTSkip("no demo environment")
-        }
-        let app = XCUIApplication()
-        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
-        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        try needsDemo("CORRAL_SWIPES")
         app.launch()
-        func shot(_ name: String) {
-            guard let dir = env["CORRAL_SHOTS"] else { return }
-            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
-        }
         let spoken = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Step ' OR label BEGINSWITH 'Request '"))
         func numbers() -> [Int] {
             let window = app.windows.firstMatch.frame.insetBy(dx: 0, dy: 100)
@@ -99,7 +106,7 @@ final class GestureTests: XCTestCase {
         }
         let last = app.staticTexts["The profile screen is done. Next is the about screen."]
         for round in 1...3 {
-            row("Dark mode for settings", in: app).tap()
+            row("Dark mode for settings").tap()
             Thread.sleep(forTimeInterval: 1.5)
             shot("open-\(round)")
             XCTAssertTrue(last.exists && last.isHittable, "round \(round): the last message isn't there")
@@ -123,14 +130,8 @@ final class GestureTests: XCTestCase {
     }
 
     /// The same in the two other places: a session's images and videos, and what a bot sent (Quick Look).
-    @MainActor func testAnImageElsewhereClosesWithASwipe() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
-            throw XCTSkip("no demo environment")
-        }
-        let app = XCUIApplication()
-        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
-        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+    func testAnImageElsewhereClosesWithASwipe() throws {
+        try needsDemo("CORRAL_LIVE")
         app.launch()
         func opensAndCloses(_ tile: XCUIElement, _ what: String) {
             XCTAssertTrue(tile.waitForExistence(timeout: 15), what)
@@ -139,21 +140,19 @@ final class GestureTests: XCTestCase {
             tile.tap()
             Thread.sleep(forTimeInterval: 2.5)
             XCTAssertFalse(tile.isHittable, what + " isn't open")
-            if let dir = env["CORRAL_SHOTS"] {
-                try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("5-\(what).png"))
-            }
+            shot("5-\(what)")
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
                 .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)))
             Thread.sleep(forTimeInterval: 1.5)
             XCTAssertTrue(tile.isHittable, what + " is still open")
             XCTAssertEqual(tile.frame.minY, place.minY, accuracy: 1, what)
         }
-        let scout = app.descendants(matching: .any)["bot-Scout"].firstMatch
+        let scout = bot("Scout")
         XCTAssertTrue(scout.waitForExistence(timeout: 20))
         scout.tap()
         opensAndCloses(app.buttons["chatFile-login-after.png"], "bot-image")
         app.navigationBars.buttons.firstMatch.tap()
-        row("Dark mode for settings", in: app).tap()
+        row("Dark mode for settings").tap()
         XCTAssertTrue(app.buttons["media"].waitForExistence(timeout: 10))
         app.buttons["media"].tap()
         opensAndCloses(app.buttons["media-settings-dark.png"], "media-image")
@@ -161,25 +160,15 @@ final class GestureTests: XCTestCase {
     }
 
     /// An opened image closes with a swipe down, as Photos does, and the chat is where it was. Zoomed in, a drag only moves it.
-    @MainActor func testAnImageClosesWithASwipe() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
-            throw XCTSkip("no demo environment")
-        }
-        let app = XCUIApplication()
-        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
-        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+    func testAnImageClosesWithASwipe() throws {
+        try needsDemo("CORRAL_LIVE")
         app.launch()
-        func shot(_ name: String) {
-            guard let dir = env["CORRAL_SHOTS"] else { return }
-            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
-        }
         func drag(_ from: CGFloat, _ to: CGFloat, hold: TimeInterval = 0) {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from))
                 .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)), withVelocity: .default, thenHoldForDuration: hold)
             Thread.sleep(forTimeInterval: 1)
         }
-        row("Dark mode for settings", in: app).tap()
+        row("Dark mode for settings").tap()
         let image = app.buttons.matching(identifier: "chat-image").firstMatch, share = app.buttons["Share"]
         XCTAssertTrue(app.textViews["Message"].waitForExistence(timeout: 15))
         // Somewhere in the middle of the chat: not its end, where it would be put anyway.
@@ -219,31 +208,25 @@ final class GestureTests: XCTestCase {
     }
 
     /// The way a thumb does it: a short flick, slanted, upwards, or after fingers that hardly pinched.
-    @MainActor func testAnImageClosesHoweverItIsSwiped() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
-            throw XCTSkip("no demo environment")
-        }
+    func testAnImageClosesHoweverItIsSwiped() throws {
+        try needsDemo("CORRAL_LIVE")
         continueAfterFailure = true
-        let app = XCUIApplication()
-        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
-        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
         app.launch()
         func at(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate { app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)) }
         func drag(_ from: XCUICoordinate, _ to: XCUICoordinate, _ v: XCUIGestureVelocity) { from.press(forDuration: 0.01, thenDragTo: to, withVelocity: v, thenHoldForDuration: 0) }
         let ways: [(String, () -> Void)] = [
-            ("fast down", { app.swipeDown(velocity: .fast) }),
+            ("fast down", { self.app.swipeDown(velocity: .fast) }),
             ("short flick down", { drag(at(0.5, 0.5), at(0.5, 0.6), 1500) }),
             ("slanted down", { drag(at(0.4, 0.45), at(0.65, 0.7), .default) }),
             ("up", { drag(at(0.5, 0.55), at(0.5, 0.25), .default) }),
-            ("fast up", { app.swipeUp(velocity: .fast) }),
+            ("fast up", { self.app.swipeUp(velocity: .fast) }),
             ("down after a slight pinch", {
-                app.images["Image"].firstMatch.pinch(withScale: 1.04, velocity: 0.5)
+                self.app.images["Image"].firstMatch.pinch(withScale: 1.04, velocity: 0.5)
                 Thread.sleep(forTimeInterval: 0.6)
                 drag(at(0.5, 0.45), at(0.5, 0.8), .default)
             }),
         ]
-        let scout = app.descendants(matching: .any)["bot-Scout"].firstMatch
+        let scout = bot("Scout")
         XCTAssertTrue(scout.waitForExistence(timeout: 20))
         func all(_ tile: XCUIElement, _ place: String, _ ways: [(String, () -> Void)]) {
             XCTAssertTrue(tile.waitForExistence(timeout: 15), place)
@@ -262,7 +245,7 @@ final class GestureTests: XCTestCase {
         scout.tap()
         all(app.buttons["chatFile-login-after.png"], "bot", ways)
         app.navigationBars.buttons.firstMatch.tap()
-        row("Dark mode for settings", in: app).tap()
+        row("Dark mode for settings").tap()
         XCTAssertTrue(app.buttons["media"].waitForExistence(timeout: 10))
         app.buttons["media"].tap()
         all(app.buttons["media-settings-dark.png"], "session", Array(ways.dropLast()))
@@ -271,13 +254,7 @@ final class GestureTests: XCTestCase {
 
     /// Another icon, as iOS confirms it.
     func testAnotherIcon() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
-            throw XCTSkip("no demo environment")
-        }
-        let app = XCUIApplication()
-        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
-        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        try needsDemo("CORRAL_LIVE")
         app.launch()
         let settings = app.buttons["Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 20))
@@ -309,14 +286,8 @@ final class GestureTests: XCTestCase {
 
     /// The filters take every tap: after a chat, Settings, a search, a scroll and the background.
     func testFiltersTakeEveryTap() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
-            throw XCTSkip("no demo environment")
-        }
+        try needsDemo("CORRAL_LIVE")
         continueAfterFailure = true
-        let app = XCUIApplication()
-        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
-        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
         app.launch()
         let working = app.buttons["filter-working"], all = app.buttons["filter-all"]
         XCTAssertTrue(working.waitForExistence(timeout: 20))
@@ -354,53 +325,33 @@ final class GestureTests: XCTestCase {
         app.activate()
         taps("the background")
         // A little scrolled: not under the bar's buttons.
-        let at = { (y: CGFloat) in app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y)) }
+        let at = { (y: CGFloat) in self.app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y)) }
         at(0.7).press(forDuration: 0.1, thenDragTo: at(0.643), withVelocity: .slow, thenHoldForDuration: 0.5)
         Thread.sleep(forTimeInterval: 1)
-        if let dir = env["CORRAL_SHOTS"] {
-            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("8-scrolled.png"))
-        }
+        shot("8-scrolled")
         XCTAssertGreaterThanOrEqual(all.frame.minY, app.buttons["Settings"].frame.maxY, "under the bar's buttons")
         taps("a small scroll")
     }
 
     /// The demo doesn't require Face ID: the app switcher shows the app as it was.
-    @MainActor func testTheAppSwitcherShowsTheAppWithoutFaceID() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
-            throw XCTSkip("no demo environment")
-        }
-        let app = XCUIApplication()
-        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
-        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+    func testTheAppSwitcherShowsTheAppWithoutFaceID() throws {
+        try needsDemo("CORRAL_LIVE")
         app.launch()
-        XCTAssertTrue(app.descendants(matching: .any)["bot-Scout"].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertTrue(bot("Scout").waitForExistence(timeout: 20))
         let screen = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.999))
             .press(forDuration: 0.05, thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 1)
         Thread.sleep(forTimeInterval: 1.5)
-        if let dir = env["CORRAL_SHOTS"] {
-            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("6-app-switcher.png"))
-        }
+        shot("6-app-switcher")
         XCTAssertFalse(app.images["privacyCover"].exists)
         app.activate()
     }
 
     /// Pictures, steps, lists and what still waits for the agent; a message shows as soon as it is sent.
-    @MainActor func testAConversationShowsItAll() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
-            throw XCTSkip("no demo environment")
-        }
-        let app = XCUIApplication()
-        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
-        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+    func testAConversationShowsItAll() throws {
+        try needsDemo("CORRAL_LIVE")
         app.launch()
-        func shot(_ name: String) {
-            guard let dir = env["CORRAL_SHOTS"] else { return }
-            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
-        }
-        row("Dark mode for settings", in: app).tap()
+        row("Dark mode for settings").tap()
         let waiting = app.descendants(matching: .any).matching(identifier: "waiting")
         XCTAssertTrue(waiting.firstMatch.waitForExistence(timeout: 15))
         XCTAssertEqual(waiting.count, 1)
@@ -438,16 +389,10 @@ final class GestureTests: XCTestCase {
     }
 
     /// Messages come in all the time: the end is followed, further up nothing moves, and flicks go where they should.
-    @MainActor func testALiveChatHoldsStill() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
-            throw XCTSkip("no demo environment")
-        }
-        let app = XCUIApplication()
-        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
-        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+    func testALiveChatHoldsStill() throws {
+        try needsDemo("CORRAL_LIVE")
         app.launch()
-        row("Dark mode for settings", in: app).tap()
+        row("Dark mode for settings").tap()
         let window = app.windows.firstMatch.frame.insetBy(dx: 0, dy: 110)
         /// What is said on screen, by its number, with its place.
         func seen(_ word: String) -> [Int: CGFloat] {
@@ -487,26 +432,14 @@ final class GestureTests: XCTestCase {
         let field = app.textViews["Message"]
         field.tap()
         followed("with the keyboard")
-        if let dir = env["CORRAL_SHOTS"] {
-            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("live.png"))
-        }
+        shot("live")
     }
 
     /// A photo from the library is on the machine before it can be sent, and one taken off again doesn't go.
-    @MainActor func testAPhotoGoesAlong() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
-            throw XCTSkip("no demo environment")
-        }
-        let app = XCUIApplication()
-        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
-        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+    func testAPhotoGoesAlong() throws {
+        try needsDemo("CORRAL_LIVE")
         app.launch()
-        func shot(_ name: String) {
-            guard let dir = env["CORRAL_SHOTS"] else { return }
-            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
-        }
-        row("Dark mode for settings", in: app).tap()
+        row("Dark mode for settings").tap()
         XCTAssertTrue(app.buttons["attach"].waitForExistence(timeout: 15))
         app.buttons["attach"].tap()
         shot("attach-menu")
@@ -532,20 +465,10 @@ final class GestureTests: XCTestCase {
     }
 
     /// Scripted speech (the app never listens in the simulator): text in the field stays, typing doesn't end it.
-    @MainActor func testDictation() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
-            throw XCTSkip("no demo environment")
-        }
-        let app = XCUIApplication()
-        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
-        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+    func testDictation() throws {
+        try needsDemo("CORRAL_LIVE")
         app.launch()
-        func shot(_ name: String) {
-            guard let dir = env["CORRAL_SHOTS"] else { return }
-            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
-        }
-        row("Dark mode for settings", in: app).tap()
+        row("Dark mode for settings").tap()
         let field = app.textViews.firstMatch, mic = app.buttons["dictate"], stop = app.buttons["stopDictation"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
@@ -574,19 +497,9 @@ final class GestureTests: XCTestCase {
     }
 
     /// The addresses of a machine: one of the user's own that doesn't answer, then the Mac's.
-    @MainActor func testTheConnectionPage() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
-            throw XCTSkip("no demo environment")
-        }
-        let app = XCUIApplication()
-        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
-        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+    func testTheConnectionPage() throws {
+        try needsDemo("CORRAL_LIVE")
         app.launch()
-        func shot(_ name: String) {
-            guard let dir = env["CORRAL_SHOTS"] else { return }
-            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
-        }
         func add(_ address: String) {
             app.buttons["Add Address"].tap()
             let field = app.alerts.textFields.firstMatch
@@ -626,15 +539,9 @@ final class GestureTests: XCTestCase {
     }
 
     func testEveryStopShowsOneWholeImage() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["CORRAL_SWIPES"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
-            throw XCTSkip("no demo environment")
-        }
-        let app = XCUIApplication()
-        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
-        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        try needsDemo("CORRAL_SWIPES")
         app.launch()
-        row("Dark mode for settings", in: app).tap()
+        row("Dark mode for settings").tap()
         XCTAssertTrue(app.buttons["media"].waitForExistence(timeout: 10))
         app.buttons["media"].tap()
         let tiles = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'media-'"))
@@ -659,12 +566,10 @@ final class GestureTests: XCTestCase {
             let whole = shown.count == 1 && abs(shown[0].frame.midX - window.midX) < 1.5 && shown[0].frame.width <= window.width + 1
             guard !whole else { return }
             bad.append("\(step): " + shown.map { "\($0.label) \($0.frame)" }.joined(separator: ", "))
-            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-            shot.lifetime = .keepAlways
-            add(shot)
-            if let dir = env["CORRAL_SHOTS"] {
-                try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("swipe-\(bad.count).png"))
-            }
+            let kept = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            kept.lifetime = .keepAlways
+            add(kept)
+            shot("swipe-\(bad.count)")
         }
         check("open")
         for i in 1..<count { drag(from: 0.85, to: 0.15, .fast); check("next \(i)") }
@@ -704,54 +609,34 @@ final class GestureTests: XCTestCase {
 
     /// Someone else's phone: the chats shared with it and nothing of sessions; permissions wait for their owner.
     func testSharedChats() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["CORRAL_LIVE"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else { throw XCTSkip("no demo environment") }
-        let app = XCUIApplication()
-        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
-        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        try needsDemo("CORRAL_LIVE")
         app.launch()
-        func shot(_ name: String) {
-            Thread.sleep(forTimeInterval: 0.8)
-            guard let dir = env["CORRAL_SHOTS"] else { return }
-            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
-        }
-        func row(_ name: String) -> XCUIElement { app.descendants(matching: .any)["bot-" + name].firstMatch }
-        XCTAssertTrue(row("Scout").waitForExistence(timeout: 20) && row("Harbor").exists)
-        XCTAssertFalse(row("team").exists || app.buttons["newSession"].exists || app.searchFields.firstMatch.exists)
+        XCTAssertTrue(bot("Scout").waitForExistence(timeout: 20) && bot("Harbor").exists)
+        XCTAssertFalse(bot("team").exists || app.buttons["newSession"].exists || app.searchFields.firstMatch.exists)
         XCTAssertFalse(app.staticTexts["Your turn"].exists)
-        shot("shared-list")
-        row("Harbor").tap()
+        settledShot("shared-list")
+        bot("Harbor").tap()
         XCTAssertTrue(app.staticTexts["Waits for Alex to answer"].firstMatch.waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["Allow"].exists || app.buttons["botSession"].exists)
-        shot("shared-waits")
+        settledShot("shared-waits")
         app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(row("Scout").waitForExistence(timeout: 5))
-        row("Scout").tap()
+        XCTAssertTrue(bot("Scout").waitForExistence(timeout: 5))
+        bot("Scout").tap()
         let field = app.textViews["Message"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText("Hello")
         app.buttons["botSend"].tap()
         XCTAssertTrue(app.staticTexts["On it."].firstMatch.waitForExistence(timeout: 12))
-        shot("shared-chat")
+        settledShot("shared-chat")
     }
 
     /// A photo from Photos to a bot, without Corral open: its chat has it afterwards.
     func testAPhotoIsShared() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["CORRAL_SWIPES"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
-            throw XCTSkip("no demo environment")
-        }
-        let app = XCUIApplication(), photos = XCUIApplication(bundleIdentifier: "com.apple.mobileslideshow")
-        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
-        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
-        func shot(_ name: String) {
-            Thread.sleep(forTimeInterval: 0.8)
-            guard let dir = env["CORRAL_SHOTS"] else { return }
-            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
-        }
+        try needsDemo("CORRAL_SWIPES")
+        let photos = XCUIApplication(bundleIdentifier: "com.apple.mobileslideshow")
         app.launch()
-        let scout = app.descendants(matching: .any)["bot-Scout"].firstMatch
+        let scout = bot("Scout")
         XCTAssertTrue(scout.waitForExistence(timeout: 20))
         Thread.sleep(forTimeInterval: 3)
         app.terminate()
@@ -775,47 +660,35 @@ final class GestureTests: XCTestCase {
         let text = photos.descendants(matching: .any)["shareText"].firstMatch
         text.tap()
         text.typeText("What is this?")
-        shot("share-sheet")
+        settledShot("share-sheet")
         send.tap()
         // Closes by itself only once it is sent.
         XCTAssertTrue(text.waitForNonExistence(timeout: 20))
-        shot("share-sent")
+        settledShot("share-sent")
         app.launch()
         XCTAssertTrue(scout.waitForExistence(timeout: 20))
         scout.tap()
         XCTAssertTrue(app.staticTexts["What is this?"].firstMatch.waitForExistence(timeout: 10))
-        shot("share-chat")
+        settledShot("share-chat")
     }
 
     /// The Mac's bots: their chats, an answer, a permission, a channel's thread.
     func testChatsWithBots() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["CORRAL_SWIPES"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
-            throw XCTSkip("no demo environment")
-        }
-        let app = XCUIApplication()
-        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
-        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        try needsDemo("CORRAL_SWIPES")
         app.launch()
-        func shot(_ name: String) {
-            Thread.sleep(forTimeInterval: 0.8)
-            guard let dir = env["CORRAL_SHOTS"] else { return }
-            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
-        }
-        func row(_ name: String) -> XCUIElement { app.descendants(matching: .any)["bot-" + name].firstMatch }
         func says(_ text: String) -> Bool { app.staticTexts[text].firstMatch.waitForExistence(timeout: 10) }
-        XCTAssertTrue(row("Scout").waitForExistence(timeout: 20))
+        XCTAssertTrue(bot("Scout").waitForExistence(timeout: 20))
         app.swipeUp(velocity: .slow)
-        shot("bots-list")
-        row("Scout").tap()
+        settledShot("bots-list")
+        bot("Scout").tap()
         XCTAssertTrue(says("Fixed the login page. Before and after:"))
         let file = app.buttons["chatFile-login-after.png"]
         XCTAssertTrue(file.waitForExistence(timeout: 5))
-        shot("bots-chat")
+        settledShot("bots-chat")
         file.tap()
         Thread.sleep(forTimeInterval: 1.5)
         XCTAssertFalse(file.isHittable)
-        shot("bots-file")
+        settledShot("bots-file")
         app.buttons["Close"].firstMatch.tap()
         Thread.sleep(forTimeInterval: 1)
         XCTAssertTrue(file.isHittable)
@@ -826,39 +699,28 @@ final class GestureTests: XCTestCase {
         XCTAssertTrue(says("Thanks") && app.buttons["botStop"].waitForExistence(timeout: 5))
         // All of the last row is above what floats over the end.
         XCTAssertLessThanOrEqual(app.staticTexts["Working…"].firstMatch.frame.maxY, app.buttons["botStop"].frame.minY)
-        shot("bots-working")
+        settledShot("bots-working")
         XCTAssertTrue(says("On it.") && app.buttons["botStop"].waitForNonExistence(timeout: 5))
         app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(row("Harbor").waitForExistence(timeout: 5))
-        row("Harbor").tap()
+        XCTAssertTrue(bot("Harbor").waitForExistence(timeout: 5))
+        bot("Harbor").tap()
         XCTAssertTrue(app.buttons["Allow"].waitForExistence(timeout: 10))
-        shot("bots-permission")
+        settledShot("bots-permission")
         app.buttons["Allow"].tap()
         XCTAssertTrue(says("Done, both are gone.") && app.buttons["Allow"].waitForNonExistence(timeout: 5))
         app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(row("team").waitForExistence(timeout: 5))
-        row("team").tap()
+        XCTAssertTrue(bot("team").waitForExistence(timeout: 5))
+        bot("team").tap()
         XCTAssertTrue(app.buttons["2 replies"].waitForExistence(timeout: 10))
-        shot("bots-channel")
+        settledShot("bots-channel")
         app.buttons["2 replies"].tap()
         XCTAssertTrue(says("Profile it first."))
-        shot("bots-thread")
+        settledShot("bots-thread")
     }
 
     func testTheListNarrowsToAState() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["CORRAL_SWIPES"] != nil, let key = env["CORRAL_DEMO_KEY"], let pairing = env["CORRAL_DEMO_PAIRING"] else {
-            throw XCTSkip("no demo environment")
-        }
-        let app = XCUIApplication()
-        app.launchEnvironment["CORRAL_DEMO_KEY"] = key
-        app.launchEnvironment["CORRAL_DEMO_PAIRING"] = pairing
+        try needsDemo("CORRAL_SWIPES")
         app.launch()
-        func shot(_ name: String) {
-            Thread.sleep(forTimeInterval: 0.8)
-            guard let dir = env["CORRAL_SHOTS"] else { return }
-            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
-        }
         /// Every state in view without scrolling.
         func fits() {
             let end = app.buttons["filter-menu"].frame.minX
@@ -866,18 +728,18 @@ final class GestureTests: XCTestCase {
         }
         let working = app.buttons["filter-working"], login = app.staticTexts["Fix login redirect"], dark = app.staticTexts["Dark mode for settings"]
         XCTAssertTrue(working.waitForExistence(timeout: 20) && login.waitForExistence(timeout: 10))
-        shot("list-all")
+        settledShot("list-all")
         working.tap()
         // What needs the user stays in every state.
         let notes = app.staticTexts["Release notes 0.4"]
         XCTAssertTrue(notes.waitForNonExistence(timeout: 5) && dark.exists && login.exists)
         fits()
-        shot("list-working")
+        settledShot("list-working")
         // A second state adds to it, a second tap takes one away.
         let needsYou = app.buttons["filter-needsYou"], all = app.buttons["filter-all"]
         needsYou.tap()
         XCTAssertTrue(login.waitForExistence(timeout: 5) && dark.exists && working.isSelected && needsYou.isSelected && !all.isSelected)
-        shot("list-two")
+        settledShot("list-two")
         // The next start shows the same.
         app.terminate()
         app.launch()
@@ -885,13 +747,13 @@ final class GestureTests: XCTestCase {
         working.tap()
         XCTAssertTrue(dark.waitForNonExistence(timeout: 5) && login.exists)
         all.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["bot-Scout"].firstMatch.waitForExistence(timeout: 5) && login.exists && all.isSelected && !needsYou.isSelected)
-        let menu = app.buttons["filter-menu"], scout = app.descendants(matching: .any)["bot-Scout"].firstMatch
+        XCTAssertTrue(bot("Scout").waitForExistence(timeout: 5) && login.exists && all.isSelected && !needsYou.isSelected)
+        let menu = app.buttons["filter-menu"], scout = bot("Scout")
         fits()
         menu.tap()
         let bots = app.buttons["Show Bots"]
         XCTAssertTrue(bots.waitForExistence(timeout: 5))
-        shot("list-menu")
+        settledShot("list-menu")
         bots.tap()
         XCTAssertTrue(scout.waitForNonExistence(timeout: 5))
         menu.tap()
