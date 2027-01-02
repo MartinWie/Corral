@@ -882,18 +882,23 @@ import XCTest
         XCTAssertTrue(app.buttons["filter-all"].waitForExistence(timeout: 20))
         app.buttons["filter-all"].tap()
         let unlock = app.buttons["Unlock"], screen = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        func switcher() {
+            screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.999))
+                .press(forDuration: 0.05, thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 1)
+        }
         func locks(_ what: XCUIElement, _ name: String) throws {
             XCTAssertTrue(what.waitForExistence(timeout: 15), name)
             settledShot(look + "lock-\(name)-open")
             try Data().write(to: refuse)
             // Still running, in the app switcher.
-            screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.999))
-                .press(forDuration: 0.05, thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 1)
+            switcher()
             settledShot(look + "lock-\(name)-switcher")
             app.activate()
             XCTAssertTrue(what.waitForExistence(timeout: 5), name + " after the app switcher")
             XCUIDevice.shared.press(.home)
             Thread.sleep(forTimeInterval: 2)
+            switcher()
+            settledShot(look + "lock-\(name)-left")
             app.activate()
             XCTAssertTrue(unlock.waitForExistence(timeout: 10), name)
             // Nor for VoiceOver.
@@ -920,6 +925,7 @@ import XCTest
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         try locks(field, "keyboard")
         XCTAssertEqual(field.value as? String, "A secret")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         let image = app.buttons.matching(NSPredicate(format: "label CONTAINS 'login-before'")).firstMatch
         XCTAssertTrue(image.waitForExistence(timeout: 10))
         image.tap()
