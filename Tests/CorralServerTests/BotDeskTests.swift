@@ -187,9 +187,9 @@ struct BotDeskTests {
         #expect(failure(b.runs.first)?.contains("restarted") == true && b.server.sync { b.server.desk.triggers.count } == 2)
         b.touch("go")
         // A folder that wasn't there when it was asked to watch it.
-        let (quiet, gap) = (TriggerRunner.quiet, TriggerRunner.gap)
-        (TriggerRunner.quiet, TriggerRunner.gap) = (0.2, 0.2)
-        defer { (TriggerRunner.quiet, TriggerRunner.gap) = (quiet, gap) }
+        let times = (TriggerRunner.quiet, TriggerRunner.gap, TriggerRunner.ownChange)
+        (TriggerRunner.quiet, TriggerRunner.gap, TriggerRunner.ownChange) = (0.2, 0.2, 1)
+        defer { (TriggerRunner.quiet, TriggerRunner.gap, TriggerRunner.ownChange) = times }
         b.server.sync { b.server.desk.edit(trigger: b.server.desk.triggers[1].id) { $0.last = .distantPast } }
         try await Task.sleep(for: .seconds(TriggerRunner.ownChange + 0.5))
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)

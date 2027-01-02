@@ -35,13 +35,14 @@ final class TestClient {
         return nextId
     }
 
-    /// Reads until `condition` holds over everything received, or `timeout` passes.
+    /// Reads until `condition` holds over everything received, `timeout` passes or the server closes.
     @discardableResult
     func until(timeout: TimeInterval = 5, _ condition: ([ServerWire.Frame]) -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         var buffer = [UInt8](repeating: 0, count: 65536)
         while !condition(frames), Date() < deadline {
             let n = Sys.read(fd, &buffer, buffer.count)
+            if n == 0 { break }   // the server closed: nothing more comes
             if n > 0, let more = try? decoder.feed(Data(buffer[0..<n])) { frames += more }
         }
         return condition(frames)
