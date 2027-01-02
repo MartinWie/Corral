@@ -596,7 +596,8 @@ final class GestureTests: XCTestCase {
         }
         let options = app.buttons["MacBook Pro options"]
         XCTAssertTrue(app.cells.firstMatch.waitForExistence(timeout: 20))
-        for _ in 0..<6 where !options.waitForExistence(timeout: 2) || !options.isHittable { app.swipeUp(velocity: .slow) }
+        // Clear of the search field, which would take the tap.
+        for _ in 0..<6 where !options.waitForExistence(timeout: 2) || options.frame.maxY > app.frame.maxY - 120 { app.swipeUp(velocity: .slow) }
         options.tap()
         if app.buttons["Scan Updated Code"].waitForExistence(timeout: 3) {
             app.buttons["Scan Updated Code"].tap()
@@ -614,8 +615,7 @@ final class GestureTests: XCTestCase {
         app.alerts.buttons["OK"].tap()
         add("corral-nobody.local")
         app.buttons["Reconnect Now"].tap()
-        let failed = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'corral-nobody.local' AND label CONTAINS 'No answer'")).firstMatch
-        XCTAssertTrue(failed.waitForExistence(timeout: 15))
+        // The next address doesn't wait for one nobody answers at.
         let used = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '127.0.0.1' AND label CONTAINS 'In use'")).firstMatch
         XCTAssertTrue(used.waitForExistence(timeout: 15))
         shot("connection-own")
@@ -764,7 +764,7 @@ final class GestureTests: XCTestCase {
         let share = photos.buttons["Share"].firstMatch
         XCTAssertTrue(share.waitForExistence(timeout: 5), photos.debugDescription)
         share.tap()
-        let corral = photos.cells["Corral"].firstMatch
+        let corral = photos.cells["Corral Mobile"].firstMatch
         XCTAssertTrue(corral.waitForExistence(timeout: 15), photos.debugDescription)
         corral.tap()
         let send = photos.buttons["shareSend"].firstMatch

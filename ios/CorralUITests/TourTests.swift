@@ -59,6 +59,9 @@ final class TourTests: XCTestCase {
 
     func testSessions() throws {
         app.launch()
+        // A run before may have left another filter.
+        XCTAssertTrue(app.buttons["filter-all"].waitForExistence(timeout: 20))
+        app.buttons["filter-all"].tap()
         let login = app.staticTexts["Fix login redirect"]
         XCTAssertTrue(login.waitForExistence(timeout: 20))
         XCTAssertTrue(app.staticTexts["Build Server"].waitForExistence(timeout: 20) || find("Nightly benchmarks").exists)
@@ -70,8 +73,9 @@ final class TourTests: XCTestCase {
         shot("06-permission")
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
-        let dark = app.staticTexts["Dark mode for settings"]
-        XCTAssertTrue(dark.waitForExistence(timeout: 5))
+        // Below the bots: not made until it is scrolled to.
+        let dark = find("Dark mode for settings")
+        XCTAssertTrue(dark.exists)
         dark.tap()
         let field = app.textViews.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10))
