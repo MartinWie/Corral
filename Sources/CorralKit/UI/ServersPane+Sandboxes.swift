@@ -42,7 +42,8 @@ extension ServersPane {
         switch phase {
         case .unknown, .stopped: parts.append(sessions == 0 ? "Stopped, starts with its next session" : "Stopped, starts when you open one of its sessions")
         case .running:
-            if case .offline = state { parts.append("Running, but it doesn't answer. Restart it") } else {
+            if case .offline = state { parts.append("Running, but it doesn't answer. Restart it") }
+            else if case .needsUpdate = state { parts.append("Running, but it needs an update before you can use it here") } else {
                 parts += ["Running", sessions == 1 ? "1 session" : "\(sessions) sessions"]
             }
             if let m = use?.memory { parts.append("\(SandboxForm.size(m)) memory") }

@@ -20,6 +20,7 @@ import Testing
         #expect(say(host, .running, .connecting, n: 2, use: .init(memory: 41 << 20, disk: nil)) == "Running · 2 sessions · 41 MB memory")
         #expect(say(host, .running, .connecting, n: 1, outdated: true) == "Running · 1 session · Restart it to use what is new")
         #expect(say(host, .running, .offline("x"), n: 1).contains("doesn't answer"))
+        #expect(say(host, .running, .needsUpdate(nil), unbuilt: true).contains("needs an update"))
         #expect(say(host, .building(.init(at: 3, of: 12)), unbuilt: true) == "Building its image, step 3 of 12…")
         #expect(say(host, .stopped, unbuilt: true).hasSuffix("Update available"))
         #expect(say(once, .stopped).hasSuffix("For one session"))
