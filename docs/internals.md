@@ -1133,7 +1133,8 @@ Off by default, on the Mac (Settings › Notifications › iPhone, `PushSettings
   what to keep quiet about (`mute`, `quiet`). Sending needs `curl` there.
 - **Keys and access.** A phone hears nothing once its access expired (`PushOrder.Phone.expires`). A server taken out of
   Settings is told to forget the phones; as it knew their keys, each phone is asked for a new one when it next connects
-  (`pushStale`, answer `renew`). Forgetting a Mac in the app tells that Mac first (`Push.leave`).
+  (`pushStale`, answer `renew`). One removed while offline doesn't hear it and can send until the phone's access expires; once
+  the key is new, no key opens its notes and they show the relay's plain words without a sound. Forgetting a Mac in the app tells that Mac first (`Push.leave`).
 - **Bots' answers** come from their chats (`BotManager.tellPhones`), not from their sessions; an answer a server gave
   while the Mac was away was told by that server. Approve-only phones hear nothing of bots. People with shared chats
   (`PushOrder.guests`) hear what bots say there, whether or not the user is at the Mac, and nothing else: no notices, no failures, no
