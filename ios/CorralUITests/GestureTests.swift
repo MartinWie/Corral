@@ -805,6 +805,7 @@ final class GestureTests: XCTestCase {
         func row(_ name: String) -> XCUIElement { app.descendants(matching: .any)["bot-" + name].firstMatch }
         func says(_ text: String) -> Bool { app.staticTexts[text].firstMatch.waitForExistence(timeout: 10) }
         XCTAssertTrue(row("Scout").waitForExistence(timeout: 20))
+        app.swipeUp(velocity: .slow)
         shot("bots-list")
         row("Scout").tap()
         XCTAssertTrue(says("Fixed the login page. Before and after:"))
