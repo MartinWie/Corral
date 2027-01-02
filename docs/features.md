@@ -227,10 +227,10 @@ the iPhone app. Neither the relay nor Apple can read the texts.
 - **Sessions keep running there.** They go on when the connection drops or the Mac is off. Corral shows them again
   once it is connected. Some Linux servers stop programs when you log out. Corral tells you and offers **Keep
   Running**.
-- **Start after a restart.** Turn this on for a server in **Settings › Servers**, and Corral's server starts there by
-  itself once after each restart. Corral also asks after it installs a server. It is off until you turn it on.
+- **Start after a restart.** Click **Edit** next to a server in **Settings › Servers** and turn this on. Corral's server
+  then starts there by itself once after each restart. Corral also asks after it installs a server. It is off until you turn it on.
   - **Linux:** it starts with the computer. This needs systemd. Corral tells you first if it has to let your programs
-    run there while you are not logged in. If only an administrator can allow that, the page says so.
+    run there while you are not logged in. If only an administrator can allow that, Corral says so there.
   - **Mac:** it starts when you log in on that Mac, not before. With FileVault, someone has to log in after each
     restart, as macOS has no automatic login then. Without FileVault, you can turn on automatic login in **System
     Settings › Users & Groups**.
@@ -328,5 +328,5 @@ A trigger sends a bot a prompt without you. Add them on the **Triggers** page of
 
 With **Only post when there is something to say**, checks that find nothing stay silent. Triggers of a bot on this Mac work
 while Corral is open. Triggers of a bot on a server also work while the Mac is off. To keep that after a restart of the server, turn on **Start
-after a restart** in **Settings › Servers**. A trigger that was due meanwhile runs once. Triggers of a connected Hermes or OpenClaw
+after a restart** for it in **Settings › Servers**. A trigger that was due meanwhile runs once. Triggers of a connected Hermes or OpenClaw
 always need Corral open on the Mac.

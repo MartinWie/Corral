@@ -29,7 +29,9 @@ final class ServersPane: NSObject {
     private var changing: Set<UUID> = []
     /// Just installed: asked about a start after a restart once the server says it can.
     private var fresh: Set<UUID> = []
-    /// Name, address and shown rows per saved host: the rows are rebuilt when it changes.
+    /// Chosen in Edit: done once the server answers, which a new address delays.
+    private var wanted: [UUID: Bool] = [:]
+    /// Name and address per saved host: the rows are rebuilt when it changes.
     private var signature: [String]?
 
     /// Seams for tests.
@@ -84,18 +86,11 @@ final class ServersPane: NSObject {
         let free = QuietButton(title: "Free Up Space…", target: nil, action: nil)
         let remove: GhostButton
         var kind: Action?
-        /// Below `row` while the server is connected.
-        let startRow: SettingsRow
-        let start = NSSwitch()
 
         init(id: UUID, row: SettingsRow, remove: GhostButton) {
             self.id = id
             self.row = row
             self.remove = remove
-            start.controlSize = .small
-            let indent = NSView()
-            indent.widthAnchor.constraint(equalToConstant: 4).isActive = true
-            startRow = SettingsRow(title: ServersPane.startTitle, leading: indent, accessory: start)
         }
     }
 
@@ -175,16 +170,14 @@ final class ServersPane: NSObject {
     func refresh() {
         let hosts = hosts
         askStarts()
-        let sig = hosts.map { "\($0.id) \($0.name) \($0.target) \(starts[$0.id]?.status != nil)" }
+        let sig = hosts.map { "\($0.id) \($0.name) \($0.target)" }
         if sig != signature {
             signature = sig
             var next: [UUID: HostRow] = [:]
             for host in hosts { next[host.id] = rows[host.id] ?? makeRow(host) }
             for host in hosts { next[host.id]?.row.titleLabel.stringValue = host.name }
             rows = next
-            list.setRows(hosts.isEmpty ? [emptyRow] : hosts.flatMap { host in
-                rows[host.id].map { starts[host.id]?.status == nil ? [$0.row] : [$0.row, $0.startRow] } ?? []
-            })
+            list.setRows(hosts.isEmpty ? [emptyRow] : hosts.compactMap { rows[$0.id]?.row })
             fillField()
         }
         let counts = sessionCounts()
@@ -195,6 +188,7 @@ final class ServersPane: NSObject {
             let usage = manager.mirrors.usage[host.id]
             r.row.caption = host.target + " · " + Self.status(s, installing: busy, sessions: counts[host.id] ?? 0)
                 + (busy ? "" : restart ? " · Update installed. Restart the server to use it" : behind ? " · Update available" : "")
+                + (starts[host.id]?.status?.on == true ? " · Starts after a restart" : "")
                 + (usage?.full == true ? " · Copy limit reached. Corral copies no new conversations (Settings › Sessions)" : "")
             r.free.isHidden = usage?.full != true || (usage?.old ?? 0) == 0
             r.free.setAccessibilityLabel("Free up space for \(host.name)")
@@ -206,11 +200,6 @@ final class ServersPane: NSObject {
             r.retry.setAccessibilityLabel("Retry \(host.name)")
             r.remove.setAccessibilityLabel("Remove \(host.name)")
             r.edit.setAccessibilityLabel("Edit \(host.name)")
-            guard let start = starts[host.id]?.status else { continue }
-            r.start.state = start.on ? .on : .off
-            r.start.isEnabled = (start.on || start.why == nil) && !changing.contains(host.id)
-            r.start.setAccessibilityLabel("\(Self.startTitle): \(host.name)")
-            r.startRow.caption = start.on ? Self.startCaption(host, s.info) : start.why ?? Self.startCaption(host, s.info)
         }
     }
 
@@ -220,8 +209,11 @@ final class ServersPane: NSObject {
         info?.os == "darwin" ? "when you log in on \(host.name)" : "when \(host.name) starts"
     }
 
-    static func startCaption(_ host: RemoteHost, _ info: HostInfo?) -> String {
-        "Corral's server starts \(startsAt(host, info)), so triggers of its bots also run before this Mac connects."
+    /// Edit's checkbox: on or off, whether it can be changed now, and a note below it.
+    func startChoice(_ host: RemoteHost) -> HostForm.Start {
+        guard let status = starts[host.id]?.status else { return .init(on: false, enabled: false, note: "You can change this while the server is connected.") }
+        let note = "Corral's server starts \(Self.startsAt(host, state(host.id).info)), so triggers of its bots also run before this Mac connects."
+        return .init(on: status.on, enabled: (status.on || status.why == nil) && !changing.contains(host.id), note: status.on ? note : status.why ?? note)
     }
 
     /// Asks each server once per connection, or again (`again`: the page shows, it may have been changed there).
@@ -242,6 +234,10 @@ final class ServersPane: NSObject {
             starts[host.id]?.status = status
             refresh()
         }
+        if let on = wanted.removeValue(forKey: host.id), on != status.on {
+            if on, status.needsLinger { return askStart(host, needsLinger: true, decline: "Cancel") }
+            return setStart(host, on, linger: false)
+        }
         guard fresh.remove(host.id) != nil, !status.on, status.why == nil, !page.windowClosed else { return }
         askStart(host, needsLinger: status.needsLinger, decline: "Not Now")
     }
@@ -254,22 +250,13 @@ final class ServersPane: NSObject {
                             + "“loginctl enable-linger”." : ""),
                         buttons: ["Start After a Restart", decline])
         Presenter.alert(a, page.sheetWindow) { [weak self] r in
-            guard let self else { return }
-            guard r == .alertFirstButtonReturn, self.saved(host) else { return self.refresh() }
+            guard r == .alertFirstButtonReturn, let self, self.saved(host) else { return }
             self.setStart(host, true, linger: needsLinger)
         }
     }
 
-    @objc func startFlipped(_ sender: NSSwitch) {
-        guard let host = host(for: sender, { $0.start }), let status = starts[host.id]?.status else { return }
-        let on = sender.state == .on
-        if on, status.needsLinger { return askStart(host, needsLinger: true, decline: "Cancel") }
-        setStart(host, on, linger: false)
-    }
-
     private func setStart(_ host: RemoteHost, _ on: Bool, linger: Bool) {
         guard changing.insert(host.id).inserted else { return }
-        refresh()
         Task { @MainActor [weak self] in
             if linger, case .failure(let f)? = await self?.keepRunning(host) {
                 return self?.changed(host, nil, why: Self.describe(f)) ?? ()
@@ -280,7 +267,7 @@ final class ServersPane: NSObject {
         }
     }
 
-    /// The switch shows what the server says now, or what it said last.
+    /// Shown is what the server says now, or what it said last.
     private func changed(_ host: RemoteHost, _ status: Autostart.Status?, why: String) {
         changing.remove(host.id)
         if let status, starts[host.id] != nil { starts[host.id]?.status = status }
@@ -298,8 +285,6 @@ final class ServersPane: NSObject {
         r.edit.wire(self, #selector(editClicked(_:)))
         r.free.wire(self, #selector(freeClicked(_:)))
         r.free.isHidden = true
-        r.start.target = self
-        r.start.action = #selector(startFlipped(_:))
         for v in [r.free, r.action, r.retry, r.edit, remove] { accessory.addArrangedSubview(v) }
         return r
     }
@@ -417,7 +402,8 @@ final class ServersPane: NSObject {
     /// The sheet with name, address, port and key; saves when they make an ssh destination.
     private func edit(_ draft: RemoteHost, new: Bool) {
         guard form == nil else { return }
-        let f = HostForm(host: draft, keys: HostDiscovery.privateKeys(in: sshDir), hasPassword: !new && passwords.has(draft))
+        let f = HostForm(host: draft, keys: HostDiscovery.privateKeys(in: sshDir), hasPassword: !new && passwords.has(draft),
+                         start: new ? nil : startChoice(draft))
         form = f
         let a = NSAlert(new ? "Add a server" : "Edit \(draft.name)",
                         "To use your own SSH settings, leave User empty and keep “SSH settings and agent”.",
@@ -438,15 +424,15 @@ final class ServersPane: NSObject {
                 if (order.firstIndex(of: host.phoneReach) ?? 0) > (order.firstIndex(of: draft.phoneReach) ?? 0) {
                     let wider = host.phoneReach == .anywhere ? "from any network" : "from local networks too"
                     return self.authenticate("let iPhones reach \(host.name) \(wider)") { [weak self] ok in
-                        if ok { self?.save(host, password: password, new: new) }
+                        if ok { self?.save(host, password: password, new: new, start: f.startChange) }
                     }
                 }
-                self.save(host, password: password, new: new)
+                self.save(host, password: password, new: new, start: f.startChange)
             }
         }
     }
 
-    private func save(_ host: RemoteHost, password: String?, new: Bool) {
+    private func save(_ host: RemoteHost, password: String?, new: Bool, start: Bool?) {
         // Before the connection starts: ssh asks for it at once.
         if let password { passwords.save(password, host) }
         else if !host.usesPassword { passwords.remove(host.id) }
@@ -457,6 +443,10 @@ final class ServersPane: NSObject {
             manager.setHosts(hosts.map { $0.id == host.id ? host : $0 })
             // A new password for the same address: no reconnect from the change itself.
             if password != nil { manager.hosts.retry(host.id) }
+            if let start {
+                wanted[host.id] = start
+                askStarts(again: true)
+            }
         }
     }
 
@@ -550,6 +540,7 @@ final class ServersPane: NSObject {
         manager.setHosts(hosts.filter { $0.id != host.id })
         passwords.remove(host.id)
         fresh.remove(host.id)
+        wanted[host.id] = nil
         if purge { manager.forgetHost(host.id) }
     }
 
@@ -662,7 +653,6 @@ final class ServersPane: NSObject {
     func applyTheme() {
         for r in rows.values {
             r.remove.surface = .card
-            r.startRow.applyColors()
         }
         emptyRow.applyColors()
     }
@@ -679,6 +669,15 @@ final class HostForm: NSObject {
     let key = Dropdown()
     let password = BoxSecureField()
     let phones = Dropdown()
+    /// Whether the server starts after a restart (Edit only).
+    struct Start {
+        var on: Bool, enabled: Bool, note: String
+    }
+    private let start: Start?
+    let startBox = NSButton(checkboxWithTitle: ServersPane.startTitle, target: nil, action: nil)
+    let startNote = NSTextField(wrappingLabelWithString: "")
+    /// What the user changed it to; nil: nothing.
+    var startChange: Bool? { start.flatMap { $0.on == (startBox.state == .on) ? nil : !$0.on } }
     private(set) var view: NSView!
     private var grid: NSGridView!
     /// A password is saved for this host: an empty field keeps it.
@@ -691,8 +690,9 @@ final class HostForm: NSObject {
     enum Auth: Int { case ssh, key, password }
     static let phoneTitles: [PhoneReach: String] = [.tailnet: "Tailscale only", .lan: "Tailscale and local network", .anywhere: "Any network"]
 
-    init(host: RemoteHost, keys: [String], hasPassword: Bool) {
+    init(host: RemoteHost, keys: [String], hasPassword: Bool, start: Start? = nil) {
         self.hasPassword = hasPassword
+        self.start = start
         super.init()
         name.stringValue = host.name
         name.placeholderString = "Name in Corral"
@@ -736,6 +736,18 @@ final class HostForm: NSObject {
             [NSTextField(labelWithString: "Password"), password],
             [NSTextField(labelWithString: "iPhones from"), phones],
         ])
+        if let start {
+            startBox.state = start.on ? .on : .off
+            startBox.isEnabled = start.enabled
+            startNote.stringValue = start.note
+            startNote.font = Fonts.caption
+            startNote.isSelectable = false
+            startNote.textColor = .secondaryLabelColor
+            startNote.preferredMaxLayoutWidth = 260
+            startNote.widthAnchor.constraint(equalToConstant: 260).isActive = true
+            grid.addRow(with: [NSGridCell.emptyContentView, startBox])
+            grid.addRow(with: [NSGridCell.emptyContentView, startNote]).topPadding = -4
+        }
         grid.column(at: 0).xPlacement = .trailing
         grid.rowAlignment = .firstBaseline
         grid.rowSpacing = 8

@@ -257,7 +257,7 @@ struct ServersPaneTests {
         #expect(!pane.passwords.has(host) && f.manager.workspace.settings.hosts.first?.usesPassword == false)
     }
 
-    /// One switch per connected server: what the server says, changed only when asked to.
+    /// A choice in Edit: what the server says, changed only when saved differently.
     @Test(.ownsGlobals) func startAfterARestart() async throws {
         let f = Fixture()
         defer { f.cleanup() }
@@ -266,7 +266,13 @@ struct ServersPaneTests {
         var said = [mini.id: Autostart.Status(), box.id: Autostart.Status(needsLinger: true)]
         var states: [UUID: HostState] = [:], sent: [String] = [], asked: [NSAlert] = [], lingered = 0
         var answer = NSApplication.ModalResponse.alertSecondButtonReturn
-        Presenter.alert = { a, _, done in asked.append(a); done(answer) }
+        var choose: NSControl.StateValue?, offered: (on: Bool, enabled: Bool, note: String)?
+        Presenter.alert = { a, _, done in
+            guard let form = pane.form else { asked.append(a); return done(answer) }
+            offered = (form.startBox.state == .on, form.startBox.isEnabled, form.startNote.stringValue)
+            if let choose { form.startBox.state = choose }
+            done(.alertFirstButtonReturn)
+        }
         pane.state = { states[$0] ?? .connecting }
         pane.startup = { id, on, reply in
             sent.append("\(id == mini.id ? "mini" : "box") \(on.map(String.init) ?? "?")")
@@ -282,49 +288,61 @@ struct ServersPaneTests {
         f.manager.setHosts([mini, box])
         pane.refresh()
         let (m, b) = (try #require(pane.rows[mini.id]), try #require(pane.rows[box.id]))
-        #expect(pane.list.rows == [m.row, b.row] && sent.isEmpty)
+        /// Edit, saved with the box as it is (nil) or set.
+        func edit(_ r: ServersPane.HostRow, _ on: NSControl.StateValue? = nil) { choose = on; pane.editClicked(r.edit) }
+        func on(_ h: RemoteHost) -> Bool? { pane.starts[h.id]?.status?.on }
+        edit(m)
+        #expect(sent.isEmpty && offered?.enabled == false && offered?.note == "You can change this while the server is connected.")
         func info(_ os: String, _ instance: String = "i") throws -> HostState { .connected(try #require(HostInfo(hello: ["instance": instance, "os": os]))) }
         states = [mini.id: try info("darwin"), box.id: try info("linux")]
         pane.refresh()
         pane.refresh()
-        #expect(pane.list.rows == [m.row, m.startRow, b.row, b.startRow] && sent == ["mini ?", "box ?"])
-        #expect(m.start.state == .off && m.start.isEnabled && m.startRow.caption.contains("when you log in on mini"))
-        #expect(b.startRow.caption.contains("when box starts") && asked.isEmpty)
+        #expect(pane.list.rows == [m.row, b.row] && sent == ["mini ?", "box ?"])
+        edit(b)
+        #expect(offered?.on == false && offered?.enabled == true && offered?.note.contains("when box starts") == true)
+        edit(m)
+        #expect(offered?.note.contains("when you log in on mini") == true && sent.count == 2 && asked.isEmpty)
 
-        func flip(_ r: ServersPane.HostRow, _ on: NSControl.StateValue) { r.start.state = on; pane.startFlipped(r.start) }
-        flip(m, .on)
-        #expect(!m.start.isEnabled)
-        #expect(await eventually { m.start.isEnabled })
-        #expect(m.start.state == .on && sent.last == "mini true" && asked.isEmpty)
-        flip(m, .off)
-        #expect(await eventually { m.start.isEnabled && m.start.state == .off } && sent.last == "mini false")
+        edit(m, .on)
+        #expect(pane.startChoice(mini).enabled == false)
+        #expect(await eventually { on(mini) == true && pane.startChoice(mini).enabled })
+        #expect(sent.last == "mini true" && asked.isEmpty && m.row.caption.hasSuffix(" · Starts after a restart"))
+        edit(m, .off)
+        #expect(await eventually { on(mini) == false && pane.startChoice(mini).enabled } && sent.last == "mini false")
+        #expect(!m.row.caption.contains("restart"))
 
-        // Lingering is said first; declined, nothing changes; refused there, the switch stays off.
-        flip(b, .on)
-        #expect(asked.count == 1 && asked[0].informativeText.contains("enable-linger") && b.start.state == .off && lingered == 0)
+        // Lingering is said first; declined, nothing changes; refused there, it stays off.
+        edit(b, .on)
+        #expect(asked.count == 1 && asked[0].informativeText.contains("enable-linger") && on(box) == false && lingered == 0)
         answer = .alertFirstButtonReturn
-        flip(b, .on)
-        #expect(await eventually { asked.last?.messageText == "Couldn't change box" && b.start.isEnabled })
-        #expect(b.start.state == .off && asked.last?.informativeText == "Access denied." && sent.last == "mini false")
-        flip(b, .on)
-        #expect(await eventually { b.start.state == .on && b.start.isEnabled } && sent.last == "box true")
+        edit(b, .on)
+        #expect(await eventually { asked.last?.messageText == "Couldn't change box" && pane.startChoice(box).enabled })
+        #expect(on(box) == false && asked.last?.informativeText == "Access denied." && !sent.contains("box true"))
+        edit(b, .on)
+        #expect(await eventually { on(box) == true && pane.startChoice(box).enabled } && sent.last == "box true")
 
         // Changed there by hand: shown when the page shows again. What can't be says why.
         said = [mini.id: .init(on: true), box.id: .init(why: "No systemd.")]
         pane.askStarts(again: true)
-        #expect(m.start.state == .on && b.start.state == .off && !b.start.isEnabled && b.startRow.caption == "No systemd.")
+        edit(b)
+        #expect(on(mini) == true && offered?.on == false && offered?.enabled == false && offered?.note == "No systemd.")
         // Gone with the connection, asked again by the next run of the server.
         states[mini.id] = .offline("x")
         states[box.id] = try info("linux", "j")
         sent = []
         pane.refresh()
-        #expect(pane.list.rows == [m.row, b.row, b.startRow] && sent == ["box ?"])
-        // No answer: said, and the switch is back.
+        #expect(on(mini) == nil && sent == ["box ?"])
+        // No answer: said, and it stays as it was. Saved while the server reconnects: done once it answers.
         states[mini.id] = try info("darwin", "k")
         pane.refresh()
+        let answers = pane.startup
         pane.startup = { _, _, reply in reply(nil) }
-        flip(m, .off)
-        #expect(await eventually { asked.last?.informativeText == "mini didn't answer." && m.start.isEnabled } && m.start.state == .on)
+        edit(m, .off)
+        pane.startup = { id, on, reply in on == nil ? answers(id, on, reply) : reply(nil) }
+        pane.askStarts(again: true)
+        #expect(await eventually { asked.last?.informativeText == "mini didn't answer." && pane.startChoice(mini).enabled } && on(mini) == true)
+        pane.askStarts(again: true)
+        #expect(on(mini) == true && !sent.contains("mini false"))
     }
 
     /// A new install asks once, when the server can: never after an update, never on its own.
@@ -348,13 +366,13 @@ struct ServersPaneTests {
         state = .connected(try #require(HostInfo(hello: ["instance": "i", "os": "darwin"])))
         pane.refresh()
         #expect(asked == ["Install Corral's server on mini?", "Start Corral's server on mini after a restart?"])
-        #expect(await eventually { pane.rows[host.id]?.start.isEnabled == true && on == yes })
+        #expect(await eventually { pane.startChoice(host).enabled && on == yes })
         state = .connected(try #require(HostInfo(hello: ["instance": "j", "os": "darwin"])))
         pane.refresh()
-        #expect(asked.count == 2 && pane.rows[host.id]?.start.state == (yes ? .on : .off))
+        #expect(asked.count == 2 && pane.startChoice(host).on == yes)
     }
 
-    /// Opt-in (CORRAL_SNAPSHOTS=<dir>): the page with a Mac, a Linux server and one that can't, light and dark.
+    /// Opt-in (CORRAL_SNAPSHOTS=<dir>): the page with a Mac that starts after a restart and two Linux servers, light and dark.
     @Test(.ownsGlobals, .enabled(if: SnapshotTests.dir != nil)) func snapshot() throws {
         let out = URL(fileURLWithPath: try #require(SnapshotTests.dir))
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
@@ -382,7 +400,7 @@ struct ServersPaneTests {
             pane.page.translatesAutoresizingMaskIntoConstraints = true
             pane.page.frame = box.bounds
             box.addSubview(pane.page)
-            SnapshotTests.render(box, to: out.appendingPathComponent("servers-start-after-restart-\(name).png"))
+            SnapshotTests.render(box, to: out.appendingPathComponent("servers-\(name).png"))
         }
     }
 
@@ -401,7 +419,8 @@ struct ServersPaneTests {
 extension ServersPaneTests {
     /// Switching how ssh signs in never grows the form past what the alert laid out.
     @Test func hostFormKeepsItsSize() {
-        let form = HostForm(host: RemoteHost(name: "box", target: "box"), keys: ["/k/id_ed25519"], hasPassword: false)
+        let form = HostForm(host: RemoteHost(name: "box", target: "box"), keys: ["/k/id_ed25519"], hasPassword: false,
+                            start: .init(on: true, enabled: true, note: String(repeating: "A long note. ", count: 12)))
         let size = form.view.frame.size
         for auth in [HostForm.Auth.key, .password, .ssh, .key] {
             form.auth.selectItem(at: auth.rawValue)

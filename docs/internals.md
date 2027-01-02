@@ -880,7 +880,7 @@ question counts only sessions that end with the app (`endsWithApp`).
   restarts the server (`restartHostServer`; agents running then resume, `Run.resumesAgent`), also one of
   another wire version, which gets `quit` right after its hello (`HostConnection.restartServer`). Restart Server shows
   when an install landed without the restart (`awaitsRestart`). `HostInstaller.Probe.platform` picks the build.
-- Start after a restart (`Autostart`, request and feature `startup`): a switch per server, off until the user turns it on,
+- Start after a restart (`Autostart`, request and feature `startup`): a choice in each server's Edit, off until the user turns it on,
   asked once after a first install. The server says what is set there (`status`), read each time from the system, so
   changes by hand show; Settings asks when it connects and when the page or its window comes forward. The file starts the
   install's binary (`RemoteHost.installDir`, never an app's) with `--socket`, once: no KeepAlive, no Restart, and the
