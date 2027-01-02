@@ -171,10 +171,8 @@ final class Remote: Identifiable {
     @ObservationIgnored private var ping: Task<Void, Never>?
     /// Reconnects after a drop wait 2, 4, 8… s, up to a minute; a connection that works resets it.
     @ObservationIgnored private var retries = 0
-    /// The server's `features` (from hello); views offer what it can do.
-    private(set) var features: Set<String> = []
-    /// What this app can't work without. Add one when the wire changes in a way older servers get wrong.
-    static let requiredFeatures: Set = ["observe", "pi-confirm"]
+    /// The server makes the grid's previews (macOS servers): a few KB instead of the whole file.
+    private(set) var makesThumbnails = false
 
     init(machine: Machine) {
         self.machine = machine
@@ -226,12 +224,8 @@ final class Remote: Identifiable {
                 return true
             }
             guard gen == generation else { return client.close() }
-            take(reach: (hello["reach"] as? String).flatMap(Reach.init) ?? (hello["restricted"] as? Bool == false ? .everything : .watching))
-            features = Set(hello["features"] as? [String] ?? [])
-            // An older server keeps running across app updates: ask for its update instead of half working.
-            guard Self.requiredFeatures.isSubset(of: features) else {
-                throw WireClient.ServerError(message: machine.info.isMac ? OutdatedServer.mac : OutdatedServer.server(machine.info.name))
-            }
+            take(reach: (hello["reach"] as? String).flatMap(Reach.init) ?? .watching)
+            makesThumbnails = (hello["features"] as? [String])?.contains("media-thumb") == true
             self.client = client
             if reach != .chats {
                 _ = try await client.request("observe") { [weak self] reply in
@@ -457,9 +451,6 @@ final class Remote: Identifiable {
                             note: r["note"] as? String)
     }
 
-    /// The server makes the grid's previews (macOS servers): a few KB instead of the whole file.
-    var makesThumbnails: Bool { features.contains("media-thumb") }
-
     func mediaThumbnail(_ session: UUID, path: String, pixels: Int) async throws -> String {
         let r = try await request("media-thumb", ["session": session.uuidString, "path": path, "pixels": pixels])
         guard let data = r["data"] as? String else { throw Self.unreadable }
@@ -476,8 +467,7 @@ final class Remote: Identifiable {
         return (data, size, modified)
     }
 
-    /// To a server that knows how.
-    var takesFiles: Bool { reach != .watching && features.contains(AttachedFile.feature) }
+    var takesFiles: Bool { reach != .watching }
 
     func upload(_ file: OutgoingFile, from url: URL, for session: UUID?, progress: (Double) -> Void) async throws -> String {
         // A part on a slow link takes longer than a ping.

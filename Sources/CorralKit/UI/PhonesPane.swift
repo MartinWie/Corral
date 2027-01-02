@@ -216,7 +216,7 @@ final class PhonesPane: NSObject {
         checkingServer = true
         manager.askServer(["t": "hello"]) { [weak self] hello in
             guard let self else { return }
-            guard let features = hello?["features"] as? [String], !features.contains("machines") else {
+            guard let features = hello?["features"] as? [String], !Set(RemoteHost.serverFeatures).isSubset(of: features) else {
                 self.checkingServer = false
                 return self.scan()
             }
