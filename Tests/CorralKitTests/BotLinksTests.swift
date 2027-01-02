@@ -363,6 +363,23 @@ import Testing
         #expect(bots.talking == 0)
     }
 
+    /// Looking for a connected agent, starting it and reading its files: on the host, by its own way in.
+    @Test func whatRunsOnAHostGoesThroughItsWayIn() async throws {
+        defer { f.cleanup() }
+        let log = home.appendingPathComponent("way-in")
+        let host = RemoteHost(name: "box", target: "box", via: "printf '%s\\n' \"$3\" >> \(shellQuote(log.path)); exit 1")
+        m.setHosts([host])
+        func ran(_ script: String) -> Bool { ((try? String(contentsOf: log, encoding: .utf8)) ?? "").contains(script) }
+        let marker = home.appendingPathComponent("ran-here").path
+        let read = try #require(bots.links.reader("touch \(shellQuote(marker))", on: host.id))
+        #expect(await read(5).status == 1)
+        #expect(ran("ran-here"))
+        let client = try #require(bots.links.client("touch \(shellQuote(marker)); exec agent", on: host.id))
+        client.open(nil, orNew: true, folder: "/", choices: [:], tries: 1) { _ in }
+        await waitUntil { ran("exec agent") }
+        #expect(ran("exec agent") && !FileManager.default.fileExists(atPath: marker))
+    }
+
     @Test func aServerGetsNothingOfThisMac() async throws {
         defer { f.cleanup() }
         let host = RemoteHost(name: "box", target: "box", via: "cat")

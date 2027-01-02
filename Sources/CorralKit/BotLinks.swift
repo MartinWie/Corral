@@ -57,7 +57,7 @@ final class BotLinks {
 
     init(_ bots: BotManager) { self.bots = bots }
 
-    private func client(_ command: String, on host: UUID?) -> ACPClient? {
+    func client(_ command: String, on host: UUID?) -> ACPClient? {
         // No script of the user's: `corral` takes it for a bot.
         guard let host else {
             return ACPClient(["/bin/sh", "-c", command], environment: environment().merging([CorralCLI.sessionVariable: UUID().uuidString]) { $1 })

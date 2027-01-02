@@ -17,7 +17,8 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
     public var name: String
     /// As given to ssh: a Host from ~/.ssh/config, user@host, or ssh://user@host:port.
     public var target: String
-    /// Instead of ssh: a shell command whose stdin and stdout reach `corral-server stdio` on the host.
+    /// Instead of ssh: a shell command that runs its arguments (`"$@"`) on the host, with stdin and stdout passed on.
+    /// The connection and every setup script go through it.
     public var via: String?
     /// Private key to log in with (only that one); nil leaves it to the ssh config and agent.
     public var identityFile: String?
@@ -125,15 +126,18 @@ public struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
 
     /// The connection's process.
     public var command: [String] {
-        if let via, !via.isEmpty { return ["/bin/sh", "-c", via] }
-        return ssh(Self.remoteServer + " stdio")
+        through("exec \(Self.remoteServer) stdio") ?? ssh(Self.remoteServer + " stdio")
     }
 
     /// A one-shot command on the host, run by `sh` whatever the login shell (fish reads POSIX differently).
-    /// With `via` it runs here: tests point HOME elsewhere.
     public func command(running script: String) -> [String] {
-        if let via, !via.isEmpty { return ["/bin/sh", "-c", script] }
-        return ssh("sh -c " + shellQuote(script))
+        through(script) ?? ssh("sh -c " + shellQuote(script))
+    }
+
+    /// `script` handed to `via` as arguments, so nothing of it runs on this Mac; nil: over ssh.
+    private func through(_ script: String) -> [String]? {
+        guard let via, !via.isEmpty else { return nil }
+        return ["/bin/sh", "-c", via, "corral", "sh", "-c", script]
     }
 
     /// System ssh (the user's config, agent, ProxyJump, Tailscale SSH), never prompting (a prompt is the
