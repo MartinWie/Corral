@@ -106,7 +106,7 @@ enum Motion {
         return now - lastSwitch >= 0.15
     }
 
-    /// M2 page entrance (terminal ↔ placeholder ↔ launch cover): rise 8 pt over 0.22 s; under
+    /// Page entrance (terminal ↔ placeholder ↔ launch cover): rise 8 pt over 0.22 s; under
     /// Reduce Motion opacity only, 0.15 s.
     static func pageEntrance(full: Bool) -> (rise: CGFloat, duration: Double) {
         full ? (-8, 0.22) : (0, 0.15)

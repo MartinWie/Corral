@@ -8,7 +8,7 @@ final class CorralSplitView: NSSplitView {
     override func drawDivider(in rect: NSRect) {}
 }
 
-/// Main window: sidebar (sessions) + terminal card on one themed chrome surface (§3.1).
+/// Main window: sidebar (sessions) + terminal card on one themed chrome surface.
 /// Menu and toolbar actions land here.
 final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopoverDelegate, SessionUI, SidebarDelegate {
     let manager: SessionManager
@@ -249,7 +249,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
         return Motion.shouldAnimate(content)
     }
 
-    /// Layers the M31 fade covers: the window content and the owned toolbar views, which live in the
+    /// Layers the theme fade covers: the window content and the owned toolbar views, which live in the
     /// titlebar container (a sibling of the content view). The native title and traffic lights snap.
     var themeFadeLayers: [CALayer] {
         let d = toolbarDelegate
@@ -257,7 +257,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
         return views.compactMap { $0?.layer }
     }
 
-    /// M31: one-shot fade, added before the new tokens are applied; dropped when nothing changed.
+    /// One-shot fade, added before the new tokens are applied; dropped when nothing changed.
     /// Returns whether the tokens changed.
     @discardableResult
     func crossfadeTheme(animated: Bool, _ change: () -> Bool) -> Bool {
@@ -365,7 +365,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSPopove
         if keyboard { window?.makeFirstResponder(sidebar.outline) }
     }
 
-    /// M21: instant collapse (exactly one terminal resize) under a 0.12 s crossfade of the split view.
+    /// Instant collapse (exactly one terminal resize) under a 0.12 s crossfade of the split view.
     func setSidebarCollapsed(_ collapsed: Bool, fade: Bool) {
         guard let item = sidebarItem, item.isCollapsed != collapsed else { return }
         if collapsed { moveFocusOutOfSidebar() }

@@ -112,7 +112,7 @@ final class ChevronView: NSView {
 
 // MARK: - Session row (38 pt)
 
-/// What a session row shows; built from the live status (content-by-state table, §3.6).
+/// What a session row shows; built from the live status (content-by-state table).
 struct SessionRowModel: Equatable {
     var title: String
     var subtitle: String
@@ -419,7 +419,7 @@ final class PipsView: NSView {
     }
 }
 
-/// Transparent hit target that hosts the chevron (wider than the glyph, per §3.7).
+/// Transparent hit target that hosts the chevron (wider than the glyph).
 final class DisclosureButton: NSButton {
     let chevron = ChevronView(frame: NSRect(x: 0, y: 0, width: 18, height: 28))
 
@@ -537,7 +537,7 @@ final class FolderRowView: NSTableCellView, SidebarCell {
         setAccessibilityLabel(m.needsInput > 0 ? "\(m.name), \(m.needsInput) waiting" : m.name)
     }
 
-    /// M17: appear pops, increments push up and bump, decrements push down, disappear shrinks out.
+    /// Appear pops, increments push up and bump, decrements push down, disappear shrinks out.
     private func updateBadge(_ n: Int, animated: Bool) {
         let old = shownCount
         shownCount = n

@@ -14,7 +14,7 @@ struct StatusVisual: Equatable {
     var drawableLogo: String? { logo.flatMap { AppIcons.image($0, size: 12) != nil ? $0 : nil } }
 }
 
-/// Status glyph left of a session name (spec §3.5). Shape, size and motion carry the state, not hue alone:
+/// Status glyph left of a session name. Shape, size and motion carry the state, not hue alone:
 /// needs input (amber bubble, 16 wide, halo + L2 ping) > error (red triangle, 14) > done-unread disc = working
 /// ring (12) > calm glyphs (9–11).
 ///
@@ -64,7 +64,7 @@ final class StatusIconView: NSView {
             }
         }
 
-        /// Calm states arrive with a plain crossfade (M16); the rest have their own entrance.
+        /// Calm states arrive with a plain crossfade; the rest have their own entrance.
         func crossfades(from old: Look) -> Bool {
             switch self {
             case .idle, .logo, .exited: return true
@@ -103,7 +103,7 @@ final class StatusIconView: NSView {
     /// Selected row in the key window: the halo stays static and L2 does not run.
     var haloSuppressed = false { didSet { if oldValue != haloSuppressed { haloSuppressionChanged() } } }
     /// Whether needs input draws a halo at all (static, L2 or burst). Off by default for preview tiles: the
-    /// sidebar row already pings for that agent, and the rule is one L2 per waiting thing (§4.3).
+    /// sidebar row already pings for that agent, and the rule is one L2 per waiting thing.
     var showsHalo: Bool { didSet { if oldValue != showsHalo { haloVisibilityChanged() } } }
     private(set) var loopsPaused = false
     private(set) var visual: StatusVisual?
@@ -529,7 +529,7 @@ final class StatusIconView: NSView {
         syncLoops()
     }
 
-    // MARK: Transitions (M10–M16)
+    // MARK: Transitions
 
     /// One-shot from `old` to `new`. The model is final first; animations run from fixed or presentation values.
     func transition(from old: Look, to new: Look) {
@@ -554,7 +554,7 @@ final class StatusIconView: NSView {
             stage.add(fade, forKey: kCATransition)
         } else {
             let leaving = parts(for: old).subtracting(parts(for: new))
-            // M15: the unread disc settles (shrinks and fades) into the quiet check.
+            // The unread disc settles (shrinks and fades) into the quiet check.
             var settle = false
             if case .doneSeen = new, old == .doneUnread { settle = true }
             if leaving.contains(.halo) {

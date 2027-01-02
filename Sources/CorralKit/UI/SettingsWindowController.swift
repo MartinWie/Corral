@@ -932,7 +932,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Paths in `secondary`; "Not set" in `tertiary`: it is the row's only "no directory" signal, so it keeps
-    /// ≥ 3:1 (quaternary is decoration only, §2.3) and stays quieter than a path through its font and tone.
+    /// ≥ 3:1 (quaternary is decoration only) and stays quieter than a path through its font and tone.
     static func pathColor(set: Bool, _ r: Ramp) -> NSColor { set ? r.secondary : r.tertiary }
 
     func refreshIntegrations() {
@@ -1090,7 +1090,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func themeChanged() { MainActor.assumeIsolated { applyTheme(animated: true) } }
 
-    /// Recolors the window from `Theme.tokens`. Animated: one crossfade snapshot (M31), added before recoloring.
+    /// Recolors the window from `Theme.tokens`. Animated: one crossfade snapshot, added before recoloring.
     func applyTheme(animated: Bool) {
         let t = Theme.tokens, r = t.ramp(.card)
         if animated, Motion.shouldAnimate(root), let layer = root.layer {

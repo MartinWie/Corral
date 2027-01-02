@@ -303,7 +303,7 @@ final class SidebarBottomBar: NSView {
     }
 }
 
-// MARK: - Attention edge chip (§3.10)
+// MARK: - Attention edge chip
 
 /// Amber capsule at the top or bottom scroll edge: "↑ 2 waiting". Click scrolls to the nearest one.
 final class AttentionEdgeChip: NSView {
@@ -482,7 +482,7 @@ final class AttentionEdgeChip: NSView {
     }
 }
 
-// MARK: - Integrations banner (§3.12)
+// MARK: - Integrations banner
 
 /// Borderless accent link with an underline on hover.
 final class LinkButton: NSButton {

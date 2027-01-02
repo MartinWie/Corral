@@ -491,7 +491,7 @@ struct ContainerTests {
         p.playEntrance()
         #expect(p.previewPage.layer?.animationKeys() == nil)
 
-        // M2 scope: terminal → page and empty ↔ preview enter; preview → preview refreshes in place.
+        // The entrance plays for terminal → page and empty ↔ preview; preview → preview refreshes in place.
         let a = PlaceholderView.Page.closed(UUID()), b = PlaceholderView.Page.closed(UUID())
         typealias C = TerminalContainerViewController
         #expect(C.placeholderEnters(hidden: true, current: a, next: a))

@@ -1,7 +1,7 @@
 import AppKit
 import CorralCore
 
-/// Covers the selected terminal while its agent launches directly (spec: launch cover). One shared
+/// Covers the selected terminal while its agent launches directly. One shared
 /// instance in the card, sized to the terminal stack and filled with the card color, so the terminal
 /// underneath keeps rendering and its first agent frame is ready when the cover dissolves.
 /// Never takes keyboard focus: typing goes to the terminal (and reveals it).

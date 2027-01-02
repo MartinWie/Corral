@@ -50,7 +50,7 @@ final class PanelSurfaceView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// No masksToBounds (§3.15): content insets keep everything clear of the corners. AppKit clips a
+    /// No masksToBounds: content insets keep everything clear of the corners. AppKit clips a
     /// window's content view by default.
     override var clipsToBounds: Bool {
         get { false }

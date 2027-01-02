@@ -595,7 +595,7 @@ struct SidebarTests {
         #expect(s.banner.isHidden)
     }
 
-    // MARK: Update paths (§4.4)
+    // MARK: Update paths
 
     @Test func statusChangesReconfigureVisibleRowsInPlace() {
         let (f, s, w) = makeWindowed()
