@@ -58,34 +58,7 @@ struct PerformanceTests {
     @Test func benchRunnerEndToEndWithFakeTerminals() async throws {
         let f = Fixture()
         defer { f.cleanup() }
-        f.factory.emitReady = true
-        let marker = BenchRunner.stubMarker
-        f.factory.onBinding = { t, binding in
-            guard binding.hasPrefix("text:") else { return }
-            // `exit` in the follow-up shell: libghostty (patched, no forced wait-after-command) closes it.
-            if binding == "text:exit\\n" {
-                DispatchQueue.main.async { f.manager.closeRequested(t, processAlive: false) }
-                return
-            }
-            // Typed stub (old path): echoed command line, then its output.
-            if binding.contains(marker) { t.text = "~ ❯ printf '%s\\n' \(marker); sleep 0.5\n\(marker)\n" }
-            if binding.contains("INTEG") { t.text += "INTEG=1\n" }
-            DispatchQueue.main.async {
-                _ = f.manager.perform(.commandFinished(exitCode: 0, seconds: 0.01), terminal: t)
-            }
-        }
-        // Direct stub agent: first frame, exit report, then the follow-up shell's prompt.
-        f.factory.onMake = { t in
-            guard t.launch.command != nil else { return }
-            t.text = "\n\(marker)\n"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                f.manager.handleHook(HookWire.Message(surface: t.sessionId,
-                                                      event: HookEvent(agent: .claude, event: AgentLaunch.exitEvent, exitCode: 3)))
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    _ = f.manager.perform(.pwd(f.dir.path), terminal: t)
-                }
-            }
-        }
+        f.factory.answerTheBench()
         let w = MainWindowController(manager: f.manager)
         let out = f.dir.appendingPathComponent("bench.json")
         let bench = BenchRunner(manager: f.manager, window: w, output: out)
@@ -116,6 +89,7 @@ struct PerformanceTests {
         #expect(byName["split_hosted"]?.p50 == 1)
         #expect(byName["split_exit_closes"]?.p50 == 1)
         #expect(byName["typed_launch_clean"]?.p50 == 0)
+        #expect(byName["find_counts_matches"]?.p50 == 1)
         #expect(byName["command_round_trip"]?.samples.count == 5)
         #expect(byName["idle_watch_events"]?.p50 == 0 && byName["hidden_frames_held"]?.p50 == 0)
         #expect(f.manager.live.isEmpty)

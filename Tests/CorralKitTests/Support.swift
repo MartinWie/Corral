@@ -75,6 +75,42 @@ final class FakeFactory: TerminalFactory {
     func terminal(_ id: UUID) -> FakeTerminal? { made.last { $0.sessionId == id } }
 }
 
+extension FakeFactory {
+    /// Its terminals answer what `BenchRunner` types and starts, as a shell would.
+    func answerTheBench() {
+        emitReady = true
+        let marker = BenchRunner.stubMarker
+        onBinding = { [weak self] t, binding in
+            guard let handler = self?.actionHandler else { return }
+            if binding == "start_search" { _ = handler.perform(.startSearch(nil), terminal: t) }
+            if binding.hasPrefix("search:"), binding != "search:" { _ = handler.perform(.searchTotal(4), terminal: t) }
+            guard binding.hasPrefix("text:") else { return }
+            // `exit` in the follow-up shell: libghostty (patched, no forced wait-after-command) closes it.
+            if binding == "text:exit\\n" {
+                DispatchQueue.main.async { handler.closeRequested(t, processAlive: false) }
+                return
+            }
+            // Typed stub (old path): echoed command line, then its output.
+            if binding.contains(marker) { t.text = "~ ❯ printf '%s\\n' \(marker); sleep 0.5\n\(marker)\n" }
+            if binding.contains("INTEG") { t.text += "INTEG=1\n" }
+            if binding.contains("seq 1 400") { t.text = "399\n400\n" }
+            DispatchQueue.main.async { _ = handler.perform(.commandFinished(exitCode: 0, seconds: 0.01), terminal: t) }
+        }
+        // Direct stub agent: first frame, exit report, then the follow-up shell's prompt.
+        onMake = { [weak self] t in
+            guard t.launch.command != nil else { return }
+            t.text = "\n\(marker)\n"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                (self?.actionHandler as? SessionManager)?.handleHook(
+                    HookWire.Message(surface: t.sessionId, event: HookEvent(agent: .claude, event: AgentLaunch.exitEvent, exitCode: 3)))
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    _ = self?.actionHandler?.perform(.pwd(t.launch.cwd), terminal: t)
+                }
+            }
+        }
+    }
+}
+
 final class FakeUI: SessionUI {
     var window: NSWindow?
     var isWindowKey = true
