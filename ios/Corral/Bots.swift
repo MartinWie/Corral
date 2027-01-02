@@ -324,7 +324,7 @@ final class BotsModel {
         let macs = model.remotes.filter { $0.machine.info.isMac && $0.state == .ready }
         // Narrowed to approve-only since.
         for mac in macs where mac.reach == .watching { forget(mac.machine.pairing, model) }
-        var shut = closed.intersection(macs.map(\.machine.pairing))
+        var shut = closed.intersection(macs.filter { $0.reach != .watching }.map(\.machine.pairing))
         // One that refuses shows none; one out of reach, or where Corral isn't open, keeps its own.
         await Self.ask(macs.filter { $0.reach != .watching }, Self.home(of:)) { mac, answer in
             switch answer {

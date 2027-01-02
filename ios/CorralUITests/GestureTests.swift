@@ -858,9 +858,10 @@ import XCTest
         Thread.sleep(forTimeInterval: 2)
         app.terminate()
         app.launch()
-        XCTAssertTrue(why.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["filter-all"].waitForExistence(timeout: 20))
+        // First, as the reason may be below the fold too.
         let row = scout()
-        XCTAssertTrue(row.exists)
+        XCTAssertTrue(why.waitForExistence(timeout: 20) && row.exists)
         settledShot(look + "closed-list")
         row.tap()
         XCTAssertTrue(said.waitForExistence(timeout: 10) && why.exists)
@@ -913,7 +914,7 @@ import XCTest
             XCTAssertTrue(unlock.waitForNonExistence(timeout: 10) && what.waitForExistence(timeout: 5) && what.isHittable, name)
         }
         app.buttons["Settings"].tap()
-        try locks(app.switches["requireFaceID"].firstMatch, "settings")
+        try locks(app.navigationBars["Settings"], "settings")
         app.swipeDown(velocity: .fast)
         XCTAssertTrue(app.buttons["newSession"].waitForExistence(timeout: 5))
 
