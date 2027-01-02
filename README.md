@@ -37,8 +37,9 @@ You need a Mac with Apple silicon, macOS 15 or later, and at least one of the fo
    without asking you. Choose **Ask first** if you want to decide. [More about bots](docs/features.md#bots)
 4. **Let agents start agents.** Click **Install Skill** under your agent in **Settings › Agents**.
    [Examples](docs/features.md#agent-orchestration)
-5. **Add your iPhone.** There is no public download. You can
-   [build the app yourself](docs/features.md#get-the-iphone-app).
+5. **Add your iPhone.** The app is in beta, by invitation only. To become a tester,
+   [open an issue](https://github.com/MartinWie/Corral/issues/new?title=iPhone%20beta), but leave out your
+   email address, as issues are public. [More about the beta](docs/features.md#get-the-iphone-app)
 
 ⌘/ shows all [keyboard shortcuts](docs/features.md#keyboard-shortcuts).
 
