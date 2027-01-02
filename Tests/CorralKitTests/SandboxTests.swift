@@ -325,5 +325,11 @@ import Testing
         #expect(f.manager.leavingSandbox(bots.bots[0], to: box.id) == nil)
         f.manager.setHosts([])
         #expect((f.manager.leavingSandbox(bots.bots[0], to: nil) != nil) == sandbox)
+        // Also once its conversations are deleted here: the bot and its files are still from there.
+        f.manager.forgetHost(box.id)
+        #expect((f.manager.leavingSandbox(bots.bots[0], to: nil) != nil) == sandbox)
+        bots.delete(bot: id)
+        f.manager.forgetHost(box.id)
+        #expect(!f.manager.isSandbox(box.id))
     }
 }

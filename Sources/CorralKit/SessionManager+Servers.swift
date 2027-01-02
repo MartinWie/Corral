@@ -1313,7 +1313,8 @@ extension SessionManager {
         drop(workspace.sessions.values.filter { $0.host == host }.map(\.id))
         index.removeHost(host)
         mirrors.delete(host)
-        workspace.settings.formerSandboxes.remove(host)
+        // A bot that ran there still has its files from there.
+        if !bots.bots.contains(where: { $0.host == host }) { workspace.settings.formerSandboxes.remove(host) }
         emit(.structure)
         scheduleSave()
     }
