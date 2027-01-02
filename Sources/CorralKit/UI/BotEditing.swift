@@ -62,6 +62,11 @@ final class BotEditing {
             guard let self, let id = (form as? BotEditor)?.bot.id ?? connected?.bot.id ?? (form as? BotChannelEditor)?.channel.id else { return }
             switch answer {
             case .alertFirstButtonReturn:
+                if let editor = form as? BotEditor, let ask = editor.leavingSandbox {
+                    stays = true
+                    form.removeFromSuperview()
+                    return DispatchQueue.main.async { self.ask(ask, editor, title: title) }
+                }
                 let problem = (form as? BotEditor)?.save() ?? connected?.save() ?? (form as? BotChannelEditor)?.save()
                 if let problem {
                     // Again with what was typed, once this sheet is gone.
@@ -74,6 +79,15 @@ final class BotEditing {
                 DispatchQueue.main.async { self.confirmDelete(id) }
             default: break
             }
+        }
+    }
+
+    /// Cancel goes back to the form, with what was typed.
+    private func ask(_ ask: (title: String, text: String), _ form: BotEditor, title: String) {
+        Presenter.alert(NSAlert(ask.title, ask.text, buttons: ["Move", "Cancel"]), window()) { [weak self] r in
+            let problem = r == .alertFirstButtonReturn ? form.save() : ""
+            guard let problem else { return }
+            DispatchQueue.main.async { self?.edit(form, title: title, note: problem, exists: true) }
         }
     }
 
