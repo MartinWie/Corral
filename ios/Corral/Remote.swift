@@ -441,7 +441,7 @@ final class Remote: Identifiable {
         return try await self.request("app", ["request": request], timeout: timeout)
     }
 
-    static let unreadable = WireClient.ServerError(message: "The server sent something unreadable.")
+    static let unreadable = WireClient.ServerError.unreadable
 
     /// A request that may take its time: a late one fails alone, the link stays.
     func request(_ type: String, _ fields: [String: Any], timeout: Duration = WireClient.timeout) async throws -> Message {

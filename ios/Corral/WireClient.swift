@@ -17,6 +17,7 @@ final class WireClient {
     struct ServerError: LocalizedError {
         let message: String
         var errorDescription: String? { message }
+        static let unreadable = ServerError(message: "The server sent something unreadable.")
     }
 
     /// The link closed or a request timed out: worth another try.

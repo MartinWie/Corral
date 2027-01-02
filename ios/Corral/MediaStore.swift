@@ -218,10 +218,10 @@ final class MediaStore {
             // Changed while it was fetched: the list is stale.
             guard r.size == f.size, r.modified == f.modified else {
                 Task { await refresh() }
-                throw MediaError.changed
+                throw Changed()
             }
             let n = try await Self.append(r.data, to: part, at: offset)
-            guard n > 0 else { throw MediaError.changed }
+            guard n > 0 else { throw Changed() }
             offset += Int64(n)
             show(Double(offset) / Double(max(f.size, 1)))
         }
@@ -268,7 +268,7 @@ final class MediaStore {
 
     /// Off the main actor: decoding and writing a part.
     @concurrent static func append(_ base64: String, to part: URL, at offset: Int64) async throws -> Int {
-        guard let data = Data(base64Encoded: base64) else { throw MediaError.unreadable }
+        guard let data = Data(base64Encoded: base64) else { throw WireClient.ServerError.unreadable }
         let out = try FileHandle(forWritingTo: part)
         defer { try? out.close() }
         try out.seek(toOffset: UInt64(offset))
@@ -304,14 +304,8 @@ final class MediaStore {
         return UIImage(cgImage: image)
     }
 
-    enum MediaError: LocalizedError {
-        case changed, unreadable
-        var errorDescription: String? {
-            switch self {
-            case .changed: "It changed while loading. Try again."
-            case .unreadable: "The server sent something unreadable."
-            }
-        }
+    struct Changed: LocalizedError {
+        var errorDescription: String? { "It changed while loading. Try again." }
     }
 }
 

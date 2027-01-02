@@ -128,7 +128,7 @@ private struct ChatImagePage: View {
         error = nil
         do {
             let data = try await source.remote.conversationImage(source.session, file: source.file, at: source.at, n: source.n)
-            guard let made = await Self.write(data) else { return error = "The server sent something unreadable." }
+            guard let made = await Self.write(data) else { throw WireClient.ServerError.unreadable }
             // Closed meanwhile.
             if Task.isCancelled { try? FileManager.default.removeItem(at: made.deletingLastPathComponent()) } else { url = made }
         } catch is CancellationError {
