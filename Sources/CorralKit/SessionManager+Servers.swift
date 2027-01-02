@@ -71,14 +71,27 @@ extension SessionManager {
             return instance
         }
         Diag.log("Corral: no usable session server, sessions run in the app")
-        serverStartFailed = true
+        serverStart = .failed
         return nil
+    }
+
+    /// After a failed start: tries again off the main thread (a busy Mac starts it late, an outdated one
+    /// may be gone), for the sessions after this one.
+    func retryServer() {
+        guard serverStart == .failed, workspace.settings.keepSessionsRunning,
+              let binary = env.serverBinary, let socket = env.serverSocket else { return }
+        serverStart = .retrying
+        let ensure = env.ensureServer
+        env.serverAsync({ ensure(binary, socket).map { ["instance": $0] } }) { [weak self] found in
+            guard let self, self.serverStart == .retrying else { return }
+            self.serverStart = found == nil ? .failed : .usable
+        }
     }
 
     /// New sessions go to the server: the setting is on, it is bundled, and the login shell is zsh (the
     /// pane's command can only stand in for what the direct launch runs).
     var usesServer: Bool {
-        workspace.settings.keepSessionsRunning && !serverStartFailed && env.serverBinary != nil && env.serverSocket != nil
+        workspace.settings.keepSessionsRunning && serverStart == .usable && env.serverBinary != nil && env.serverSocket != nil
             && AgentLaunch.supportsDirect(shell: env.loginShell)
     }
 
@@ -344,6 +357,8 @@ extension SessionManager {
         }
         // Dropped by a server that still runs: back after a moment (a gone one answers nothing).
         subscription?.onClose = { [weak self] in
+            // An outdated one that ended makes room for the new one; still there, the next start says so.
+            self?.serverStart = .usable
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 guard let self, !self.terminating else { return }
                 self.ensureSubscribed()
@@ -391,7 +406,7 @@ extension SessionManager {
     func restartServer(done: @escaping () -> Void = {}) {
         askServer(["t": "quit"]) { [weak self] _ in
             // One too old took no new sessions: the next one does.
-            self?.serverStartFailed = false
+            self?.serverStart = .usable
             done()
         }
     }
@@ -499,7 +514,7 @@ extension SessionManager {
 
     func setMenuBarIcon(_ on: Bool) { update(\.menuBarIcon, on) }
 
-    func setKeepSessionsRunning(_ on: Bool) { update(\.keepSessionsRunning, on) { serverStartFailed = false } }
+    func setKeepSessionsRunning(_ on: Bool) { update(\.keepSessionsRunning, on) { serverStart = .usable } }
 
     /// What a pane runs for a session in the server: the attach client, starting `command` there first
     /// unless the session already runs. Ghostty doesn't see zsh in this command, so its zsh integration

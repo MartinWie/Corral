@@ -946,6 +946,7 @@ final class SessionManager: TerminalActionHandler {
             self?.recheckFolders()
             self?.ensureWatchers()
             self?.ensureSockets()
+            self?.retryServer()
             // Its one retry after a drop may have met a busy server.
             if self?.serverSessionsLive.isEmpty == false { self?.ensureSubscribed() }
             // Another Mac may have started something on a host meanwhile.
@@ -1151,8 +1152,9 @@ final class SessionManager: TerminalActionHandler {
             run.serverInstance = instance
             workspace.sessions[record.id]?.serverHosted = true
             scheduleSave()
-        } else if record.serverHosted == true {
-            workspace.sessions[record.id]?.serverHosted = nil
+        } else {
+            if record.serverHosted == true { workspace.sessions[record.id]?.serverHosted = nil }
+            retryServer()
         }
         let terminal = terminals.makeTerminal(sessionId: record.id, launch: spec)
         let ls = LiveSession(id: record.id, terminal: terminal)
@@ -1289,9 +1291,10 @@ final class SessionManager: TerminalActionHandler {
     /// The server that answered at launch.
     var launchInstance: String?
 
-    /// Set when the server wouldn't start: sessions run in the app until the setting changes, instead
-    /// of each waiting for it again.
-    var serverStartFailed = false
+    /// Whether new sessions go to the server. After a failed start they run in the app, instead of each
+    /// waiting for it again, until `retryServer` finds one or an outdated one ends.
+    enum ServerStart { case usable, failed, retrying }
+    var serverStart = ServerStart.usable
 
     /// How long a pane whose host didn't answer waits to ask again (`recoverRemotePane`).
     var remoteRetryDelay: TimeInterval = 3
