@@ -446,11 +446,9 @@ final class SettingsKeyboard {
 
 /// The keyboard highlight: an accent ring over a row or control that never takes the mouse.
 final class SettingsFocusRing: NSView {
-    private let radius: CGFloat
     private let inset: CGFloat
 
     init(radius: CGFloat, inset: CGFloat) {
-        self.radius = radius
         self.inset = inset
         super.init(frame: .zero)
         wantsLayer = true

@@ -60,8 +60,8 @@ public enum Logind {
     }
 
     /// This process runs under the user's systemd manager, not in a login session's scope.
-    public static func underUserManager(pid: Int32 = getpid(), root: String = "/") -> Bool {
-        guard let cgroup = try? String(contentsOfFile: root + "proc/\(pid)/cgroup", encoding: .utf8) else { return false }
+    public static func underUserManager() -> Bool {
+        guard let cgroup = try? String(contentsOfFile: "/proc/self/cgroup", encoding: .utf8) else { return false }
         return cgroup.contains("user@") && !cgroup.contains("/session-")
     }
 

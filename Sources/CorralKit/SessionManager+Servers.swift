@@ -862,8 +862,8 @@ extension SessionManager {
 
     /// Copies the bundled server to `server` and restarts onto it.
     @MainActor
-    func updateServer(on server: RemoteHost, probe: HostInstaller.Probe? = nil) async -> Result<Void, HostInstaller.Failure> {
-        let result = if let probe { await hosts.installServer(on: server, probe: probe) } else { await hosts.installServer(on: server) }
+    func updateServer(on server: RemoteHost) async -> Result<Void, HostInstaller.Failure> {
+        let result = await hosts.installServer(on: server)
         if case .success = result { restartHostServer(server.id) }
         return result
     }

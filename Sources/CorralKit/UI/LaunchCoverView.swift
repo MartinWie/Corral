@@ -21,7 +21,6 @@ final class LaunchCoverView: NSView {
     /// Click on the cover: reveal the terminal now.
     var onClick: (() -> Void)?
     private(set) var session: UUID?
-    private(set) var kind: AgentLaunch.Kind?
     private(set) var agent: AgentKind = .claude
     /// Fading out; hidden when the fade completes (unless shown again first).
     private(set) var dismissing = false
@@ -138,7 +137,6 @@ final class LaunchCoverView: NSView {
         Motion.quiet { layer?.opacity = 1 }
         let agentChanged = agent != self.agent
         session = id
-        self.kind = kind
         self.agent = agent
         let title = kind.title(agent: agent)
         if titleLabel.stringValue != title { titleLabel.stringValue = title }

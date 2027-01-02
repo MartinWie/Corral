@@ -99,10 +99,10 @@ public enum ProcessInspector {
     }
     #endif
 
-    /// `pid` is `ancestor` or runs under it (at most `depth` levels down).
-    public static func descends(_ pid: pid_t, from ancestor: pid_t, depth: Int = 32) -> Bool {
+    /// `pid` is `ancestor` or runs under it (at most 32 levels down).
+    public static func descends(_ pid: pid_t, from ancestor: pid_t) -> Bool {
         var p = pid
-        for _ in 0...depth {
+        for _ in 0...32 {
             if p == ancestor { return true }
             guard let up = parent(of: p), up > 1, up != p else { return false }
             p = up

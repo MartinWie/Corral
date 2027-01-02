@@ -173,7 +173,4 @@ final class HostMirrorSync {
         for h in usage.keys where !hosts.contains(h) { note(h, nil) }
         io.async { self.mirrors = self.mirrors.filter { hosts.contains($0.key) } }
     }
-
-    /// Waits for file work (tests).
-    func drain() { io.sync {} }
 }
