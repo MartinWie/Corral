@@ -7,6 +7,13 @@ import Glibc
 /// can be swapped for a link between a check and the open), the file itself non-blocking (a FIFO can't
 /// hang the caller). `body` gets the file's folder, its name, the file and its stat.
 public enum Beneath {
+    /// The path with its links followed, for a `root`; nil: nothing is there.
+    public static func real(_ path: String) -> String? {
+        guard let r = realpath(path, nil) else { return nil }
+        defer { free(r) }
+        return String(cString: r)
+    }
+
     public static func open<T>(root: String, parts: [String], _ body: (Int32, String, Int32, stat) -> T?) -> T? {
         guard let name = parts.last, !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
         let flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW

@@ -106,21 +106,15 @@ public enum BotFiles {
     public static func resolve(_ path: String, folder: String, home: String, reach: Reach) throws -> Place {
         let asked = path.hasPrefix("/") || path.hasPrefix("~") ? TerminalEnvironment.resolve(path, home: home)
             : TerminalEnvironment.resolve(folder + "/" + path, home: home)
-        guard let real = real(asked), AttachmentStore.size(real) != nil else { throw Refusal.missing }
+        guard let real = Beneath.real(asked), AttachmentStore.size(real) != nil else { throw Refusal.missing }
         guard case .folders(let folders) = reach else {
             let url = URL(fileURLWithPath: real)
             return Place(root: url.deletingLastPathComponent().path, parts: [url.lastPathComponent])
         }
-        guard let root = folders.compactMap(Self.real).first(where: { $0 != "/" && real.hasPrefix($0 + "/") }) else {
+        guard let root = folders.compactMap(Beneath.real).first(where: { $0 != "/" && real.hasPrefix($0 + "/") }) else {
             throw Refusal("this bot asks first, so it can only send files from its own folder and the one it works in")
         }
         return Place(root: root, parts: real.dropFirst(root.count + 1).split(separator: "/").map(String.init))
-    }
-
-    private static func real(_ path: String) -> String? {
-        guard let r = realpath(path, nil) else { return nil }
-        defer { free(r) }
-        return String(cString: r)
     }
 
     /// On a server, for the Mac: {path, bot, folder?, within?, offset} → {data, size, modified}. `bot`: its folder's name there.
