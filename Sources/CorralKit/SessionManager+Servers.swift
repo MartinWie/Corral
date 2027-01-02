@@ -893,13 +893,13 @@ extension SessionManager {
         let cutOff = hosts.state(host) == .needsUpdate(nil)
         guard cutOff || hosts.behind(host), !hosts.awaitsRestart(host), !hosts.askedToUpdate.contains(host),
               !hosts.isCopying(host), let build = hosts.bundledBuild,
-              workspace.settings.skippedServerBuilds[host.uuidString] != build,
+              cutOff || workspace.settings.skippedServerBuilds[host.uuidString] != build,
               let server = workspace.settings.hosts.first(where: { $0.id == host }) else { return }
         hosts.askedToUpdate.insert(host)
         ui?.choose(title: "Update Corral's server on \(server.name)?",
                    message: (cutOff ? "It is from an earlier version, so you can't use it here until you update it. Its sessions keep running until then. " : "")
                        + Self.updateNote(server.name),
-                   buttons: ["Update", "Not Now", "Skip This Version"]) { [weak self] answer in
+                   buttons: ["Update", "Not Now"] + (cutOff ? [] : ["Skip This Version"])) { [weak self] answer in
             guard let self else { return }
             if answer == 2 {
                 self.workspace.settings.skippedServerBuilds[host.uuidString] = build

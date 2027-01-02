@@ -34,8 +34,9 @@ extension SessionManager {
     func updatePhone(_ phone: PairedPhone) {
         var phones = workspace.settings.phones
         guard let i = phones.firstIndex(where: { $0.id == phone.id }) else { return }
+        let narrower = phone.isNarrower(than: phones[i])
         phones[i] = phone
-        setPhones(phones, removals: workspace.settings.phoneRemovals)
+        setPhones(phones, removals: narrower ? pendingRemovals(of: [phone.id]) : workspace.settings.phoneRemovals)
         syncPhoneKeys()
         push.changed()
     }
@@ -44,6 +45,39 @@ extension SessionManager {
     func tellPhonesOfBots() {
         guard workspace.settings.phones.contains(where: { $0.access != .approve }) else { return }
         botNews.run(after: 0.2) { [weak self] in self?.subscription?.send(["t": "bots-changed"]) }
+    }
+
+    /// The lines of `phones` as they are on `on` (nil: every server) go too, where no connection replaces them now.
+    func pendingRemovals(of phones: [UUID], on: Set<UUID>? = nil) -> [String: [UUID]] {
+        var removals = workspace.settings.phoneRemovals
+        for host in workspace.settings.hosts.map(\.id) where on?.contains(host) != false && !hosts.state(host).isConnected {
+            let old = removals[host.uuidString] ?? []
+            removals[host.uuidString] = old + phones.filter { !old.contains($0) }
+        }
+        return removals
+    }
+
+    /// What a server that waits for its update hears of iPhones: only whose lines must go or say less. One with shared chats
+    /// only gets none until the update: older servers may not hold it to them.
+    private func partingPhones(_ host: UUID) -> [String: Any]? {
+        guard let server = workspace.settings.hosts.first(where: { $0.id == host }),
+              let pending = workspace.settings.phoneRemovals[host.uuidString], !pending.isEmpty else { return nil }
+        return Self.phonesMessage(workspace.settings.phones.filter { pending.contains($0.id) }, reach: server.phoneReach, remove: pending)
+    }
+
+    func partFromPhones(_ host: UUID) -> (message: [String: Any], answer: ([String: Any]?) -> Void)? {
+        guard let message = partingPhones(host) else { return nil }
+        phonesTold[host] = message as NSDictionary
+        return (message, { [weak self] reply in
+            // Changed meanwhile: told again (`partAgain`).
+            guard let self, self.partingPhones(host) as NSDictionary? == message as NSDictionary else { return }
+            self.notePhones(reply, to: message, at: host)
+        })
+    }
+
+    /// Something changed while `host` heard the last of it: one connection more.
+    func partAgain(_ host: UUID) {
+        if hosts.state(host) == .needsUpdate(nil), let message = partingPhones(host), phonesTold[host] != message as NSDictionary { hosts.retry(host) }
     }
 
     /// Its lines go here at once and on each server now or when it next connects.
@@ -79,14 +113,14 @@ extension SessionManager {
         for host in workspace.settings.hosts where only == nil || host.id == only {
             let key = host.id.uuidString
             let remove = workspace.settings.phoneRemovals[key] ?? []
+            if hosts.state(host.id) == .needsUpdate(nil), !remove.isEmpty { hosts.retry(host.id) }
             guard !workspace.settings.phones.isEmpty || !remove.isEmpty, case .connected = hosts.state(host.id) else { continue }
             waiting += 1
-            hosts.request(host.id, Self.phonesMessage(workspace.settings.phones, reach: host.phoneReach, remove: remove,
-                                                         guests: guests(on: host.id))) { [weak self] reply in
+            let message = Self.phonesMessage(workspace.settings.phones, reach: host.phoneReach, remove: remove, guests: guests(on: host.id))
+            hosts.request(host.id, message) { [weak self] reply in
                 waiting -= 1
                 defer { if waiting == 0 { finish() } }
-                guard let self, let installed = reply?["installed"] as? [String] else { return }
-                self.notePhones(installed: Set(installed.compactMap(UUID.init(uuidString:))), at: key, removed: Set(remove))
+                self?.notePhones(reply, to: message, at: host.id)
             }
         }
         waiting -= 1
@@ -100,7 +134,8 @@ extension SessionManager {
     /// where a bot shared with them runs (`guests`), and may have had more before.
     static func phonesMessage(_ phones: [PairedPhone], reach: PhoneReach, remove: [UUID], guests: Set<UUID> = []) -> [String: Any] {
         let out = phones.filter { $0.access == .chats && !guests.contains($0.id) }.map(\.id)
-        return ["t": "phones", "set": phones.filter { !out.contains($0.id) }.map { $0.grant(on: reach).wire }, "remove": Array(Set(remove + out)).map(\.uuidString)]
+        let set = phones.filter { !out.contains($0.id) }
+        return ["t": "phones", "set": set.map { $0.grant(on: reach).wire }, "remove": Set(remove + out).subtracting(set.map(\.id)).map(\.uuidString).sorted()]
     }
 
     /// This Mac's file holds the paired phones' lines; it drops only lines of phones removed here (another
@@ -129,7 +164,16 @@ extension SessionManager {
     /// What iPhones have open here was let in by their lines as they were.
     private func checkOpenPhones() { subscription?.send(["t": "phones-check", "id": 0]) }
 
-    /// A server's answer: which phones have a line there now; removals it confirmed are done.
+    /// `host`'s answer to `message`: what it confirmed is done.
+    private func notePhones(_ reply: [String: Any]?, to message: [String: Any], at host: UUID) {
+        guard let there = reply?["installed"] as? [String] else { return }
+        let set = (message["set"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }, removed = message["remove"] as? [String] ?? []
+        func ids(_ list: [String]) -> Set<UUID> { Set(list.compactMap(UUID.init(uuidString:))) }
+        let installed = ids(there)
+        notePhones(installed: installed, at: host.uuidString, removed: ids(removed).subtracting(installed).union(ids(set).intersection(installed)))
+    }
+
+    /// Which phones have a line at `place` now; `removed`: removals that are done.
     private func notePhones(installed: Set<UUID>, at place: String, removed: Set<UUID>) {
         var phones = workspace.settings.phones
         for i in phones.indices {
@@ -137,7 +181,7 @@ extension SessionManager {
             if installed.contains(phones[i].id) { phones[i].installed.append(place) }
         }
         var removals = workspace.settings.phoneRemovals
-        if let left = removals[place]?.filter({ !removed.contains($0) || installed.contains($0) }) {
+        if let left = removals[place]?.filter({ !removed.contains($0) }) {
             removals[place] = left.isEmpty ? nil : left
         }
         setPhones(phones, removals: removals)
@@ -154,6 +198,7 @@ extension SessionManager {
     func phonesHostsRemoved(_ removed: Set<UUID>) {
         guard !removed.isEmpty else { return }
         let keys = Set(removed.map(\.uuidString))
+        for host in removed { phonesTold[host] = nil }
         push.removing(removed)
         let ids = workspace.settings.phones.map(\.id)
         for host in removed {

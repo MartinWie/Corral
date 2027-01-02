@@ -16,6 +16,8 @@ public final class HostConnection: @unchecked Sendable {
     public var onState: ((HostState) -> Void)?
     /// Each hook of the host's sessions, and whether the server held it while no app was connected.
     public var onHook: ((HookWire.Message, Bool) -> Void)?
+    /// What a server that waits for its update must hear all the same (main queue), and who gets its answer; nil: nothing.
+    public var parting: (() -> (message: [String: Any], answer: ([String: Any]?) -> Void)?)?
     /// Pushes that answer no request (exited, gone).
     public var onPush: (([String: Any]) -> Void)?
 
@@ -164,15 +166,19 @@ public final class HostConnection: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self else { return DispatchQueue.main.async { reply(nil) } }
             guard self.connected else { return self.main.post { reply(nil) } }
-            self.nextId += 1
-            let id = self.nextId
-            var m = message
-            m["id"] = id
-            let expiry = DispatchWorkItem { [weak self] in self?.answer(id, nil) }
-            self.pending[id] = (expiry, reply)
-            self.queue.asyncAfter(deadline: .now() + timeout, execute: expiry)
-            self.send(ServerWire.json(m))
+            self.ask(message, timeout: timeout, reply)
         }
+    }
+
+    private func ask(_ message: [String: Any], timeout: TimeInterval, _ reply: @escaping ([String: Any]?) -> Void) {
+        nextId += 1
+        let id = nextId
+        var m = message
+        m["id"] = id
+        let expiry = DispatchWorkItem { [weak self] in self?.answer(id, nil) }
+        pending[id] = (expiry, reply)
+        queue.asyncAfter(deadline: .now() + timeout, execute: expiry)
+        send(ServerWire.json(m))
     }
 
     /// `message` without a reply (dropped when not connected).
@@ -391,7 +397,7 @@ public final class HostConnection: @unchecked Sendable {
             guard let line = m["line"] as? String, let hook = HookWire.decode(line: Data(line.utf8)) else { return }
             let held = m["held"] as? Bool == true
             main.post(hook: true) { [weak self] in self?.onHook?(hook, held) }
-        } else {
+        } else if connected {
             main.post(hook: true) { [weak self] in self?.onPush?(m) }
         }
     }
@@ -402,15 +408,8 @@ public final class HostConnection: @unchecked Sendable {
         let fits = version == ServerWire.version
         guard fits, RemoteHost.serves(m) else {
             let old = HostState.needsUpdate(fits ? nil : version)
-            guard endsOldServer else { return fail(old) }
-            sendQuit()
-            // It closes the link as it goes; the retry finds the new one.
-            verdict = .offline("Its server is restarting")
-            let gen = generation
-            queue.asyncAfter(deadline: .now() + quitTimeout) { [weak self] in
-                if let self, self.generation == gen { self.fail(old) }
-            }
-            return
+            guard fits, !endsOldServer, (m["features"] as? [String])?.contains("phones") == true else { return giveUp(old) }
+            return part(old)
         }
         guard let info = HostInfo(hello: m) else { return fail(.offline("The host's server didn't say who it is")) }
         connected = true
@@ -421,6 +420,37 @@ public final class HostConnection: @unchecked Sendable {
         relay?.connected()
         // Asked for while it was connecting.
         if endsOldServer { sendQuit() }
+    }
+
+    /// Before a server that waits for its update is left: `parting`, once.
+    private func part(_ old: HostState) {
+        let gen = generation
+        main.post { [weak self] in
+            guard let self else { return }
+            let parting = self.parting?()
+            self.queue.async { [weak self] in
+                guard let self, self.generation == gen, self.verdict == nil else { return }
+                guard let parting else { return self.giveUp(old) }
+                // It takes `phones` from a subscriber only. The hooks that come with it count as any.
+                self.send(ServerWire.json(["t": "subscribe", "id": "subscribe"]))
+                self.ask(parting.message, timeout: 10) { [weak self] reply in
+                    parting.answer(reply)
+                    // Behind those hooks: leaving drops what still waits for the main queue.
+                    self?.queue.async { if let self, self.generation == gen, self.verdict == nil { self.giveUp(old) } }
+                }
+            }
+        }
+    }
+
+    private func giveUp(_ old: HostState) {
+        guard endsOldServer else { return fail(old) }
+        sendQuit()
+        // It closes the link as it goes; the retry finds the new one.
+        verdict = .offline("Its server is restarting")
+        let gen = generation
+        queue.asyncAfter(deadline: .now() + quitTimeout) { [weak self] in
+            if let self, self.generation == gen { self.fail(old) }
+        }
     }
 
     private func sendQuit() {

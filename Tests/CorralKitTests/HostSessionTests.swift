@@ -285,6 +285,8 @@ struct HostSessionTests {
         defer { hosts.stopAll(); f.cleanup() }
         hosts.bundledBuild = 0  // the fake one names no build
         f.manager.setHosts([fake.host])
+        // Skipped while it still worked: asked all the same now.
+        f.manager.workspace.settings.skippedServerBuilds[id.uuidString] = 0
         let session = f.manager.newSession(agent: .claude, host: id)
         try bots.save(Bot(name: "Ada", host: id), soul: "x")
         let place = BotPlace(room: bots.bots[0].id)
@@ -293,7 +295,7 @@ struct HostSessionTests {
         hosts.sync([fake.host])
         await waitUntil(timeout: 15) { hosts.state(id) == .needsUpdate(nil) }
         #expect(hosts.state(id) == .needsUpdate(nil) && fake.got("subscribe") == 0 && fake.got("bot-home") == 0)
-        #expect(f.ui.choices == ["Update Corral's server on fake?"])
+        #expect(f.ui.choices == ["Update Corral's server on fake?"] && f.ui.buttons == [["Update", "Not Now"]])
         #expect(f.ui.messages.last?.contains("Sessions on fake restart with it.") == true)
         #expect(f.manager.workspace.sessions[session]?.closedAt == nil && f.manager.live[session] != nil)
         #expect(bots.seats(place).first.flatMap(bots.work) == .offline("fake") && bots.messages(place).map(\.text) == ["hi"])
@@ -327,6 +329,7 @@ struct HostSessionTests {
         defer { hosts.stopAll() }
         await waitUntil(timeout: 15) { hosts.state(id).isConnected }
         #expect(hosts.state(id).isConnected && hosts.behind(id) && f.ui.choices == ["Update Corral's server on fake?"])
+        #expect(f.ui.buttons == [["Update", "Not Now", "Skip This Version"]])
         #expect(ServersPane.action(hosts.state(id), host: fake.host, behind: true) == .update)
     }
 
