@@ -424,6 +424,68 @@ struct SessionServerTests {
         #expect(app.pushed("hook").count == 1, "a forged report has no effect")
     }
 
+    /// Claude killed (no SessionEnd): the shell's next prompt ends it here, and an app that was closed meanwhile hears so before
+    /// what a new one says. One stopped with Ctrl-Z goes on, whatever became of a run it started itself.
+    @Test func aKilledAgentEndsAtTheNextPrompt() throws {
+        let s = try hookServer()
+        defer { s.stop() }
+        let hooks = try #require(s.hookPath), c = try TestClient(path: s.path), id = try spawnShell(c)
+        var started: [pid_t] = [], prompts = 0
+        defer { started.forEach { kill($0, SIGKILL) } }
+        func type(_ line: String) { c.send(ServerWire.input(session: id, bytes: Data((line + "\n").utf8))) }
+        /// A program in front that stands in for an agent.
+        func start() throws -> pid_t {
+            let n = started.count
+            type("sh -c 'echo run\(n)-up-$$-; exec sleep 300'")
+            // Said by it, not the typed line.
+            let end = Date().addingTimeInterval(10)
+            var pid: pid_t?
+            while pid == nil, Date() < end { pid = screen(c, id).components(separatedBy: "run\(n)-up-").last?.split(separator: "-").first.flatMap { pid_t($0) } }
+            started.append(try #require(pid))
+            return started[n]
+        }
+        /// What the shell integration prints before a prompt.
+        func prompt() {
+            prompts += 1
+            type("printf '\\033]133;A\\007'; echo shown-$((\(prompts)+100))")
+            let end = Date().addingTimeInterval(10), mark = "shown-\(prompts + 100)"
+            while !screen(c, id).contains(mark), Date() < end { usleep(20_000) }
+            #expect(screen(c, id).contains(mark))
+        }
+        func hook(_ event: String, _ conversation: String, _ pid: pid_t) {
+            let line = #"{"surface":"\#(id.uuidString)","agent":"claude","event":"\#(event)","pid":\#(pid),"payload":{"session_id":"\#(conversation)","source":"startup"}}"#
+            let count = s.sync { s.heldHooks.count }
+            #expect(EventClient.send(Data((line + "\n").utf8), to: hooks))
+            waitHeld(s, count + 1)
+        }
+        func now() -> [String?] { s.sync { [s.board.statuses[id]?.agent.rawValue, s.board.statuses[id]?.activity.rawValue, s.board.statuses[id]?.agentSessionId] } }
+
+        let first = try start(), nested = try Process.run(URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", "true"])
+        nested.waitUntilExit()
+        hook("SessionStart", "one", first)
+        hook("UserPromptSubmit", "one", first)
+        hook("SessionStart", "nested", nested.processIdentifier)
+        c.send(ServerWire.input(session: id, bytes: Data([0x1a])))
+        prompt()
+        #expect(now() == ["claude", "working", "one"])
+        kill(first, SIGKILL)
+        usleep(100_000)
+        prompt()
+        prompt()
+        #expect(now().prefix(2) == ["shell", "idle"])
+        let second = try start()
+        hook("SessionStart", "two", second)
+        hook("UserPromptSubmit", "two", second)
+        #expect(now() == ["claude", "working", "two"])
+        // An app that opens now: it restored the first conversation, and gets what was held.
+        var app = LiveStatus()
+        (app.agent, app.agentSessionId) = (.claude, "one")
+        let events = s.sync { s.heldHooks }.compactMap { HookWire.decode(line: $0)?.event }
+        for e in events { StatusReducer.reduce(&app, .hook(e), focused: false) }
+        #expect(app.agentSessionId == "two" && app.activity == .working)
+        #expect(events.count { $0.event == AgentLaunch.exitEvent } == 1)
+    }
+
     /// `interrupt` types Ctrl-C into the session (Undo Close's held sessions).
     @Test func interruptStopsTheForegroundCommand() throws {
         let s = try server()

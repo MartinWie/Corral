@@ -850,6 +850,9 @@ question counts only sessions that end with the app (`endsWithApp`).
   `OSC7577_TOKEN`; reports are checked (SHA-256 mac, 60 s window, per-pid order, sender descends from the session's
   process); the app keeps the command on shell sessions (`SessionRecord.resume`) and types it into a restored shell
   whose server session is gone, only for `AppSettings.resumePrograms` (default nvim, vim).
+- Claude or Codex killed or crashed reports no end. The shell's next prompt (133;A) ends it, once its process is gone
+  (`Session.onPrompt`): the server sends a `CorralAgentExit` of its own, kept for an app that is closed, which would else
+  refuse the next conversation's hooks.
 
 ## Servers (remote hosts)
 

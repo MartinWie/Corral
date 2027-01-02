@@ -862,6 +862,14 @@ public final class SessionServer {
                   let line = ProgramResume.hookLine(session: s.id, command) else { return }
             self.hooked([(line, s.id, HookWire.decode(line: line)?.event)])
         }
+        // An agent killed or crashed says no end: its status would stay, and the app (closed meanwhile, maybe) refuse the next
+        // one's hooks. One stopped (Ctrl-Z) or in the background still runs.
+        s.onPrompt = { [weak self, weak s] in
+            guard let self, let s, self.sessions[s.id] === s, let status = self.board.statuses[s.id], status.agent == .claude || status.agent == .codex,
+                  let pid = status.agentPid, kill(pid, 0) != 0, errno == ESRCH,
+                  let line = HookWire.encode(surface: s.id.uuidString, agent: status.agent.rawValue, event: AgentLaunch.exitEvent, payload: [:]) else { return }
+            self.hooked([(line, s.id, HookWire.decode(line: line)?.event)])
+        }
         s.onExit = { [weak self, weak s] code in
             guard let self, let s, self.sessions[s.id] === s else { return }
             self.sessions[s.id] = nil
@@ -1069,6 +1077,7 @@ public final class SessionServer {
         s.onOutput = { _, _ in }
         s.onStatus = { _ in }
         s.onResume = { _ in }
+        s.onPrompt = {}
         s.onExit = { [weak self, weak s] _ in
             guard let self, let s else { return }
             self.closing[ObjectIdentifier(s)] = nil
@@ -1441,6 +1450,8 @@ final class Session {
     private var resumeOwner: Int32?
     private var resumeTimes: [Int32: Int] = [:]
     var onResume: (ProgramResume.Command?) -> Void = { _ in }
+    /// The shell is back at its prompt.
+    var onPrompt: () -> Void = {}
     /// What OSC 7501 reports say now (nil: nothing); at most every `statusInterval`, the latest wins.
     var onStatus: (ProgramStatus.Report?) -> Void = { _ in }
     private var statusRecords = ProgramStatus.Records()
@@ -1531,6 +1542,7 @@ final class Session {
                 // A new prompt: whatever worked or waited is over, and a program that reported how to
                 // resume it but is gone (killed, crashed) without clearing it doesn't come back.
                 statusRecords.promptShown()
+                onPrompt()
                 if let owner = resumeOwner, kill(owner, 0) != 0 || !ProcessInspector.descends(owner, from: pid) {
                     resumeOwner = nil
                     onResume(nil)
