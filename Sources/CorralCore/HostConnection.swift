@@ -250,7 +250,8 @@ public final class HostConnection: @unchecked Sendable {
         readOutput(drain: true)
         readErrors()
         let wasConnected = connected
-        let why = verdict ?? (wasConnected ? .offline("Connection lost") : HostState.classify(status: status, stderr: String(decoding: stderr, as: UTF8.self)))
+        let why = verdict ?? (wasConnected ? .offline("Connection lost") : host.isSandbox ? Sandbox.unreachable
+            : HostState.classify(status: status, stderr: String(decoding: stderr, as: UTF8.self)))
         disconnect()
         finish(why)
     }

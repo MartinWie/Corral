@@ -32,7 +32,7 @@ import Testing
         send(r); sys.stdout.buffer.flush()
     """#
 
-    struct Setup {
+    @MainActor struct Setup {
         let f: Fixture, host: RemoteHost, dir: URL
         var m: SessionManager { f.manager }
         /// What it was told.

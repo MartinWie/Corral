@@ -856,7 +856,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         let child = record.parent.map { manager.workspace.sessions[$0]?.closedAt == nil && manager.workspace.sessions[$0] != nil } ?? false
         return .make(title: (child ? Self.childMark : "") + displayTitle(record, s), status: s, agent: agent,
                      icon: manager.appIcon(for: record, agent: agent), cwd: s.cwd ?? record.cwd,
-                     launching: manager.launchKind(id) ?? (manager.isPendingRestore(id) ? .resuming : nil),
+                     launching: manager.launchKind(id) ?? (manager.isPendingRestore(id) && manager.sandboxes.waits(id) == nil ? .resuming : nil),
                      host: record.host.flatMap { h in manager.workspace.settings.hosts.first { $0.id == h } }.map { h in
                          (h.name, manager.hosts.state(h.id).isConnected)
                      })

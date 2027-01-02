@@ -211,7 +211,7 @@ struct ServersPaneTests {
     }
 
     /// A password goes to the store (never the Keychain in tests), and ssh asks for it through the app.
-    @Test func passwordSignIn() throws {
+    @Test(.ownsGlobals) func passwordSignIn() throws {
         let f = Fixture()
         defer { f.cleanup() }
         let pane = ServersPane(manager: f.manager)
