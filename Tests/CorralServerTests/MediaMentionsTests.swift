@@ -66,6 +66,24 @@ import Testing
         #expect(all.map { $0.parts.last! } == ["\(a).jsonl", "agent-1.jsonl", "\(b).jsonl"])
     }
 
+    /// `claude -p` from the agent's own Bash tool reports to the same session: the phone keeps showing the session's conversation.
+    @Test func aNestedRunKeepsTheSessionsTranscript() {
+        let board = StatusBoard(), id = UUID()
+        board.open(id)
+        func hook(_ event: String, _ session: String, pid: Int32, source: String? = nil) {
+            var e = HookEvent(agent: .claude, event: event)
+            (e.sessionId, e.agentPid, e.source, e.transcriptPath) = (session, pid, source, "/t/\(session).jsonl")
+            board.apply(.hook(e), to: id)
+        }
+        hook("SessionStart", "own", pid: 10, source: "resume")
+        hook("PreToolUse", "own", pid: 10)
+        for event in ["SessionStart", "UserPromptSubmit", "Stop"] { hook(event, "nested", pid: 20, source: event == "SessionStart" ? "startup" : nil) }
+        #expect(board.transcripts[id] == "/t/own.jsonl" && board.earlier[id] == nil && board.resumed.contains(id))
+        // After a /clear it is the new one.
+        hook("SessionStart", "next", pid: 10, source: "clear")
+        #expect(board.transcripts[id] == "/t/next.jsonl" && board.earlier[id] == ["/t/own.jsonl"] && !board.resumed.contains(id))
+    }
+
     /// Two sessions in one folder: each lists its own, the transcript is read on as it grows.
     @Test func sessionsThatShareAFolderListTheirOwn() throws {
         let fm = FileManager.default
