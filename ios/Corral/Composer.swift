@@ -27,6 +27,7 @@ struct Composer<Above: View>: View {
     let remote: Remote
     /// nil: a bot's chat.
     let session: UUID?
+    let attaches: Bool
     @Binding var draft: Drafts.Draft
     let placeholder: String
     /// A sheet is over it: dictation ends (the viewer plays video).
@@ -55,7 +56,7 @@ struct Composer<Above: View>: View {
             DictationBar(dictation: dictation)
             AttachedStrip(remote: remote, session: session, draft: $draft)
             HStack(spacing: 8) {
-                if remote.takesFiles { AttachButton(draft: $draft) }
+                if attaches { AttachButton(draft: $draft) }
                 MessageField(text: $draft.text, placeholder: dictation.phase == .listening ? "Listening…" : placeholder,
                              caret: composing.caret, onSubmit: submit, onEdit: { draft.notice = nil },
                              onCaret: { dictation.edited($0, caret: $1, busy: $2) }, onFocus: { composing.typing = $0 })

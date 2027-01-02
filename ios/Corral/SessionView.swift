@@ -333,7 +333,7 @@ struct InputBar: View {
     ]
 
     var body: some View {
-        Composer(remote: remote, session: session, draft: $draft, placeholder: "Message", covered: covered, composing: composing, send: submit) {
+        Composer(remote: remote, session: session, attaches: remote.takesFiles, draft: $draft, placeholder: "Message", covered: covered, composing: composing, send: submit) {
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
                     if composing.typing {

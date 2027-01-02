@@ -54,7 +54,7 @@ struct BotChatView: View {
         .animation(.easeInOut(duration: 0.2), value: ready)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let mac, let door, chat != nil {
-                BotComposer(mac: door, draft: draft(mac), members: room?.channel == true ? chat?.bots ?? [] : [],
+                BotComposer(mac: door, attaches: door.takesFiles, draft: draft(mac), members: room?.channel == true ? chat?.bots ?? [] : [],
                             working: chat?.work.contains { $0.state != .background } == true, placeholder: link.thread == nil ? "Message" : "Reply",
                             send: { try await tell("bot-post", ["text": $0, "id": $1.uuidString]) }, stop: { try await tell("bot-stop") })
             }
@@ -357,6 +357,7 @@ private struct BotWorkRow: View {
 /// The message field, with a channel's bots to mention and Stop while one works.
 private struct BotComposer: View {
     let mac: Remote
+    let attaches: Bool
     @Binding var draft: Drafts.Draft
     let members: [BotFace]
     let working: Bool
@@ -367,7 +368,7 @@ private struct BotComposer: View {
     @State private var composing = Composing()
 
     var body: some View {
-        Composer(remote: mac, session: nil, draft: $draft, placeholder: placeholder, composing: composing, send: submit) {
+        Composer(remote: mac, session: nil, attaches: attaches, draft: $draft, placeholder: placeholder, composing: composing, send: submit) {
             if working || composing.typing && !members.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) {
