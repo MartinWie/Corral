@@ -45,9 +45,31 @@ import Testing
             left -= n
             return true
         }
-        #expect(news.runs.count == 100 && news.seen == nil)
+        #expect(!news.runs.isEmpty && news.runs.count <= 100 && news.seen == nil)
         let bytes = news.runs.reduce(0) { n, r in if case .answered(let a) = r.phase { n + a.text.utf8.count + r.prompt.utf8.count + (r.trigger.data?.utf8.count ?? 0) } else { n } }
         #expect(bytes < 150_000, "\(bytes)")
+    }
+
+    /// Every text of a run counts, and so does each run, however short.
+    @Test func nothingOfARunIsLeftOut() {
+        let long = String(repeating: "x", count: 200_000)
+        func run(_ name: String, _ phase: BotRun.Phase) -> BotRun { BotRun(bot: UUID(), room: UUID(), trigger: .init(id: UUID(), name: name, quiet: false), prompt: "", phase: phase) }
+        func take(_ runs: [BotRun], _ places: [BotWire.Moved] = [], room: Double = 1_000_000) -> BotWire.News {
+            var left = room
+            return Sandbox.take(.init(runs: runs, places: places, count: 1)) { n in
+                guard left >= n else { return false }
+                left -= n
+                return true
+            }
+        }
+        let ask = BotPrompt(text: long, token: long, canAllow: true, answers: Array(repeating: long, count: 50))
+        let news = take([run(long, .talking(began: true, ask: ask))], [.init(bot: UUID(), room: UUID(), session: nil, conversation: long, setup: long, alive: true, cwd: long)])
+        #expect(news.runs[0].trigger.name.utf8.count < 1010)
+        guard case .talking(_, let asked?) = news.runs[0].phase else { Issue.record("its question is gone"); return }
+        #expect(asked.text.utf8.count < 64_010 && asked.token?.utf8.count ?? .max < 1010 && asked.answers?.count == 20 && asked.answers?[0].utf8.count ?? .max < 1010)
+        #expect([news.places[0].conversation, news.places[0].setup, news.places[0].cwd].allSatisfy { ($0?.utf8.count ?? .max) < 1010 })
+        #expect(take(Array(repeating: run("t", .waiting), count: 300)).runs.count == 100)
+        #expect(take(Array(repeating: run("", .waiting), count: 100), room: 5_000).runs.count == 10)
     }
 
     /// The mark is stored, a mark this version can't read counts, and a removed sandbox stays one.

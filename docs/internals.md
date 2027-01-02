@@ -973,12 +973,14 @@ so a new message, request or command does nothing for a sandbox until it is adde
 
 - From it (`HostConnection.handle`, before the main thread): hooks, `gone`, `control`, `control-gone`, and `bots` only as
   "there is news". Together 1,000 at once, then 200 a second, each counting one more per 4 KB. Names in hooks are cut.
+  Before its hello nothing else counts, and it says hello once.
 - To it (`HostConnection.request`/`post`): nothing about iPhones (keys, push addresses, `meta`, chats and readers), no
   `bot-file`, no `startup`. Code that goes through the servers iPhones know uses `AppSettings.phoneHosts`.
 - `corral`: `report` only, for a session there. Hooks and sessions Corral doesn't know, or closed, are ignored; found
   conversations don't join Closed, but search has them (1 GB copied at most). No server update is offered.
 - Bots: their news count for bots that run there, never in a person's name or for what was read (`admitted`), 64 KB a text
-  and 4 MB at once, then 8 MB a day. A mention there starts no bot outside. Files they send stay there.
+  and 4 MB at once, then 8 MB a day; each run counts 500 bytes too and is left out when there is no room. Names are cut.
+  A mention there starts no bot outside. Files they send stay there.
 - Terminals (`LaunchSpec.confined`): Ghostty refuses programs the clipboard and pictures (`GhosttyDefaults.confined`, set
   per surface after each config load). Links lead to the web only.
 - Notifications name it: 20, then 2 a minute, here and on iPhones each. Continuing its conversation outside warns first.
