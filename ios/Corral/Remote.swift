@@ -4,7 +4,7 @@ import Foundation
 import Observation
 
 /// What the server's `observe` says about one session.
-struct SessionStatus: Identifiable, Equatable {
+nonisolated struct SessionStatus: Identifiable, Equatable, Codable {
     var id: UUID
     var agent: String
     var activity: String
@@ -54,6 +54,13 @@ struct SessionStatus: Identifiable, Equatable {
         meta = e["meta"] as? [String: String] ?? [:]
     }
 
+    /// To look at later: without what its prompt needs to be answered.
+    var kept: Self {
+        var s = self
+        (s.prompt, s.promptGeneration, s.requestText, s.input, s.questions, s.questionId) = (nil, nil, nil, nil, nil, nil)
+        return s
+    }
+
     func acceptsDelayedSubmit(from original: Self) -> Bool {
         id == original.id && promptGeneration == original.promptGeneration && !asksPermission
     }
@@ -90,8 +97,8 @@ struct SessionStatus: Identifiable, Equatable {
 }
 
 /// One of Claude's questions and its choices.
-struct AskedQuestion: Equatable {
-    struct Option: Equatable {
+nonisolated struct AskedQuestion: Equatable, Codable {
+    struct Option: Equatable, Codable {
         let label: String
         let detail: String
     }
@@ -159,6 +166,17 @@ final class Remote: Identifiable {
     @ObservationIgnored private var sendCount = 0
     /// Per session, the newest image or video the user saw (the "new" dot).
     var mediaSeen: [UUID: Double] = [:]
+    /// Why the last try to connect failed, until one works: it is tried again and again, and what shows stays.
+    private(set) var failure: String?
+    /// When it was connected last, while it isn't.
+    private(set) var updated: Date?
+    /// When each conversation was read last.
+    var readAt: [UUID: Date] = [:]
+    @ObservationIgnored weak var seen: LastSeen?
+    /// Face ID, if it is asked for, has passed.
+    @ObservationIgnored var onUnlock: () -> Void = {}
+    /// It lets this iPhone see less than before, or nothing.
+    @ObservationIgnored var onNarrowed: () -> Void = {}
     /// The end of each conversation read here, so it opens with its messages.
     @ObservationIgnored var conversations: [UUID: ConversationLog] = [:]
     /// Each transcript at the last look: its file and how long it was.
@@ -186,9 +204,28 @@ final class Remote: Identifiable {
         guard onlyChats != (new == .chats) else { return }
         onlyChats = new == .chats
         if onlyChats {
-            sessions = []
+            forgetSessions()
             UserDefaults.standard.set(true, forKey: Self.chatsKey(machine))
+            onNarrowed()
         } else { UserDefaults.standard.removeObject(forKey: Self.chatsKey(machine)) }
+    }
+
+    private func forgetSessions() {
+        (sessions, conversations, conversationEnds, readAt, sent) = ([], [:], [:], [:], [:])
+        seen?.keep(only: [], of: owner)
+    }
+
+    var owner: LastSeen.Owner { .sessions(machine.id) }
+
+    /// As it was when the app was left; nothing that came since is touched.
+    func restore(_ m: SeenList.Machine) {
+        guard connection == 0, updated == nil else { return }
+        updated = m.date
+        if !onlyChats { sessions = m.sessions }
+    }
+
+    var kept: SeenList.Machine? {
+        (state == .ready ? .now : updated).map { .init(date: $0, sessions: onlyChats ? [] : sessions.map(\.kept)) }
     }
 
     var shown: [SessionStatus] { sessions.filter { !$0.hidden } }
@@ -217,6 +254,7 @@ final class Remote: Identifiable {
         }
         do {
             let key = try await PhoneIdentity.unlock(reason: "Connect to \(machine.info.name)")
+            onUnlock()
             guard gen == generation else { return }
             let hello = try await client.connect(to: machine.info, own: machine.own, key: key) { [weak self] address, how in
                 guard let self, gen == self.generation else { return false }
@@ -235,6 +273,7 @@ final class Remote: Identifiable {
             }
             guard gen == generation else { return }
             state = .ready
+            failure = nil
             retries = 0
             connection += 1
             startPing(client)
@@ -244,7 +283,14 @@ final class Remote: Identifiable {
             guard gen == generation else { return }
             self.client = nil
             client.close()
+            failure = SSHLink.describe(error)
             state = .failed(SSHLink.describe(error))
+            // Removed there, or its time is over: what it let this iPhone see goes too.
+            if case SSHLink.LinkError.refused = error {
+                forgetSessions()
+                updated = nil
+                onNarrowed()
+            }
             if Self.retryable(error) { scheduleRetry() }
         }
     }
@@ -293,6 +339,7 @@ final class Remote: Identifiable {
         generation += 1
         ping?.cancel()
         ping = nil
+        if state == .ready { updated = .now }
         let old = client
         client = nil
         old?.close()
@@ -314,6 +361,7 @@ final class Remote: Identifiable {
         mediaSeen = mediaSeen.filter { ids.contains($0.key) }
         conversations = conversations.filter { ids.contains($0.key) }
         conversationEnds = conversationEnds.filter { ids.contains($0.key) }
+        readAt = readAt.filter { ids.contains($0.key) }
         sent = sent.filter { ids.contains($0.key) }
     }
 
@@ -529,6 +577,7 @@ final class Remote: Identifiable {
         ping = nil
         client = nil
         screens = [:]
+        if state == .ready { updated = .now }
         state = .failed("The connection closed.")
         scheduleRetry()
     }

@@ -38,7 +38,12 @@ enum PhoneIdentity {
     static var keyAsks: Bool { asking.key }
 
     /// Face ID or the passcode comes before a connection.
-    static var asks: Bool { asking.key || asking.setting }
+    static var asks: Bool {
+        #if targetEnvironment(simulator) && !SHARE
+        if Demo.refusesFace { return true }
+        #endif
+        return asking.key || asking.setting
+    }
 
     /// Both ways after a check: on, it has to work; off, it has to be the user.
     static func setAsks(_ on: Bool) async throws {
@@ -123,6 +128,9 @@ enum PhoneIdentity {
             let context = LAContext()
             #if targetEnvironment(simulator)
             // The simulator has no Face ID to ask; its key is a software one anyway.
+            #if !SHARE
+            if Demo.refusesFace { throw LAError(.userCancel) }
+            #endif
             if let demo { return Unlocked(key: NIOSSHPrivateKeyBox(key: NIOSSHPrivateKey(p256Key: demo)), context: context) }
             #endif
             if asks { try await check(context, reason) }

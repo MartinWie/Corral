@@ -163,6 +163,10 @@ The iPhone app shows your sessions and bots, and lets you answer them.
   touch and hold it to delete or edit it. If a message is refused, you see why and can send it again. You can also
   delete a message that reached the Mac but still waits there. Messages to sessions aren't sent later: they stay in the
   field.
+- **Offline reading.** If a computer can't be reached, you still see its sessions and bots as they were last, and can
+  read the conversations you opened before. Corral says when they were last updated. Answering, writing to sessions,
+  **Stop** and **New Session** need the connection. The copies stay on the iPhone, aren't part of its iCloud backup and
+  go when you forget the computer. With **Require Face ID**, nothing shows before it.
 - **Photos, videos and documents.** Send them with a message, and open what an agent or a bot made. Swipe down to
   close an image.
 - **Sessions.** See all sessions on your Mac and servers, and filter them by state. Agents show as a chat, shells as a

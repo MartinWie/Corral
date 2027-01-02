@@ -2,7 +2,7 @@ import CorralWire
 import SwiftUI
 
 /// The Mac's bots as the phone shows them: their chats and channels, asked for through the Mac's own connection.
-struct BotRoom: Identifiable, Equatable {
+nonisolated struct BotRoom: Identifiable, Equatable, Codable {
     let id: UUID
     let pairing: UUID
     let channel: Bool
@@ -15,7 +15,7 @@ struct BotRoom: Identifiable, Equatable {
     /// It has no session that would be listed when it asks.
     let isAlone: Bool
 
-    struct Last: Equatable {
+    struct Last: Equatable, Codable {
         let name: String
         let text: String
         let date: Date
@@ -61,7 +61,7 @@ struct BotLink: Hashable {
     let thread: UUID?
 }
 
-struct BotFace: Identifiable, Equatable {
+nonisolated struct BotFace: Identifiable, Equatable, Codable {
     let id: UUID
     let name: String
     let picture: String?
@@ -74,7 +74,7 @@ struct BotFace: Identifiable, Equatable {
     }
 }
 
-struct BotLine: Identifiable, Equatable {
+nonisolated struct BotLine: Identifiable, Equatable, Codable {
     let id: UUID
     /// nil: the user.
     let bot: UUID?
@@ -89,9 +89,9 @@ struct BotLine: Identifiable, Equatable {
     let replies: Int
     let files: [ChatFile]
     /// Not with its bots yet; nil: it is.
-    let delivery: Delivery?
+    var delivery: Delivery?
 
-    enum Delivery: Equatable {
+    enum Delivery: Equatable, Codable {
         /// On this iPhone.
         case unsent, sending, refused(String)
         /// One before it was refused.
@@ -103,7 +103,7 @@ struct BotLine: Identifiable, Equatable {
     /// Still on this iPhone.
     var isHere: Bool { delivery != nil && delivery != .waits }
 
-    init(_ m: Unsent, in outbox: Outbox, _ delivery: Delivery) {
+    @MainActor init(_ m: Unsent, in outbox: Outbox, _ delivery: Delivery) {
         (id, text, date, self.delivery) = (m.id, m.text, m.date, delivery)
         files = m.files.map { ChatFile($0, at: outbox.url($0)) }
         (bot, name, notice, trigger, author, replies) = (nil, "", false, nil, nil, 0)
@@ -127,8 +127,8 @@ struct BotLine: Identifiable, Equatable {
 }
 
 /// What a bot is doing in a chat.
-struct BotWork: Identifiable, Equatable {
-    enum State: Equatable {
+nonisolated struct BotWork: Identifiable, Equatable, Codable {
+    enum State: Equatable, Codable {
         case busy(String)
         /// It answered, and goes on when a command it started ends.
         case background
@@ -168,7 +168,7 @@ struct BotWork: Identifiable, Equatable {
     }
 }
 
-struct BotSession: Equatable {
+nonisolated struct BotSession: Equatable, Codable {
     let session: UUID
     var machine: String
 
@@ -179,7 +179,7 @@ struct BotSession: Equatable {
     }
 }
 
-struct BotChat: Equatable {
+nonisolated struct BotChat: Equatable, Shortened {
     var version: String
     var lines: [BotLine]
     /// The Mac has older ones.
@@ -189,6 +189,22 @@ struct BotChat: Equatable {
     var sessions: [BotSession]
     /// From the bot's server, as its Mac is away.
     let served: Bool
+
+    var count: Int { lines.count }
+
+    func newest(_ n: Int) -> BotChat {
+        guard lines.count > n else { return self }
+        var out = self
+        (out.lines, out.more) = (lines.suffix(n), true)
+        return out
+    }
+
+    /// Asked for whole when it is read again: a Mac that restarted counts anew.
+    var kept: BotChat {
+        var out = self
+        out.version = ""
+        return out
+    }
 
     /// `machine`: the one that answered.
     init?(_ m: [String: Any], from machine: String = PairingInfo.Machine.thisMac) {
@@ -211,7 +227,7 @@ struct BotChat: Equatable {
 /// state changes: a bot's turn is one too.
 @Observable
 final class BotsModel {
-    struct Home: Equatable {
+    nonisolated struct Home: Equatable, Codable {
         var rooms: [BotRoom] = []
         var sessions: Set<UUID> = []
     }
@@ -227,12 +243,16 @@ final class BotsModel {
         var home: Home
     }
     private var pictures: [String: UIImage] = [:]
+    /// The small ones notifications use, while nobody can be asked.
+    private var faces: [String: UIImage] = [:]
     let files = ChatFiles()
     /// Counts what Macs say changed.
     var changes = 0
     /// Pictures on their way.
     @ObservationIgnored private var loading: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var keepsFaces = false
+    /// Macs whose chats on disk are only those they still share.
+    @ObservationIgnored private var isPruned: Set<UUID> = []
     /// Bots whose picture couldn't be had, and from whom.
     @ObservationIgnored private var faceless: [String: String] = [:]
     /// What the keychain holds for the share sheet, and what `keepFaces` last went through: it is slow, and mostly nothing changed.
@@ -283,12 +303,16 @@ final class BotsModel {
         var now: Set<UUID> = []
         let macs = model.remotes.filter { $0.machine.info.isMac && $0.state == .ready }
         // Narrowed to approve-only since.
-        for mac in macs where mac.reach == .watching { homes[mac.machine.pairing] = nil }
+        for mac in macs where mac.reach == .watching { forget(mac.machine.pairing, model) }
         // One that refuses (Corral isn't running there) shows none; one out of reach keeps its own.
         await Self.ask(macs.filter { $0.reach != .watching }, Self.home(of:)) { mac, answer in
             switch answer {
             case .home(let home):
-                take(home, mac.machine.pairing)
+                let pairing = mac.machine.pairing, ids = Set(home.rooms.map(\.id))
+                // Someone it shares chats with may have fewer now.
+                if !isPruned.contains(pairing) || homes[pairing].map({ Set($0.rooms.map(\.id)) }) != ids { model.seen.keep(only: ids, of: .bots(pairing)) }
+                isPruned.insert(pairing)
+                take(home, pairing)
                 now.insert(mac.machine.pairing)
             case .refused:
                 homes[mac.machine.pairing] = nil
@@ -311,6 +335,21 @@ final class BotsModel {
         model.sender.deliver()
         Task { await keepFaces(model) }
         return answered
+    }
+
+    /// What the phone may no longer see.
+    func forget(_ pairing: UUID, _ model: AppModel) {
+        guard homes.removeValue(forKey: pairing) != nil || !isPruned.contains(pairing) else { return }
+        isPruned.insert(pairing)
+        model.seen.keep(only: [], of: .bots(pairing))
+        model.keepList()
+    }
+
+    /// To look at while no Mac answers.
+    var kept: [String: Home] { Dictionary(uniqueKeysWithValues: homes.map { ($0.key.uuidString, $0.value) }) }
+
+    func restore(_ was: [String: Home]) {
+        for (id, home) in was { if let pairing = UUID(uuidString: id), homes[pairing] == nil, !reached.contains(pairing) { homes[pairing] = home } }
     }
 
     enum Answer: Sendable { case home(Home), refused, away }
@@ -343,7 +382,7 @@ final class BotsModel {
     /// As `refresh` has it (tests).
     func take(served reply: [String: Any], by machine: String, _ pairing: UUID) { served[machine] = Served(pairing: pairing, home: Self.home(reply, pairing)) }
 
-    func picture(_ name: String?, _ pairing: UUID) -> UIImage? { name.flatMap { pictures[pairing.uuidString + $0] } }
+    func picture(_ name: String?, _ pairing: UUID) -> UIImage? { name.flatMap { pictures[pairing.uuidString + $0] ?? faces[pairing.uuidString + $0] } }
 
     /// For the share sheet.
     func share(_ model: AppModel) {
@@ -399,11 +438,17 @@ final class BotsModel {
                 pictures[key] = (r["png"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap(UIImage.init(data:))
                 return
             }
+            guard faces[key] == nil, let bot = rooms(pairing).first(where: { $0.picture == name })?.id else { return }
+            faces[key] = await Self.face(pairing, bot)
         }
         loading[key] = task
         await task.value
         loading[key] = nil
     }
+}
+
+extension BotsModel {
+    @concurrent private static func face(_ pairing: UUID, _ bot: UUID) async -> UIImage? { PushFaces.png(pairing, bot).flatMap(UIImage.init(data:)) }
 }
 
 extension Remote {

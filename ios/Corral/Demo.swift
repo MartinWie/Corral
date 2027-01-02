@@ -39,6 +39,9 @@ enum Demo {
         }
     }
 
+    /// Face ID is required and never passes.
+    nonisolated static let refusesFace = env["CORRAL_DEMO_LOCKED"] != nil
+
     static let key: P256.Signing.PrivateKey? = {
         guard let b64 = env["CORRAL_DEMO_KEY"], let pem = Data(base64Encoded: b64) else { return nil }
         return try? P256.Signing.PrivateKey(pemRepresentation: String(decoding: pem, as: UTF8.self))

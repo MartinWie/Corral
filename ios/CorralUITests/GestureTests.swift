@@ -742,7 +742,7 @@ import XCTest
         scout().tap()
         XCTAssertTrue(app.staticTexts["Fixed the login page. Before and after:"].waitForExistence(timeout: 10))
         try Data().write(to: away)
-        XCTAssertTrue(app.staticTexts["Not connected to your Mac"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Not connected. Last updated'")).firstMatch.waitForExistence(timeout: 20))
         write("First, is the build still green?")
         write("A typo")
         write("Then tag the release.")
@@ -769,6 +769,59 @@ import XCTest
         XCTAssertTrue(first.waitForExistence(timeout: 5) && then.exists && first.frame.minY < then.frame.minY)
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "Then tag the release.")).count, 1)
         settledShot(look + "unsent-sent")
+    }
+
+    /// Read while the Mac is away, also after a start without it; nothing that needs it can be used.
+    func testReadingWithoutAConnection() throws {
+        try needsDemo("CORRAL_LIVE")
+        let away = URL(fileURLWithPath: try XCTUnwrap(env["CORRAL_AWAY"])), look = env["CORRAL_SHOT_PREFIX"] ?? ""
+        app.launchEnvironment["CORRAL_DEMO_HOME"] = UUID().uuidString
+        app.launch()
+        XCTAssertTrue(app.buttons["filter-all"].waitForExistence(timeout: 20))
+        let old = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Not connected. Last updated'")).firstMatch
+        func scrollTo(_ e: XCUIElement) -> XCUIElement {
+            // Not under the search field either.
+            for _ in 0..<12 where !e.waitForExistence(timeout: 2) || !e.isHittable || e.frame.maxY > app.frame.maxY - 110 { app.swipeUp(velocity: .slow) }
+            return e
+        }
+        func back() { app.navigationBars.buttons.firstMatch.tap() }
+        let said = app.staticTexts["Fixed the login page. Before and after:"], session = "Dark mode for settings"
+        let bubbles = app.scrollViews["messages"].staticTexts
+        scrollTo(bot("Scout")).tap()
+        XCTAssertTrue(said.waitForExistence(timeout: 10))
+        back()
+        scrollTo(app.staticTexts[session]).tap()
+        XCTAssertTrue(bubbles.firstMatch.waitForExistence(timeout: 10))
+        back()
+        Thread.sleep(forTimeInterval: 1)
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 2)
+        try Data().write(to: away)
+        app.terminate()
+
+        app.launch()
+        XCTAssertTrue(app.buttons["filter-all"].waitForExistence(timeout: 20))
+        XCTAssertTrue(scrollTo(bot("Scout")).exists && scrollTo(old).exists)
+        settledShot(look + "offline-list")
+        scrollTo(app.staticTexts[session]).tap()
+        XCTAssertTrue(bubbles.firstMatch.waitForExistence(timeout: 10) && old.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["You can write and answer here once MacBook Pro is connected."].waitForExistence(timeout: 30))
+        XCTAssertFalse(app.textViews["Message"].exists || app.staticTexts["Working…"].exists)
+        settledShot(look + "offline-session")
+        back()
+        for _ in 0..<5 { app.swipeDown() }
+        scrollTo(bot("Scout")).tap()
+        XCTAssertTrue(said.waitForExistence(timeout: 10) && old.exists)
+        settledShot(look + "offline-chat")
+
+        // Face ID that doesn't pass shows none of it.
+        app.terminate()
+        app.launchEnvironment["CORRAL_DEMO_LOCKED"] = "1"
+        app.launch()
+        XCTAssertTrue(app.buttons["Unlock"].waitForExistence(timeout: 10))
+        XCTAssertFalse(bot("Scout").exists || app.staticTexts[session].exists)
+        settledShot(look + "offline-locked")
+        try FileManager.default.removeItem(at: away)
     }
 
     func testTheListNarrowsToAState() throws {

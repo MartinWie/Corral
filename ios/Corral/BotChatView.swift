@@ -14,6 +14,10 @@ struct BotChatView: View {
     @State private var failure: String?
     /// The Mac said no (the chat is gone): asked again only when something changes.
     @State private var refused = false
+    /// When the chat was read last, and as of when it is on disk.
+    @State private var updated: Date?
+    @State private var kept: Date?
+    @Environment(\.scenePhase) private var phase
 
     static let page = 60
 
@@ -35,6 +39,15 @@ struct BotChatView: View {
             .filter { $0.0.thread == link.thread && !known.contains($0.0.id) }.map { BotLine($0, in: model.drafts.outbox, $1) }
     }
 
+    /// Nobody can be asked to delete one that waits.
+    private var past: [BotLine] {
+        (chat?.lines ?? []).map { l in
+            var l = l
+            l.delivery = nil
+            return l
+        }
+    }
+
     var body: some View {
         let unsent = unsent
         Group {
@@ -43,7 +56,7 @@ struct BotChatView: View {
                     ContentUnavailableView("Say Hello", systemImage: "bubble.left.and.bubble.right",
                                            description: Text(room?.channel == true ? "Mention a bot with @ to ask it." : "Write a message to get started."))
                 } else {
-                    messages((chat?.lines ?? []) + unsent)
+                    messages((ready ? chat?.lines ?? [] : past) + unsent)
                 }
             } else if !ready {
                 ContentUnavailableView("Not Connected", systemImage: "wifi.slash", description: Text("You can still write. Your message is sent once your Mac can be reached again, while this app is open."))
@@ -58,12 +71,13 @@ struct BotChatView: View {
         // Takes its room: a short chat begins at the top.
         .safeAreaInset(edge: .top, spacing: 0) {
             if !ready && (chat != nil || !unsent.isEmpty) || refused && chat != nil {
-                Label(ready ? failure ?? "Can’t load the chat" : "Not connected to your Mac", systemImage: ready ? "exclamationmark.bubble" : "wifi.exclamationmark")
+                Label(ready ? failure ?? "Can’t load the chat" : mac?.notLive(updated) ?? "Not connected", systemImage: ready ? "exclamationmark.bubble" : "wifi.exclamationmark")
                     .font(.footnote.weight(.medium))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .glassEffect(.regular, in: .capsule)
+                    .glassEffect(.regular, in: .rect(cornerRadius: 18))
                     .padding(.top, 8)
+                    .padding(.horizontal, 12)
                     .transition(.opacity)
             }
         }
@@ -91,6 +105,9 @@ struct BotChatView: View {
             }
         }
         .task(id: Refresh(pulse: model.pulse, count: count, told: told)) {
+            if chat == nil, let was: Kept<BotChat> = await model.seen.chat(.bots(link.pairing), name), chat == nil {
+                (chat, updated, kept) = (was.chat, was.date, was.date)
+            }
             var after = ConversationView.settling[...]
             repeat {
                 await load()
@@ -99,7 +116,19 @@ struct BotChatView: View {
             } while !Task.isCancelled
         }
         // Read by now: the list's badge goes.
-        .onDisappear { Task { await model.bots.refresh(model) } }
+        .onDisappear {
+            keep()
+            Task { await model.bots.refresh(model) }
+        }
+        .onChange(of: phase) { _, now in if now == .background { keep() } }
+    }
+
+    private var name: String { link.room.uuidString + (link.thread.map { "_" + $0.uuidString } ?? "") }
+
+    private func keep() {
+        guard let chat, let updated, updated != kept else { return }
+        kept = updated
+        model.seen.keep(chat.kept, updated, .bots(link.pairing), name)
     }
 
     private struct Refresh: Equatable {
@@ -182,6 +211,7 @@ struct BotChatView: View {
             let r = try await door.app(ask)
             failure = nil
             refused = false
+            updated = .now
             defer { model.drafts.settle(arrived) }
             guard let next = BotChat(r.fields, from: door.machine.info.id) else { return }
             let slides = !reduceMotion && chat != nil && chat?.lines.last?.id != next.lines.last?.id

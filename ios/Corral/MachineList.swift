@@ -130,8 +130,13 @@ extension MachineList {
                 }
             }
         } header: {
-            FoldButton(title: "Bots", key: Self.botsFold).textCase(nil)
+            FoldButton(title: "Bots", key: Self.botsFold, note: rooms.contains { model.bots.door($0.link, model) != nil } ? nil : botsSeen).textCase(nil)
         }
+    }
+
+    /// While nobody answers for any of them.
+    private var botsSeen: String? {
+        model.remotes.filter { $0.machine.info.isMac && $0.state != .ready }.compactMap(\.updated).max().map { "Last updated \($0.seen)" }
     }
 
     static let botsFold = "bots"
@@ -435,6 +440,10 @@ private struct MachineSection: View {
                     Text(remote.shown.isEmpty ? "No sessions" : "Nothing else running").foregroundStyle(.secondary)
                 }
             } else {
+                if let why = remote.failure {
+                    Failure(why: why, updated: remote.updated, connection: { open(.connection) }) { Task { await remote.connect() } }
+                        .disabled(remote.state == .connecting)
+                }
                 // Rows stay through reconnects, dimmed, until the new list comes.
                 ForEach(SessionStatus.rows(sessions) { model.folded.contains(remote.id + "|" + $0) }) { row in
                     switch row {
@@ -446,14 +455,11 @@ private struct MachineSection: View {
                         SessionItem(remote: remote, session: s, depth: depth)
                     }
                 }
-                if case .failed(let why) = remote.state {
-                    Failure(why: why, connection: { open(.connection) }) { Task { await remote.connect() } }
-                }
             }
         } header: {
             HStack(spacing: 6) {
                 FoldButton(title: remote.name, key: remote.id, state: remote.state,
-                           note: sessions.isEmpty ? nil : remote.state == .connecting ? "Reconnecting…" : foldedMachine ? "\(sessions.count)" : nil)
+                           note: sessions.isEmpty ? nil : remote.state == .connecting && remote.failure == nil || foldedMachine && !ready ? remote.updated.map { "Last updated \($0.seen)" } ?? "Reconnecting…" : foldedMachine ? "\(sessions.count)" : nil)
                 Spacer()
                 Menu {
                     Button("Rename", systemImage: "pencil") {
@@ -532,11 +538,14 @@ private struct FoldButton: View {
 
 private struct Failure: View {
     let why: String
+    /// What is above it is from then.
+    var updated: Date?
     let connection: () -> Void
     let retry: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let updated { Text("Not connected. Last updated \(updated.seen)").font(.callout.weight(.medium)) }
             Text(why).font(.callout).foregroundStyle(.secondary)
             HStack(spacing: 20) {
                 Button("Try Again", action: retry)

@@ -1108,6 +1108,14 @@ question counts only sessions that end with the app (`endsWithApp`).
   long as iOS lets it (`AppModel.left`). Without room on the disk a message stays in the field, unless it can go at once. A damaged file
   is put aside as `*.damaged.json`. Sessions get nothing late: it could answer another prompt.
   Delete for messages on the Mac shows where `bot-chat` says `waits`. `CORRAL_LIVE=testWritingWithoutAConnection scripts/ios-demo.sh` tries it all.
+- Reading without a connection (`LastSeen`, folder `seen` next to the drafts, complete file protection, not in backups): `list.json` has each
+  machine's sessions (without what their prompts need to be answered, `SessionStatus.kept`) and each Mac's bots; each session or chat that was
+  opened has a file of its own, as far as it was loaded, at most 512 KB (the oldest messages go) and 20 MB for all (those left longest ago go).
+  Written when a chat or the app is left, off the main thread; only the list is read at the start (60 sessions and 20 bots: 29 KB, under 1 ms in the
+  simulator). `Remote.updated`, `readAt` and the chat's `updated` say from when it is. It goes with its machine, when the Mac refuses the key
+  (removed or expired), when the phone may only approve (bots) or only chat (sessions), and with a chat that isn't shared or a session that isn't there
+  any more: as soon as the phone hears of it, so not while it is offline. With Face ID required a cover (`AppModel.isLocked`) hides everything
+  until it passed, and the list isn't read before. `CORRAL_LIVE=testReadingWithoutAConnection scripts/ios-demo.sh` tries it.
 - Files from bots are kept on the phone for 10 minutes after they were opened, up to 500 MB, the one opened last longer
   (`ChatFiles.trim`, after each fetch and when the app goes to the background; the rest at the next start). They, a session's
   media and opened images can't be opened while the iPhone is locked (`MediaStore.protection`).
