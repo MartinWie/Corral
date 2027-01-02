@@ -315,6 +315,11 @@ final class MediaStore {
     }
 }
 
+extension UIImage {
+    /// What it takes in memory.
+    nonisolated var bytes: Int { cgImage.map { $0.bytesPerRow * $0.height } ?? 0 }
+}
+
 /// A file's parts, one after another, the next one on its way meanwhile: with one per round trip the line stood idle.
 final class ReadAhead<Part: Sendable> {
     private let ask: (Int64) async throws -> Part

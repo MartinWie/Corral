@@ -71,7 +71,7 @@ struct ChatImage: View {
         do {
             let data = try await source.remote.conversationImage(source.session, file: source.file, at: source.at, n: source.n, pixels: Self.pixels)
             guard let made = await Self.decode(data) else { return failed = true }
-            Self.loaded.setObject(made, forKey: key, cost: Int(made.size.width * made.scale * made.size.height * made.scale) * 4)
+            Self.loaded.setObject(made, forKey: key, cost: made.bytes)
             image = made
         } catch {
             // Scrolled away: it asks again when it comes back.

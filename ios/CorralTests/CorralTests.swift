@@ -1099,6 +1099,18 @@ struct LinkTests {
         await ChatFiles.trim(dir.appending(path: "now"), now: .now + 700)
         #expect(try fm.contentsOfDirectory(atPath: dir.path) == ["now"])
     }
+
+    /// Big ones count for more: 80 photos took over 100 MB.
+    @Test func previewsAreKeptBySize() async throws {
+        let files = ChatFiles(), format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let all = try (0..<80).map { i in try #require(ChatFile(["file": String(format: "%012x", i), "name": "a.png"])) }
+        for f in all { files.keep(UIGraphicsImageRenderer(size: CGSize(width: 720, height: 540), format: format).image { _ in }, f.id) }
+        var bytes = 0
+        for f in all { bytes += await files.preview(f, room: UUID(), from: nil)?.bytes ?? 0 }
+        #expect(bytes > ChatFiles.keptPreviews / 2 && bytes <= ChatFiles.keptPreviews, "\(bytes)")
+        #expect(await files.preview(all[79], room: UUID(), from: nil) != nil)
+    }
 }
 
 @Suite struct MessageScrollTests {

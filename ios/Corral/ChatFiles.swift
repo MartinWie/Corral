@@ -30,9 +30,11 @@ final class ChatFiles {
     private(set) var progress: [String: Double] = [:]
     private(set) var problems: [String: String] = [:]
     @ObservationIgnored private var fetches: [String: Task<URL?, Never>] = [:]
+    /// In bytes: about two screens of them. Those on screen stay anyway, older ones are asked for again.
+    static let keptPreviews = 24 << 20
     @ObservationIgnored private let previews: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
-        c.countLimit = 80
+        c.totalCostLimit = keptPreviews
         return c
     }()
 
@@ -40,9 +42,11 @@ final class ChatFiles {
         if let hit = previews.object(forKey: file.id as NSString) { return hit }
         guard file.size != nil, let r = try? await mac?.app(["cmd": "bot-file", "room": room.uuidString, "file": file.id, "pixels": 720], timeout: .seconds(30)),
               let png = r["png"] as? String, let image = await MediaStore.decode(png) else { return nil }
-        previews.setObject(image, forKey: file.id as NSString)
+        keep(image, file.id)
         return image
     }
+
+    func keep(_ image: UIImage, _ id: String) { previews.setObject(image, forKey: id as NSString, cost: image.bytes) }
 
     /// The whole file; nil: it failed (`problems`) or was called off.
     func open(_ file: ChatFile, room: UUID, from mac: Remote?) async -> URL? {
